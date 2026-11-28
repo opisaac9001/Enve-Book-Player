@@ -280,15 +280,25 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         ).books
     }
 
-    // Cards are mapped without detail requests; a stale cursor surfaces as an error instead of an empty page.
     func fetchRemoteCatalogPage(
         libraryId: String,
         request: RemoteCatalogRequest,
         cursor: String?,
         limit: Int
     ) async throws -> RemoteCatalogPage {
-        let type: String?
-        switch request.mediaType {
+        let statusMedia: AppMediaType? = switch request.status {
+        case .listening: .audiobook
+        case .reading: .ebook
+        case .all, .finished: nil
+        }
+        if let statusMedia, let media = request.mediaType, media != statusMedia {
+            return RemoteCatalogPage(books: [], nextCursor: nil)
+        }
+        if !request.narrators.isEmpty, statusMedia == .ebook || request.mediaType == .ebook {
+            return RemoteCatalogPage(books: [], nextCursor: nil)
+        }
+        var type: String?
+        switch statusMedia ?? request.mediaType ?? (request.narrators.isEmpty ? nil : .audiobook) {
         case nil: type = nil
         case .audiobook: type = "audiobook"
         case .ebook: type = "ebook"
@@ -296,34 +306,42 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         }
         try await ensureAuthenticated()
         _ = try await ensureProfile()
+        if type == nil, !request.seriesNames.isEmpty {
+            type = try await libraryCatalogType(libraryId)
+        }
         let boundedLimit = min(max(limit, 1), pageSize)
-        let response: SiloCatalogBrowseResponse
+        var groups = [
+            ("genre", request.genres), ("original_language", request.languages),
+            ("author", request.authors), ("narrator", request.narrators), ("series", request.seriesNames),
+        ].filter { !$0.1.isEmpty }.map { field, values in
+            SiloCatalogQueryGroup(rules: values.sorted().map {
+                SiloCatalogQueryRule(field: field, op: field == "genre" ? "contains" : "is", value: .string($0))
+            })
+        }
+        if request.status != .all {
+            groups.append(SiloCatalogQueryGroup(rules: [
+                SiloCatalogQueryRule(field: "watched", value: .bool(request.status == .finished))
+            ]))
+            if request.status != .finished {
+                groups.append(SiloCatalogQueryGroup(rules: [
+                    SiloCatalogQueryRule(field: "in_progress", value: .bool(true))
+                ]))
+            }
+        }
         do {
             var catalogRequest: URLRequest
-            if request.genres.isEmpty && request.languages.isEmpty {
+            if groups.isEmpty {
                 var query = [
                     URLQueryItem(name: "library_id", value: libraryId),
                     URLQueryItem(name: "sort", value: request.sort == .recentlyAdded ? "-added_at" : "title"),
                     URLQueryItem(name: "limit", value: String(boundedLimit)),
                     URLQueryItem(name: "skip_total", value: "true"),
                 ]
-                if let search = request.search {
-                    query.append(URLQueryItem(name: "q", value: search))
-                }
-                if let type {
-                    query.append(URLQueryItem(name: "type", value: type))
-                }
-                if let cursor {
-                    query.append(URLQueryItem(name: "cursor", value: cursor))
-                }
+                if let search = request.search { query.append(URLQueryItem(name: "q", value: search)) }
+                if let type { query.append(URLQueryItem(name: "type", value: type)) }
+                if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
                 catalogRequest = try makeRequest(path: "/catalog", query: query)
             } else {
-                // Rules within a group are OR'd; groups are AND'd by the top-level match.
-                let groups = [("genre", request.genres), ("original_language", request.languages)]
-                    .filter { !$0.1.isEmpty }
-                    .map { field, values in
-                        SiloCatalogQueryGroup(rules: values.sorted().map { SiloCatalogQueryRule(field: field, value: $0) })
-                    }
                 catalogRequest = try makeRequest(path: "/catalog/query", method: "POST")
                 catalogRequest.httpBody = try encoder.encode(
                     SiloCatalogQueryRequest(
@@ -338,18 +356,29 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
                     )
                 )
             }
-            catalogRequest.timeoutInterval = 8
-            response = try await send(catalogRequest, as: SiloCatalogBrowseResponse.self)
+            catalogRequest.timeoutInterval = 15
+            let response = try await send(catalogRequest, as: SiloCatalogBrowseResponse.self)
+            guard response.items.allSatisfy({ !$0.contentID.isEmpty && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                throw ProviderError.invalidResponse
+            }
+            if let page = response.page,
+                (page.hasMore && (page.nextCursor?.isEmpty ?? true))
+                    || (!page.hasMore && !(page.nextCursor?.isEmpty ?? true)) {
+                throw SiloCursorError.invalid
+            }
+            return RemoteCatalogPage(
+                books: response.items.compactMap { summaryBook(from: $0, libraryId: libraryId) },
+                nextCursor: try SiloPageInfo.continuation(of: response.page)
+            )
         } catch SiloCursorError.invalid {
-            throw ProviderError.serverError("These Silo results expired. Refresh to start again.")
+            guard cursor != nil else {
+                throw ProviderError.serverError("Silo could not restart these results. Try refreshing again.")
+            }
+            // Replace this library's old snapshot; never append a fresh page to an expired one.
+            var page = try await fetchRemoteCatalogPage(libraryId: libraryId, request: request, cursor: nil, limit: limit)
+            page.startsOver = true
+            return page
         }
-        guard response.items.allSatisfy({ !$0.contentID.isEmpty && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-            throw ProviderError.invalidResponse
-        }
-        return RemoteCatalogPage(
-            books: response.items.compactMap { summaryBook(from: $0, libraryId: libraryId) },
-            nextCursor: try SiloPageInfo.continuation(of: response.page)
-        )
     }
 
     func fetchRemoteCatalogFilterOptions(
@@ -364,20 +393,7 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         }
         try await ensureAuthenticated()
         _ = try await ensureProfile()
-        if supportsFacetValueSearch == nil {
-            var request = try makeRequest(path: "/catalog/search/capabilities")
-            request.timeoutInterval = 8
-            let (data, http) = try await perform(request)
-            if http.statusCode == 404 {
-                supportsFacetValueSearch = false
-            } else {
-                try validate(http, data)
-                supportsFacetValueSearch = try decode(SiloCatalogSearchCapabilities.self, from: data).facetValueSearch ?? false
-            }
-        }
-        guard supportsFacetValueSearch == true else {
-            throw ProviderError.serverError("Update this Silo server to search genre and language options.")
-        }
+        try await ensureFacetValueSearch()
         var query = [URLQueryItem(name: "library_id", value: libraryId), URLQueryItem(name: "limit", value: "24")]
         if let type {
             query.append(URLQueryItem(name: "type", value: type))
@@ -395,9 +411,77 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         )
     }
 
+    func fetchRemoteCatalogFacetValues(
+        libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
+    ) async throws -> RemoteCatalogFacetValues {
+        if mediaType == .podcast || (facet == .narrator && mediaType == .ebook) {
+            return RemoteCatalogFacetValues()
+        }
+        try await ensureAuthenticated()
+        _ = try await ensureProfile()
+        try await ensureFacetValueSearch()
+        var type = mediaType?.rawValue
+        if type == nil {
+            switch facet {
+            case .series: type = try await libraryCatalogType(libraryId)
+            case .narrator: type = "audiobook"
+            case .author, .genre: break
+            }
+        }
+        if search.isEmpty, facet != .genre {
+            var query = [URLQueryItem(name: "library_id", value: libraryId), URLQueryItem(name: "skip_technical", value: "true")]
+            if let type { query.append(URLQueryItem(name: "type", value: type)) }
+            var request = try makeRequest(path: "/catalog/filters", query: query)
+            request.timeoutInterval = 15
+            let vocabulary = try await send(request, as: SiloCatalogFilterVocabulary.self)
+            let values: [String]
+            switch facet {
+            case .author: values = vocabulary.authors
+            case .narrator: values = vocabulary.narrators
+            case .series: values = vocabulary.series
+            case .genre: values = []
+            }
+            // The vocabulary is capped by Silo; searching remains available beyond this preview.
+            return RemoteCatalogFacetValues(values: Array(values.prefix(24)), hasMore: values.count > 24)
+        }
+        var query = [URLQueryItem(name: "library_id", value: libraryId), URLQueryItem(name: "limit", value: "24")]
+        if let type { query.append(URLQueryItem(name: "type", value: type)) }
+        if !search.isEmpty { query.append(URLQueryItem(name: "q", value: search)) }
+        let result = try await facetValues(facet.rawValue, query: query)
+        return RemoteCatalogFacetValues(values: result.values.map(\.value), hasMore: result.valuesHasMore)
+    }
+
+    private func libraryCatalogType(_ libraryId: String) async throws -> String {
+        var request = try makeRequest(path: "/user/libraries")
+        request.timeoutInterval = 15
+        let libraries = try await send(request, as: SiloLibrariesResponse.self).items
+        switch libraries.first(where: { $0.id == libraryId })?.type.lowercased() {
+        case "audiobooks", "audiobook": return "audiobook"
+        case "ebooks", "ebook", "books": return "ebook"
+        default: throw ProviderError.serverError("Silo did not return a supported library type.")
+        }
+    }
+
+    private func ensureFacetValueSearch() async throws {
+        if supportsFacetValueSearch == nil {
+            var request = try makeRequest(path: "/catalog/search/capabilities")
+            request.timeoutInterval = 15
+            let (data, http) = try await perform(request)
+            if http.statusCode == 404 {
+                supportsFacetValueSearch = false
+            } else {
+                try validate(http, data)
+                supportsFacetValueSearch = try decode(SiloCatalogSearchCapabilities.self, from: data).facetValueSearch ?? false
+            }
+        }
+        guard supportsFacetValueSearch == true else {
+            throw ProviderError.serverError("Update this Silo server to search catalog filters.")
+        }
+    }
+
     private func facetValues(_ facet: String, query: [URLQueryItem]) async throws -> SiloFacetValuesResponse {
         var request = try makeRequest(path: "/catalog/filters/search", query: query + [URLQueryItem(name: "facet", value: facet)])
-        request.timeoutInterval = 8
+        request.timeoutInterval = 15
         return try await send(request, as: SiloFacetValuesResponse.self)
     }
 
@@ -2837,8 +2921,27 @@ private struct SiloCatalogQueryGroup: Encodable {
 
 private struct SiloCatalogQueryRule: Encodable {
     let field: String
-    let op = "is"
-    let value: String
+    var op = "is"
+    let value: SiloCatalogQueryValue
+}
+
+private enum SiloCatalogQueryValue: Encodable {
+    case string(String)
+    case bool(Bool)
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let value): try container.encode(value)
+        case .bool(let value): try container.encode(value)
+        }
+    }
+}
+
+private struct SiloCatalogFilterVocabulary: Decodable {
+    let authors: [String]
+    let narrators: [String]
+    let series: [String]
 }
 
 private struct SiloCatalogSearchCapabilities: Decodable {

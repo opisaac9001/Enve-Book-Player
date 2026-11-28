@@ -10,6 +10,8 @@ import com.enve.core.data.provider.PlaybackReportEvent
 import com.enve.core.data.provider.RemoteCatalogBrowsingProvider
 import com.enve.core.data.provider.RemoteCatalogRequest
 import com.enve.core.data.provider.RemoteCatalogPage
+import com.enve.core.data.provider.RemoteCatalogFacet
+import com.enve.core.data.provider.RemoteCatalogFacetValues
 import com.enve.core.data.provider.RemoteCatalogFilterOptions
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.provider.ProviderAdapter
@@ -30,6 +32,9 @@ class SiloProviderAdapter @Inject constructor(
 
     override suspend fun fetchRemoteCatalogPage(libraryId: String, request: RemoteCatalogRequest, cursor: String?, limit: Int): RemoteCatalogPage =
         repository.fetchRemoteCatalogPage(libraryId, request, cursor, limit)
+
+    override suspend fun fetchRemoteCatalogFacetValues(libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String): RemoteCatalogFacetValues =
+        repository.fetchRemoteCatalogFacetValues(libraryId, mediaType, facet, search)
 
     override suspend fun fetchRemoteCatalogFilterOptions(libraryId: String, mediaType: AppMediaType?, search: String): RemoteCatalogFilterOptions =
         repository.fetchRemoteCatalogFilterOptions(libraryId, mediaType, search)

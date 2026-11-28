@@ -65,6 +65,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.enve.core.data.provider.RemoteCatalogFacet
 import com.enve.engine.library.SavedBookList
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthChip
@@ -232,6 +233,7 @@ private fun ControlPill(
 internal fun FloatingSearch(
     query: String,
     onQuery: (String) -> Unit,
+    placeholder: String,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -267,7 +269,7 @@ internal fun FloatingSearch(
                 Spacer(Modifier.width(Hearth.Spacing.S))
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
-                        Text("Find a story…", style = hearthDisplay(18.sp, FontWeight.Normal).copy(fontStyle = FontStyle.Italic), color = palette.textTertiary)
+                        Text(placeholder, style = hearthDisplay(18.sp, FontWeight.Normal).copy(fontStyle = FontStyle.Italic), color = palette.textTertiary)
                     }
                     BasicTextField(
                         value = query,
@@ -325,6 +327,29 @@ internal fun FacetRow(selected: LibraryFacet?, onSelect: (LibraryFacet) -> Unit)
                     softWrap = false,
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun NameFilterChips(filters: LibraryAdvancedFilters, onRemove: (RemoteCatalogFacet, String) -> Unit) {
+    val selected = listOf(
+        RemoteCatalogFacet.AUTHOR to filters.authors,
+        RemoteCatalogFacet.NARRATOR to filters.narrators,
+        RemoteCatalogFacet.SERIES to filters.seriesNames,
+    ).flatMap { (facet, names) -> names.sortedWith(String.CASE_INSENSITIVE_ORDER).map { facet to it } }
+    if (selected.isEmpty()) return
+    Row(
+        Modifier.fillMaxWidth().fadeHorizontalEdges().horizontalScroll(rememberScrollState()).padding(horizontal = Hearth.Spacing.XL),
+        horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+    ) {
+        selected.forEach { (facet, name) ->
+            HearthChip(
+                label = "${facet.label}: $name  ✕",
+                selected = true,
+                onClick = { onRemove(facet, name) },
+                modifier = Modifier.semantics { contentDescription = "Remove ${facet.label.lowercase()} filter $name" },
+            )
         }
     }
 }
@@ -444,7 +469,7 @@ internal fun FilterSortSheet(vm: HearthLibraryViewModel, onDismiss: () -> Unit) 
                 }
             }
 
-            if (plan.siloInScope && (advanced.minimumRating != null || advanced.series != SeriesFilter.ALL)) {
+            if (plan.siloInScope && (advanced.minimumRating != null || advanced.seriesNeedsCache)) {
                 Text(
                     "With a rating or series filter on, the whole result uses cached books. Silo books that haven't been cached won't appear.",
                     style = HearthText.Caption,

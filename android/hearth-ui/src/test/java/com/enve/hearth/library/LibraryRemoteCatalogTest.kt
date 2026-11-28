@@ -3,8 +3,10 @@ package com.enve.hearth.library
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
+import com.enve.core.data.provider.RemoteCatalogFacet
 import com.enve.core.data.provider.RemoteCatalogRequest
 import com.enve.core.data.provider.RemoteCatalogSort
+import com.enve.core.data.provider.RemoteCatalogStatus
 import com.enve.engine.library.RemoteLibraryPage
 import com.enve.engine.library.RemoteLibraryRequest
 import kotlinx.coroutines.CompletableDeferred
@@ -74,14 +76,140 @@ class LibraryRemoteCatalogTest {
         listOf(
             plan(advanced = LibraryAdvancedFilters(minimumRating = 4f)),
             plan(advanced = LibraryAdvancedFilters(series = SeriesFilter.STANDALONE)),
-            plan(status = StatusFilter.UNREAD),
-            plan(facet = LibraryFacet.AUTHORS),
+            plan(advanced = LibraryAdvancedFilters(series = SeriesFilter.IN_SERIES)),
+            plan(advanced = LibraryAdvancedFilters(series = SeriesFilter.STANDALONE, seriesNames = setOf("Dune"))),
             plan(media = MediaFilter.COMICS),
+            plan(media = MediaFilter.COMICS, facet = LibraryFacet.AUTHORS),
         ).forEach { result ->
             assertFalse(result.live)
+            assertNull(result.directory)
             assertTrue(result.siloInScope)
             assertTrue(result.cachedNotice.orEmpty().contains("cached books only"))
         }
+    }
+
+    @Test
+    fun statusFiltersGoToTheServerWhileDownloadedStaysLocal() {
+        mapOf(
+            StatusFilter.ALL to RemoteCatalogStatus.ALL,
+            StatusFilter.CURRENTLY_READING to RemoteCatalogStatus.IN_PROGRESS,
+            StatusFilter.UNREAD to RemoteCatalogStatus.UNREAD,
+            StatusFilter.FINISHED to RemoteCatalogStatus.FINISHED,
+            StatusFilter.LISTENING to RemoteCatalogStatus.LISTENING,
+            StatusFilter.READING to RemoteCatalogStatus.READING,
+        ).forEach { (status, remote) ->
+            assertEquals(remote, plan(status = status).request?.catalog?.status)
+        }
+
+        val downloaded = plan(status = StatusFilter.DOWNLOADED)
+        assertFalse(downloaded.live)
+        assertTrue(downloaded.siloInScope)
+        assertNull(downloaded.cachedNotice)
+    }
+
+    @Test
+    fun pickedNamesAreSentToTheServerAndANamedSeriesStaysLive() {
+        val result = plan(
+            advanced = LibraryAdvancedFilters(
+                series = SeriesFilter.IN_SERIES,
+                authors = setOf("Frank Herbert"),
+                narrators = setOf("Scott Brick"),
+                seriesNames = setOf("Dune"),
+            ),
+        )
+
+        val catalog = result.request!!.catalog
+        assertEquals(setOf("Frank Herbert"), catalog.authors)
+        assertEquals(setOf("Scott Brick"), catalog.narrators)
+        assertEquals(setOf("Dune"), catalog.seriesNames)
+        assertNull(result.cachedNotice)
+    }
+
+    @Test
+    fun browsingNamesAsksTheServerDirectoryInsteadOfLoadingBooks() {
+        val scope = RemoteLibraryRequest(
+            catalog = RemoteCatalogRequest(mediaType = AppMediaType.AUDIOBOOK),
+            source = BookSource.SILO,
+            libraryId = "silo::fiction",
+            connectionId = "silo",
+            excludedLibraryIds = setOf("silo::hidden"),
+        )
+        mapOf(
+            LibraryFacet.AUTHORS to RemoteCatalogFacet.AUTHOR,
+            LibraryFacet.NARRATORS to RemoteCatalogFacet.NARRATOR,
+            LibraryFacet.SERIES to RemoteCatalogFacet.SERIES,
+        ).forEach { (facet, remote) ->
+            val result = plan(facet = facet, media = MediaFilter.AUDIOBOOKS, query = " her ")
+            assertNull(result.request)
+            assertEquals(RemoteNameDirectoryRequest(scope, remote, "her"), result.directory)
+            assertEquals(scope, result.optionsRequest)
+            assertFalse(result.directoryIncludesLocal)
+            assertNull(result.cachedNotice)
+            assertNull(result.directoryNotice)
+        }
+
+        val allSources = plan(facet = LibraryFacet.AUTHORS, selection = LibrarySelection(), scopeSource = null, status = StatusFilter.UNREAD)
+        assertTrue(allSources.directoryIncludesLocal)
+        assertTrue(allSources.directoryNotice.orEmpty().contains("whole library"))
+        assertNull(plan(facet = LibraryFacet.AUTHORS, advanced = LibraryAdvancedFilters(authors = setOf("Frank Herbert"))).directoryNotice)
+
+        assertEquals(LibraryCatalogPlan(), plan(facet = LibraryFacet.AUTHORS, scopeSource = BookSource.KOMGA))
+        assertEquals(LibraryCatalogPlan(), plan(facet = LibraryFacet.AUTHORS, siloEnabled = false))
+    }
+
+    @Test
+    fun theNameDirectoryKeepsNamesFromOtherProviders() {
+        val books = listOf(
+            book("one", BookSource.KOMGA, author = "Ursula K. Le Guin, Frank Herbert", narrator = "Rob Inglis", series = "Earthsea"),
+            book("two", BookSource.LOCAL, author = "ursula k. le guin", series = " Hainish "),
+            book("three", BookSource.SILO, author = "Cached Silo Author", narrator = "Cached Narrator", series = "Cached Series"),
+        )
+
+        assertEquals(
+            listOf("Brandon Sanderson", "Frank Herbert", "Ursula K. Le Guin"),
+            mergeDirectoryNames(localDirectoryNames(books, RemoteCatalogFacet.AUTHOR), listOf("Brandon Sanderson", "Frank Herbert"), ""),
+        )
+        assertEquals(
+            listOf("Brandon Sanderson", "Frank Herbert"),
+            mergeDirectoryNames(localDirectoryNames(books, RemoteCatalogFacet.AUTHOR), listOf("Brandon Sanderson"), "AN"),
+        )
+        assertEquals(listOf("Rob Inglis"), mergeDirectoryNames(localDirectoryNames(books, RemoteCatalogFacet.NARRATOR), emptyList(), ""))
+        assertEquals(
+            listOf("Earthsea", "Hainish"),
+            mergeDirectoryNames(localDirectoryNames(books, RemoteCatalogFacet.SERIES), emptyList(), ""),
+        )
+    }
+
+    @Test
+    fun pickedNamesFilterLocalBooksByEachListedContributor() {
+        val shared = book("shared", BookSource.KOMGA, author = "Terry Pratchett, Neil Gaiman", narrator = "Martin Jarvis", series = "Good Omens")
+        val solo = book("solo", BookSource.KOMGA, author = "Neil Gaiman", narrator = "Neil Gaiman")
+        val other = book("other", BookSource.LOCAL, author = "Terry Pratchettson", series = "Other")
+
+        fun matching(filters: LibraryAdvancedFilters) =
+            listOf(shared, solo, other).filter { LibraryAdvancedFilterPolicy.matches(it, filters) }.map(Book::title)
+
+        assertEquals(listOf("shared"), matching(LibraryAdvancedFilters(authors = setOf("terry pratchett"))))
+        assertEquals(listOf("shared", "solo"), matching(LibraryAdvancedFilters(authors = setOf("Neil Gaiman"))))
+        assertEquals(listOf("solo"), matching(LibraryAdvancedFilters(authors = setOf("Neil Gaiman"), narrators = setOf("Neil Gaiman"))))
+        assertEquals(listOf("shared"), matching(LibraryAdvancedFilters(seriesNames = setOf("Good Omens"))))
+    }
+
+    @Test
+    fun savedFiltersKeepPickedNamesAndOlderValuesDecodeWithoutThem() {
+        val older = decodeAdvancedFilters("g=RmFudGFzeQ;l=RW5nbGlzaA;r=4.0;s=IN_SERIES")
+        assertEquals(LibraryAdvancedFilters(setOf("Fantasy"), setOf("English"), 4f, SeriesFilter.IN_SERIES), older)
+
+        val named = LibraryAdvancedFilters(
+            genres = setOf("Fantasy"),
+            authors = setOf("Le Guin, Ursula K.", "Frank; Herbert=1"),
+            narrators = setOf("Rob Inglis"),
+            seriesNames = setOf("Earthsea"),
+        )
+        assertEquals(named, decodeAdvancedFilters(encodeAdvancedFilters(named)))
+        assertEquals(LibraryAdvancedFilters(authors = setOf("Solo")), decodeAdvancedFilters(encodeAdvancedFilters(LibraryAdvancedFilters(authors = setOf("Solo")))))
+        assertEquals("", encodeAdvancedFilters(LibraryAdvancedFilters()))
+        assertEquals(3, libraryActiveFilterCount(StatusFilter.ALL, MediaFilter.ALL, named.copy(genres = emptySet(), authors = setOf("One"))))
     }
 
     @Test
@@ -225,10 +353,307 @@ class LibraryRemoteCatalogTest {
         calls.forEach { it.page.cancel() }
     }
 
+    @Test
+    fun aFailedRefreshKeepsTheBooksAndCursorsAlreadyLoaded() = runBlocking {
+        val calls = mutableListOf<Call>()
+        val pager = RemoteCatalogPager(this) { request, cursors -> Call(request, cursors).also(calls::add).page.await() }
+        pager.submit(RemoteLibraryRequest(source = BookSource.SILO))
+        yield()
+        calls[0].page.complete(RemoteLibraryPage(listOf(book("a", library = "one")), mapOf("one" to "o1"), replacedLibraryIds = setOf("one")))
+        yield()
+
+        pager.reload()
+        assertEquals(listOf("a"), pager.state.value.books.map(Book::title))
+        assertTrue(pager.state.value.loading)
+        yield()
+        assertNull(calls[1].cursors)
+        calls[1].page.complete(RemoteLibraryPage(error = "Couldn't load the server library."))
+        yield()
+        assertEquals(listOf("a"), pager.state.value.books.map(Book::title))
+        assertEquals(mapOf("one" to "o1"), pager.state.value.nextCursors)
+        assertEquals("Couldn't load the server library.", pager.state.value.error)
+
+        pager.retry()
+        yield()
+        assertNull(calls[2].cursors)
+        calls[2].page.complete(RemoteLibraryPage(listOf(book("downloaded", library = "one")), offline = true))
+        yield()
+        assertEquals(listOf("a"), pager.state.value.books.map(Book::title))
+        assertFalse(pager.state.value.offline)
+        assertTrue(pager.state.value.error.orEmpty().startsWith("Couldn't load"))
+
+        pager.retry()
+        yield()
+        assertNull(calls[3].cursors)
+        calls[3].page.complete(RemoteLibraryPage(listOf(book("b", library = "one")), replacedLibraryIds = setOf("one")))
+        yield()
+        assertEquals(listOf("b"), pager.state.value.books.map(Book::title))
+        assertNull(pager.state.value.error)
+        assertFalse(pager.state.value.hasMore)
+    }
+
+    @Test
+    fun aPartlyFailedRefreshReplacesOnlyTheLibrariesThatLoaded() = runBlocking {
+        val calls = mutableListOf<Call>()
+        val pager = RemoteCatalogPager(this) { request, cursors -> Call(request, cursors).also(calls::add).page.await() }
+        pager.submit(RemoteLibraryRequest(source = BookSource.SILO))
+        yield()
+        calls[0].page.complete(twoLibraryFirstPage())
+        yield()
+
+        pager.reload()
+        yield()
+        calls[1].page.complete(
+            RemoteLibraryPage(
+                books = listOf(book("b9", library = "two")),
+                nextCursors = mapOf("two" to "t9"),
+                replacedLibraryIds = setOf("two"),
+                failedLibraryIds = setOf("one"),
+                error = "Couldn't load some server results.",
+            ),
+        )
+        yield()
+
+        assertEquals(listOf("a1", "b9"), pager.state.value.books.map(Book::title))
+        assertEquals(mapOf("one" to "o1", "two" to "t9"), pager.state.value.nextCursors)
+        assertEquals(setOf("one"), pager.state.value.failedLibraryIds)
+        assertEquals("Couldn't load some server results.", pager.state.value.error)
+    }
+
+    @Test
+    fun aFailedLibraryKeepsItsPlaceWhileTheHealthyOneKeepsPaging() = runBlocking {
+        val calls = mutableListOf<Call>()
+        val pager = RemoteCatalogPager(this) { request, cursors -> Call(request, cursors).also(calls::add).page.await() }
+        pager.submit(RemoteLibraryRequest(source = BookSource.SILO))
+        yield()
+        calls[0].page.complete(twoLibraryFirstPage())
+        yield()
+
+        pager.loadMore()
+        yield()
+        assertEquals(mapOf("one" to "o1", "two" to "t1"), calls[1].cursors)
+        calls[1].page.complete(
+            RemoteLibraryPage(
+                books = listOf(book("b2", library = "two")),
+                nextCursors = mapOf("one" to "o1", "two" to "t2"),
+                failedLibraryIds = setOf("one"),
+                error = "Couldn't load more books.",
+            ),
+        )
+        yield()
+        assertEquals(listOf("a1", "b1", "b2"), pager.state.value.books.map(Book::title))
+        assertEquals(mapOf("one" to "o1", "two" to "t2"), pager.state.value.nextCursors)
+        assertEquals("Couldn't load more books.", pager.state.value.error)
+
+        pager.loadMore()
+        yield()
+        assertEquals(mapOf("one" to "o1", "two" to "t2"), calls[2].cursors)
+        calls[2].page.complete(
+            RemoteLibraryPage(
+                books = listOf(book("b3", library = "two")),
+                nextCursors = mapOf("one" to "o1"),
+                failedLibraryIds = setOf("one"),
+                error = "Couldn't load more books.",
+            ),
+        )
+        yield()
+        assertEquals(listOf("a1", "b1", "b2", "b3"), pager.state.value.books.map(Book::title))
+        assertEquals(mapOf("one" to "o1"), pager.state.value.nextCursors)
+        assertEquals(setOf("one"), pager.state.value.failedLibraryIds)
+
+        pager.retry()
+        yield()
+        assertEquals(mapOf("one" to "o1"), calls[3].cursors)
+        calls[3].page.complete(RemoteLibraryPage(listOf(book("a2", library = "one"))))
+        yield()
+        assertEquals(listOf("a1", "a2", "b1", "b2", "b3"), pager.state.value.books.map(Book::title))
+        assertTrue(pager.state.value.failedLibraryIds.isEmpty())
+        assertNull(pager.state.value.error)
+        assertFalse(pager.state.value.hasMore)
+    }
+
+    @Test
+    fun aRepeatedCursorRestartsOnlyThatLibraryWithoutDuplicates() = runBlocking {
+        val calls = mutableListOf<Call>()
+        val pager = RemoteCatalogPager(this) { request, cursors -> Call(request, cursors).also(calls::add).page.await() }
+        val request = RemoteLibraryRequest(source = BookSource.SILO)
+        pager.submit(request)
+        yield()
+        calls[0].page.complete(twoLibraryFirstPage())
+        yield()
+        pager.loadMore()
+        yield()
+        calls[1].page.complete(
+            RemoteLibraryPage(listOf(book("a2", library = "one"), book("b2", library = "two")), mapOf("one" to "o2", "two" to "t2")),
+        )
+        yield()
+        pager.loadMore()
+        yield()
+        calls[2].page.complete(
+            RemoteLibraryPage(listOf(book("a3", library = "one"), book("b3", library = "two")), mapOf("one" to "o1", "two" to "t3")),
+        )
+        yield()
+
+        assertEquals(4, calls.size)
+        assertEquals(request.copy(libraryId = "one"), calls[3].request)
+        assertNull(calls[3].cursors)
+        assertTrue(pager.state.value.loading)
+        calls[3].page.complete(
+            RemoteLibraryPage(
+                books = listOf(book("a0", library = "one"), book("a1", library = "one")),
+                nextCursors = mapOf("one" to "o9"),
+                replacedLibraryIds = setOf("one"),
+            ),
+        )
+        yield()
+
+        assertEquals(listOf("a0", "a1", "b1", "b2", "b3"), pager.state.value.books.map(Book::title))
+        assertEquals(mapOf("one" to "o9", "two" to "t3"), pager.state.value.nextCursors)
+        assertNull(pager.state.value.error)
+        assertFalse(pager.state.value.loading)
+    }
+
+    @Test
+    fun aServerRestartReplacesThatLibraryAndRepeatedRestartsStopWithARefreshOffer() = runBlocking {
+        val calls = mutableListOf<Call>()
+        val pager = RemoteCatalogPager(this) { request, cursors -> Call(request, cursors).also(calls::add).page.await() }
+        pager.submit(RemoteLibraryRequest(source = BookSource.SILO))
+        yield()
+        calls[0].page.complete(twoLibraryFirstPage())
+        yield()
+
+        repeat(REMOTE_LANE_RESTART_LIMIT) { round ->
+            pager.loadMore()
+            yield()
+            calls.last().page.complete(
+                RemoteLibraryPage(
+                    books = listOf(book("a-restart-$round", library = "one")),
+                    nextCursors = mapOf("one" to "r$round", "two" to "t1"),
+                    replacedLibraryIds = setOf("one"),
+                    failedLibraryIds = setOf("two"),
+                    restartedLibraryIds = setOf("one"),
+                    error = "Couldn't load more books.",
+                ),
+            )
+            yield()
+            assertEquals(listOf("a-restart-$round", "b1"), pager.state.value.books.map(Book::title))
+            assertEquals(mapOf("one" to "r$round", "two" to "t1"), pager.state.value.nextCursors)
+        }
+
+        pager.loadMore()
+        yield()
+        calls.last().page.complete(
+            RemoteLibraryPage(
+                books = listOf(book("a-again", library = "one"), book("b2", library = "two")),
+                nextCursors = mapOf("one" to "r-again"),
+                replacedLibraryIds = setOf("one"),
+                restartedLibraryIds = setOf("one"),
+            ),
+        )
+        yield()
+
+        val last = REMOTE_LANE_RESTART_LIMIT - 1
+        assertEquals(REMOTE_LANE_RESTART_LIMIT + 2, calls.size)
+        assertEquals(listOf("a-restart-$last", "b1", "b2"), pager.state.value.books.map(Book::title))
+        assertFalse(pager.state.value.hasMore)
+        assertTrue(pager.state.value.error.orEmpty().contains("Refresh"))
+
+        pager.loadMore()
+        yield()
+        assertEquals(REMOTE_LANE_RESTART_LIMIT + 2, calls.size)
+        pager.retry()
+        yield()
+        assertNull(calls.last().cursors)
+        calls.forEach { it.page.cancel() }
+    }
+
+    @Test
+    fun refreshFailureKeepsOnlineBooksFromAnInitiallyPartialOfflineResult() = runBlocking {
+        val calls = mutableListOf<Call>()
+        val pager = RemoteCatalogPager(this) { request, cursors -> Call(request, cursors).also(calls::add).page.await() }
+        pager.submit(RemoteLibraryRequest(source = BookSource.SILO))
+        yield()
+        calls[0].page.complete(RemoteLibraryPage(
+            books = listOf(book("online", library = "one")),
+            nextCursors = mapOf("one" to "o1"),
+            replacedLibraryIds = setOf("one"),
+            failedLibraryIds = setOf("two"),
+            offline = true,
+        ))
+        yield()
+        pager.reload()
+        yield()
+        calls[1].page.complete(RemoteLibraryPage(failedLibraryIds = setOf("one", "two"), offline = true))
+        yield()
+        assertEquals(listOf("online"), pager.state.value.books.map(Book::title))
+        assertEquals(mapOf("one" to "o1"), pager.state.value.nextCursors)
+        assertTrue(pager.state.value.refreshOnRetry)
+    }
+
+    @Test
+    fun allSourcesDirectoryDoesNotCapNonSiloNames() {
+        val local = (1..1300).map { book("Local $it", BookSource.LOCAL, author = "Local Author $it") }
+        val result = mergeDirectoryNames(localDirectoryNames(local, RemoteCatalogFacet.AUTHOR), listOf("Silo Author"), "")
+        assertEquals(1301, result.size)
+        assertTrue("Local Author 1300" in result)
+    }
+
+    @Test
+    fun directoryTypeaheadCancelsOldLookupsAndCanRetry() = runBlocking {
+        val calls = mutableListOf<Pair<String, CompletableDeferred<List<String>>>>()
+        val loader = RemoteLookupLoader<String, List<String>>(
+            scope = this,
+            failure = emptyList(),
+            isTypeahead = { _, _ -> true },
+        ) { query ->
+            val result = CompletableDeferred<List<String>>()
+            calls += query to result
+            result.await()
+        }
+        loader.submit("a")
+        yield()
+        loader.submit("ab")
+        loader.submit("abc")
+        delay(REMOTE_SEARCH_DEBOUNCE_MS + 100)
+        assertEquals(listOf("a", "abc"), calls.map { it.first })
+        calls[0].second.complete(listOf("stale"))
+        calls[1].second.complete(listOf("fresh"))
+        yield()
+        assertEquals(listOf("fresh"), loader.state.value.result)
+        loader.retry()
+        delay(REMOTE_SEARCH_DEBOUNCE_MS + 100)
+        calls.last().second.complete(listOf("retried"))
+        yield()
+        assertEquals(listOf("retried"), loader.state.value.result)
+        loader.submit(null)
+        assertNull(loader.state.value.result)
+    }
+
+    private fun twoLibraryFirstPage() = RemoteLibraryPage(
+        books = listOf(book("a1", library = "one"), book("b1", library = "two")),
+        nextCursors = mapOf("one" to "o1", "two" to "t1"),
+        replacedLibraryIds = setOf("one", "two"),
+    )
+
     private class Call(val request: RemoteLibraryRequest, val cursors: Map<String, String>?) {
         val page = CompletableDeferred<RemoteLibraryPage>()
     }
 
-    private fun book(title: String, source: BookSource = BookSource.SILO) =
-        Book(id = title, title = title, source = source, connectionId = source.name.lowercase())
+    private fun book(
+        title: String,
+        source: BookSource = BookSource.SILO,
+        library: String? = null,
+        author: String? = null,
+        narrator: String? = null,
+        series: String? = null,
+    ) = Book(
+        id = title,
+        title = title,
+        source = source,
+        connectionId = source.name.lowercase(),
+        libraryId = library,
+        author = author,
+        narrator = narrator,
+        seriesName = series,
+    )
 }

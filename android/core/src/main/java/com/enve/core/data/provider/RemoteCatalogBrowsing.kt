@@ -5,6 +5,10 @@ import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 
 enum class RemoteCatalogSort { TITLE, RECENTLY_ADDED }
+enum class RemoteCatalogStatus { ALL, IN_PROGRESS, UNREAD, LISTENING, READING, FINISHED }
+enum class RemoteCatalogFacet(val wireName: String) { AUTHOR("author"), NARRATOR("narrator"), SERIES("series") }
+
+data class RemoteCatalogFacetValues(val values: List<String> = emptyList(), val hasMore: Boolean = false)
 
 data class RemoteCatalogRequest(
     val search: String = "",
@@ -12,9 +16,13 @@ data class RemoteCatalogRequest(
     val sort: RemoteCatalogSort = RemoteCatalogSort.TITLE,
     val genres: Set<String> = emptySet(),
     val languages: Set<String> = emptySet(),
+    val authors: Set<String> = emptySet(),
+    val narrators: Set<String> = emptySet(),
+    val seriesNames: Set<String> = emptySet(),
+    val status: RemoteCatalogStatus = RemoteCatalogStatus.ALL,
 )
 
-data class RemoteCatalogPage(val books: List<Book>, val nextCursor: String?)
+data class RemoteCatalogPage(val books: List<Book>, val nextCursor: String?, val startsOver: Boolean = false)
 
 data class RemoteCatalogFilterOptions(
     val genres: List<String> = emptyList(),
@@ -24,6 +32,8 @@ data class RemoteCatalogFilterOptions(
 
 interface RemoteCatalogBrowsingProvider {
     val source: BookSource
+    suspend fun fetchRemoteCatalogFacetValues(libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String): RemoteCatalogFacetValues =
+        throw UnsupportedOperationException("Server name filters are unavailable")
     suspend fun fetchRemoteCatalogDetail(book: Book): Book
     suspend fun fetchRemoteCatalogPage(libraryId: String, request: RemoteCatalogRequest, cursor: String?, limit: Int = 50): RemoteCatalogPage
     suspend fun fetchRemoteCatalogFilterOptions(libraryId: String, mediaType: AppMediaType?, search: String): RemoteCatalogFilterOptions

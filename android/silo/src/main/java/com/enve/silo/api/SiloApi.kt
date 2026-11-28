@@ -3,6 +3,7 @@ package com.enve.silo.api
 import com.enve.silo.dto.SiloAdminServerStatusDto
 import com.enve.silo.dto.SiloAdminStatsDto
 import com.enve.silo.dto.SiloAdminUserDto
+import com.enve.silo.dto.SiloCatalogFilterVocabulary
 import com.enve.silo.dto.SiloCatalogQueryRequest
 import com.enve.silo.dto.SiloCatalogSearchCapabilities
 import com.enve.silo.dto.SiloFacetValuesResponse
@@ -92,6 +93,14 @@ interface SiloApi {
 
     @GET("api/v2/catalog/search/capabilities")
     suspend fun catalogSearchCapabilities(@Header("X-Profile-Id") profileId: String): Response<SiloCatalogSearchCapabilities>
+
+    @GET("api/v2/catalog/filters")
+    suspend fun catalogFilterVocabulary(
+        @Header("X-Profile-Id") profileId: String,
+        @Query("library_id") libraryId: String,
+        @Query("type") type: String?,
+        @Query("skip_technical") skipTechnical: Boolean = true,
+    ): Response<SiloCatalogFilterVocabulary>
 
     @GET("api/v2/catalog/filters/search")
     suspend fun catalogFilterSearch(
