@@ -97,6 +97,11 @@ enum LibraryRemoteCatalogState: Equatable {
     case failed(String)
 }
 
+struct LibraryNameFilter: Hashable {
+    let facet: RemoteCatalogFacet
+    let value: String
+}
+
 @Observable
 final class LibraryModel {
     private(set) var books: [Book] = [] {
@@ -153,6 +158,14 @@ final class LibraryModel {
     @ObservationIgnored private var remoteTask: Task<Void, Never>?
     @ObservationIgnored private var restrictedCatalogProviders: Set<UUID> = []
 
+    private(set) var remoteFacetValues: [String] = []
+    private(set) var remoteFacetHasMore = false
+    private(set) var isLoadingRemoteFacet = false
+    private(set) var remoteFacetError: String?
+    private(set) var remoteFacetSearch = ""
+    @ObservationIgnored private var remoteFacetKey: RemoteFacetKey?
+    @ObservationIgnored private var remoteFacetTask: Task<Void, Never>?
+
     @ObservationIgnored private var rawPages: [Book] = []
     @ObservationIgnored private var pageCursor: Book?
     @ObservationIgnored private var pageOffset = 0
@@ -198,6 +211,15 @@ final class LibraryModel {
         let key: RemoteCatalogKey
         var entries: [CatalogEntry] = []
         var cursor: RemoteCatalogCursor?
+        var needsRefresh = false
+    }
+
+    private struct RemoteFacetKey: Equatable {
+        let source: LibrarySourceFilter
+        let scope: RemoteCatalogScope
+        let mediaType: AppMediaType?
+        let facet: RemoteCatalogFacet
+        let search: String
     }
 
     private struct BrowseQuery: Equatable {
@@ -423,6 +445,9 @@ final class LibraryModel {
         if advancedFilters.series != .all { count += 1 }
         count += advancedFilters.genres.count
         count += advancedFilters.languages.count
+        count += advancedFilters.authors.count
+        count += advancedFilters.narrators.count
+        count += advancedFilters.seriesNames.count
         return count
     }
 
@@ -501,9 +526,44 @@ final class LibraryModel {
         setAdvancedFilters(filters)
     }
 
+    var nameFilters: [LibraryNameFilter] {
+        let facets: [RemoteCatalogFacet] = usesServerFilterOptions ? RemoteCatalogFacet.allCases : [.author, .narrator, .series]
+        return facets.flatMap { facet in
+            advancedFilters[keyPath: Self.filterKeyPath(for: facet)].sorted().map { LibraryNameFilter(facet: facet, value: $0) }
+        }
+    }
+
+    func remove(_ filter: LibraryNameFilter) {
+        var filters = advancedFilters
+        filters[keyPath: Self.filterKeyPath(for: filter.facet)].remove(filter.value)
+        setAdvancedFilters(filters)
+    }
+
+    func selectRemoteFacetValue(_ value: String, facet: RemoteCatalogFacet) {
+        searchTask?.cancel()
+        var filters = advancedFilters
+        filters[keyPath: Self.filterKeyPath(for: facet)] = [value]
+        self.facet = .books
+        LibraryBrowsePreferences.save(facet: .books, media: media, source: sourceFilter, defaults: defaults)
+        if filters == advancedFilters {
+            scheduleReload()
+        } else {
+            setAdvancedFilters(filters)
+        }
+    }
+
+    private static func filterKeyPath(for facet: RemoteCatalogFacet) -> WritableKeyPath<LibraryAdvancedFilters, Set<String>> {
+        switch facet {
+        case .author: \.authors
+        case .narrator: \.narrators
+        case .series: \.seriesNames
+        case .genre: \.genres
+        }
+    }
+
     var usesServerFilterOptions: Bool {
         let library = (profileSession?.engine ?? EnveEngine.shared).library
-        return status == .all && media != .comics && media != .podcasts && library.supportsRemoteCatalog(sourceFilter)
+        return status != .downloaded && media != .comics && media != .podcasts && library.supportsRemoteCatalog(sourceFilter)
     }
 
     var usesServerCatalogFilters: Bool {
@@ -812,6 +872,23 @@ final class LibraryModel {
         }
     }
 
+    func updateRemoteFacetSearch(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != remoteFacetSearch else { return }
+        searchTask?.cancel()
+        remoteFacetSearch = trimmed
+        // Cleared before the debounce so values for a superseded query are never shown under the new one.
+        resetRemoteFacet(isLoading: true)
+        searchTask = Task { [profileSession] in
+            defer { withExtendedLifetime(profileSession) {} }
+            if !trimmed.isEmpty {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            guard !Task.isCancelled, profileSession?.isRetired != true else { return }
+            await reload()
+        }
+    }
+
     func bootstrap() async {
         guard !hasLoaded else { return }
         if let id = sourceFilter.providerId,
@@ -826,6 +903,9 @@ final class LibraryModel {
 
     private func scheduleReload() {
         invalidateRemoteCatalog()
+        if remoteFacetKey != nil, remoteFacetKey != currentRemoteFacetKey {
+            resetRemoteFacet(isLoading: true)
+        }
         let session = profileSession
         Task { [weak self] in
             defer { withExtendedLifetime(session) {} }
@@ -877,10 +957,19 @@ final class LibraryModel {
         }
         excludedLibraryKeys = (profileSession?.preferences ?? LibraryDisplayPreferencesStore.shared).loadPreferences().excludedLibraryIds
         if let request = remoteCatalogRequest(library: library) {
+            endRemoteFacet()
             await loadRemoteCatalog(request, library: library)
             return
         }
         endRemoteCatalog()
+        if let key = currentRemoteFacetKey {
+            restrictedCatalogProviders = []
+            localScopeNotice = nil
+            hasLoaded = true
+            loadRemoteFacetValues(key, library: library)
+            return
+        }
+        endRemoteFacet()
         restrictedCatalogProviders = status == .downloaded ? [] : library.unreachableCatalogProviderIds(for: sourceFilter)
         localScopeNotice = localOnlyNotice(library: library)
         // A query needs neither a fresh catalog count, the work index, nor a walk of every download.
@@ -1231,8 +1320,12 @@ final class LibraryModel {
     }
 
     func refreshFromServer() async {
+        if remoteFacet != nil {
+            await refreshRemoteFacet()
+            return
+        }
         remoteTask?.cancel()
-        remoteSession = nil
+        remoteSession?.needsRefresh = true
         await reload()
     }
 
@@ -1261,15 +1354,30 @@ final class LibraryModel {
     }
 
     private func remoteCatalogRequest(library: LibraryEngine) -> RemoteCatalogRequest? {
-        guard facet == .books || isSearchActive, status == .all,
-            advancedFilters.minimumRating == nil, advancedFilters.series == .all,
+        // A named series already implies "in a series"; the other series choices have no server equivalent.
+        let seriesIsServerSide = advancedFilters.series == .all
+            || (advancedFilters.series == .inSeries && !advancedFilters.seriesNames.isEmpty)
+        guard facet == .books || isSearchActive, let remoteStatus,
+            advancedFilters.minimumRating == nil, seriesIsServerSide,
             media != .comics, media != .podcasts, library.supportsRemoteCatalog(sourceFilter)
         else { return nil }
         let search = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return RemoteCatalogRequest(
             search: search.isEmpty ? nil : search, mediaType: remoteMediaType, sort: remoteSort ?? .title,
-            genres: advancedFilters.genres, languages: advancedFilters.languages
+            genres: advancedFilters.genres, languages: advancedFilters.languages,
+            authors: advancedFilters.authors, narrators: advancedFilters.narrators,
+            seriesNames: advancedFilters.seriesNames, status: remoteStatus
         )
+    }
+
+    private var remoteStatus: RemoteCatalogStatus? {
+        switch status {
+        case .all: .all
+        case .listening: .listening
+        case .reading: .reading
+        case .finished: .finished
+        case .downloaded: nil
+        }
     }
 
     private func localOnlyNotice(library: LibraryEngine) -> String? {
@@ -1277,9 +1385,79 @@ final class LibraryModel {
         if !restrictedCatalogProviders.isEmpty {
             return "Server unavailable. Its books are limited to downloads on this device."
         }
-        return facet == .books || isSearchActive
-            ? "These filters use cached server listings, which may be incomplete."
-            : "\(facet.title) use cached server listings, which may be incomplete."
+        guard facet == .books || isSearchActive else {
+            return "\(facet.title) use cached server listings, which may be incomplete."
+        }
+        return advancedFilters.minimumRating != nil || advancedFilters.series != .all
+            ? "Rating and series status filters use cached server listings, which may be incomplete."
+            : "These filters use cached server listings, which may be incomplete."
+    }
+
+    // Nil when the open facet tab shows cached aggregates instead of the server directory.
+    var remoteFacet: RemoteCatalogFacet? {
+        guard !isSearchActive, status != .downloaded, media != .comics, media != .podcasts,
+            NetworkPolicyService.shared.isConnected,
+            (profileSession?.engine ?? EnveEngine.shared).library.supportsRemoteCatalog(sourceFilter)
+        else { return nil }
+        switch facet {
+        case .authors: return .author
+        case .narrators: return .narrator
+        case .series: return .series
+        case .genres: return .genre
+        case .books, .shows: return nil
+        }
+    }
+
+    private var currentRemoteFacetKey: RemoteFacetKey? {
+        guard let remoteFacet else { return nil }
+        return RemoteFacetKey(
+            source: sourceFilter,
+            scope: (profileSession?.engine ?? EnveEngine.shared).library.remoteCatalogScope(for: sourceFilter),
+            mediaType: remoteMediaType, facet: remoteFacet, search: remoteFacetSearch
+        )
+    }
+
+    func refreshRemoteFacet() async {
+        resetRemoteFacet(isLoading: true)
+        await reload()
+        await remoteFacetTask?.value
+    }
+
+    private func loadRemoteFacetValues(_ key: RemoteFacetKey, library: LibraryEngine) {
+        guard key != remoteFacetKey else { return }
+        resetRemoteFacet(isLoading: true)
+        remoteFacetKey = key
+        remoteFacetTask = Task { [weak self, profileSession] in
+            defer { withExtendedLifetime(profileSession) {} }
+            let result = await library.remoteCatalogFacetValues(
+                sourceFilter: key.source, mediaType: key.mediaType, facet: key.facet, search: key.search
+            )
+            guard let self, !Task.isCancelled, profileSession?.isRetired != true,
+                remoteFacetKey == key, currentRemoteFacetKey == key else { return }
+            remoteFacetValues = result.options.values
+            remoteFacetHasMore = result.options.hasMore
+            remoteFacetError = result.issues.isEmpty ? nil : result.issues.map { issue in
+                issue.message.map { "\(issue.sourceName): \($0)" } ?? "\(issue.sourceName) couldn't be reached."
+            }
+            .joined(separator: "\n")
+            isLoadingRemoteFacet = false
+        }
+    }
+
+    private func resetRemoteFacet(isLoading: Bool) {
+        remoteFacetTask?.cancel()
+        remoteFacetTask = nil
+        remoteFacetKey = nil
+        remoteFacetValues = []
+        remoteFacetHasMore = false
+        remoteFacetError = nil
+        isLoadingRemoteFacet = isLoading
+    }
+
+    private func endRemoteFacet() {
+        guard remoteFacetKey != nil || isLoadingRemoteFacet || !remoteFacetSearch.isEmpty else { return }
+        resetRemoteFacet(isLoading: false)
+        remoteFacetSearch = ""
     }
 
     private func loadRemoteCatalog(_ request: RemoteCatalogRequest, library: LibraryEngine) async {
@@ -1292,7 +1470,7 @@ final class LibraryModel {
         pageOffset = 0
         resultTotalCount = 0
         let key = RemoteCatalogKey(source: sourceFilter, request: request, scope: library.remoteCatalogScope(for: sourceFilter))
-        if let current = remoteSession, current.key == key {
+        if let current = remoteSession, current.key == key, !current.needsRefresh {
             switch remoteCatalog {
             case .loading:
                 return
@@ -1305,17 +1483,19 @@ final class LibraryModel {
             }
         }
 
+        let previousEntries = remoteSession.flatMap { $0.key == key ? $0.entries : nil } ?? []
         remoteTask?.cancel()
-        let session = RemoteCatalogSession(key: key)
+        var session = RemoteCatalogSession(key: key)
+        session.entries = previousEntries
         remoteSession = session
         isLoadingNextPage = false
-        isLoadingRemotePage = false
+        isLoadingRemotePage = !previousEntries.isEmpty
         remotePageError = nil
         remoteIssues = []
         pagingMode = .none
         isPagedMode = false
-        books = []
-        remoteCatalog = .loading
+        if previousEntries.isEmpty { books = [] }
+        remoteCatalog = previousEntries.isEmpty ? .loading : .loaded(hasMore: true)
         hasLoaded = true
 
         let id = session.id
@@ -1326,7 +1506,7 @@ final class LibraryModel {
                 if remoteSession?.id == id { isLoadingRemotePage = false }
             }
             let result = await library.remoteCatalogPage(sourceFilter: key.source, request: request, after: nil) { [weak self] entries in
-                guard let self, !Task.isCancelled, self.isCurrentRemoteSession(id, library: library) else { return }
+                guard let self, previousEntries.isEmpty, !Task.isCancelled, self.isCurrentRemoteSession(id, library: library) else { return }
                 self.remoteSession?.entries = entries
                 let partial = await library.presentableBooks(for: entries)
                 guard await self.presentRemote(partial, appending: false, library: library, sessionId: id) else { return }
@@ -1334,18 +1514,28 @@ final class LibraryModel {
                 self.isLoadingRemotePage = true
             }
             guard !Task.isCancelled, isCurrentRemoteSession(id, library: library) else { return }
-            remoteSession?.entries = result.entries
+            let retained = previousEntries.filter { entry in
+                !result.replacedLanes.contains { $0.contains(entry) }
+            }
+            var seen = Set<String>()
+            let entries = (retained + result.entries).filter { seen.insert($0.book.uniqueId).inserted }
+            remoteSession?.entries = entries
             remoteSession?.cursor = result.next
-            remoteIssues = result.issues
-            if !result.reachedSource, let failure = result.issues.first(where: { $0.message != nil }),
-                !result.issues.contains(where: { $0.message == nil })
-            {
+            remoteIssues = result.issues.map { issue in
+                guard retained.contains(where: { $0.book.providerId == issue.providerId }) else { return issue }
+                return CatalogLaneIssue(providerId: issue.providerId, sourceName: issue.sourceName,
+                    message: "Couldn't refresh this source. Previously loaded books are still shown.")
+            }
+            if entries.isEmpty, !result.reachedSource,
+                let failure = result.issues.first(where: { $0.message != nil }),
+                !result.issues.contains(where: { $0.message == nil }) {
                 books = []
                 remoteCatalog = .failed(failure.message ?? "")
                 return
             }
-            guard await presentRemote(result.books, appending: false, library: library, sessionId: id) else { return }
-            remoteCatalog = result.reachedSource || result.issues.isEmpty
+            let presented = await library.presentableBooks(for: entries)
+            guard await presentRemote(presented, appending: false, library: library, sessionId: id) else { return }
+            remoteCatalog = !retained.isEmpty || result.reachedSource || result.issues.isEmpty
                 ? .loaded(hasMore: result.next != nil) : .onDeviceOnly
             pagingMode = result.next == nil ? .none : .remoteCursor
             isPagedMode = result.next != nil
@@ -1376,33 +1566,17 @@ final class LibraryModel {
             }
             let result = await library.remoteCatalogPage(sourceFilter: key.source, request: key.request, after: cursor)
             guard !Task.isCancelled, isCurrentRemoteSession(id, library: library) else { return }
+            remoteSession?.entries.removeAll { entry in result.replacedLanes.contains { $0.contains(entry) } }
             let known = Set(remoteSession?.entries.map(\.book.uniqueId) ?? [])
             remoteSession?.entries.append(contentsOf: result.entries.filter { !known.contains($0.book.uniqueId) })
-            for issue in result.issues where !remoteIssues.contains(issue) {
-                remoteIssues.append(issue)
-            }
-            if !result.reachedSource, result.entries.isEmpty, let failure = result.issues.first(where: { $0.message != nil }) {
-                remotePageError = failure.message
-                return
-            }
-            let lost = Set(result.issues.filter { $0.message == nil }.map(\.providerId))
-            if !lost.isEmpty {
-                restrictedCatalogProviders.formUnion(lost)
-                remoteSession?.entries.removeAll { lost.contains($0.book.providerId) && !library.isOnDevice($0.book) }
-                books = books.filter(libraryMatchesSource)
-            }
+            let attempted = Set(cursor.lanes.keys.compactMap(\.providerId))
+            remoteIssues.removeAll { attempted.contains($0.providerId) }
+            remoteIssues.append(contentsOf: result.issues)
+            remotePageError = result.issues.first(where: { $0.message != nil })?.message
             remoteSession?.cursor = result.next
-            guard await presentRemote(
-                result.books.filter { !known.contains($0.uniqueId) },
-                appending: true,
-                library: library,
-                sessionId: id
-            ) else { return }
-            if case .loaded = remoteCatalog {
-                let hasRemoteCards = remoteSession?.entries.contains { !library.isOnDevice($0.book) } == true
-                remoteCatalog = result.reachedSource || lost.isEmpty || hasRemoteCards || result.next != nil
-                    ? .loaded(hasMore: result.next != nil) : .onDeviceOnly
-            }
+            let presented = await library.presentableBooks(for: remoteSession?.entries ?? [])
+            guard await presentRemote(presented, appending: false, library: library, sessionId: id) else { return }
+            remoteCatalog = .loaded(hasMore: result.next != nil)
             if result.next == nil {
                 pagingMode = .none
                 isPagedMode = false

@@ -12,15 +12,23 @@ import com.enve.core.data.local.toCached
 import com.enve.core.data.local.toCachedBook
 import com.enve.core.data.local.toLibrary
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.AppMediaType
+import com.enve.core.data.model.BookSource
+import com.enve.core.data.model.ReadStatus
+import com.enve.core.data.util.FINISHED_PROGRESS_THRESHOLD
 import com.enve.core.data.model.Library
 import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.provider.ProviderAdapter
 import com.enve.core.data.provider.RemoteCatalogBrowsingProvider
+import com.enve.core.data.provider.RemoteCatalogFacet
+import com.enve.core.data.provider.RemoteCatalogFacetValues
+import com.enve.core.data.provider.RemoteCatalogStatus
 import com.enve.core.data.provider.RemoteCatalogFilterOptions
 import com.enve.core.data.provider.RemoteCatalogRequest
 import com.enve.core.data.provider.RemoteCatalogSort
 import com.enve.core.di.ApplicationScope
 import com.enve.core.data.remote.ConnectionScope
+import com.enve.engine.library.RemoteLibraryFacetValues
 import com.enve.engine.library.RemoteLibraryFilterOptions
 import com.enve.engine.library.RemoteLibraryPage
 import com.enve.engine.library.RemoteLibraryRequest
@@ -75,8 +83,11 @@ class RemoteLibraryCatalog @Inject constructor(
             throw error
         } catch (error: Exception) {
             return@withCatalogRuntime if (remoteCatalogUnavailable(error)) {
-                RemoteLibraryPage(offlineBooks(request), offline = true)
-            } else RemoteLibraryPage(error = "Couldn't load the server library. Retry or check your connection settings.")
+                RemoteLibraryPage(offlineBooks(request), nextCursors = cursors.orEmpty(),
+                    failedLibraryIds = cursors?.keys.orEmpty(), offline = true,
+                    error = if (cursors != null) "Couldn't load more books. Previously loaded books are still shown." else null)
+            } else RemoteLibraryPage(nextCursors = cursors.orEmpty(), failedLibraryIds = cursors?.keys.orEmpty(),
+                error = "Couldn't load the server library. Retry or check your connection settings.")
         }
         val active = lanes.filter { cursors == null || it.library.id in cursors }
         val pages = coroutineScope {
@@ -93,21 +104,77 @@ class RemoteLibraryCatalog @Inject constructor(
                     RemoteLibraryPage(
                         books = scoped.map { summary -> overlayRemoteSummary(summary, existing[summary.uniqueKey]?.toBook()) },
                         nextCursors = page.nextCursor?.let { mapOf(lane.library.id to it) }.orEmpty(),
+                        replacedLibraryIds = if (cursors == null || page.startsOver) setOf(lane.library.id) else emptySet(),
+                        restartedLibraryIds = if (page.startsOver) setOf(lane.library.id) else emptySet(),
                     )
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    if (remoteCatalogUnavailable(error)) {
-                        RemoteLibraryPage(offlineBooks(lane.scoped(request)), offline = true)
-                    } else RemoteLibraryPage(error = "Couldn't load some server results. Retry or check your connection settings.")
+                    val previousCursor = cursors?.get(lane.library.id)
+                    when {
+                        previousCursor != null -> RemoteLibraryPage(
+                            nextCursors = mapOf(lane.library.id to previousCursor), failedLibraryIds = setOf(lane.library.id),
+                            error = "Couldn't load more books. Previously loaded books are still shown.",
+                        )
+                        remoteCatalogUnavailable(error) -> RemoteLibraryPage(
+                            offlineBooks(lane.scoped(request)), failedLibraryIds = setOf(lane.library.id), offline = true,
+                        )
+                        else -> RemoteLibraryPage(failedLibraryIds = setOf(lane.library.id),
+                            error = "Couldn't load some server results. Retry or check your connection settings.")
+                    }
                 }
             } }.awaitAll()
         }
         RemoteLibraryPage(
             books = remoteSortedBooks(pages.flatMap { it.books }.distinctBy(Book::uniqueKey), request.catalog.sort),
             nextCursors = pages.flatMap { it.nextCursors.entries }.associate { it.toPair() },
+            replacedLibraryIds = pages.flatMap { it.replacedLibraryIds }.toSet(),
+            failedLibraryIds = pages.flatMap { it.failedLibraryIds }.toSet(),
+            restartedLibraryIds = pages.flatMap { it.restartedLibraryIds }.toSet(),
             offline = pages.any { it.offline },
             error = pages.firstNotNullOfOrNull { it.error },
+        )
+    }
+
+    suspend fun facetValues(request: RemoteLibraryRequest, facet: RemoteCatalogFacet, search: String): RemoteLibraryFacetValues = withCatalogRuntime(runtimeScope) {
+        val scope = request.copy(catalog = RemoteCatalogRequest(mediaType = request.catalog.mediaType))
+        val selected = try {
+            lanes(scope)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            return@withCatalogRuntime RemoteLibraryFacetValues(error = "Couldn't load server names. Please retry.")
+        }
+        val results = coroutineScope {
+            selected.map { lane -> async {
+                try {
+                    lane.discoveryFailure?.let { throw it }
+                    val values = interactive(lane.connection) {
+                        lane.provider.fetchRemoteCatalogFacetValues(lane.library.id.substringAfter("::"), scope.catalog.mediaType, facet, search)
+                    }
+                    if (!isCurrent(lane.connection)) throw CancellationException("Library connection changed")
+                    RemoteLibraryFacetValues(values)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    val values = if (remoteCatalogUnavailable(error)) {
+                        offlineBooks(lane.scoped(scope)).flatMap { book ->
+                            when (facet) {
+                                RemoteCatalogFacet.AUTHOR -> book.author.orEmpty().split(',')
+                                RemoteCatalogFacet.NARRATOR -> book.narrator.orEmpty().split(',')
+                                RemoteCatalogFacet.SERIES -> listOfNotNull(book.seriesName)
+                            }
+                        }.filter { remoteFold(it).contains(remoteFold(search)) }
+                    } else emptyList()
+                    RemoteLibraryFacetValues(RemoteCatalogFacetValues(remoteUniqueValues(values)),
+                        if (error is UnsupportedOperationException) "Update Silo to search server names."
+                        else "Couldn't load server names. Please retry.")
+                }
+            } }.awaitAll()
+        }
+        RemoteLibraryFacetValues(
+            RemoteCatalogFacetValues(remoteUniqueValues(results.flatMap { it.options.values }), results.any { it.options.hasMore }),
+            results.firstNotNullOfOrNull { it.error },
         )
     }
 
@@ -237,7 +304,7 @@ class RemoteLibraryCatalog @Inject constructor(
 
     private suspend fun <T : Any> interactive(connection: ProviderConnection, block: suspend () -> T): T =
         withContext(ConnectionScope.asContextElement(connection.id)) {
-            withTimeoutOrNull(8_000) { block() } ?: throw SocketTimeoutException("Catalog request timed out")
+            withTimeoutOrNull(15_000) { block() } ?: throw SocketTimeoutException("Catalog request timed out")
         }
 }
 
@@ -268,6 +335,29 @@ internal fun overlayRemoteSummary(summary: Book, stored: Book?): Book = if (stor
 
 internal fun remoteCatalogMatches(book: Book, request: RemoteCatalogRequest): Boolean {
     if (request.mediaType != null && book.mediaType != request.mediaType) return false
+    for ((selected, values) in listOf(
+        request.authors to book.author.orEmpty().split(','),
+        request.narrators to book.narrator.orEmpty().split(','),
+        request.seriesNames to listOfNotNull(book.seriesName),
+    )) {
+        if (selected.isNotEmpty() && selected.map(::remoteFold).intersect(values.map(::remoteFold).toSet()).isEmpty()) return false
+    }
+    val finished = book.isFinished || book.readStatus == ReadStatus.COMPLETED ||
+        book.serverReadStatus?.uppercase() in setOf("READ", "COMPLETED", "FINISHED")
+    val allowsContinue = book.source !in setOf(BookSource.GRIMMORY, BookSource.BOOKORBIT) || book.serverReadStatus == null ||
+        book.serverReadStatus?.uppercase() in setOf("READING", "RE_READING", "IN_PROGRESS")
+    val inProgress = !finished && allowsContinue && (book.readStatus == ReadStatus.IN_PROGRESS ||
+        book.serverReadStatus?.uppercase() in setOf("READING", "RE_READING", "IN_PROGRESS") ||
+        book.readProgress in 0.01f..FINISHED_PROGRESS_THRESHOLD || book.currentTime > 0L ||
+        (book.epubProgress ?: 0f) in 0.01f..FINISHED_PROGRESS_THRESHOLD)
+    when (request.status) {
+        RemoteCatalogStatus.ALL -> Unit
+        RemoteCatalogStatus.FINISHED -> if (!finished) return false
+        RemoteCatalogStatus.UNREAD -> if (finished) return false
+        RemoteCatalogStatus.IN_PROGRESS -> if (!inProgress) return false
+        RemoteCatalogStatus.LISTENING -> if (!inProgress || book.mediaType != AppMediaType.AUDIOBOOK) return false
+        RemoteCatalogStatus.READING -> if (!inProgress || book.mediaType != AppMediaType.EBOOK) return false
+    }
     val genres = request.genres.map(::remoteFold).toSet()
     if (genres.isNotEmpty() && book.categories.none { remoteFold(it) in genres }) return false
     val languages = request.languages.map(::remoteFold).toSet()

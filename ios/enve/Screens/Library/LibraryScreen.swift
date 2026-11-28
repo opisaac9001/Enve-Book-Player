@@ -49,6 +49,9 @@ struct LibraryScreen: View {
                             refreshFailureNotice(failure)
                         }
                         controlsRow
+                        if model.remoteFacet == nil, !model.nameFilters.isEmpty {
+                            nameFilterRow
+                        }
                         if !model.isSearchActive {
                             facetRow
                         }
@@ -77,7 +80,8 @@ struct LibraryScreen: View {
                         text: $searchText,
                         expanded: $searchExpanded,
                         focused: $searchFocused,
-                        restInset: mantelInset - 4
+                        restInset: mantelInset - 4,
+                        prompt: model.remoteFacet?.searchPrompt ?? "Find a story…"
                     )
                 }
             }
@@ -194,7 +198,18 @@ struct LibraryScreen: View {
             }
         }
         .onChange(of: searchText) { _, newValue in
-            model.updateSearch(newValue)
+            if model.remoteFacet == nil {
+                model.updateSearch(newValue)
+            } else {
+                model.updateRemoteFacetSearch(newValue)
+            }
+        }
+        .onChange(of: model.remoteFacet) { old, new in
+            // Text typed to find a facet name is not a book search once the directory closes.
+            guard old != nil, new == nil, !model.isSearchActive, !searchText.isEmpty else { return }
+            searchText = ""
+            searchFocused = false
+            searchExpanded = false
         }
         .onChange(of: searchFocused) { _, isFocused in
 
@@ -331,7 +346,11 @@ struct LibraryScreen: View {
         defer { visibleScopeRefreshInProgress = false }
         await engine.sources.refreshVisibleLibraryScope(model.sourceFilter)
         await engine.sources.refreshLibrarySourceNamesIfNeeded(force: true)
-        await model.refreshFromServer()
+        if model.remoteFacet == nil {
+            await model.refreshFromServer()
+        } else {
+            await model.refreshRemoteFacet()
+        }
     }
 
     private func presentDebugCollectionSelectionIfRequested() {
@@ -811,6 +830,8 @@ struct LibraryScreen: View {
         }
         if !model.hasLoaded {
             loadingStacks
+        } else if let facet = model.remoteFacet {
+            remoteFacetContent(facet)
         } else if let remote = model.remoteCatalog {
             remoteCatalogContent(remote, width: width)
         } else if model.totalLibraryCount == 0 && !model.isSearchActive {
@@ -987,7 +1008,11 @@ struct LibraryScreen: View {
             remoteIssuesNotice
             if model.displayBooks.isEmpty {
                 if !hasMore {
-                    quietNote(model.isSearchActive ? "Nothing answers to that name." : "Nothing here yet.")
+                    if model.isNarrowed && !model.isSearchActive {
+                        filteredEmpty
+                    } else {
+                        quietNote(model.isSearchActive ? "Nothing answers to that name." : "Nothing here yet.")
+                    }
                 }
             } else {
                 bookResults(width: width)
@@ -1011,6 +1036,102 @@ struct LibraryScreen: View {
                 message: message
             )
         }
+    }
+
+    @ViewBuilder
+    private func remoteFacetContent(_ facet: RemoteCatalogFacet) -> some View {
+        if let error = model.remoteFacetError {
+            remoteCatalogNotice(
+                title: "Some sources are unavailable",
+                systemImage: "exclamationmark.triangle",
+                message: error
+            ) {
+                Task { await model.refreshRemoteFacet() }
+            }
+        }
+        if model.isLoadingRemoteFacet {
+            loadingStacks
+        } else if model.remoteFacetValues.isEmpty {
+            if model.remoteFacetError == nil {
+                quietNote(model.remoteFacetSearch.isEmpty ? facet.emptyNote : "Nothing answers to that name.")
+            }
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(model.remoteFacetValues, id: \.self) { value in
+                    Button {
+                        PlatformHaptics.selection()
+                        model.selectRemoteFacetValue(value, facet: facet)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(value)
+                                .font(.hearthUI(16, weight: .medium))
+                                .foregroundStyle(hearth.text)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.hearthUI(12, weight: .semibold))
+                                .foregroundStyle(hearth.textTertiary)
+                        }
+                        .frame(minHeight: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityHint("Shows matching books")
+                    Rectangle()
+                        .fill(hearth.hairline)
+                        .frame(height: 1)
+                }
+            }
+            .padding(.horizontal, 24)
+            .accessibilityIdentifier("library-remote-facet-list")
+            if model.remoteFacetHasMore {
+                Text(facet.moreNote)
+                    .font(.hearthCaption)
+                    .foregroundStyle(hearth.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 4)
+            }
+        }
+    }
+
+    private var nameFilterRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(model.nameFilters, id: \.self) { filter in
+                    Button {
+                        PlatformHaptics.selection()
+                        model.remove(filter)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("\(filter.facet.filterLabel): \(filter.value)")
+                                .font(.hearthUI(14, weight: .semibold))
+                                .lineLimit(1)
+                            Image(systemName: "xmark")
+                                .font(.hearthUI(10, weight: .bold))
+                        }
+                        .foregroundStyle(hearth.ember)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background {
+                            HearthChromeBackground(
+                                shape: .capsule,
+                                fill: hearth.bgElevated,
+                                stroke: hearth.ember.opacity(0.35),
+                                tint: hearth.bgElevated
+                            )
+                        }
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("\(filter.facet.filterLabel), \(filter.value)")
+                    .accessibilityHint("Removes this filter")
+                }
+            }
+            .padding(.horizontal, 24)
+        }
+        .scrollIndicators(.hidden)
+        .hearthHorizontalEdgeFade()
+        .accessibilityIdentifier("library-name-filters")
     }
 
     @ViewBuilder
@@ -1060,7 +1181,9 @@ struct LibraryScreen: View {
         }
     }
 
-    private func remoteCatalogNotice(title: String, systemImage: String, message: String) -> some View {
+    private func remoteCatalogNotice(
+        title: String, systemImage: String, message: String, retry: (() -> Void)? = nil
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(title, systemImage: systemImage)
                 .font(.hearthUI(15, weight: .semibold))
@@ -1069,7 +1192,11 @@ struct LibraryScreen: View {
                 .font(.hearthUI(14))
                 .foregroundStyle(hearth.textSecondary)
             Button("Retry") {
-                Task { await model.refreshFromServer() }
+                if let retry {
+                    retry()
+                } else {
+                    Task { await model.refreshFromServer() }
+                }
             }
             .buttonStyle(.bordered)
             .tint(hearth.ember)
@@ -1292,6 +1419,44 @@ struct LibraryScreen: View {
     }
 }
 
+private extension RemoteCatalogFacet {
+    var filterLabel: String {
+        switch self {
+        case .author: "Author"
+        case .narrator: "Narrator"
+        case .series: "Series"
+        case .genre: "Genre"
+        }
+    }
+
+    var searchPrompt: String {
+        switch self {
+        case .author: "Find an author…"
+        case .narrator: "Find a narrator…"
+        case .series: "Find a series…"
+        case .genre: "Find a genre…"
+        }
+    }
+
+    var emptyNote: String {
+        switch self {
+        case .author: "No authors on the shelves yet."
+        case .narrator: "No narrators on record yet."
+        case .series: "No series shelved yet."
+        case .genre: "No genres on record yet."
+        }
+    }
+
+    var moreNote: String {
+        switch self {
+        case .author: "Search to find more authors."
+        case .narrator: "Search to find more narrators."
+        case .series: "Search to find more series."
+        case .genre: "Search to find more genres."
+        }
+    }
+}
+
 private struct LibraryCollectionSelection: Identifiable {
     let id = UUID()
     let books: [Book]
@@ -1347,6 +1512,7 @@ struct HearthFloatingSearch: View {
     var focused: FocusState<Bool>.Binding
 
     let restInset: CGFloat
+    var prompt = "Find a story…"
 
     @Environment(\.hearth) private var hearth
 
@@ -1399,7 +1565,7 @@ struct HearthFloatingSearch: View {
                 .foregroundStyle(hearth.textTertiary)
             ZStack(alignment: .leading) {
                 if text.isEmpty {
-                    Text("Find a story…")
+                    Text(prompt)
                         .font(.hearthDisplay(19, weight: .regular))
                         .italic()
                         .foregroundStyle(hearth.textTertiary)
@@ -1609,8 +1775,8 @@ private struct LibraryControlsSheet: View {
 
                 if model.usesServerFilterOptions {
                     Text(model.usesServerCatalogFilters
-                        ? "Genres and languages search the server. Rating and series status use cached books and may be incomplete."
-                        : "These selections use cached books and may be incomplete. Use Books with any rating and any series status to search genres and languages on the server.")
+                        ? "Status, genres, languages, and names picked from Authors, Narrators, or Series search the server. Rating and series status use cached books and may be incomplete."
+                        : "These selections use cached books and may be incomplete. Use Books with any rating and any series status to search the server.")
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.textSecondary)
                 }

@@ -153,7 +153,14 @@ data class SiloCatalogQueryRequest(
 data class SiloCatalogQueryGroup(val rules: List<SiloCatalogQueryRule>, val match: String = "any")
 
 @Serializable
-data class SiloCatalogQueryRule(val field: String, val value: String, val op: String = "is")
+data class SiloCatalogQueryRule(val field: String, val value: JsonElement, val op: String = "is")
+
+@Serializable
+data class SiloCatalogFilterVocabulary(
+    val authors: List<String> = emptyList(),
+    val narrators: List<String> = emptyList(),
+    val series: List<String> = emptyList(),
+)
 
 @Serializable
 data class SiloCatalogSearchCapabilities(@SerialName("facet_value_search") val facetValueSearch: Boolean = false)

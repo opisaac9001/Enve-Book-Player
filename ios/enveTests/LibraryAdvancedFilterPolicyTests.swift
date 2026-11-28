@@ -102,6 +102,16 @@ struct LibraryAdvancedFilterPolicyTests {
         )
     }
 
+    @Test func savedFiltersFromBeforeNameFilteringStillDecode() throws {
+        let data = Data(#"{"genres":["Fiction"],"languages":["en"],"minimumRating":4,"series":"all"}"#.utf8)
+        let filters = try JSONDecoder().decode(LibraryAdvancedFilters.self, from: data)
+        #expect(filters.genres == ["Fiction"])
+        #expect(filters.languages == ["en"])
+        #expect(filters.minimumRating == 4)
+        #expect(filters.authors.isEmpty && filters.narrators.isEmpty && filters.seriesNames.isEmpty)
+        #expect(try JSONDecoder().decode(LibraryAdvancedFilters.self, from: JSONEncoder().encode(filters)) == filters)
+    }
+
     private func book(
         _ id: String,
         genres: [String],

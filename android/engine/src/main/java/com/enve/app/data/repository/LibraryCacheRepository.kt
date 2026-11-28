@@ -707,7 +707,7 @@ class LibraryCacheRepository @Inject constructor(
         ) {
             dao.deleteStaleForConnectionLibrary(connectionId, libraryId, nowMs)
         }
-        if (incompleteReport == null && completeCatalog) catalogImports.record(connectionId, libraryId, null)
+        if (incompleteReport == null && (completeCatalog || silo)) catalogImports.record(connectionId, libraryId, null)
     }
 
     companion object {

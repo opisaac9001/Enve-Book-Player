@@ -186,6 +186,8 @@ fun HearthLibraryScreen(
     }
     LaunchedEffect(covered) { if (covered) keyboard?.hide() }
     val catalogStatus by vm.catalogStatus.collectAsStateWithLifecycle()
+    val nameDirectory by vm.nameDirectory.collectAsStateWithLifecycle()
+    val directory = nameDirectory?.takeIf { savedList == null && drill == null }
 
     val activeFilterCount = remember(status, mediaFilter, advancedFilters) {
         libraryActiveFilterCount(status, mediaFilter, advancedFilters)
@@ -413,6 +415,7 @@ fun HearthLibraryScreen(
         }
         Spacer(Modifier.size(Hearth.Spacing.XS))
         if (savedList == null && drill == null && facet != LibraryFacet.SHELVES) {
+            NameFilterChips(advancedFilters, onRemove = vm::removeNameFilter)
             LibraryCatalogNotices(catalogStatus, onRetry = vm::retryCatalog)
         }
 
@@ -467,7 +470,7 @@ fun HearthLibraryScreen(
                 }
             }
 
-            showRefreshNotice && total == 0 && !catalogStatus.live -> Box(Modifier.fillMaxSize())
+            showRefreshNotice && total == 0 && !catalogStatus.live && directory == null -> Box(Modifier.fillMaxSize())
 
             openComic != null -> ComicSeriesContent(
                 view = openComic,
@@ -484,8 +487,7 @@ fun HearthLibraryScreen(
             showsBookGrid && catalogStatus.error != null && books.isEmpty() -> Spacer(Modifier.fillMaxSize())
 
             showsBookGrid -> Column(Modifier.fillMaxSize()) {
-                val footer = catalogStatus.live &&
-                    (catalogStatus.loading || (catalogStatus.hasMore && catalogStatus.error == null))
+                val footer = catalogStatus.live && (catalogStatus.loading || catalogStatus.hasMore)
                 Box(Modifier.weight(1f)) {
                     CompositionLocalProvider(LocalMantelInset provides if (footer) 0.dp else LocalMantelInset.current) {
                         BookGrid(
@@ -504,6 +506,15 @@ fun HearthLibraryScreen(
                 if (total > 0) "A filter or search may be hiding them." else "Comics from your servers will be grouped by series here.",
             )
             comicMode -> ComicSeriesList(comicSeries, columns, comicSeriesListState, onOpen = vm::openComicSeries, onContinue = play)
+
+            directory != null -> NameDirectoryList(
+                state = directory,
+                onOpen = { name ->
+                    vm.selectDirectoryName(name)
+                    closeSearch()
+                },
+                onRetry = vm::retryNameDirectory,
+            )
 
             facet == LibraryFacet.SERIES && series.isEmpty() -> BrowseEmptyState(
                 "No series yet",
@@ -606,6 +617,7 @@ fun HearthLibraryScreen(
         FloatingSearch(
             query = query,
             onQuery = vm::setQuery,
+            placeholder = directory?.facet?.searchPrompt ?: "Find a story…",
             expanded = searchExpanded,
             onExpandedChange = { open ->
                 if (open) {

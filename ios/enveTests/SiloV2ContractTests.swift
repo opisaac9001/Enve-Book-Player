@@ -241,7 +241,7 @@ struct SiloV2ContractTests {
         #expect(body["match"] as? String == "all")
         #expect((body["groups"] as? [[String: Any]])?.map { $0["match"] as? String } == ["any", "any"])
         #expect(Self.queryRules(query) == [
-            ["genre:is:Fantasy", "genre:is:Sci-Fi"],
+            ["genre:contains:Fantasy", "genre:contains:Sci-Fi"],
             ["original_language:is:en", "original_language:is:fr"],
         ])
     }

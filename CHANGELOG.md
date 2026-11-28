@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Android 1.2 build 63 / iOS Silo catalog fixes
+
+- Browse the complete Silo catalog with server-side filters and searchable author, series, and narrator directories.
+- Fix ebook series and reading-status results on older Silo servers, including build 2249.
+- Preserve selected libraries and media types across filtering and pagination.
+- Verify catalog compatibility against Silo builds 2249 and 3023.
+
 - iOS loads Silo libraries a page at a time and checks recent additions on refresh.
 - BookOrbit adds queued offline edits, smart library filters and Book Drop on both platforms.
 - Android build 58 reduces memory use during large library refreshes and fixes OPDS opening, narration interruptions and E-ink navigation.

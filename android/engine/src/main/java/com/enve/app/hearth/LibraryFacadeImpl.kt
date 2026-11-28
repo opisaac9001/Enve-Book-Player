@@ -119,6 +119,8 @@ class LibraryFacadeImpl @Inject constructor(
     override val catalogLocalBooks: Flow<List<Book>> = visibleBooks(cache::catalogLocalBooks)
     override suspend fun remoteCatalogPage(request: com.enve.engine.library.RemoteLibraryRequest, cursors: Map<String, String>?) =
         remoteCatalog.page(request, cursors)
+    override suspend fun remoteCatalogFacetValues(request: com.enve.engine.library.RemoteLibraryRequest, facet: com.enve.core.data.provider.RemoteCatalogFacet, search: String) =
+        remoteCatalog.facetValues(request, facet, search)
     override suspend fun remoteCatalogFilterOptions(request: com.enve.engine.library.RemoteLibraryRequest, search: String) =
         remoteCatalog.filterOptions(request, search)
     override val totalCount: Flow<Int> = prefs.excludedLibraryIds.flatMapLatest(cache::totalCountExcludingLibraries)

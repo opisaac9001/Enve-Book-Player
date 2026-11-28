@@ -23,6 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.enve.core.data.model.BrowseGroup
@@ -165,7 +166,7 @@ internal fun LibraryCatalogNotices(status: LibraryCatalogStatus, onRetry: () -> 
     val messages = listOfNotNull(
         status.cachedNotice,
         status.sortNotice,
-        "You're offline, so only downloaded Silo books are shown.".takeIf { status.offline },
+        "Some Silo libraries are offline. Available books are still shown.".takeIf { status.offline },
     )
     if (messages.isEmpty() && status.error == null) return
     Column(
@@ -182,8 +183,68 @@ internal fun LibraryCatalogNotices(status: LibraryCatalogStatus, onRetry: () -> 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(error, style = HearthText.Caption, color = palette.statusError, modifier = Modifier.weight(1f))
                 TextButton(onClick = onRetry, enabled = !status.loading, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Retry", style = HearthText.Label, color = palette.ember)
+                    Text(if (status.refreshRequired) "Refresh" else "Retry", style = HearthText.Label, color = palette.ember)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NameDirectoryList(state: LibraryNameDirectoryState, onOpen: (String) -> Unit, onRetry: () -> Unit) {
+    val palette = Hearth.palette
+    LazyColumn(
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = Hearth.Spacing.XL,
+            end = Hearth.Spacing.XL,
+            bottom = LocalMantelInset.current + Hearth.Spacing.L,
+        ),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        state.notice?.let { notice ->
+            item(key = "status:notice") { Text(notice, style = HearthText.Caption, color = palette.textSecondary) }
+        }
+        state.error?.let { error ->
+            item(key = "status:error") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(error, style = HearthText.Caption, color = palette.statusError, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onRetry, enabled = !state.loading, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Retry", style = HearthText.Label, color = palette.ember)
+                    }
+                }
+            }
+        }
+        if (state.loading) {
+            item(key = "status:loading") {
+                Text("Loading ${state.facet.plural}…", style = HearthText.Caption, color = palette.textSecondary)
+            }
+        } else if (state.names.isEmpty() && state.error == null) {
+            item(key = "status:empty") {
+                Text("No ${state.facet.plural} found.", style = HearthText.Caption, color = palette.textSecondary)
+            }
+        }
+        listItems(state.names, key = { "name:$it" }) { name ->
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { onOpen(name) },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    name,
+                    style = hearthDisplay(17.sp, FontWeight.SemiBold),
+                    color = palette.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (state.hasMore) {
+            item(key = "status:more") {
+                Text(
+                    "Showing the first server matches. Search to find more ${state.facet.plural}.",
+                    style = HearthText.Caption,
+                    color = palette.textTertiary,
+                    modifier = Modifier.padding(vertical = Hearth.Spacing.S),
+                )
             }
         }
     }

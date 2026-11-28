@@ -145,11 +145,16 @@ nonisolated private func catalog(_ request: SiloBrowseFixture.Recorded, items: [
     let groups = request.json["groups"] as? [[String: Any]] ?? []
     let filtered = items.filter { item in
         groups.allSatisfy { group in
-            (group["rules"] as? [[String: String]] ?? []).contains { rule in
-                switch rule["field"] {
-                case "genre": (item["genres"] as? [String] ?? []).contains(rule["value"] ?? "")
-                case "original_language": item["original_language"] as? String == rule["value"]
-                default: false
+            (group["rules"] as? [[String: Any]] ?? []).contains { rule in
+                let metrics = item["sort_metrics"] as? [String: Any] ?? [:]
+                switch rule["field"] as? String {
+                case "genre": return (item["genres"] as? [String] ?? []).contains(rule["value"] as? String ?? "")
+                case "original_language": return item["original_language"] as? String == rule["value"] as? String
+                case "author", "narrator": return metrics[rule["field"] as! String] as? String == rule["value"] as? String
+                case "series": return metrics["series_name"] as? String == rule["value"] as? String
+                case "watched": return ((item["user_state"] as? [String: Any])?["played"] as? Bool ?? false) == rule["value"] as? Bool
+                case "in_progress": return ((metrics["progress_ratio"] as? Double ?? 0) > 0) == rule["value"] as? Bool
+                default: return false
                 }
             }
         } && (type == nil || item["type"] as? String == type)
@@ -320,37 +325,334 @@ struct SiloRemoteCatalogBrowseTests {
         await harness.close()
     }
 
-    @Test func paginationOutageShowsDownloadsAndAnOrdinaryReloadStartsAFreshSession() async throws {
+    @Test func paginationOutageKeepsLoadedBooksAndRetryContinuesTheSamePage() async throws {
         let responder: SiloBrowseFixture.Responder = { request in
             catalog(request, items: (0..<120).map { card("audiobook:\($0)", "audiobook") })
         }
         SiloBrowseFixture.install(responder)
         let harness = try RemoteBrowseHarness()
-        let pagedSaved = harness.book("audiobook:4")
-        let laterSaved = harness.book("audiobook:saved")
-        await harness.fixture.session.bookStore.upsertBooks([pagedSaved, laterSaved])
-        try harness.saveAudioFile(for: pagedSaved)
-        try harness.saveAudioFile(for: laterSaved)
         let model = harness.model(source: .library(providerId: harness.fixture.providerID, libraryId: "3"))
         await model.reload()
-        #expect(model.remoteCatalog == .loaded(hasMore: true))
-        #expect(model.books.count == 50)
+        let loaded = model.books.map(\.uniqueId)
+        #expect(loaded.count == 50)
 
         SiloBrowseFixture.install { _ in (0, nil, 0) }
         let page = try #require(model.loadMoreRemote())
         await page.value
-        #expect(model.remoteCatalog == .onDeviceOnly)
-        #expect(Set(model.books.map(\.uniqueId)) == [pagedSaved.uniqueId, laterSaved.uniqueId])
-        #expect(model.remotePageError == nil)
-        let outageRequests = SiloBrowseFixture.requests().count
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(SiloBrowseFixture.requests().count == outageRequests)
+        #expect(model.books.map(\.uniqueId) == loaded)
+        #expect(model.remoteCatalog == .loaded(hasMore: true))
+        #expect(model.remotePageError != nil)
+        #expect(SiloBrowseFixture.catalogRequests().count == 1)
 
         SiloBrowseFixture.install(responder)
+        let retry = try #require(model.loadMoreRemote())
+        await retry.value
+        #expect(model.books.count == 100)
+        #expect(model.remotePageError == nil)
+        #expect(model.remoteIssues.isEmpty)
+        #expect(SiloBrowseFixture.catalogRequests().map { $0.query("cursor").first } == ["50"])
+        await harness.close()
+    }
+
+    @Test func failedRefreshKeepsVisibleBooksUntilASuccessfulReplacement() async throws {
+        SiloBrowseFixture.install { request in catalog(request, items: [card("audiobook:old", "audiobook")]) }
+        let harness = try RemoteBrowseHarness()
+        let model = harness.model(source: .connection(harness.fixture.providerID))
         await model.reload()
-        #expect(model.remoteCatalog == .loaded(hasMore: true))
+        SiloBrowseFixture.install { _ in (503, problem("unavailable", 503), 0) }
+        await model.refreshFromServer()
+        #expect(model.books.map(\.id) == ["audiobook:old"])
+        #expect(!model.remoteIssues.isEmpty)
+        SiloBrowseFixture.install { request in catalog(request, items: [card("audiobook:new", "audiobook")]) }
+        await model.refreshFromServer()
+        #expect(model.books.map(\.id) == ["audiobook:new"])
+        #expect(model.remoteIssues.isEmpty)
+        await harness.close()
+    }
+
+    @Test func expiredCursorReplacesOnlyItsLibraryAndPreservesOtherSources() async throws {
+        SiloBrowseFixture.install { request in
+            let lib = request.query("library_id").first ?? "3"
+            return catalog(request, items: (0..<60).map { card("audiobook:\(lib)-old-\($0)", "audiobook") })
+        }
+        let harness = try RemoteBrowseHarness(libraries: ["3", "4"])
+        let model = harness.model(source: .connection(harness.fixture.providerID))
+        await model.reload()
+        #expect(model.books.count == 100)
+        SiloBrowseFixture.install { request in
+            let lib = request.query("library_id").first ?? "3"
+            if lib == "3", !request.query("cursor").isEmpty { return (400, problem("invalid_cursor", 400), 0) }
+            let items = lib == "3" ? [card("audiobook:new", "audiobook")]
+                : (0..<60).map { card("audiobook:4-old-\($0)", "audiobook") }
+            return catalog(request, items: items)
+        }
+        let page = try #require(model.loadMoreRemote())
+        await page.value
+        #expect(model.books.count == 61)
+        #expect(!model.books.contains { $0.id.hasPrefix("audiobook:3-old") })
+        #expect(model.books.contains { $0.id == "audiobook:new" })
+        #expect(model.remoteCatalog == .loaded(hasMore: false))
+        #expect(model.remoteIssues.isEmpty)
+        #expect(SiloBrowseFixture.catalogRequests().filter { $0.query("library_id") == ["3"] }.map { $0.query("cursor").first } == ["50", nil])
+        await harness.close()
+    }
+
+    @Test func repeatedCursorRestartsTheLibraryWithoutDuplicatingCards() async throws {
+        SiloBrowseFixture.install { request in
+            if !request.query("cursor").isEmpty {
+                return (200, ["items": [card("audiobook:bad", "audiobook")], "page": ["has_more": true, "next_cursor": "50"]], 0)
+            }
+            return catalog(request, items: (0..<60).map { card("audiobook:\($0)", "audiobook") })
+        }
+        let harness = try RemoteBrowseHarness()
+        let model = harness.model(source: .connection(harness.fixture.providerID))
+        await model.reload()
+        let page = try #require(model.loadMoreRemote())
+        await page.value
         #expect(model.books.count == 50)
-        #expect(SiloBrowseFixture.catalogRequests().map { $0.query("cursor").first } == [nil])
+        #expect(!model.books.contains { $0.id == "audiobook:bad" })
+        #expect(SiloBrowseFixture.catalogRequests().map { $0.query("cursor").first } == [nil, "50", nil])
+        await harness.close()
+    }
+
+    @Test func namedFiltersAndStatusApplyBeforePagingForBothBookTypes() async throws {
+        SiloBrowseFixture.install { request in
+            let items = ["audiobook", "ebook"].flatMap { type in
+                (0..<160).map { index in
+                    card("\(type):\(index)", type).merging([
+                        "sort_metrics": ["author": index < 80 ? "Other Author" : "Target Author",
+                                         "narrator": "Target Narrator", "series_name": "Target Series", "progress_ratio": 0.4] as [String: Any],
+                        "user_state": ["played": index >= 150],
+                    ]) { $1 }
+                }
+            }
+            return catalog(request, items: items)
+        }
+        let harness = try RemoteBrowseHarness()
+        for (status, type) in [(RemoteCatalogStatus.listening, "audiobook"), (.reading, "ebook")] {
+            let request = RemoteCatalogRequest(search: nil, mediaType: nil, sort: .title,
+                authors: ["Target Author"], narrators: type == "audiobook" ? ["Target Narrator"] : [],
+                seriesNames: ["Target Series"], status: status)
+            let first = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: request, cursor: nil, limit: 50)
+            let next = try #require(first.nextCursor)
+            let second = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: request, cursor: next, limit: 50)
+            #expect((first.books + second.books).map(\.id) == (80..<150).map { "\(type):\($0)" })
+            #expect(second.nextCursor == nil)
+        }
+        #expect(SiloBrowseFixture.catalogRequests().allSatisfy { $0.path == "/api/v2/catalog/query" })
+        #expect(SiloBrowseFixture.detailRequests().isEmpty)
+        await harness.close()
+    }
+
+    @Test(arguments: ["ebooks", "audiobooks"])
+    func seriesQueriesUseLibraryMediaTypeAcrossPagesAndDirectories(libraryType: String) async throws {
+        let type = libraryType == "ebooks" ? "ebook" : "audiobook"
+        SiloBrowseFixture.install { request in
+            switch request.path {
+            case "/api/v2/user/libraries":
+                return (200, ["items": [
+                    ["id": "other", "name": "Other books", "type": libraryType == "ebooks" ? "audiobooks" : "ebooks"],
+                    ["id": "3", "name": "Selected books", "type": libraryType],
+                    ["id": "video", "name": "Video", "type": "movies"],
+                ]], 0)
+            case "/api/v2/catalog/search/capabilities":
+                return (200, ["facet_value_search": true], 0)
+            case "/api/v2/catalog/filters":
+                return (200, ["authors": [], "narrators": [], "series": request.query("type") == [type] ? ["Target Series"] : []], 0)
+            case "/api/v2/catalog/filters/search":
+                return (200, ["values": request.query("type") == [type] ? [["value": "Target Series", "count": 75]] : [], "values_has_more": false], 0)
+            default:
+                guard request.query("type") == [type] else { return catalog(request, items: []) }
+                return catalog(request, items: (0..<75).map {
+                    card("\(type):\($0)", type).merging(["sort_metrics": ["series_name": "Target Series"]]) { $1 }
+                })
+            }
+        }
+        let harness = try RemoteBrowseHarness()
+        for search in ["", "Target"] {
+            let values = try await harness.provider.fetchRemoteCatalogFacetValues(
+                libraryId: "3", mediaType: nil, facet: .series, search: search
+            )
+            #expect(values.values == ["Target Series"])
+        }
+        let request = RemoteCatalogRequest(search: nil, mediaType: nil, sort: .title, seriesNames: ["Target Series"])
+        let first = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: request, cursor: nil, limit: 50)
+        let cursor = try #require(first.nextCursor)
+        let second = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: request, cursor: cursor, limit: 50)
+        #expect(first.books.count + second.books.count == 75)
+        #expect(second.nextCursor == nil)
+        #expect(SiloBrowseFixture.catalogRequests().allSatisfy { $0.query("type") == [type] })
+        let scoped = SiloBrowseFixture.requests().filter { $0.path == "/api/v2/catalog/query" || $0.path.hasPrefix("/api/v2/catalog/filters") }
+        #expect(scoped.allSatisfy { $0.query("library_id") == ["3"] })
+        await harness.close()
+    }
+
+    @Test(arguments: ["missing", "manga", "unknown"])
+    func missingOrUnsupportedLibraryTypeDoesNotBroadenSeriesQueries(type: String) async throws {
+        SiloBrowseFixture.install { request in
+            switch request.path {
+            case "/api/v2/user/libraries":
+                let items = type == "missing" ? [] : [["id": "3", "name": "Library", "type": type]]
+                return (200, ["items": items], 0)
+            case "/api/v2/catalog/search/capabilities": return (200, ["facet_value_search": true], 0)
+            default: return (500, problem("unexpected", 500), 0)
+            }
+        }
+        let harness = try RemoteBrowseHarness()
+        let request = RemoteCatalogRequest(search: nil, mediaType: nil, sort: .title, seriesNames: ["Series"])
+        await #expect(throws: ProviderError.self) {
+            try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: request, cursor: nil, limit: 50)
+        }
+        await #expect(throws: ProviderError.self) {
+            try await harness.provider.fetchRemoteCatalogFacetValues(libraryId: "3", mediaType: nil, facet: .series, search: "")
+        }
+        #expect(SiloBrowseFixture.catalogRequests().isEmpty)
+        #expect(!SiloBrowseFixture.requests().contains { $0.path.hasPrefix("/api/v2/catalog/filters") })
+        await harness.close()
+    }
+
+    @Test func narratorQueriesUseAudioScopeAndRejectEbookCombinationsLocally() async throws {
+        SiloBrowseFixture.install { request in
+            switch request.path {
+            case "/api/v2/catalog/search/capabilities": return (200, ["facet_value_search": true], 0)
+            case "/api/v2/catalog/filters": return (200, ["authors": [], "narrators": ["Narrator"], "series": []], 0)
+            default:
+                return catalog(request, items: [card("audiobook:1", "audiobook").merging([
+                    "sort_metrics": ["narrator": "Narrator"],
+                ]) { $1 }])
+            }
+        }
+        let harness = try RemoteBrowseHarness()
+        var request = RemoteCatalogRequest(search: nil, mediaType: nil, sort: .title, narrators: ["Narrator"])
+        let audio = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: request, cursor: nil, limit: 50)
+        #expect(audio.books.count == 1)
+        let names = try await harness.provider.fetchRemoteCatalogFacetValues(libraryId: "3", mediaType: nil, facet: .narrator, search: "")
+        #expect(names.values == ["Narrator"])
+        let calls = SiloBrowseFixture.requests()
+        #expect(calls.filter { $0.path != "/api/v2/catalog/search/capabilities" }.allSatisfy { $0.query("type") == ["audiobook"] })
+        for status in [RemoteCatalogStatus.all, .reading] {
+            request.status = status
+            request.mediaType = status == .all ? .ebook : nil
+            let page = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: request, cursor: nil, limit: 50)
+            #expect(page.books.isEmpty)
+        }
+        let ebookNames = try await harness.provider.fetchRemoteCatalogFacetValues(libraryId: "3", mediaType: .ebook, facet: .narrator, search: "")
+        #expect(ebookNames.values.isEmpty)
+        #expect(SiloBrowseFixture.requests().count == calls.count)
+        await harness.close()
+    }
+
+    @Test func facetSearchUsesTheServerEvenWithoutCachedBooks() async throws {
+        SiloBrowseFixture.install { request in
+            switch request.path {
+            case "/api/v2/catalog/search/capabilities": return (200, ["facet_value_search": true], 0)
+            case "/api/v2/catalog/filters/search":
+                return (200, ["values": [["value": "Uncached Author", "count": 800]], "values_has_more": true], 0)
+            default: return (500, problem("unexpected", 500), 0)
+            }
+        }
+        let harness = try RemoteBrowseHarness()
+        let result = await harness.fixture.session.engine.library.remoteCatalogFacetValues(
+            sourceFilter: .connection(harness.fixture.providerID), mediaType: .ebook, facet: .author, search: "Uncached"
+        )
+        #expect(result.options.values == ["Uncached Author"])
+        #expect(result.options.hasMore)
+        #expect(result.issues.isEmpty)
+        let request = try #require(SiloBrowseFixture.requests().first { $0.path == "/api/v2/catalog/filters/search" })
+        #expect(request.query("facet") == ["author"] && request.query("q") == ["Uncached"] && request.query("type") == ["ebook"])
+        await harness.close()
+    }
+
+    @Test func selectingAnUncachedAuthorLoadsItsCompleteServerResults() async throws {
+        SiloBrowseFixture.install { request in
+            switch request.path {
+            case "/api/v2/catalog/search/capabilities": return (200, ["facet_value_search": true], 0)
+            case "/api/v2/catalog/filters":
+                return (200, ["authors": ["Target Author"], "narrators": [], "series": []], 0)
+            default:
+                let items = (0..<140).map { index in
+                    card("audiobook:\(index)", "audiobook").merging([
+                        "sort_metrics": ["author": index < 70 ? "Other Author" : "Target Author"],
+                        "user_state": ["played": true],
+                    ]) { $1 }
+                }
+                return catalog(request, items: items)
+            }
+        }
+        let harness = try RemoteBrowseHarness()
+        harness.fixture.defaults.set("authors", forKey: "imagine.library.facet")
+        harness.fixture.defaults.set("finished", forKey: "imagine.library.status")
+        let model = harness.model(source: .connection(harness.fixture.providerID))
+        await model.refreshRemoteFacet()
+        #expect(model.remoteFacetValues == ["Target Author"])
+        model.selectRemoteFacetValue("Target Author", facet: .author)
+        try await waitUntil { model.remoteCatalog == .loaded(hasMore: true) && !model.isLoadingRemotePage }
+        #expect(model.books.count == 50)
+        let page = try #require(model.loadMoreRemote())
+        await page.value
+        #expect(model.books.map(\.id) == (70..<140).map { "audiobook:\($0)" })
+        #expect(model.remoteCatalog == .loaded(hasMore: false))
+        #expect(SiloBrowseFixture.detailRequests().isEmpty)
+        await harness.close()
+    }
+
+    @Test func serverStatusFilteringKeepsMatchingBooksFromOtherServices() async throws {
+        SiloBrowseFixture.install { request in
+            catalog(request, items: [card("audiobook:remote-finished", "audiobook").merging([
+                "user_state": ["played": true],
+            ]) { $1 }])
+        }
+        let harness = try RemoteBrowseHarness()
+        let providerId = UUID()
+        var finished = Book(id: "local-finished", title: "Finished", libraryId: "abs", providerId: providerId, source: .audiobookshelf)
+        finished.isFinished = true
+        let unread = Book(id: "local-unread", title: "Unread", libraryId: "abs", providerId: providerId, source: .audiobookshelf)
+        await harness.fixture.session.bookStore.upsertBooks([finished, unread])
+        harness.fixture.defaults.set("finished", forKey: "imagine.library.status")
+        let model = harness.model(source: .all)
+        await model.reload()
+        #expect(Set(model.books.map(\.id)) == ["local-finished", "audiobook:remote-finished"])
+        #expect(await harness.fixture.session.bookStore.book(uniqueId: unread.uniqueId) != nil)
+        await harness.close()
+    }
+
+    @Test func allSourceAuthorDirectoryIncludesLocalNamesBeyondTheFirstPage() async throws {
+        SiloBrowseFixture.install { request in
+            if request.path == "/api/v2/catalog/search/capabilities" { return (200, ["facet_value_search": true], 0) }
+            return (200, ["authors": ["Server Author"], "narrators": [], "series": []], 0)
+        }
+        let harness = try RemoteBrowseHarness()
+        let providerId = UUID()
+        var books = (0..<1201).map { index in
+            Book(id: "local-\(index)", title: String(format: "%04d", index), libraryId: "abs", providerId: providerId, source: .audiobookshelf)
+        }
+        books[1200].author = "Last Local Author"
+        await harness.fixture.session.bookStore.upsertBooks(books)
+        let result = await harness.fixture.session.engine.library.remoteCatalogFacetValues(
+            sourceFilter: .all, mediaType: .audiobook, facet: .author, search: "Last Local"
+        )
+        #expect(result.options.values == ["Last Local Author"])
+        await harness.close()
+    }
+
+    @Test func mixedCatalogStatusMatchesExistingLocalServiceRules() async throws {
+        let harness = try RemoteBrowseHarness()
+        let library = harness.fixture.session.engine.library
+        var readAloud = Book(id: "readaloud", title: "Read Aloud", libraryId: "local", providerId: UUID(), source: .local)
+        readAloud.mediaType = .ebook
+        readAloud.currentTime = 60
+        readAloud.readAloudSourceStableId = "audio"
+        var paused = Book(id: "paused", title: "Paused", libraryId: "booklore", providerId: UUID(), source: .booklore)
+        paused.mediaType = .ebook
+        paused.currentTime = 60
+        paused.ebookProgress = 0.4
+        paused.serverReadStatus = "PAUSED"
+        for (remote, local) in [(RemoteCatalogStatus.listening, LibraryStatusFilter.listening), (.reading, .reading), (.finished, .finished)] {
+            let request = RemoteCatalogRequest(search: nil, mediaType: nil, sort: .title, status: remote)
+            for book in [readAloud, paused] {
+                #expect(request.matchesAdvancedFilters(book) == library.matchesStatus(book, status: local))
+            }
+        }
         await harness.close()
     }
 
@@ -607,7 +909,7 @@ struct SiloRemoteCatalogBrowseTests {
         await harness.close()
     }
 
-    @Test func expiredCursorIsAnErrorRatherThanAnEmptyPage() async throws {
+    @Test func invalidFirstPageAfterCursorRestartIsReportedWithoutLooping() async throws {
         SiloBrowseFixture.install { _ in (400, problem("invalid_cursor", 400), 0) }
         let harness = try RemoteBrowseHarness()
         await #expect(throws: ProviderError.self) {
@@ -615,6 +917,7 @@ struct SiloRemoteCatalogBrowseTests {
                 libraryId: "3", request: RemoteCatalogRequest(search: nil, mediaType: nil, sort: .title), cursor: "stale", limit: 50
             )
         }
+        #expect(SiloBrowseFixture.catalogRequests().map { $0.query("cursor").first } == ["stale", nil])
         await harness.close()
     }
 
@@ -779,9 +1082,19 @@ struct SiloRemoteCatalogBrowseTests {
 
     @Test func browsingIsScopedToTheOwningProfileAndSelectedLibraries() async throws {
         SiloBrowseFixture.install { request in
-            request.path == "/api/v2/catalog"
-                ? catalog(request, items: [card("audiobook:\(request.query("library_id").first ?? "")", "audiobook")])
-                : (500, problem("unexpected", 500), 0)
+            switch request.path {
+            case "/api/v2/catalog":
+                return catalog(request, items: [card("audiobook:\(request.query("library_id").first ?? "")", "audiobook")])
+            case "/api/v2/user/libraries":
+                return (200, ["items": [
+                    ["id": "4", "name": "Unselected ebooks", "type": "ebooks"],
+                    ["id": "3", "name": "Selected audio", "type": "audiobooks"],
+                ]], 0)
+            case "/api/v2/catalog/search/capabilities": return (200, ["facet_value_search": true], 0)
+            case "/api/v2/catalog/filters":
+                return (200, ["authors": [], "narrators": [], "series": ["Selected Series"]], 0)
+            default: return (500, problem("unexpected", 500), 0)
+            }
         }
         let harness = try RemoteBrowseHarness(selectedLibraryIds: ["3"], libraries: ["3", "4"])
         let other = try OfflineAvailabilityFixture()
@@ -796,6 +1109,15 @@ struct SiloRemoteCatalogBrowseTests {
         let requests = SiloBrowseFixture.catalogRequests()
         #expect(requests.map { $0.query("library_id") } == [["3"]])
         #expect(requests.allSatisfy { $0.headers["X-Profile-Id"] == "p-main" && $0.headers["Authorization"] == "Bearer access-1" })
+        let (names, issues) = await harness.fixture.session.engine.library.remoteCatalogFacetValues(
+            sourceFilter: source, mediaType: nil, facet: .series, search: ""
+        )
+        #expect(names.values == ["Selected Series"])
+        #expect(issues.isEmpty)
+        let directories = SiloBrowseFixture.requests().filter { $0.path == "/api/v2/catalog/filters" }
+        #expect(directories.count == 1)
+        #expect(directories.first?.query("library_id") == ["3"])
+        #expect(directories.first?.query("type") == ["audiobook"])
         await other.close()
         await harness.close()
     }
@@ -921,9 +1243,8 @@ struct SiloRemoteCatalogBrowseTests {
         let finished = harness.model(source: source)
         await finished.reload()
 
-        #expect(finished.remoteCatalog == nil)
+        #expect(finished.remoteCatalog == .onDeviceOnly)
         #expect(finished.books.map(\.uniqueId) == [finishedSaved.uniqueId])
-        #expect(finished.localScopeNotice?.contains("unavailable") == true)
         await harness.close()
     }
 

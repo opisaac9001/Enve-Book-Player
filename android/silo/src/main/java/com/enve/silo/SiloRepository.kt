@@ -13,6 +13,8 @@ import com.enve.core.data.model.ReadStatus
 import com.enve.core.data.model.ReaderAnnotation
 import com.enve.core.data.provider.RemoteCatalogRequest
 import com.enve.core.data.provider.RemoteCatalogPage
+import com.enve.core.data.provider.RemoteCatalogFacet
+import com.enve.core.data.provider.RemoteCatalogFacetValues
 import com.enve.core.data.provider.RemoteCatalogFilterOptions
 import com.enve.core.data.provider.ProviderEbookResource
 import com.enve.core.data.provider.ProviderPlaybackSession
@@ -604,8 +606,11 @@ class SiloRepository @Inject constructor(
 
     suspend fun fetchRemoteCatalogPage(libraryId: String, request: RemoteCatalogRequest, cursor: String?, limit: Int): RemoteCatalogPage {
         val page = api.remoteCatalogPage(ensureProfile(), libraryId, request, cursor, limit)
-        return RemoteCatalogPage(page.items.mapNotNull { bookFromCatalogItem(it, libraryId) }, page.page?.nextCursor)
+        return RemoteCatalogPage(page.items.mapNotNull { bookFromCatalogItem(it, libraryId) }, page.page?.nextCursor, page.startsOver)
     }
+
+    suspend fun fetchRemoteCatalogFacetValues(libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String): RemoteCatalogFacetValues =
+        api.remoteCatalogFacetValues(ensureProfile(), libraryId, mediaType, facet, search)
 
     suspend fun fetchRemoteCatalogFilterOptions(libraryId: String, mediaType: AppMediaType?, search: String): RemoteCatalogFilterOptions =
         api.remoteCatalogFilterOptions(ensureProfile(), libraryId, mediaType, search)

@@ -13,10 +13,13 @@ import com.enve.core.data.model.Library
 import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.model.ReadStatus
 import com.enve.core.data.model.isComic
+import com.enve.core.data.provider.RemoteCatalogFacet
 import com.enve.core.data.util.FINISHED_PROGRESS_THRESHOLD
 import com.enve.hearth.hasPlayableAudio
 import com.enve.hearth.includesLibraryBook
 import com.enve.engine.library.LibraryFacade
+import com.enve.engine.library.RemoteLibraryFacetValues
+import com.enve.engine.library.RemoteLibraryFilterOptions
 import com.enve.engine.library.SavedBookList
 import com.enve.engine.library.SavedBooksFacade
 import com.enve.engine.library.BookOrbitCollectionEdit
@@ -69,9 +72,19 @@ data class LibraryAdvancedFilters(
     val languages: Set<String> = emptySet(),
     val minimumRating: Float? = null,
     val series: SeriesFilter = SeriesFilter.ALL,
+    val authors: Set<String> = emptySet(),
+    val narrators: Set<String> = emptySet(),
+    val seriesNames: Set<String> = emptySet(),
 ) {
     val isActive: Boolean
-        get() = genres.isNotEmpty() || languages.isNotEmpty() || minimumRating != null || series != SeriesFilter.ALL
+        get() = genres.isNotEmpty() || languages.isNotEmpty() || minimumRating != null || series != SeriesFilter.ALL ||
+            authors.isNotEmpty() || narrators.isNotEmpty() || seriesNames.isNotEmpty()
+
+    val seriesNeedsCache: Boolean
+        get() = series == SeriesFilter.STANDALONE || (series == SeriesFilter.IN_SERIES && seriesNames.isEmpty())
+
+    fun withoutNames(): LibraryAdvancedFilters =
+        copy(authors = emptySet(), narrators = emptySet(), seriesNames = emptySet())
 }
 
 data class LibraryAdvancedFilterOptions(
@@ -83,11 +96,10 @@ internal object LibraryAdvancedFilterPolicy {
     private val combiningMarks = "\\p{Mn}+".toRegex()
 
     fun matches(book: Book, filters: LibraryAdvancedFilters): Boolean {
-        if (filters.genres.isNotEmpty()) {
-            val selected = filters.genres.mapTo(mutableSetOf(), ::normalized)
-            val bookGenres = book.categories.mapTo(mutableSetOf(), ::normalized)
-            if (selected.intersect(bookGenres).isEmpty()) return false
-        }
+        if (!matchesAny(book.categories, filters.genres)) return false
+        if (!matchesAny(contributorNames(book.author), filters.authors)) return false
+        if (!matchesAny(contributorNames(book.narrator), filters.narrators)) return false
+        if (!matchesAny(listOfNotNull(book.seriesName), filters.seriesNames)) return false
         if (filters.languages.isNotEmpty()) {
             val selected = filters.languages.mapTo(mutableSetOf(), ::normalized)
             val language = book.language?.let(::normalized) ?: return false
@@ -110,6 +122,12 @@ internal object LibraryAdvancedFilterPolicy {
         genres = uniqueSorted(books.flatMap(Book::categories)),
         languages = uniqueSorted(books.mapNotNull(Book::language)),
     )
+
+    private fun matchesAny(values: List<String>, selected: Set<String>): Boolean {
+        if (selected.isEmpty()) return true
+        val wanted = selected.mapTo(mutableSetOf(), ::normalized)
+        return values.any { normalized(it) in wanted }
+    }
 
     private fun uniqueSorted(values: List<String>): List<String> {
         val seen = mutableSetOf<String>()
@@ -368,7 +386,16 @@ class HearthLibraryViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryCatalogPlan())
 
     private val remoteCatalog = RemoteCatalogPager(viewModelScope, library::remoteCatalogPage)
-    private val remoteFilterOptions = RemoteFilterOptionsLoader(viewModelScope, library::remoteCatalogFilterOptions)
+    private val remoteFilterOptions = RemoteLookupLoader<RemoteFilterOptionsRequest, RemoteLibraryFilterOptions>(
+        scope = viewModelScope,
+        failure = RemoteLibraryFilterOptions(error = "Couldn't load filter options. Please retry."),
+        isTypeahead = { previous, next -> previous.request == next.request && previous.search != next.search },
+    ) { library.remoteCatalogFilterOptions(it.request, it.search) }
+    private val remoteNameDirectory = RemoteLookupLoader<RemoteNameDirectoryRequest, RemoteLibraryFacetValues>(
+        scope = viewModelScope,
+        failure = RemoteLibraryFacetValues(error = "Couldn't load server names. Please retry."),
+        isTypeahead = { previous, next -> previous.search != next.search && previous.copy(search = next.search) == next },
+    ) { library.remoteCatalogFacetValues(it.request, it.facet, it.search) }
 
     val catalogStatus: StateFlow<LibraryCatalogStatus> =
         combine(catalogPlan, remoteCatalog.state) { plan, remote ->
@@ -381,8 +408,26 @@ class HearthLibraryViewModel @Inject constructor(
                 offline = current && remote.offline,
                 error = remote.error.takeIf { current },
                 hasMore = current && remote.hasMore,
+                refreshRequired = current && remote.refreshOnRetry && remote.books.isNotEmpty(),
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryCatalogStatus())
+
+    val nameDirectory: StateFlow<LibraryNameDirectoryState?> =
+        combine(catalogPlan, remoteNameDirectory.state, baseScopedBooks) { plan, remote, books ->
+            val key = plan.directory ?: return@combine null
+            val current = remote.takeIf { it.key == key }
+            val values = current?.result?.options
+            val local = if (plan.directoryIncludesLocal) localDirectoryNames(books, key.facet) else emptyList()
+            LibraryNameDirectoryState(
+                facet = key.facet,
+                names = mergeDirectoryNames(local, values?.values.orEmpty(), key.search),
+                hasMore = values?.hasMore == true,
+                loading = current == null || current.loading,
+                error = current?.result?.error,
+                notice = plan.directoryNotice,
+            )
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _filterOptionSearch = MutableStateFlow("")
     val filterOptionSearch: StateFlow<String> = _filterOptionSearch.asStateFlow()
@@ -394,21 +439,22 @@ class HearthLibraryViewModel @Inject constructor(
         _filterOptionSearch,
         advancedFilters,
     ) { (books, selectedStatus, plan), remote, search, advanced ->
+        val scope = plan.optionsRequest
         val local = LibraryAdvancedFilterPolicy.options(
-            books.filter { matchesStatus(it, selectedStatus) && (!plan.live || it.source != BookSource.SILO) },
+            books.filter { matchesStatus(it, selectedStatus) && (scope == null || it.source != BookSource.SILO) },
         )
-        val remoteKey = plan.request?.let { RemoteFilterOptionsRequest(filterOptionsScope(it), search.trim()) }
+        val remoteKey = scope?.let { RemoteFilterOptionsRequest(filterOptionsScope(it), search.trim()) }
         val current = remote.takeIf { remoteKey != null && it.key == remoteKey }
-        val remoteOptions = current?.options?.options
+        val remoteOptions = current?.result?.options
         val (genres, moreGenres) = visibleFilterOptions(local.genres + remoteOptions?.genres.orEmpty(), advanced.genres, search)
         val (languages, moreLanguages) = visibleFilterOptions(local.languages + remoteOptions?.languages.orEmpty(), advanced.languages, search)
         LibraryFilterOptionsState(
             genres = genres,
             languages = languages,
             hasMore = moreGenres || moreLanguages || remoteOptions?.hasMore == true,
-            loading = plan.live && (current == null || current.loading),
-            error = current?.options?.error,
-            remote = plan.live,
+            loading = scope != null && (current == null || current.loading),
+            error = current?.result?.error,
+            remote = scope != null,
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryFilterOptionsState())
@@ -527,12 +573,18 @@ class HearthLibraryViewModel @Inject constructor(
                 .collect { (request, connections) -> remoteCatalog.submit(request, connections) }
         }
         viewModelScope.launch {
-            siloConnections.collect { remoteFilterOptions.retry() }
+            siloConnections.collect {
+                remoteFilterOptions.retry()
+                remoteNameDirectory.retry()
+            }
         }
         viewModelScope.launch {
             combine(catalogPlan, _filterOptionSearch, filterSheetVisible) { plan, search, visible ->
-                plan.request?.takeIf { visible }?.let { RemoteFilterOptionsRequest(filterOptionsScope(it), search.trim()) }
+                plan.optionsRequest?.takeIf { visible }?.let { RemoteFilterOptionsRequest(filterOptionsScope(it), search.trim()) }
             }.collect { remoteFilterOptions.submit(it) }
+        }
+        viewModelScope.launch {
+            catalogPlan.collect { remoteNameDirectory.submit(it.directory) }
         }
     }
 
@@ -550,6 +602,33 @@ class HearthLibraryViewModel @Inject constructor(
     }
 
     fun retryFilterOptions() = remoteFilterOptions.retry()
+
+    fun retryNameDirectory() = remoteNameDirectory.retry()
+
+    fun selectDirectoryName(name: String) {
+        val directory = catalogPlan.value.directory ?: return
+        val current = advancedFilters.value
+        setAdvancedFilters(
+            when (directory.facet) {
+                RemoteCatalogFacet.AUTHOR -> current.copy(authors = setOf(name))
+                RemoteCatalogFacet.NARRATOR -> current.copy(narrators = setOf(name))
+                RemoteCatalogFacet.SERIES -> current.copy(seriesNames = setOf(name))
+            },
+        )
+        query.value = ""
+        setFacet(LibraryFacet.BOOKS)
+    }
+
+    fun removeNameFilter(facet: RemoteCatalogFacet, name: String) {
+        val current = advancedFilters.value
+        setAdvancedFilters(
+            when (facet) {
+                RemoteCatalogFacet.AUTHOR -> current.copy(authors = current.authors - name)
+                RemoteCatalogFacet.NARRATOR -> current.copy(narrators = current.narrators - name)
+                RemoteCatalogFacet.SERIES -> current.copy(seriesNames = current.seriesNames - name)
+            },
+        )
+    }
 
     private fun currentLibraryScope(): String = librarySelection.value.let { libraryScopeKey(it.source, it.libraryId) }
 
@@ -831,6 +910,8 @@ class HearthLibraryViewModel @Inject constructor(
     fun refresh() = viewModelScope.launch {
         library.refresh()
         remoteCatalog.reload()
+        remoteNameDirectory.retry()
+        remoteFilterOptions.retry()
         savedBooksFacade.refresh()
         if (_shelves.value.isNotEmpty() || facet.value == LibraryFacet.SHELVES) {
             _shelvesLoading.value = true
@@ -1111,9 +1192,6 @@ class HearthLibraryViewModel @Inject constructor(
         }.sortedBy { it.name.lowercase() }
     }
 
-    private fun contributorNames(raw: String?): List<String> =
-        raw.orEmpty().split(",").map(String::trim).filter(String::isNotBlank)
-
     private fun matchesQuery(b: Book, q: String): Boolean {
         val needle = q.trim()
         return b.title.contains(needle, ignoreCase = true) ||
@@ -1202,6 +1280,9 @@ private val PublishedYearPattern = Regex("\\d{4}")
 
 internal fun publishedYear(book: Book): Int? =
     book.publishedDate?.let { PublishedYearPattern.find(it)?.value?.toIntOrNull() }
+
+internal fun contributorNames(raw: String?): List<String> =
+    raw.orEmpty().split(",").map(String::trim).filter(String::isNotBlank)
 
 internal const val ALL_LIBRARY_SCOPE = "all"
 
@@ -1311,7 +1392,8 @@ internal fun libraryActiveFilterCount(
     (if (media != MediaFilter.ALL) 1 else 0) +
     advanced.genres.size + advanced.languages.size +
     (if (advanced.minimumRating != null) 1 else 0) +
-    (if (advanced.series != SeriesFilter.ALL) 1 else 0)
+    (if (advanced.series != SeriesFilter.ALL) 1 else 0) +
+    advanced.authors.size + advanced.narrators.size + advanced.seriesNames.size
 
 internal fun encodeSortStack(stack: List<SortDescriptor>): String =
     if (stack.isEmpty()) "[]"
@@ -1329,17 +1411,20 @@ internal fun decodeSortStack(encoded: String): List<SortDescriptor> {
     return parsed.ifEmpty { DEFAULT_SORT }
 }
 
-private fun encodeAdvancedFilters(filters: LibraryAdvancedFilters): String {
+internal fun encodeAdvancedFilters(filters: LibraryAdvancedFilters): String {
     if (!filters.isActive) return ""
     return listOf(
         "g=${encodeFilterValues(filters.genres)}",
         "l=${encodeFilterValues(filters.languages)}",
         "r=${filters.minimumRating ?: ""}",
         "s=${filters.series.name}",
+        "a=${encodeFilterValues(filters.authors)}",
+        "n=${encodeFilterValues(filters.narrators)}",
+        "sn=${encodeFilterValues(filters.seriesNames)}",
     ).joinToString(";")
 }
 
-private fun decodeAdvancedFilters(encoded: String): LibraryAdvancedFilters {
+internal fun decodeAdvancedFilters(encoded: String): LibraryAdvancedFilters {
     if (encoded.isBlank()) return LibraryAdvancedFilters()
     val values = encoded.split(';')
         .mapNotNull { part ->
@@ -1354,6 +1439,9 @@ private fun decodeAdvancedFilters(encoded: String): LibraryAdvancedFilters {
         series = values["s"]
             ?.let { runCatching { SeriesFilter.valueOf(it) }.getOrNull() }
             ?: SeriesFilter.ALL,
+        authors = decodeFilterValues(values["a"].orEmpty()),
+        narrators = decodeFilterValues(values["n"].orEmpty()),
+        seriesNames = decodeFilterValues(values["sn"].orEmpty()),
     )
 }
 

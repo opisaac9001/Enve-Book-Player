@@ -101,6 +101,7 @@ data class AudiobookshelfHistoryCandidate(val book: Book, val accountName: Strin
 interface LibraryFacade {
     val catalogLocalBooks: Flow<List<Book>> get() = allBooks
     suspend fun remoteCatalogPage(request: RemoteLibraryRequest, cursors: Map<String, String>? = null): RemoteLibraryPage = RemoteLibraryPage()
+    suspend fun remoteCatalogFacetValues(request: RemoteLibraryRequest, facet: com.enve.core.data.provider.RemoteCatalogFacet, search: String): RemoteLibraryFacetValues = RemoteLibraryFacetValues()
     suspend fun remoteCatalogFilterOptions(request: RemoteLibraryRequest, search: String): RemoteLibraryFilterOptions = RemoteLibraryFilterOptions()
 
     val locallyMatchedMetadataKeys: Flow<Set<String>>

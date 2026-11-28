@@ -4,6 +4,7 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.provider.RemoteCatalogRequest
+import com.enve.core.data.provider.RemoteCatalogStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -172,4 +173,16 @@ class RemoteLibraryCatalogTest {
         assertFalse(remoteCatalogUnavailable(IllegalStateException("HTTP 500")))
         assertFalse(remoteCatalogUnavailable(kotlinx.coroutines.CancellationException()))
     }
+    @Test fun namesAndStatusesNarrowDownloadedBooksWithoutChangingUnreadMeaning() {
+        val progressing = book.copy(author = "First Author, Second Author", narrator = "First Narrator, Second Narrator", seriesName = "Series", epubProgress = .4f)
+        val request = RemoteCatalogRequest(authors = setOf("Second Author"), narrators = setOf("Second Narrator"), seriesNames = setOf("Series"), status = RemoteCatalogStatus.READING)
+        assertTrue(remoteCatalogMatches(progressing, request))
+        assertFalse(remoteCatalogMatches(progressing.copy(seriesName = "Other"), request))
+        assertFalse(remoteCatalogMatches(progressing.copy(isFinished = true), request))
+        assertFalse(remoteCatalogMatches(progressing.copy(mediaType = AppMediaType.AUDIOBOOK), request))
+        assertTrue(remoteCatalogMatches(progressing, RemoteCatalogRequest(status = RemoteCatalogStatus.UNREAD)))
+        assertFalse(remoteCatalogMatches(progressing.copy(isFinished = true), RemoteCatalogRequest(status = RemoteCatalogStatus.UNREAD)))
+        assertFalse(remoteCatalogMatches(progressing.copy(source = BookSource.GRIMMORY, serverReadStatus = "PAUSED"), request))
+    }
+
 }

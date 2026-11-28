@@ -5,14 +5,59 @@ enum RemoteCatalogSort: Equatable, Sendable {
     case recentlyAdded
 }
 
+enum RemoteCatalogStatus: Equatable, Sendable {
+    case all, listening, reading, finished
+}
+
+enum RemoteCatalogFacet: String, CaseIterable, Sendable {
+    case author, narrator, series, genre
+
+    func values(in book: Book) -> [String] {
+        switch self {
+        case .author: book.authors ?? book.author.map { [$0] } ?? []
+        case .narrator: book.narrator.map { [$0] } ?? []
+        case .series: book.series.map { [$0] } ?? []
+        case .genre: book.genres ?? []
+        }
+    }
+}
+
+struct RemoteCatalogFacetValues: Sendable {
+    var values: [String] = []
+    var hasMore = false
+}
+
 struct RemoteCatalogRequest: Equatable, Sendable {
     var search: String?
     var mediaType: AppMediaType?
     var sort: RemoteCatalogSort
     var genres: Set<String> = []
     var languages: Set<String> = []
+    var authors: Set<String> = []
+    var narrators: Set<String> = []
+    var seriesNames: Set<String> = []
+    var status: RemoteCatalogStatus = .all
 
     func matchesAdvancedFilters(_ book: Book) -> Bool {
+        for (facet, selected) in [(RemoteCatalogFacet.author, authors), (.narrator, narrators), (.series, seriesNames)] {
+            if !selected.isEmpty,
+                Set(selected.map(Self.folded)).isDisjoint(with: facet.values(in: book).map(Self.folded)) {
+                return false
+            }
+        }
+        let allowsContinue = book.source != .booklore || book.serverReadStatus == nil
+            || ["READING", "RE_READING", "IN_PROGRESS"].contains(book.serverReadStatus ?? "")
+        switch status {
+        case .all: break
+        case .listening:
+            guard !book.isFinished, book.currentTime > 0, allowsContinue,
+                book.mediaType != .ebook || book.readAloudSourceStableId != nil else { return false }
+        case .reading:
+            guard book.mediaType == .ebook, !book.isFinished, allowsContinue,
+                book.canonicalEbookProgress > 0.001 else { return false }
+        case .finished:
+            guard book.isFinished else { return false }
+        }
         if !genres.isEmpty,
             Set(genres.map(Self.folded)).isDisjoint(with: (book.genres ?? []).map(Self.folded)) {
             return false
@@ -63,6 +108,7 @@ struct RemoteCatalogRequest: Equatable, Sendable {
 struct RemoteCatalogPage {
     let books: [Book]
     let nextCursor: String?
+    var startsOver = false
 }
 
 // Summary pages apply filters before pagination and never authorize catalog deletion.
@@ -77,6 +123,10 @@ protocol RemoteCatalogBrowsingProvider: LibraryProvider {
     func fetchRemoteCatalogFilterOptions(
         libraryId: String, mediaType: AppMediaType?, search: String
     ) async throws -> RemoteCatalogFilterOptions
+
+    func fetchRemoteCatalogFacetValues(
+        libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
+    ) async throws -> RemoteCatalogFacetValues
 }
 
 struct RemoteCatalogFilterOptions: Sendable {
@@ -86,6 +136,12 @@ struct RemoteCatalogFilterOptions: Sendable {
 }
 
 extension RemoteCatalogBrowsingProvider {
+    func fetchRemoteCatalogFacetValues(
+        libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
+    ) async throws -> RemoteCatalogFacetValues {
+        throw ProviderError.notImplemented
+    }
+
     func fetchRemoteCatalogFilterOptions(
         libraryId: String, mediaType: AppMediaType?, search: String
     ) async throws -> RemoteCatalogFilterOptions {
