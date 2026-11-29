@@ -6,8 +6,8 @@ The app includes audiobook playback, a Readium and Foliate based reader, downloa
 
 ## Requirements
 
-- Android Studio with JDK 17 or newer
-- Android SDK 36
+- Android Studio with JDK 21 (also used by CI)
+- Android SDK 36.1
 - Android NDK 27.2.12479018
 - Android 8.0 or newer
 
@@ -16,8 +16,8 @@ The app includes audiobook playback, a Readium and Foliate based reader, downloa
 Clone the repository with its Foliate submodule:
 
 ```sh
-git clone --recurse-submodules <repository-url>
-cd <repository-directory>
+git clone --recurse-submodules https://github.com/opisaac9001/Enve-Book-Player.git
+cd Enve-Book-Player/android
 ```
 
 Build the debug APK:

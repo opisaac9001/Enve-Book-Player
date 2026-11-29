@@ -1,6 +1,6 @@
 # Enve Book Player
 
-Enve is a native Swift audiobook and ebook player for local libraries and self-hosted media servers. It supports Audiobookshelf, Plex, Jellyfin, Emby, Booklore/Grimmory, Storyteller, Komga, Kavita, OPDS, WebDAV, SMB, and local files.
+Enve is a native Swift audiobook and ebook player for local libraries and self-hosted media servers. It supports Audiobookshelf, Plex, Jellyfin, Emby, Grimmory, BookOrbit, Silo, Storyteller, Komga, Kavita, OPDS, WebDAV, SMB, and local files.
 
 The iOS app includes audiobook playback, a Readium-based EPUB reader, library deduplication, downloads, progress sync, CarPlay, reading statistics, annotations, and read-along support. A tvOS target is included in the same project.
 
@@ -15,8 +15,8 @@ The iOS app includes audiobook playback, a Readium-based EPUB reader, library de
 Clone the repository with its Foliate submodule:
 
 ```sh
-git clone --recurse-submodules <repository-url>
-cd <repository-directory>
+git clone --recurse-submodules https://github.com/opisaac9001/Enve-Book-Player.git
+cd Enve-Book-Player/ios
 ```
 
 Open `enve.xcodeproj`, let Swift Package Manager resolve dependencies, and build the `enve` scheme.
