@@ -44,8 +44,8 @@ FluidAudio does not ship the required x86_64 simulator slice. Use an Apple-silic
 Clone with submodules and allow Xcode to resolve Swift packages:
 
 ```sh
-git clone --recurse-submodules <repository-url>
-cd <repository-directory>
+git clone --recurse-submodules https://github.com/opisaac9001/Enve-Book-Player.git
+cd Enve-Book-Player/ios
 xcodebuild -resolvePackageDependencies -project enve.xcodeproj -scheme enve
 ```
 

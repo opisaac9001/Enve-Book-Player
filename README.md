@@ -1,126 +1,172 @@
 <p align="center">
-  <img src="./screenshots/enve-book-player.svg" alt="Enve Book Player" width="180">
+  <img src="./screenshots/enve-book-player.svg" alt="Enve Book Player" width="120">
 </p>
 
 <h1 align="center">Enve Book Player</h1>
 
 <p align="center">
-  Native iOS and Android apps for audiobooks, ebooks, comics, and podcasts from your own files and self-hosted libraries.
+  Your books. Your library.<br>
+  Audiobooks, ebooks, comics, and podcasts together on iPhone, iPad, and Android.
 </p>
 
 <p align="center">
-  <a href="https://envemedia.com/books/"><img src="https://img.shields.io/badge/iOS-TestFlight-F5921A?style=for-the-badge&logo=apple&logoColor=white" alt="Get Enve Book Player"></a>
-  <a href="https://envemedia.com/books/#android"><img src="https://img.shields.io/badge/Android-open%20testing-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Test Enve Book Player for Android"></a>
-  <a href="https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/ios.yml"><img src="https://img.shields.io/github/actions/workflow/status/opisaac9001/Enve-Book-Player/ios.yml?branch=main&style=for-the-badge&label=iOS" alt="iOS CI status"></a>
-  <a href="https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml"><img src="https://img.shields.io/github/actions/workflow/status/opisaac9001/Enve-Book-Player/android.yml?branch=main&style=for-the-badge&label=Android" alt="Android CI status"></a>
-  <a href="https://github.com/opisaac9001/Enve-Book-Player/issues"><img src="https://img.shields.io/github/issues/opisaac9001/Enve-Book-Player?style=for-the-badge&color=F5921A" alt="Open issues"></a>
-  <a href="https://github.com/opisaac9001/Enve-Book-Player/discussions"><img src="https://img.shields.io/badge/GitHub-Discussions-24292F?style=for-the-badge&logo=github" alt="GitHub Discussions"></a>
-  <a href="https://discord.gg/Hw4nmXRehb"><img src="https://img.shields.io/badge/Discord-community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Discord community"></a>
-  <a href="https://buymeacoffee.com/envebookplayer"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=000000" alt="Support Enve on Buy Me a Coffee"></a>
+  <a href="https://apps.apple.com/us/app/enve-book-player/id6757518773"><img src="https://img.shields.io/badge/iOS-App%20Store-F5921A?style=for-the-badge&logo=apple&logoColor=white" alt="Download on the App Store"></a>
+  <a href="https://play.google.com/store/apps/details?id=com.enve.app"><img src="https://img.shields.io/badge/Android-Google%20Play-3DDC84?style=for-the-badge&logo=googleplay&logoColor=white" alt="Get it on Google Play"></a>
+  <a href="https://github.com/opisaac9001/Enve-Book-Player/releases/latest"><img src="https://img.shields.io/github/v/release/opisaac9001/Enve-Book-Player?style=for-the-badge&label=Android%20APK&color=F5921A" alt="Latest Android APK release"></a>
   <a href="./LICENSE.md"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-663399?style=for-the-badge" alt="AGPL-3.0-only license"></a>
 </p>
 
-Connect your own servers or import local files. Enve works without an Enve account or subscription.
-
-The [iOS app](ios/) uses Swift. The [Android app](android/) uses Kotlin and Jetpack Compose.
-
-The public `main` branch receives source snapshots from private development repositories.
-
-[Download Android 1.2 build 56](https://github.com/opisaac9001/Enve-Book-Player/releases/tag/v1.2.56), including the signed APK, matching source, and checksums.
-
-[Latest source changelog](CHANGELOG.md).
-
-## What it does
-
-| Feature | Details |
-| --- | --- |
-| **Listen** | Audiobooks and podcasts with chapters, queues, sleep timers, bookmarks, CarPlay, and offline downloads. |
-| **Read** | EPUB books and comics with a native Readium-based reader, annotations, themes, and reading controls. |
-| **Keep your place** | Playback and reading progress sync with supported servers and optional sync services. |
-| **Bring libraries together** | One library across multiple sources, with duplicate-edition merging where possible. |
-| **Read along** | Synchronized text and audio for compatible books. |
-| **Track and organize** | Collections, smart shelves, reading statistics, a journal, and widgets. |
-
-## Screenshots
-
-Screenshots from the iOS app.
-
 <p align="center">
-  <img src="./screenshots/ios/home.png" alt="Enve home screen" width="250">
-  <img src="./screenshots/ios/library.png" alt="Library" width="250">
-  <img src="./screenshots/ios/book-details.png" alt="Book details" width="250">
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="./docs/guides/getting-started.md">Get started</a> ·
+  <a href="./docs/README.md">Documentation</a> ·
+  <a href="./CHANGELOG.md">Changelog</a> ·
+  <a href="./SUPPORT.md">Help</a>
 </p>
 
-<p align="center">
-  <img src="./screenshots/ios/now-playing.png" alt="Audiobook player" width="250">
-  <img src="./screenshots/ios/reader.png" alt="Ebook reader" width="250">
-  <img src="./screenshots/ios/read-along.png" alt="Read-along player" width="250">
-</p>
+Connect the servers you already run or import your own files. Enve is free, with no subscription, advertising, or analytics. You do not need an Enve account to read or listen. Optional tips support development without unlocking features.
 
-## Supported libraries and services
-
-| Source type | Supported sources |
-| --- | --- |
-| **Audiobook and media servers** | Audiobookshelf, Plex, Jellyfin, Emby, Storyteller, Grimmory, BookOrbit, and Silo |
-| **Comics and ebooks** | Komga, Kavita, and OPDS catalogs |
-| **Files and feeds** | Local files, WebDAV, SMB, and RSS podcasts |
-| **Cloud and debrid** | Premiumize, Real-Debrid, and TorBox |
-
-Provider capabilities differ. The [documentation](https://envemedia.com/docs/) has current setup instructions and service-specific notes.
-
-Self-hosted SSO requires exact callback values. See [OIDC, SSO, and browser sign-in](docs/guides/oidc.md) for the complete iOS and Android service audit and setup for Audiobookshelf, Grimmory, BookOrbit, Komga, and Storyteller.
+This is the public source repository for both native apps: [Swift and SwiftUI on iOS](ios/), and [Kotlin and Compose on Android](android/). Enve does not include books; bring your own media or connect a supported library.
 
 ## Get the app
 
-Current TestFlight, Android testing, and availability information lives on the [Enve Book Player page](https://envemedia.com/books/). Enve is free, contains no advertising or analytics, and does not place a cloud service between the app and your library.
+| Device | Download | Requirements |
+| --- | --- | --- |
+| iPhone and iPad | [App Store](https://apps.apple.com/us/app/enve-book-player/id6757518773) | iOS / iPadOS 17 or later |
+| Android phones, tablets, and e-readers | [Google Play](https://play.google.com/store/apps/details?id=com.enve.app) | Android 8.0 or later |
+| Android, direct installation | [Latest GitHub release](https://github.com/opisaac9001/Enve-Book-Player/releases/latest) | Signed APK, corresponding source, and SHA-256 checksums |
 
-## Repository layout
+Store rollouts, GitHub APKs, and source snapshots can differ. Check the release notes for the version you install. The latest published GitHub APK at this documentation update is [1.2 build 63](https://github.com/opisaac9001/Enve-Book-Player/releases/tag/v1.2.63), which fixes incomplete Silo catalogs, filters, and older-server compatibility.
 
-| Platform | Source | Development guide | CI |
-| --- | --- | --- | --- |
-| iOS, iPadOS, watchOS, tvOS | [`ios/`](ios/) | [ios/DEVELOPMENT.md](ios/DEVELOPMENT.md) | [iOS CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/ios.yml) |
-| Android and Wear OS | [`android/`](android/) | [android/DEVELOPMENT.md](android/DEVELOPMENT.md) | [Android CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml) |
+## Screenshots
 
-## Building from source
+Real app captures from the [Enve website](https://envemedia.com/books/). Themes and controls vary by platform and release. Select an image to view it at full size.
 
-Clone once with submodules for either platform:
+### iPhone
+
+<p align="center">
+  <a href="./screenshots/ios/home.webp"><img src="./screenshots/ios/home.webp" alt="iPhone Hearth home with the current audiobook and Today's Stack" width="240"></a>
+  <a href="./screenshots/ios/library.webp"><img src="./screenshots/ios/library.webp" alt="iPhone library with source, shelf, and media filters" width="240"></a>
+  <a href="./screenshots/ios/now-playing.webp"><img src="./screenshots/ios/now-playing.webp" alt="iPhone audiobook player with book and chapter progress" width="240"></a>
+</p>
+
+<p align="center"><em>Hearth · Library · Now playing</em></p>
+
+### Android
+
+<p align="center">
+  <a href="./screenshots/android/home.webp"><img src="./screenshots/android/home.webp" alt="Android Hearth home with continue listening and recent books" width="240"></a>
+  <a href="./screenshots/android/library.webp"><img src="./screenshots/android/library.webp" alt="Android library with shelves, source filters, and book covers" width="240"></a>
+  <a href="./screenshots/android/now-playing.webp"><img src="./screenshots/android/now-playing.webp" alt="Android audiobook player with speed, sleep timer, chapters, and bookmarks" width="240"></a>
+</p>
+
+<p align="center"><em>Hearth · Library · Now playing</em></p>
+
+### Android e-ink
+
+<p align="center">
+  <a href="./screenshots/android/eink-library.webp"><img src="./screenshots/android/eink-library.webp" alt="High-contrast e-ink library with a compact book list" width="280"></a>
+  <a href="./screenshots/android/eink-reader.webp"><img src="./screenshots/android/eink-reader.webp" alt="E-ink EPUB reader with contents, bookmarks, notes, and read-aloud controls" width="280"></a>
+</p>
+
+[See the full gallery](screenshots/README.md), including book details, the iPhone reader, and both reading journals.
+
+## Read and listen your way
+
+| Feature | What you can do |
+| --- | --- |
+| Audiobooks and podcasts | Stream or download, navigate chapters, build a queue, adjust speed, add bookmarks, and set a sleep timer. |
+| Ebooks and comics | Read EPUBs, PDFs, and comics; adjust reading controls, highlight passages, and keep notes. Format support depends on the source and platform. |
+| A combined library | Browse multiple sources, filter by library and media type, organize collections, and bring related editions together. |
+| Progress and sync | Keep your place with supported servers and optional services such as KOReader/KOSync and Hardcover. iOS also supports iCloud sync. |
+| Read along | Follow synchronized text and narration in compatible books. Alignment and local processing requirements vary by platform and device. |
+| Profiles and journal | Keep readers' settings and history separate, and track reading, listening, goals, and completed books. |
+| Settings transfer | Move supported settings and sources between iOS and Android over the same Wi-Fi, or use an encrypted backup file. [Transfer guide](docs/guides/backup-and-transfer.md). |
+
+The apps have different release schedules and platform integrations. iOS includes CarPlay, AirPlay, and an Apple Watch companion; Android includes a dedicated e-ink mode. See [platforms and availability](docs/guides/platforms.md) before choosing a device for a particular feature.
+
+The source also includes [Book Clubs and a self-hosted server](ios/BookClubsServer/README.md) for reading plans, discussions, and polls. Native Clubs requires a configured service URL and is hidden in builds without one; its presence in this repository does not mean it is enabled in every store build.
+
+## Connect your library
+
+| Source type | Integrations |
+| --- | --- |
+| Audiobook and media servers | Audiobookshelf, Plex, Jellyfin, Emby, Storyteller, Grimmory, BookOrbit, Silo |
+| Ebook and comic catalogs | Komga, Kavita, OPDS |
+| Files and feeds | Local files, WebDAV, SMB, RSS podcasts |
+| Cloud and debrid services | Premiumize, Real-Debrid, TorBox |
+
+A connection does not imply that every provider can sync every format or annotation. Server version, account permissions, media format, and platform determine what is available. Start with the [server setup guide](https://envemedia.com/docs/servers.html) and the [OIDC / SSO guide](docs/guides/oidc.md) for browser sign-in and callback configuration.
+
+Optional iOS Google Drive, Dropbox, and OneDrive integrations require developer-owned OAuth configuration in source builds. Their public sign-in availability depends on provider approval and the distributed build; see [cloud import setup](ios/docs/reference/cloud-drive-import.md) and [OneDrive setup](ios/docs/reference/onedrive.md).
+
+## Documentation
+
+| I want to… | Start here |
+| --- | --- |
+| Add my first book or server | [Getting started](docs/guides/getting-started.md) |
+| Move to another device | [Backup and settings transfer](docs/guides/backup-and-transfer.md) |
+| Compare platforms and companion apps | [Platforms and availability](docs/guides/platforms.md) |
+| Configure self-hosted login | [OIDC, SSO, and browser sign-in](docs/guides/oidc.md) |
+| Learn playback, reading, downloads, or sync | [User guides](https://envemedia.com/docs/) |
+| Build or contribute | [Documentation index](docs/README.md) · [Contributing](CONTRIBUTING.md) |
+| Get help or report a bug | [Support](SUPPORT.md) |
+
+## Build from source
+
+Clone both platforms and their submodules:
 
 ```sh
 git clone --recurse-submodules https://github.com/opisaac9001/Enve-Book-Player.git
 cd Enve-Book-Player
 ```
 
-### iOS
+### iOS and iPadOS
 
-You need Xcode 26.4 or newer, an Apple-silicon Mac, and an iOS 17 or newer deployment target.
+Use an Apple-silicon Mac and Xcode 26.4 or newer. Duo-specific SDK APIs require Xcode 27.1; the deployment target remains iOS 17.
 
 ```sh
 cd ios
 open enve.xcodeproj
 ```
 
-Let Swift Package Manager resolve dependencies, then build the `enve` scheme for an Apple-silicon iOS Simulator. Device builds require your own Apple development team, bundle identifiers, and entitlements. Optional Google Drive and Dropbox support also require developer-owned OAuth applications.
-
-The complete iOS setup and signing notes are in [ios/DEVELOPMENT.md](ios/DEVELOPMENT.md).
+Resolve Swift packages and build the `enve` scheme for an Apple-silicon iOS Simulator. Device builds require your own development team, identifiers, and entitlements. Follow [iOS development](ios/DEVELOPMENT.md) for command-line builds, signing, optional OAuth configuration, and the `AllTests` plan.
 
 ### Android
 
-You need Android Studio, JDK 21, Android SDK 36, and Android NDK 27.2.12479018. Android 8.0 (API 26) is the minimum supported version.
+Use Android Studio, JDK 21, Android SDK 36.1, and NDK 27.2.12479018.
 
 ```sh
 cd android
 ./gradlew :app:assembleDebug
 ```
 
-The release build is unsigned and requires your own signing configuration. See [android/README.md](android/README.md) and [android/DEVELOPMENT.md](android/DEVELOPMENT.md) for the module map, device commands, Wear OS target, and full verification workflow.
+Run that `cd` from the repository root. The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Release builds require your own signing configuration. Follow [Android development](android/DEVELOPMENT.md) for tests, device installation, module boundaries, and Wear OS builds.
 
-## Contributing
+### Repository map and verification
 
-Bug fixes, accessibility improvements, provider work, documentation, and focused features are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md); Android contributors should also read [android/CONTRIBUTING.md](android/CONTRIBUTING.md). Use [Discussions](https://github.com/opisaac9001/Enve-Book-Player/discussions) for questions and early ideas, and Issues for reproducible bugs or agreed work.
+| Directory | Contents | Development guide |
+| --- | --- | --- |
+| [`ios/`](ios/) | iOS/iPadOS app, Watch companion, widgets, tvOS target | [iOS development](ios/DEVELOPMENT.md) |
+| [`android/`](android/) | Android app and Wear OS target | [Android development](android/DEVELOPMENT.md) |
+| [`ios/BookClubsServer/`](ios/BookClubsServer/) | Optional shared Book Clubs server and browser client | [Server setup and protocol](ios/BookClubsServer/README.md) |
+| [`docs/`](docs/) | User guides and shared contributor documentation | [Documentation index](docs/README.md) |
+| [`screenshots/`](screenshots/) | Public screenshot gallery and image sources | [Gallery](screenshots/README.md) |
 
-For app support and setup questions, use the central [Enve Support repository](https://github.com/opisaac9001/Enve-Support) or [Discord](https://discord.gg/Hw4nmXRehb). Please report security problems privately as described in [SECURITY.md](SECURITY.md).
+[iOS CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/ios.yml) checks provenance and the Xcode project. [Android CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml) checks provenance and compiles debug Kotlin. Neither workflow replaces full local builds, tests, and device verification.
 
-Repository guidance lives in [`CLAUDE.md`](CLAUDE.md), [`AGENTS.md`](AGENTS.md), and the platform-specific guides. Files beginning with `// AGENT-LOCKED` follow the advisory protocol in the owning platform's `AGENTS.md`.
+The public `main` branch receives reviewed source snapshots from the development repositories. Use [release assets](https://github.com/opisaac9001/Enve-Book-Player/releases) for source matching a published APK, and [CHANGELOG.md](CHANGELOG.md) for source changes.
+
+## Contributing and support
+
+Focused bug fixes, accessibility improvements, provider work, documentation, and screenshots are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the owning platform's development guide before changing code.
+
+Use [Issues](https://github.com/opisaac9001/Enve-Book-Player/issues) for reproducible bugs, [Discussions](https://github.com/opisaac9001/Enve-Book-Player/discussions) for questions and proposals, and [Discord](https://discord.gg/Hw4nmXRehb) for the community. [SUPPORT.md](SUPPORT.md) explains what to include in a report. Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
+
+[Support development on Buy Me a Coffee](https://buymeacoffee.com/envebookplayer).
+
+<details>
+<summary><strong>Acknowledgements and community thanks</strong></summary>
 
 ## Acknowledgements
 
@@ -187,20 +233,7 @@ Enve is especially grateful to its financial supporters:
 
 Thank you for directly supporting Enve's continued development.
 
-## Important links
-
-| Resource | Link |
-| --- | --- |
-| Enve Media | [envemedia.com](https://envemedia.com/) |
-| iOS Book Player and downloads | [envemedia.com/books](https://envemedia.com/books/) |
-| Android edition | [Source](android/) · [Status and open testing](https://envemedia.com/books/#android) |
-| Documentation | [envemedia.com/docs](https://envemedia.com/docs/) |
-| FAQ | [envemedia.com/faq](https://envemedia.com/faq.html) |
-| Questions and ideas | [GitHub Discussions](https://github.com/opisaac9001/Enve-Book-Player/discussions) |
-| Bugs and tracked work | [GitHub Issues](https://github.com/opisaac9001/Enve-Book-Player/issues) |
-| General Enve support | [Enve Support](https://github.com/opisaac9001/Enve-Support) |
-| Community | [Discord](https://discord.gg/Hw4nmXRehb) |
-| Support development | [Buy Me a Coffee](https://buymeacoffee.com/envebookplayer) |
+</details>
 
 ## License
 
