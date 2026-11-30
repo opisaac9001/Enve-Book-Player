@@ -229,9 +229,15 @@ struct PassageAlignmentStoreTests {
         try Data(count: 64).write(to: writer.acousticDirectory.appendingPathComponent("window.plist"))
 
         // A fresh store reads from disk, so this load is suspended when the removal runs.
+        // Task.immediate starts the load before removeAll; a single yield can let the disk read finish first.
         let store = PassageAlignmentStore(root: root)
-        let load = Task { await store.mappingSet(for: identity) }
-        await Task.yield()
+        let load: Task<PassageMappingSet?, Never>
+        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
+            load = Task.immediate { await store.mappingSet(for: identity) }
+        } else {
+            load = Task { await store.mappingSet(for: identity) }
+            await Task.yield()
+        }
         await store.removeAll()
         #expect(await load.value == nil)
         #expect(store.cachedMappingSet(ebookStableId: "ebook", audiobookStableId: "audio") == nil)
