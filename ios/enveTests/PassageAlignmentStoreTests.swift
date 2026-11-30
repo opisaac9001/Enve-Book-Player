@@ -228,17 +228,25 @@ struct PassageAlignmentStoreTests {
         try FileManager.default.createDirectory(at: writer.acousticDirectory, withIntermediateDirectories: true)
         try Data(count: 64).write(to: writer.acousticDirectory.appendingPathComponent("window.plist"))
 
-        // A fresh store reads from disk, so this load is suspended when the removal runs.
-        // Task.immediate starts the load before removeAll; a single yield can let the disk read finish first.
-        let store = PassageAlignmentStore(root: root)
-        let load: Task<PassageMappingSet?, Never>
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
-            load = Task.immediate { await store.mappingSet(for: identity) }
-        } else {
-            load = Task { await store.mappingSet(for: identity) }
-            await Task.yield()
+        let readStarted = AsyncStream<PassageMappingSet?>.makeStream()
+        let resumeRead = AsyncStream<Void>.makeStream()
+        defer {
+            readStarted.continuation.finish()
+            resumeRead.continuation.finish()
+        }
+        let store = PassageAlignmentStore(root: root, loadMapping: { url in
+            let stored = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(PassageMappingSet.self, from: $0) }
+            readStarted.continuation.yield(stored)
+            readStarted.continuation.finish()
+            for await _ in resumeRead.stream {}
+            return stored
+        })
+        let load = Task { await store.mappingSet(for: identity) }
+        for await stored in readStarted.stream {
+            #expect(stored?.mappings.count == 3)
         }
         await store.removeAll()
+        resumeRead.continuation.finish()
         #expect(await load.value == nil)
         #expect(store.cachedMappingSet(ebookStableId: "ebook", audiobookStableId: "audio") == nil)
         #expect(await store.mappingSet(for: identity) == nil)
