@@ -1748,7 +1748,7 @@
 			repositoryURL = "https://github.com/readium/ZIPFoundation.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 3.0.1;
+				minimumVersion = 3.0.2;
 			};
 		};
 		1DTV0001000000000000C0Z1 /* XCRemoteSwiftPackageReference "Zip" */ = {
