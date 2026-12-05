@@ -2,6 +2,8 @@ package com.enve.bookorbit.sync
 
 import android.util.Log
 import com.enve.bookorbit.BookOrbitProviderAdapter
+import com.enve.bookorbit.BookOrbitRepository
+import com.enve.bookorbit.bookOrbitActiveEpubFileId
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.ConnectionRegistry
 import com.enve.core.data.local.PendingBookMutationKind
@@ -16,6 +18,11 @@ import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.remote.ConnectionScope
 import com.enve.core.data.sync.ProviderSyncResult
 import com.enve.core.data.sync.ProviderSyncStrategy
+import com.enve.core.reader.EpubBridgeCheckpointCodec
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -25,6 +32,7 @@ import javax.inject.Singleton
 @Singleton
 class BookOrbitSyncStrategy @Inject constructor(
     private val adapter: BookOrbitProviderAdapter,
+    private val repository: BookOrbitRepository,
     private val bookCacheDao: BookCacheDao,
     private val connectionRegistry: ConnectionRegistry,
     private val historySync: BookOrbitHistorySessionSync,
@@ -100,7 +108,7 @@ class BookOrbitSyncStrategy @Inject constructor(
                 }
 
                 val nowMs = System.currentTimeMillis()
-                for (book in continueBooks.distinctBy { it.uniqueKey }) {
+                for (book in continueBooks.distinctBy { it.uniqueKey to it.mediaType }) {
                     try {
                         val remote = book.copy(
                             source = BookSource.BOOKORBIT,
@@ -108,7 +116,13 @@ class BookOrbitSyncStrategy @Inject constructor(
                         )
                         val existing = bookCacheDao.getByCacheKey(remote.uniqueKey)
                         if (existing == null) {
-                            val cached = remote.toCachedBook(nowMs).let { row ->
+                            val canonical = withContext(ConnectionScope.asContextElement(connection.id)) {
+                                repository.getBook(remote.id, remote.libraryId).getOrThrow()
+                            }
+                            val initial = if (remote.mediaType == AppMediaType.EBOOK && canonical.mediaType == AppMediaType.AUDIOBOOK) {
+                                canonical.copy(epubProgress = remote.epubProgress, epubLocator = remote.epubLocator, lastReadTime = remote.lastReadTime)
+                            } else remote
+                            val cached = initial.toCachedBook(nowMs).let { row ->
                                 if (remote.lastReadTime > 0L) row else row.copy(lastReadTime = 0L)
                             }
                             bookCacheDao.upsert(listOf(cached))
@@ -117,15 +131,26 @@ class BookOrbitSyncStrategy @Inject constructor(
                         }
 
                         val local = existing.toBook()
-                        val localProgress = local.syncProgress()
+                        val reading = remote.mediaType == AppMediaType.EBOOK
+                        val localFileId = bookOrbitActiveEpubFileId(local.epubLocator)
+                        val sameEbookFile = !reading || (localFileId == null && local.mediaType == AppMediaType.EBOOK) || (localFileId != null && withContext(ConnectionScope.asContextElement(connection.id)) {
+                            repository.getEbookResource(local.id)?.providerFileId == localFileId.toString()
+                        })
+                        val localProgress = if (reading) {
+                            if (sameEbookFile) local.epubProgress ?: 0f else 0f
+                        } else local.progress
                         val remoteProgress = remote.syncProgress()
+                        val readingUpdatedAt = EpubBridgeCheckpointCodec.decode(local.epubLocator)?.observedAt
+                            ?: runCatching { Json.parseToJsonElement(local.epubLocator.orEmpty()).jsonObject["observedAt"]?.jsonPrimitive?.longOrNull }.getOrNull()
+                            ?: local.lastReadTime.takeIf { local.mediaType == AppMediaType.EBOOK }
+                        val localUpdatedAt = if (reading) readingUpdatedAt else local.lastReadTime
                         when (
                             BookOrbitProgressResolver.resolve(
                                 localPercentage = localProgress,
-                                localUpdatedAt = local.lastReadTime.takeIf { it > 0L },
+                                localUpdatedAt = localUpdatedAt?.takeIf { it > 0L && sameEbookFile },
                                 remotePercentage = remoteProgress,
                                 remoteUpdatedAt = remote.lastReadTime.takeIf { it > 0L },
-                                localLocator = local.epubLocator.takeIf { local.mediaType == AppMediaType.EBOOK },
+                                localLocator = local.epubLocator.takeIf { reading && sameEbookFile },
                                 remoteLocator = remote.epubLocator.takeIf { remote.mediaType == AppMediaType.EBOOK },
                             )
                         ) {
@@ -144,7 +169,7 @@ class BookOrbitSyncStrategy @Inject constructor(
                             }
                             BookOrbitProgressDecision.PUSH -> {
                                 val result = withContext(ConnectionScope.asContextElement(connection.id)) {
-                                    if (local.mediaType == AppMediaType.EBOOK) {
+                                    if (reading) {
                                         adapter.syncEbookProgress(
                                             bookId = local.id,
                                             percentage = localProgress,

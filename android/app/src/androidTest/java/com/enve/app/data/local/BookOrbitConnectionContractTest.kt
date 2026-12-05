@@ -139,6 +139,47 @@ class BookOrbitConnectionContractTest {
         }
     }
 
+    @Test fun mixedFormatsKeepReadingWritesAndSessionsOnTheirOpenedFile() = runBlocking {
+        ProfileServerSyncStore(resources.context, resources.locations).setEnabled(true)
+        val files = listOf(
+            BookOrbitFileDto(410, "mp3", "primary"),
+            BookOrbitFileDto(411, "epub", "content"),
+            BookOrbitFileDto(412, "epub", "content", mediaOverlay = BookOrbitMediaOverlayDto(true)),
+        )
+        val writtenFiles = mutableListOf<Int>()
+        val repository = repository { method, args -> when (method) {
+            "book" -> Response.success(BookOrbitBookDetailDto(id = 41, files = files))
+            "ebookProgress" -> {
+                assertEquals(412, args[0])
+                Response.success(BookOrbitFileProgressDto(percentage = 0.0))
+            }
+            "updateEbookProgress", "saveReadingSession" -> {
+                writtenFiles += args[0] as Int
+                Response.success(Unit)
+            }
+            else -> error("Unexpected API: $method")
+        } }
+        val book = repository.getBook("41", "1").getOrThrow()
+        assertTrue(book.hasAudio && book.hasEbook && book.readAlongAvailable)
+        assertEquals(AppMediaType.AUDIOBOOK, book.mediaType)
+        assertEquals("412", repository.getEbookResource("41")!!.providerFileId)
+        assertNull(repository.fetchEbookProgress(book).getOrThrow())
+        val locator = com.enve.core.reader.EpubBridgeCheckpointCodec.encode(com.enve.core.reader.EpubBridgeCheckpoint(
+            publicationSha256 = "plain", providerFileId = "411", observedAt = 1L,
+            sourceEngine = com.enve.core.reader.ReaderEngineKind.FOLIATE,
+            epubCfi = "epubcfi(/6/2!/4/2:10)",
+        ))
+        assertTrue(repository.syncEbookProgress("41", 0.7f, null).isFailure)
+        repository.syncEbookProgress("41", 0.7f, locator).getOrThrow()
+        val now = java.time.Instant.now()
+        repository.saveReadingSession(book.copy(mediaType = AppMediaType.EBOOK, epubLocator = locator),
+            "plain", now, now.plusSeconds(10), 10, 0.1, 0.7).getOrThrow()
+        repository.saveReadingSession(book.copy(mediaType = AppMediaType.EBOOK, epubLocator = locator.replace("411", "412")),
+            "narrated", now, now.plusSeconds(10), 10, 0.1, 0.7).getOrThrow()
+        repository.saveReadingSession(book, "audio", now, now.plusSeconds(10), 10, 0.1, 0.7).getOrThrow()
+        assertEquals(listOf(411, 411, 412, 410), writtenFiles)
+    }
+
     @Test fun recentBooksAskForNewestFirstInsteadOfReversingAnArbitraryPage() = runBlocking {
         val repository = repository { method, args -> when (method) {
             "libraries" -> Response.success(listOf(BookOrbitLibraryDto(1, "Books")))

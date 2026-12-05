@@ -16,7 +16,6 @@ import com.enve.bookorbit.dto.BookOrbitCollectionOrderItem
 import com.enve.bookorbit.dto.BookOrbitCollectionOrderRequest
 import com.enve.bookorbit.dto.BookOrbitCollectionRequest
 import com.enve.bookorbit.dto.BookOrbitCreateAnnotationRequest
-import com.enve.bookorbit.dto.BookOrbitEbookProgressRequest
 import com.enve.bookorbit.dto.BookOrbitFileDto
 import com.enve.bookorbit.dto.BookOrbitPaginationRequest
 import com.enve.bookorbit.dto.BookOrbitReadingSessionRequest
@@ -38,6 +37,7 @@ import com.enve.core.data.model.ReaderAnnotation
 import com.enve.core.data.provider.ProviderMutationException
 import com.enve.core.data.provider.ProviderPlaybackSession
 import com.enve.core.data.provider.ProviderEbookResource
+import com.enve.core.reader.EpubBridgeCheckpointCodec
 import com.enve.core.data.sync.SyncSnapshot
 import com.enve.core.data.sync.AcceptedAnnotation
 import com.enve.core.data.sync.AnnotationsPushResult
@@ -227,12 +227,13 @@ class BookOrbitRepository @Inject constructor(
                         val book = getBook(item.bookId.toString(), null).getOrNull() ?: return@async null
                         val listening = item.fileFormat?.let(::isAudio) ?: (book.mediaType == AppMediaType.AUDIOBOOK)
                         if ((kind == ContinueKind.LISTENING) != listening) return@async null
+                        val ebookFileId = if (listening) null else primaryEbookFileId(book.id)
+                        if (!listening && item.fileId != null && item.fileId != ebookFileId) return@async null
                         val exact = if (listening) {
                             runSuspendCatching { fetchDirectAudiobookProgress(book) }.getOrNull()
                         } else {
                             runSuspendCatching {
-                                item.fileId?.let { fetchDirectEbookProgress(it) }
-                                    ?: fetchEbookProgress(book).getOrNull()
+                                ebookFileId?.let { fetchDirectEbookProgress(it) }
                             }.getOrNull()
                         }
                         val widgetProgress = ((item.progress ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
@@ -435,21 +436,21 @@ class BookOrbitRepository @Inject constructor(
     ): Result<Unit> = runSuspendCatching {
         val syncStartedAt = System.currentTimeMillis()
         if (!serverSync.isEnabled) return@runSuspendCatching
-        val fileId = primaryEbookFileId(bookId) ?: error("BookOrbit ebook file unavailable")
+        val fileId = ebookFileIdForWrite(bookId, locator)
         if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
         val response = api.updateEbookProgress(
             fileId = fileId,
-            request = BookOrbitEbookProgressRequest(
-                percentage = (percentage * 100.0).coerceIn(0.0, 100.0),
-                cfi = bookOrbitFoliateCfi(locator),
-            ),
+            request = bookOrbitEbookProgressRequest(percentage, locator),
         )
         if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit ebook progress sync failed", response))
     }
 
     suspend fun fetchEbookProgress(book: Book): Result<SyncSnapshot?> = runSuspendCatching {
         if (!serverSync.isEnabled) return@runSuspendCatching null
-        val fileId = primaryEbookFileId(book.id) ?: return@runSuspendCatching null
+        val checkpoint = EpubBridgeCheckpointCodec.decode(book.epubLocator)
+        val fileId = bookOrbitActiveEpubFileId(book.epubLocator)
+            ?: (if (checkpoint == null) primaryEbookFileId(book.id) else null)
+            ?: return@runSuspendCatching null
         fetchDirectEbookProgress(fileId)
     }
 
@@ -458,7 +459,7 @@ class BookOrbitRepository @Inject constructor(
         if (response.code() == 404 || response.code() == 204) return null
         if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit ebook progress pull failed", response))
         val dto = response.body() ?: return null
-        return bookOrbitEbookSnapshot(dto.cfi, dto.percentage, bookOrbitDateMillis(dto.textPositionUpdatedAt))
+        return dto.toEbookSnapshot(fileId)
     }
 
     suspend fun updateBookStatus(bookId: String, status: String): Result<Unit> = runSuspendCatching {
@@ -608,11 +609,11 @@ class BookOrbitRepository @Inject constructor(
         if (!serverSync.accepts(startedAt.toEpochMilli())) return@runSuspendCatching
         if (durationSeconds < 10) return@runSuspendCatching
         val detailed = getBook(book.id, book.libraryId).getOrElse { book }
-        val fileId = if (book.mediaType == AppMediaType.AUDIOBOOK && positionSec != null) {
-            currentFileAndOffset(detailed, positionSec).first
-        } else {
-            detailed.audioTracks.firstOrNull()?.fileId?.toIntOrNull()
-                ?: primaryEbookFileId(book.id)
+        val fileId = when {
+            book.mediaType == AppMediaType.EBOOK ->
+                ebookFileIdForWrite(book.id, book.epubLocator)
+            positionSec != null -> currentFileAndOffset(detailed, positionSec).first
+            else -> detailed.audioTracks.firstOrNull()?.fileId?.toIntOrNull()
         } ?: error("BookOrbit reading-session file unavailable")
         if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
         val response = api.saveReadingSession(
@@ -692,7 +693,7 @@ class BookOrbitRepository @Inject constructor(
     private fun BookOrbitBookCardDto.toBook(libraryId: String?): Book {
         val audioFiles = files.filter { it.isContent && it.isAudio }
         val ebookFiles = files.filter { it.isContent && it.isReadable }
-        val ebookFile = ebookFiles.firstOrNull { it.role == "primary" } ?: ebookFiles.firstOrNull()
+        val ebookFile = preferredBookOrbitEbook(files)
         val isAudiobook = audioFiles.isNotEmpty()
         val hasNarration = ebookFile?.mediaOverlay?.available == true
         val primaryFile = if (isAudiobook) {
@@ -731,14 +732,14 @@ class BookOrbitRepository @Inject constructor(
             audioTracks = tracks,
             hasAudio = isAudiobook || hasNarration,
             hasEbook = ebookFiles.isNotEmpty(),
-            readAlongAvailable = !isAudiobook && hasNarration,
+            readAlongAvailable = hasNarration,
         )
     }
 
     private fun BookOrbitBookDetailDto.toBook(fallbackLibraryId: String?): Book {
         val audioFiles = files.filter { it.isContent && it.isAudio }
         val ebookFiles = files.filter { it.isContent && it.isReadable }
-        val ebookFile = ebookFiles.firstOrNull { it.role == "primary" } ?: ebookFiles.firstOrNull()
+        val ebookFile = preferredBookOrbitEbook(files)
         val isAudiobook = audioFiles.isNotEmpty()
         val hasNarration = ebookFile?.mediaOverlay?.available == true
         val primaryFile = if (isAudiobook) {
@@ -783,7 +784,7 @@ class BookOrbitRepository @Inject constructor(
             audioTracks = tracks,
             hasAudio = isAudiobook || hasNarration,
             hasEbook = ebookFiles.isNotEmpty(),
-            readAlongAvailable = !isAudiobook && hasNarration,
+            readAlongAvailable = hasNarration,
         )
     }
 
@@ -879,6 +880,14 @@ class BookOrbitRepository @Inject constructor(
         return null to globalPositionSec
     }
 
+    private suspend fun ebookFileIdForWrite(bookId: String, locator: String?): Int {
+        bookOrbitActiveEpubFileId(locator)?.let { return it }
+        check(EpubBridgeCheckpointCodec.decode(locator) == null) { "Open this BookOrbit ebook online before syncing its position" }
+        val file = primaryEbookFile(bookId) ?: error("BookOrbit ebook file unavailable")
+        check(file.mediaOverlay?.available != true) { "Open this BookOrbit narrated ebook online before syncing its position" }
+        return file.id
+    }
+
     private suspend fun primaryEbookFileId(bookId: String): Int? {
         return primaryEbookFile(bookId)?.id
     }
@@ -888,10 +897,7 @@ class BookOrbitRepository @Inject constructor(
         val response = api.book(id)
         if (!response.isSuccessful) return null
         val detail = response.body() ?: return null
-        return detail.files
-            .filter { it.isContent && it.isReadable }
-            .firstOrNull { it.role.equals("primary", ignoreCase = true) }
-            ?: detail.files.firstOrNull { it.isContent && it.isReadable }
+        return preferredBookOrbitEbook(detail.files)
     }
 
     private fun coverUrl(bookId: Int): String = endpoints.coverUrl(bookId)

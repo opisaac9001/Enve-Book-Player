@@ -250,7 +250,7 @@ final class ReaderInitialLocationResolver {
         for step in ranking {
             switch step {
             case .overlayRestore:
-                if let rawLocator, let parsed,
+                if let rawLocator,
                     let overlayLocation = await readAloud.resolvedInitialLocation(
                         rawLocator: rawLocator,
                         parsed: parsed,

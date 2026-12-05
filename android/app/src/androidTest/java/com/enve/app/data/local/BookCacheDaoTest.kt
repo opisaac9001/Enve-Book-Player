@@ -431,6 +431,38 @@ class BookCacheDaoTest {
     }
 
     @Test
+    fun bookOrbitReadingAndListeningKeepSeparateProgress() = runBlocking {
+        val book = cachedBook(id = "mixed").copy(
+            source = "BOOKORBIT", mediaType = "AUDIOBOOK", hasAudio = true, hasEbook = true,
+            currentTime = 40L, readProgress = 0.4f, epubProgress = 0.2f, epubLocator = "reader-checkpoint",
+        )
+        dao.upsert(listOf(book))
+        dao.updateUnifiedProgress(book.id, book.connectionId, 1f, -1L, "finished-epub", 5_000L)
+        var row = dao.getByCacheKey(book.cacheKey)!!
+        assertEquals(40L, row.currentTime)
+        assertEquals(0.4f, row.readProgress)
+        assertEquals(false, row.isFinished)
+        assertEquals(book.lastReadTime, row.lastReadTime)
+        assertEquals(true, row.inProgress)
+        assertEquals(1f, row.epubProgress)
+        dao.updateAudiobookProgress(book.cacheKey, 0.6f, 60L, 6_000L)
+        row = dao.getByCacheKey(book.cacheKey)!!
+        assertEquals(1f, row.epubProgress)
+        assertEquals("finished-epub", row.epubLocator)
+        dao.updateUnifiedProgress(book.id, book.connectionId, 0.7f, 70L, null, 7_000L)
+        row = dao.getByCacheKey(book.cacheKey)!!
+        assertEquals(0.7f, row.readProgress)
+        assertEquals(70L, row.currentTime)
+        assertEquals(1f, row.epubProgress)
+        assertEquals("finished-epub", row.epubLocator)
+        dao.upsert(listOf(book.copy(currentTime = 0L, readProgress = 0f, epubProgress = 0f)))
+        dao.updateUnifiedProgress(book.id, book.connectionId, 0.45f, -1L, "reading", 8_000L)
+        assertEquals(true, dao.getByCacheKey(book.cacheKey)!!.inProgress)
+        dao.updateUnifiedProgress(book.id, book.connectionId, 1f, -1L, "finished", 9_000L)
+        assertEquals(false, dao.getByCacheKey(book.cacheKey)!!.inProgress)
+    }
+
+    @Test
     fun observeCountExcludingLibrariesUsesCompositeLibraryIdentity() = runBlocking {
         dao.upsert(listOf(
             cachedBook(id = "hidden").copy(libraryId = "connection-a::manga"),

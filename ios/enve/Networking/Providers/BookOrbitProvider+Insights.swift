@@ -397,7 +397,7 @@ extension BookOrbitProvider {
     }
 
     private func requestRelated(bookId: String, path: String) async throws -> [RelatedBook] {
-        guard let id = Int(bookId) else { throw ProviderError.invalidURL }
+        guard let id = Int(Self.remoteBookID(bookId)) else { throw ProviderError.invalidURL }
         return try await requestJSON("books/\(id)/\(path)")
     }
 

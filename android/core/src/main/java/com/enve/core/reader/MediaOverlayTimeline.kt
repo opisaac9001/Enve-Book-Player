@@ -93,6 +93,11 @@ class MediaOverlayTimeline(
         return candidates.first()
     }
 
+    fun narrationClipIndex(href: String, fragment: String): Int? =
+        clipIndicesByFragment[fragment]?.firstOrNull {
+            normalizedHref(clips[it].textHref) == normalizedHref(href)
+        }
+
     fun clipIndexAtAudioTime(time: Double): Int? {
         if (clipIndicesByAudioStart.isEmpty()) return null
         val clampedTime = time.coerceIn(0.0, totalAudioDuration)
@@ -280,9 +285,9 @@ class MediaOverlayTimeline(
         private fun normalizedHref(href: String): String =
             EpubPackage.percentDecoded(href.substringBefore('#')).trim('/').lowercase()
 
-        fun load(epubFile: File): MediaOverlayTimeline? = EpubArchive.open(epubFile).use(::load)
+        fun load(epubFile: File): MediaOverlayTimeline? = EpubArchive.open(epubFile).use { load(it) }
 
-        fun load(archive: EpubArchive): MediaOverlayTimeline? {
+        fun load(archive: EpubArchive, includeTextProgressions: Boolean = true): MediaOverlayTimeline? {
             val spine = archive.epubPackage.spine
             val clips = ArrayList<Clip>()
             val audioDurations = HashMap<String, Double>()
@@ -302,7 +307,9 @@ class MediaOverlayTimeline(
                 clips += parsed
             }
             if (clips.isEmpty()) return null
-            return MediaOverlayTimeline(clips, audioDurations, textProgressions(archive, clips))
+            return MediaOverlayTimeline(
+                clips, audioDurations, if (includeTextProgressions) textProgressions(archive, clips) else emptyList(),
+            )
         }
 
         private fun textProgressions(archive: EpubArchive, clips: List<Clip>): List<Double> {

@@ -509,8 +509,9 @@ class AuthViewModel @Inject constructor(
                     username = if (current.selectedSource == BookSource.SILO) prefs.username.first().orEmpty() else current.username,
                     editingConnectionId = siloConnectionId ?: current.editingConnectionId,
                 )
-                val connectionId = upsertConnectionForCurrentState(connState)
-                storePerConnectionCredentials(connectionId, connState.username, current.password)
+                val connectionId = upsertConnectionForCurrentState(connState) { id ->
+                    storePerConnectionCredentials(id, connState.username, current.password)
+                }
                 prefs.setActiveConnectionId(connectionId)
                 _state.update {
                     it.copy(
@@ -660,8 +661,9 @@ class AuthViewModel @Inject constructor(
                     username = if (current.selectedSource == BookSource.SILO) prefs.username.first().orEmpty() else current.username,
                     editingConnectionId = siloConnectionId ?: current.editingConnectionId,
                 )
-                val connectionId = upsertConnectionForCurrentState(connState)
-                storePerConnectionCredentials(connectionId, connState.username, null)
+                val connectionId = upsertConnectionForCurrentState(connState) { id ->
+                    storePerConnectionCredentials(id, connState.username, null)
+                }
                 prefs.setActiveConnectionId(connectionId)
                 if (current.selectedSource == BookSource.TORBOX) {
                     prepareCloudRootSelection(connectionId)
@@ -1263,8 +1265,9 @@ class AuthViewModel @Inject constructor(
                             authMode = ConnectionAuthMode.SSO,
                         )
                     }
-                    val connectionId = upsertConnectionForCurrentState(connState)
-                    bookOrbitOidcFlow.persistTokensForConnection(connectionId, result.username)
+                    val connectionId = upsertConnectionForCurrentState(connState) { id ->
+                        bookOrbitOidcFlow.persistTokensForConnection(id, result.username)
+                    }
                     prefs.setActiveBookSource(BookSource.BOOKORBIT)
                     prefs.saveServerInfo(result.serverUrl, result.username)
                     prefs.setActiveConnectionId(connectionId)
@@ -1742,13 +1745,18 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    private suspend fun upsertConnectionForCurrentState(state: AuthState): String {
+    private suspend fun upsertConnectionForCurrentState(
+        state: AuthState,
+        storeCredentials: (suspend (String) -> Unit)? = null,
+    ): String {
         val normalizedUrl = state.serverUrl.trim().trimEnd('/')
         val username = state.username.ifBlank { "token-user" }
         val existingConnectionId = state.editingConnectionId
         val connectionId = existingConnectionId ?: "${state.selectedSource.name}|$normalizedUrl|$username".lowercase()
-        val existingConnection = existingConnectionId
-            ?.let { id -> connectionRegistry.getConnectionsSync().find { it.id == id } }
+        val registeredConnection = if (existingConnectionId != null || storeCredentials != null) {
+            connectionRegistry.getConnectionsSync().find { it.id == connectionId }
+        } else null
+        val existingConnection = registeredConnection.takeIf { existingConnectionId != null }
 
         if (normalizedUrl.isBlank()) return connectionId
         if (existingConnection != null &&
@@ -1763,6 +1771,11 @@ class AuthViewModel @Inject constructor(
             }
         }
 
+        val canStoreBeforePublishing = registeredConnection == null || (
+            registeredConnection.source == state.selectedSource &&
+                registeredConnection.serverUrl == normalizedUrl && registeredConnection.username == username
+            )
+        if (canStoreBeforePublishing) storeCredentials?.invoke(connectionId)
         connectionRegistry.upsert(
             ProviderConnection(
                 id = connectionId,
@@ -1783,6 +1796,7 @@ class AuthViewModel @Inject constructor(
                 cloudRootPaths = existingConnection?.cloudRootPaths.orEmpty(),
             )
         )
+        if (!canStoreBeforePublishing) storeCredentials?.invoke(connectionId)
         prefs.clearPendingLoginContext()
 
         if (state.selectedSource == BookSource.KOMGA) {

@@ -262,6 +262,7 @@ nonisolated enum EpubCFI {
         forCFI cfi: String,
         totalProgression: Double,
         selectedText: String? = nil,
+        preferTextAnchor: Bool = false,
         epubFileURL: URL
     ) async -> String? {
         let work = Task.detached(priority: .utility) { () -> String? in
@@ -270,7 +271,7 @@ nonisolated enum EpubCFI {
             guard let spineIndex = EpubCFI.spineIndex(of: parsed, in: archive.package) else { return nil }
             let document = try await archive.document(spineIndex: spineIndex)
             guard document.isWellFormed, let point = document.resolve(parsed.local) else { return nil }
-            let fragments = await archive.overlayFragmentIDs(spineIndex: spineIndex)
+            let fragments = preferTextAnchor ? [] : await archive.overlayFragmentIDs(spineIndex: spineIndex)
             var locator = readiumLocator(
                 at: point,
                 in: document,
@@ -288,6 +289,41 @@ nonisolated enum EpubCFI {
             return jsonString(locator)
         }
         return await outcome(of: work, describing: "EPUB CFI resolution failed")
+    }
+
+    static func resolvingExactTextBookmark(_ locatorJSON: String, epubFileURL: URL) async -> String? {
+        guard let locations = jsonObject(locatorJSON)?["locations"] as? [String: Any],
+            locations["envePreferTextAnchor"] as? Bool == true,
+            let cfi = EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: locatorJSON))
+        else { return nil }
+        return await readiumLocatorJSON(
+            forCFI: cfi,
+            totalProgression: EpubLocationBridge.totalProgression(from: locatorJSON) ?? 0,
+            preferTextAnchor: true,
+            epubFileURL: epubFileURL
+        )
+    }
+
+    static func resolvingMediaOverlayLocator(_ locatorJSON: String, epubFileURL: URL) async -> String? {
+        guard var object = jsonObject(locatorJSON),
+            let locations = object["locations"] as? [String: Any]
+        else { return nil }
+        if let href = object["href"] as? String, !href.isEmpty { return locatorJSON }
+        if let section = locations["enveSpineIndex"] as? Int {
+            let work = Task.detached(priority: .utility) { () -> String? in
+                let archive = try await EpubArchive(url: epubFileURL)
+                return archive.package.spine.indices.contains(section) ? archive.package.spine[section].href : nil
+            }
+            guard let href = await outcome(of: work, describing: "EPUB narration section resolution failed") else { return nil }
+            object["href"] = href
+            return jsonString(object)
+        }
+        guard let cfi = EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: locatorJSON)) else { return nil }
+        return await readiumLocatorJSON(
+            forCFI: cfi,
+            totalProgression: EpubLocationBridge.totalProgression(from: locatorJSON) ?? 0,
+            epubFileURL: epubFileURL
+        )
     }
 
     private static func outcome(of work: Task<String?, Error>, describing failure: String) async -> String? {

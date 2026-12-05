@@ -617,7 +617,12 @@ class MediaOverlayEngine(
         pendingPlaybackCommand = beginPlaybackCommand(coordinator, session)
     }
 
-    fun play(textHref: String, fragmentId: String? = null, resourceProgression: Double? = null) {
+    fun play(
+        textHref: String,
+        fragmentId: String? = null,
+        resourceProgression: Double? = null,
+        offsetInClipMs: Long? = null,
+    ) {
         val coordinator = playback
         val session = playbackSession
         if (coordinator == null || session == null) {
@@ -640,7 +645,7 @@ class MediaOverlayEngine(
 
             val activeCh = currentChapter
             val activeIdx = currentClipIndexInternal
-            if (activeCh != null && activeIdx != null && activeCh.spineHref == normalizedHref) {
+            if (offsetInClipMs == null && activeCh != null && activeIdx != null && activeCh.spineHref == normalizedHref) {
                 val activeClip = activeCh.clips?.getOrNull(activeIdx)
                 if (activeClip != null && (fragmentId == null || activeClip.textFragmentId == fragmentId)) {
                     if (preparedAudioHref == activeClip.audioHref && coordinator.hasMediaItem(session.id)) {
@@ -663,7 +668,7 @@ class MediaOverlayEngine(
                 onPlaybackInfo?.invoke("Couldn't match read aloud to this page. Starting from the chapter beginning.")
             }
 
-            startPlayback(chapter, startIndex, playWhenReady = true, notifyClipChanged = true, command)
+            startPlayback(chapter, startIndex, playWhenReady = true, notifyClipChanged = true, command, offsetInClipMs)
         }
     }
 
@@ -869,7 +874,7 @@ class MediaOverlayEngine(
     suspend fun bestClipForFragment(fragmentId: String, preferredTextHref: String?): SmilClip? {
         ensureDiscovered()
         val preferredNormalized = preferredTextHref?.let(::normalizeHref)
-        val preferredChapter = preferredNormalized?.let(chapterByHref::get)
+        val preferredChapter = preferredNormalized?.let(::chapterForHref)
         if (preferredChapter != null) {
             val clips = parseChapter(preferredChapter) ?: return null
             val idx = preferredChapter.fragmentIndex?.get(fragmentId) ?: return null
@@ -1018,13 +1023,15 @@ class MediaOverlayEngine(
         return absoluteAudioPositionForClip(located.first, located.second)
     }
 
+    fun currentAudioFilePositionMs(): Long? =
+        playbackSession?.id?.let { playback?.currentPositionMs(it) }
+
     fun currentAbsoluteAudioPositionMs(): Long? {
         val chapter = currentChapter ?: return null
         val index = currentClipIndexInternal ?: return null
         val clips = chapter.clips ?: return null
         val clip = clips.getOrNull(index) ?: return null
-        val sessionId = playbackSession?.id ?: return null
-        val playerPosition = playback?.currentPositionMs(sessionId) ?: return null
+        val playerPosition = currentAudioFilePositionMs() ?: return null
         return resolveReadAloudAbsoluteAudioPosition(
             externalWindowStartMs = externalWindowForAudioHref(clip.audioHref)?.startMs,
             playerPositionMs = playerPosition,
@@ -1130,13 +1137,14 @@ class MediaOverlayEngine(
         playWhenReady: Boolean,
         notifyClipChanged: Boolean,
         command: ReadAloudPlaybackCommand? = null,
+        offsetInClipMs: Long? = null,
     ) = playbackTransitionMutex.withLock {
         val coordinator = playback ?: return@withLock
         if (playbackSession == null) return@withLock
         val resolvedCommand = command
             ?: activePlaybackCommand?.takeIf(coordinator::isCommandCurrent)
             ?: return@withLock
-        startPlaybackLocked(chapter, index, playWhenReady, notifyClipChanged, resolvedCommand)
+        startPlaybackLocked(chapter, index, playWhenReady, notifyClipChanged, resolvedCommand, offsetInClipMs)
     }
 
     private fun beginPlaybackCommand(
@@ -1170,6 +1178,7 @@ class MediaOverlayEngine(
         playWhenReady: Boolean,
         notifyClipChanged: Boolean,
         command: ReadAloudPlaybackCommand,
+        offsetInClipMs: Long? = null,
     ) {
         val tStart = android.os.SystemClock.elapsedRealtime()
         val clips = chapter.clips ?: parseChapter(chapter) ?: return
@@ -1183,6 +1192,9 @@ class MediaOverlayEngine(
         if (released) return
         Log.i(TAG, "startPlayback: extractAudio ms=${android.os.SystemClock.elapsedRealtime() - tExtract}")
 
+        val clipDurationMs = overlayClipDurationMs(clips, index)
+        val startPositionMs = clip.clipBeginMs +
+            (offsetInClipMs ?: 0L).coerceIn(0L, (clipDurationMs - 1L).coerceAtLeast(0L))
         if (preparedAudioHref != clip.audioHref || !coordinator.hasMediaItem(session.id)) {
             val tPrep = android.os.SystemClock.elapsedRealtime()
             val applied = coordinator.prepareAndPlay(
@@ -1192,7 +1204,7 @@ class MediaOverlayEngine(
                 audioFile = audioFile,
                 title = session.title,
                 author = session.author,
-                startPositionMs = clip.clipBeginMs,
+                startPositionMs = startPositionMs,
                 playbackSpeed = playbackSpeed,
                 playWhenReady = playWhenReady,
             )
@@ -1202,7 +1214,7 @@ class MediaOverlayEngine(
             decoderRetriesForCurrentAudio = 0
             Log.i(TAG, "startPlayback: setMediaItem+prepare ms=${android.os.SystemClock.elapsedRealtime() - tPrep}")
         } else {
-            if (!coordinator.seekAndSetPlaying(command, clip.clipBeginMs, playWhenReady)) return
+            if (!coordinator.seekAndSetPlaying(command, startPositionMs, playWhenReady)) return
             activePlaybackCommand = command
         }
 

@@ -23,3 +23,11 @@ The lab server was upgraded before testing to the latest stable BookOrbit releas
 Uploads were exercised through the production native upload APIs. The operating-system document picker itself was not automated. The Apple phone checks used a simulator, not a physical iPhone. Android expanded-layout checks used the Pixel, not a physical tablet.
 
 Live tests are opt-in. Credentials and fixture configuration stay outside the repositories. `BookOrbitFeatureLiveTests` uses `ENVE_BOOKORBIT_FEATURE_CONFIG`; its separate `ENVE_BOOKORBIT_UI_ACTION` prepares, verifies, or removes a temporary simulator profile. `BookOrbitFeaturesUITests` uses `ENVE_BOOKORBIT_FEATURE_UI` for wide-layout checks or `ENVE_BOOKORBIT_COMPACT_UI` plus `ENVE_BOOKORBIT_DISCARD_ID` for notes/discard checks. Android live tests read `files/bookorbit-features-live-test.json` from the debug application's private sandbox. Use only disposable fixture accounts and uploads.
+
+## Reading and listening across devices
+
+For a mixed-format BookOrbit title, Read opens the narrated EPUB and Listen opens the standalone audiobook. Reading and narration sync the progress for the EPUB that was opened. Standalone audio keeps its own position.
+
+The BookOrbit 3.11.0 regression fixture covers resume within a sentence, a rewind from another device, a saved sentence without seconds, and an exact text bookmark at 0%. It also checks that the first book request succeeds immediately after Android sign-in.
+
+`BookOrbitNarrationResumeUiTest` reads its opt-in fixture from `files/bookorbit-narration-resume-test.json` in the debug app's private storage. Use a disposable account and a library with one synthetic narrated EPUB and standalone audiobook. Provide `base_url`, `username`, `password`, `library_id`, `book_id`, `ebook_id`, `audio_id`, and `expected_position_ms`. Set `anchor_only` for a bookmark without seconds or `check_text_move` to exercise a text bookmark after narration. Keep the fixture outside Git.

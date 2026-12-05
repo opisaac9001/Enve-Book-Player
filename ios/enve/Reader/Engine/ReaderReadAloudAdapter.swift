@@ -69,6 +69,7 @@ final class ReadAloudPlaybackCoordinator {
     var lastSyncedAudioTime: TimeInterval = -1
     var pendingInitialFragmentId: String?
     var pendingInitialHref: String?
+    var pendingInitialClipOffset: TimeInterval?
     var pendingInitialSetAt: TimeInterval = 0
     var userDidPageTurn = false
     var userPageTurnResetTask: Task<Void, Never>?
@@ -296,6 +297,7 @@ final class ReadAloudPlaybackCoordinator {
         lastSyncedAudioTime = -1
         pendingInitialFragmentId = nil
         pendingInitialHref = nil
+        pendingInitialClipOffset = nil
         pendingInitialSetAt = 0
         userDidPageTurn = false
         audioIsNavigating = false

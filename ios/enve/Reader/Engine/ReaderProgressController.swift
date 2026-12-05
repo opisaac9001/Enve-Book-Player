@@ -449,7 +449,7 @@ final class ReaderProgressController {
         {
             targetJSON = serverLocatorJSON
         } else {
-            guard let serverLocator = try? Locator(jsonString: serverLocatorJSON) else { return }
+            let serverLocator = try? Locator(jsonString: serverLocatorJSON)
             let targetLocator: Locator
             if usesMediaOverlayPosition {
                 guard let publication = host?.progressPublication,
@@ -466,11 +466,13 @@ final class ReaderProgressController {
                 }
                 targetLocator = resolved
                 fallbackProgression = nil
-            } else if EpubLocationBridge.canRestoreDirectly(serverLocatorJSON) {
+            } else if let serverLocator, EpubLocationBridge.canRestoreDirectly(serverLocatorJSON) {
                 targetLocator = serverLocator
             } else {
-                let serverProgression = serverLocator.locations.totalProgression ?? serverLocator.locations.progression ?? 0
-                targetLocator = host?.progressLocatorAtOrBefore(progression: serverProgression) ?? serverLocator
+                let serverProgression = EpubLocationBridge.totalProgression(from: serverLocatorJSON)
+                    ?? serverLocator?.locations.progression ?? 0
+                guard let location = host?.progressLocatorAtOrBefore(progression: serverProgression) ?? serverLocator else { return }
+                targetLocator = location
                 fallbackProgression = serverProgression
             }
             targetJSON = try? targetLocator.jsonString()

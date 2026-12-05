@@ -262,6 +262,8 @@ struct MediaOverlayTimeline: Sendable {
         else { return nil }
 
         let href = locator["href"] as? String
+        // A server spine index must be resolved against the publication before matching sentence IDs.
+        if locations["enveSpineIndex"] != nil, href?.isEmpty != false { return nil }
         let type = (locator["type"] as? String)?.lowercased() ?? ""
         let fragments = Self.fragments(in: locations)
         let isAudioLocator =
@@ -304,9 +306,16 @@ struct MediaOverlayTimeline: Sendable {
         }), let clipIndex = clipIndex(fragmentId: fragment, preferredHref: href),
             let clipStart = audioTime(forClipIndex: clipIndex)
         {
-            let audioTime = fragments.compactMap(Self.audioTimeFragment).first.flatMap { candidate in
-                self.clipIndex(atAudioTime: candidate) == clipIndex ? candidate : nil
-            } ?? clipStart
+            let audioTime: TimeInterval
+            if let spokenTime = Self.doubleValue(locations["enveSpokenTime"]) {
+                let timing = clipTimings[clipIndex]
+                audioTime = spokenTime >= timing.spokenStart && spokenTime < timing.spokenEnd
+                    ? clipStart + spokenTime - timing.spokenStart : clipStart
+            } else {
+                audioTime = fragments.compactMap(Self.audioTimeFragment).first.flatMap { candidate in
+                    self.clipIndex(atAudioTime: candidate) == clipIndex ? candidate : nil
+                } ?? clipStart
+            }
             return ResolvedPosition(clipIndex: clipIndex, audioTime: audioTime, source: .fragment)
         }
 
@@ -349,30 +358,24 @@ struct MediaOverlayTimeline: Sendable {
     func textLocatorJSONString(
         clipIndex: Int,
         audioTime: TimeInterval,
-        totalProgression: Double? = nil
+        totalProgression: Double? = nil,
+        isNarration: Bool = false
     ) -> String? {
         guard clips.indices.contains(clipIndex) else { return nil }
         let clip = clips[clipIndex]
         let clampedAudioTime = min(max(audioTime, 0), totalAudioDuration)
-        let locator: [String: Any] = [
-            "href": clip.textHref,
-            "type": "application/xhtml+xml",
-            "locations": [
-                "fragments": [clip.fragmentId, "t=\(clampedAudioTime)"],
-                "progression": chapterProgression(atAudioTime: clampedAudioTime, clipIndex: clipIndex),
-                "totalProgression": min(
-                    max(
-                        totalProgression
-                            ?? readingProgression(
-                                atAudioTime: clampedAudioTime,
-                                clipIndex: clipIndex
-                            ),
-                        0
-                    ),
-                    1
-                ),
-            ],
+        var locations: [String: Any] = [
+            "enveNarration": isNarration,
+            "fragments": [clip.fragmentId, "t=\(clampedAudioTime)"],
+            "progression": chapterProgression(atAudioTime: clampedAudioTime, clipIndex: clipIndex),
+            "totalProgression": min(max(totalProgression ?? readingProgression(
+                atAudioTime: clampedAudioTime, clipIndex: clipIndex
+            ), 0), 1),
         ]
+        if isNarration {
+            locations["enveSpokenTime"] = spokenElapsed(atAudioTime: clampedAudioTime, clipIndex: clipIndex)
+        }
+        let locator: [String: Any] = ["href": clip.textHref, "type": "application/xhtml+xml", "locations": locations]
         guard let data = try? JSONSerialization.data(withJSONObject: locator) else { return nil }
         return String(data: data, encoding: .utf8)
     }

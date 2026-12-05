@@ -1,11 +1,21 @@
 package com.enve.bookorbit.sync
 
 import com.enve.bookorbit.bookOrbitEpubLocator
-
+import com.enve.core.reader.EpubNarrationPosition
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BookOrbitProgressResolverTest {
+    @Test
+    fun newerNarrationCanRewindToARepeatedFragmentInAnotherChapter() {
+        val local = bookOrbitEpubLocator(null, 0.85f, narration = EpubNarrationPosition(1, "s3", 85000))
+        val server = bookOrbitEpubLocator(null, 0.85f, narration = EpubNarrationPosition(0, "s3"))
+        assertEquals(BookOrbitProgressDecision.PULL,
+            BookOrbitProgressResolver.resolve(0.85f, 1000L, 0.85f, 1100L, local, server))
+        assertEquals(BookOrbitProgressDecision.PUSH,
+            BookOrbitProgressResolver.resolve(0.85f, 1200L, 0.85f, 1100L, local, server))
+    }
+
     @Test
     fun newerExactPositionWinsEvenForSamePercentageBackwardAndZeroMoves() {
         val earlier = bookOrbitEpubLocator("epubcfi(/6/8!/4/2:10)", 0.5f)

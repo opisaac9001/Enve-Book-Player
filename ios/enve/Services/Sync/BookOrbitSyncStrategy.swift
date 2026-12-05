@@ -120,7 +120,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
                 )
                 let fingerprintItems = records.map { record in
                     let rating = record.rating.map { String($0) } ?? ""
-                    return "\(record.bookId)|\(record.status.rawValue)|\(record.progress)|\(record.epubCFI ?? "")|\(rating)|\(record.updatedAt.timeIntervalSince1970)"
+                    return "\(record.bookId)|\(record.status.rawValue)|\(record.progress)|\(record.epubLocator ?? record.epubCFI ?? "")|\(rating)|\(record.updatedAt.timeIntervalSince1970)"
                 }
                 let fingerprint = ServerMirrorFingerprint.activity(fingerprintItems)
                 mirrorCheckpoints.commitCompleteSnapshot(
@@ -169,7 +169,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         var updates: [(progress: UserMediaProgress, book: Book)] = []
 
         for remote in progress {
-            guard !pendingIds.uniqueIds.contains(remote.uniqueId),
+            guard !pendingIds.uniqueIds.contains("\(providerId)_\(BookOrbitProvider.remoteBookID(remote.libraryItemId))"),
                 let book = booksById[remote.uniqueId],
                 !pendingIds.stableIds.contains(book.stableId),
                 book.providerId == providerId,
@@ -208,7 +208,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
 
         for record in records {
             let uniqueId = "\(providerId)_\(record.bookId)"
-            guard !pendingIds.uniqueIds.contains(uniqueId),
+            guard !pendingIds.uniqueIds.contains("\(providerId)_\(BookOrbitProvider.remoteBookID(record.bookId))"),
                 let book = booksById[uniqueId],
                 !pendingIds.stableIds.contains(book.stableId),
                 book.providerId == providerId,
@@ -218,11 +218,12 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
                 continue
             }
             if isActivelyReading(book) { return (false, 0) }
-            if !pendingRatingIds.contains(record.bookId), book.personalRating != record.rating,
+            if !pendingRatingIds.contains(BookOrbitProvider.remoteBookID(record.bookId)), book.personalRating != record.rating,
                 let updated = libraryCache.mutateBook(uniqueId: book.uniqueId, { $0.personalRating = record.rating })
             {
                 ratingSnapshots.append(updated)
             }
+            guard record.hasProgress else { continue }
             let update = activityUpdate(record: record, book: book)
             guard !Self.serverProgressIsStale(
                 book: book,
@@ -237,13 +238,13 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
 
         if reconcileMissing {
             let localActivityBooks = await books.booksWithProgress(providerId: providerId)
-            let serverBookIds = Set(records.map(\.bookId))
+            let serverBookIds = Set(records.map { BookOrbitProvider.remoteBookID($0.bookId) })
             let resetDate = Date()
             for book in localActivityBooks
             where
                 book.source == .bookOrbit
-                && !serverBookIds.contains(book.id)
-                && !pendingIds.uniqueIds.contains(book.uniqueId)
+                && !serverBookIds.contains(BookOrbitProvider.remoteBookID(book.id))
+                && !pendingIds.uniqueIds.contains("\(providerId)_\(BookOrbitProvider.remoteBookID(book.id))")
                 && !pendingIds.stableIds.contains(book.stableId)
             {
                 if isActivelyReading(book) { return (false, 0) }
@@ -336,7 +337,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
             : 0
         let epubLocator =
             book.mediaType == .ebook
-            ? Self.ebookLocator(
+            ? (record.status != .unread ? record.epubLocator : nil) ?? Self.ebookLocator(
                 serverCFI: record.epubCFI,
                 fraction: fraction,
                 book: book,
@@ -391,7 +392,8 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         if isExplicitReset { return serverProgress.lastUpdate < book.lastUpdate }
         if book.mediaType == .ebook,
             EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: book.epubLocator)) != nil,
-            EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: serverLocator)) == nil
+            EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: serverLocator)) == nil,
+            ((EpubCFI.jsonObject(serverLocator ?? "")?["locations"] as? [String: Any])?["enveSpineIndex"] as? Int) == nil
         {
             return true
         }
