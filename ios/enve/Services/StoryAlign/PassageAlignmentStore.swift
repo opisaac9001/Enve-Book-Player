@@ -463,10 +463,20 @@ final class PassageAlignmentStore {
     @ObservationIgnored var windowsPerSave = 10
     @ObservationIgnored let root: URL
     @ObservationIgnored let acousticDirectory: URL
+    @ObservationIgnored private let loadMapping: @Sendable (URL) async -> PassageMappingSet?
 
-    init(root: URL) {
+    init(
+        root: URL,
+        loadMapping: @escaping @Sendable (URL) async -> PassageMappingSet? = { url in
+            await Task.detached(priority: .userInitiated) { () -> PassageMappingSet? in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return try? JSONDecoder().decode(PassageMappingSet.self, from: data)
+            }.value
+        }
+    ) {
         self.root = root
         acousticDirectory = root.appendingPathComponent("acoustic", isDirectory: true)
+        self.loadMapping = loadMapping
     }
 
     /// Role-ordered and hashed: local stable IDs can embed long file paths that exceed filename limits.
@@ -496,10 +506,7 @@ final class PassageAlignmentStore {
         }
         let url = mappingURL(pairKey: key)
         let started = epoch
-        let stored = await Task.detached(priority: .userInitiated) { () -> PassageMappingSet? in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(PassageMappingSet.self, from: data)
-        }.value
+        let stored = await loadMapping(url)
         guard !isRetired, !isRemoving, started == epoch, let stored, stored.isCurrentFormat, let rebased = stored.rebased(to: identity) else { return nil }
         if let current = sets[key], current.identity == identity { return current }
         sets[key] = rebased
