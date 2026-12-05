@@ -212,6 +212,8 @@ final class ReaderPagedContentController {
     private(set) var pdfController: PDFReaderController?
     private(set) var pdfLayout: PDFReadingLayout
     private let pdfPreferences: PDFReadingPreferencesStore
+    private var pdfTwoPageChoice: Bool?
+    private var pdfSpread = false
     private var serverEbookFormat: String?
     private var providerReadingDirection: ComicReadingDirection?
     private var archiveReadingDirection: ComicReadingDirection?
@@ -243,6 +245,7 @@ final class ReaderPagedContentController {
         providerReadingDirection = profileSession.comicReadingDirections.providerDirection(forBookID: book.stableId)
         pdfPreferences = PDFReadingPreferencesStore(defaults: profileSession.defaults)
         pdfLayout = pdfPreferences.layout(forBookID: book.stableId)
+        pdfTwoPageChoice = pdfPreferences.twoPageChoice(forBookID: book.stableId, stored: pdfLayout)
     }
 
     private var appearance: ClassicReaderAppearance { appearanceController.appearance }
@@ -531,9 +534,29 @@ final class ReaderPagedContentController {
     // Pairing changes alter which pages share the screen, so the range refreshes without a stats tick.
     func setPDFLayout(_ layout: PDFReadingLayout) {
         guard layout != pdfLayout else { return }
+        // A two-page toggle away from what the canvas gives is the reader's choice for this book; a toggle back
+        // clears it. Only the reader's choice is stored, never the spread.
+        if layout.twoPageEnabled != pdfLayout.twoPageEnabled {
+            pdfTwoPageChoice = layout.twoPageEnabled == pdfSpread ? nil : layout.twoPageEnabled
+            pdfPreferences.setTwoPageChoice(pdfTwoPageChoice, forBookID: book.stableId)
+        }
+        var stored = layout
+        stored.twoPageEnabled = pdfTwoPageChoice ?? false
+        showPDFLayout(layout)
+        pdfPreferences.setLayout(stored, forBookID: book.stableId)
+    }
+
+    /// The open Duo held sideways shows two pages unless the reader chose otherwise for the book.
+    func setPDFSpread(_ spread: Bool) {
+        guard spread != pdfSpread else { return }
+        pdfSpread = spread
+        showPDFLayout(ReaderSpreadPolicy.pdfLayout(pdfLayout, twoPageChoice: pdfTwoPageChoice, spread: spread))
+    }
+
+    private func showPDFLayout(_ layout: PDFReadingLayout) {
+        guard layout != pdfLayout else { return }
         host?.pagedWillChange()
         pdfLayout = layout
-        pdfPreferences.setLayout(layout, forBookID: book.stableId)
         pdfController?.configure(scrollEnabled: appearance.pdfScrollEnabled, layout: layout)
         updatePDFPageState(currentPDFPageIndex, shouldRecordStats: false, preservingProgress: true)
     }
