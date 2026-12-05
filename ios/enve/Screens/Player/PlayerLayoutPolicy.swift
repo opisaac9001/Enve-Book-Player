@@ -8,6 +8,16 @@ enum PlayerLayoutPolicy {
     }
 
     static let sideBySideMinimumWidth: CGFloat = 600
+    /// A landscape canvas too short for the stacked column places the controls beside the cover down to this width
+    /// (the closed Duo held sideways leaves 594 x 466 pt).
+    static let compactSideBySideMinimumWidth: CGFloat = 560
+    static let stackedMinimumHeight: CGFloat = stackedChromeHeight + 96
+    static let sideBySideTransportSpacing: CGFloat = 38
+    static let compactSideBySideTransportSpacing: CGFloat = 26
+
+    static func transportSpacing(sideBySideWidth width: CGFloat) -> CGFloat {
+        width < sideBySideMinimumWidth ? compactSideBySideTransportSpacing : sideBySideTransportSpacing
+    }
 
     static let stackedContentWidth: CGFloat = 600
     static let sideBySideContentWidth: CGFloat = 1040
@@ -40,7 +50,9 @@ enum PlayerLayoutPolicy {
         if pose == .tabletop, let halves = fold?.halves(canvasHeight: size.height) {
             return .nightstand(halves)
         }
-        return size.width > size.height && size.width >= sideBySideMinimumWidth ? .sideBySide : .stacked
+        guard size.width > size.height else { return .stacked }
+        if size.width >= sideBySideMinimumWidth { return .sideBySide }
+        return size.width >= compactSideBySideMinimumWidth && size.height < stackedMinimumHeight ? .sideBySide : .stacked
     }
 
     static func coverWidth(
