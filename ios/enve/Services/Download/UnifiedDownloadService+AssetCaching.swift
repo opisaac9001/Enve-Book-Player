@@ -43,7 +43,11 @@ extension UnifiedDownloadService {
                         AppLogger.network.debug("[Download] Cover cached bookDiagnosticID=\(diagnosticID)")
                     }
                 } else {
-                    if let img = await imageCache.image(for: coverURL),
+                    // The cache holds a downsampled copy; never let it replace a saved full-size cover.
+                    let saved = storageManager.coverOverridePath(for: bookId)
+                    if !(FileManager.default.fileExists(atPath: saved.path)
+                        && CachedAsyncCoverImage.coverOverrideIsCurrent(at: saved, for: coverURL)),
+                        let img = await imageCache.image(for: coverURL),
                         let data = img.jpegData(compressionQuality: 0.85)
                     {
                         _ = try? storageManager.saveCoverOverride(for: bookId, imageData: data)
