@@ -62,6 +62,18 @@ final class PDFReadingPreferencesStore {
         }
     }
 
+    /// Whether the reader chose the two-page view for a book. The two-page key only records "on", so an explicit
+    /// "off" has its own key; neither means no choice.
+    func twoPageChoice(forBookID bookID: String, stored: PDFReadingLayout) -> Bool? {
+        if stored.twoPageEnabled { return true }
+        return defaults.bool(forKey: twoPageOffKey(bookID)) ? false : nil
+    }
+
+    /// nil clears the choice; "on" is stored with the layout.
+    func setTwoPageChoice(_ twoPage: Bool?, forBookID bookID: String) {
+        store(twoPage == false, forKey: twoPageOffKey(bookID))
+    }
+
     private func store(_ value: Bool, forKey key: String) {
         if value {
             defaults.set(true, forKey: key)
@@ -72,6 +84,10 @@ final class PDFReadingPreferencesStore {
 
     private func twoPageKey(_ bookID: String) -> String {
         "reader.pdf.twoPage.\(bookID)"
+    }
+
+    private func twoPageOffKey(_ bookID: String) -> String {
+        "reader.pdf.twoPageOff.\(bookID)"
     }
 
     private func coverKey(_ bookID: String) -> String {
