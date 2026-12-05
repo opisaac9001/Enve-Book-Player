@@ -89,8 +89,9 @@ keeps the hinge's clearance on both sides), never at a presumed halfway line.
   canvas with the automatic or the explicit two-column mode asks both engines for two columns, while an
   explicit single column, scrolling, fixed layout, and accessibility text sizes never spread. ReadiumCSS
   only honours two columns from 60em up, so `ClassicReaderModel` injects a stylesheet lifting the floor
-  while the spread is requested, and the Foliate runtime caps a column at half the view so its paginator
-  splits the page.
+  while the spread is requested (`ReaderSpreadScript` retries it until Readium has loaded a resource, so a
+  request made before the first chapter loads is not lost), and the Foliate runtime caps a column at half
+  the view so its paginator splits the page.
 
 ## Reader spine verification — 2026-11-17
 
