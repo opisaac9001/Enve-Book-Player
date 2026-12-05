@@ -565,7 +565,9 @@ final class PDFReaderController: UIViewController {
         // Scrolled flow keeps the reader's zoom while pages pass; only paged turns reset it.
         guard viewport != fittedViewport || (!scrollEnabled && spread != fittedSpread) else { return }
         let content = ReaderPagedPagePolicy.pdfSpreadSize(pageSizes: spread.map(displayedSize(ofPageAt:)))
-        guard let scale = layout.pageAdjust.scale(fitting: content, in: viewport) else { return }
+        // PDFKit refits to its safe area on its own layout passes, so fit to the same area.
+        let safeViewport = pdfView.bounds.inset(by: pdfView.safeAreaInsets).size
+        guard let scale = layout.pageAdjust.scale(fitting: content, in: safeViewport) else { return }
         fittedViewport = viewport
         fittedSpread = spread
 
