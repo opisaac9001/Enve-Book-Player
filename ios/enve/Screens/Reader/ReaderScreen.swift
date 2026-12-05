@@ -152,6 +152,9 @@ struct ReaderScreen: View {
         .onChange(of: showsSpine, initial: true) { _, spread in
             model.setSpreadRequested(spread)
         }
+        .onChange(of: showsPDFSpread, initial: true) { _, spread in
+            model.setPDFSpread(spread)
+        }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsSpine)
         .accessibilityIdentifier("reader-screen")
         #if DEBUG
@@ -1093,7 +1096,8 @@ struct ReaderScreen: View {
     }
 
     private var showsSpine: Bool {
-        isEPUB
+        if case .readyPDF = model.state { return showsPDFSpread && model.pdfLayout.twoPageEnabled }
+        return isEPUB
             && ReaderSpreadPolicy.showsSpine(
                 canvas: canvasSize,
                 columnMode: model.appearance.columnMode,
@@ -1101,6 +1105,11 @@ struct ReaderScreen: View {
                 isFixedLayout: model.isFixedLayoutBook,
                 usesAccessibilityType: dynamicTypeSize.isAccessibilitySize
             )
+    }
+
+    private var showsPDFSpread: Bool {
+        guard case .readyPDF = model.state else { return false }
+        return ReaderSpreadPolicy.showsPDFSpread(canvas: canvasSize, fold: canvasFold, scrollEnabled: model.appearance.pdfScrollEnabled)
     }
 
     // The left button always turns towards the left page, so a right-to-left book swaps the labels, not the glyphs.
