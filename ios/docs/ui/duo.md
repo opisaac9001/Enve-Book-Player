@@ -91,6 +91,10 @@ keeps the hinge's clearance on both sides), never at a presumed halfway line.
   only honours two columns from 60em up, so `ClassicReaderModel` injects a stylesheet lifting the floor
   while the spread is requested, and the Foliate runtime caps a column at half the view so its paginator
   splits the page.
+  A PDF in paged mode shows two facing pages whenever a vertical fold crosses a spread-sized landscape canvas
+  (`ReaderSpreadPolicy.showsPDFSpread`). The spread is not saved: turning two-page view off while it applies is
+  kept as the book's choice, turning it back on clears that, and canvases without a vertical fold keep the
+  book's own two-page setting.
 
 ## Reader spine verification — 2026-11-17
 
