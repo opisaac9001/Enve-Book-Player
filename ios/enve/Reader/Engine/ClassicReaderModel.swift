@@ -241,6 +241,8 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
 
     var pdfLayout: PDFReadingLayout { pagedContent.pdfLayout }
 
+    func setPDFSpread(_ spread: Bool) { pagedContent.setPDFSpread(spread) }
+
     func setPDFLayout(_ layout: PDFReadingLayout) {
         pagedContent.setPDFLayout(layout)
     }
