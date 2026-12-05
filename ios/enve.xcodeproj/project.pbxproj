@@ -207,6 +207,7 @@
 				Reader/Engine/ReaderSearchModel.swift,
 				Reader/Engine/ReaderSectionTitleResolver.swift,
 				Reader/Engine/ReaderSpreadPolicy.swift,
+				Reader/Engine/ReaderSpreadScript.swift,
 				Reader/Engine/ReaderTOCIndex.swift,
 				Reader/Engine/ReadiumFootnoteViewController.swift,
 				Reader/Engine/ReadiumNoteLinkResolver.swift,

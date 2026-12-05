@@ -1860,7 +1860,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
                 }
             })();
             """
-        Task { _ = await nav.evaluateJavaScript(script) }
+        ReaderSpreadScript.evaluate(script, in: nav)
     }
 
     private func injectCustomFontCSS(into nav: EPUBNavigatorViewController) {
