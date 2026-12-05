@@ -282,12 +282,10 @@ final class ReaderReadAloudController {
             if playback.autoStartReadAloud {
                 playback.autoStartReadAloud = false
                 playback.isReadAloudMode = true
-                if let startFrag = await firstVisibleOverlayFragment(in: navigator) {
-                    player.seekToFragment(startFrag, preferredHref: navigator.currentLocation?.href.string)
-                }
+                let audioTime = await seekOverlayPlayerToCurrentPosition(player: player, nav: navigator)
                 guard !Task.isCancelled, playback.isReadAloudMode, playback.overlayPlayer === player else { return }
                 ActivePlayback.controller.pause()
-                player.play()
+                player.play(atAudioTime: audioTime)
                 startPositionSyncTimer()
             }
         } catch {
@@ -329,9 +327,9 @@ final class ReaderReadAloudController {
                 readAloudStartTask?.cancel()
                 readAloudStartTask = Task { @MainActor [weak self, weak player] in
                     guard let self, let player else { return }
-                    await self.seekOverlayPlayerToCurrentPosition(player: player, nav: nav)
+                    let audioTime = await self.seekOverlayPlayerToCurrentPosition(player: player, nav: nav)
                     guard !Task.isCancelled, self.playback.isReadAloudMode, self.playback.overlayPlayer === player else { return }
-                    player.play()
+                    player.play(atAudioTime: audioTime)
                     self.startPositionSyncTimer()
                     if self.appearance.readAloudHighlightEnabled, let frag = player.currentFragmentId {
                         self.applyOverlayDecoration(fragmentId: frag, navigator: nav)
@@ -360,16 +358,30 @@ final class ReaderReadAloudController {
     private func seekOverlayPlayerToCurrentPosition(
         player: MediaOverlayPlayer,
         nav: EPUBNavigatorViewController
-    ) async {
-        guard !playback.overlayClips.isEmpty else { return }
+    ) async -> TimeInterval? {
+        guard !playback.overlayClips.isEmpty else { return nil }
 
         playback.lastSyncedClipIndex = -1
+
+        if let fragment = playback.pendingInitialFragmentId,
+            let offset = playback.pendingInitialClipOffset,
+            let href = nav.currentLocation?.href.string,
+            let pendingHref = playback.pendingInitialHref,
+            MediaOverlayTimeline.hrefMatches(href, pendingHref),
+            let index = playback.bestClipIndex(for: fragment, preferredHref: pendingHref),
+            let start = playback.overlayTimeline?.audioTime(forClipIndex: index),
+            await isOverlayFragmentVisible(fragment, in: nav),
+            nav.currentLocation?.href.string == href
+        {
+            clearPendingInitialPosition()
+            return start + offset
+        }
 
         if let startFrag = await firstVisibleOverlayFragment(in: nav) {
             player.seekToFragment(startFrag, preferredHref: nav.currentLocation?.href.string)
             clearPendingInitialPosition()
             AppLogger.library.info("ReadAloud start: visible fragment \(startFrag)")
-            return
+            return nil
         }
 
         if let pendingFragment = playback.pendingInitialFragmentId,
@@ -380,7 +392,7 @@ final class ReaderReadAloudController {
             player.seekToFragment(clip.fragmentId, preferredHref: clip.textHref)
             clearPendingInitialPosition()
             AppLogger.library.info("ReadAloud start: restored server fragment \(clip.fragmentId)")
-            return
+            return nil
         }
         clearPendingInitialPosition()
 
@@ -393,7 +405,7 @@ final class ReaderReadAloudController {
                 let clip = chapterClips[clipIdx]
                 player.seekToFragment(clip.fragmentId, preferredHref: clip.textHref)
                 AppLogger.library.info("ReadAloud start: chapter+progression fallback -> \(clip.fragmentId)")
-                return
+                return nil
             }
         }
 
@@ -403,7 +415,7 @@ final class ReaderReadAloudController {
             let clip = playback.overlayClips[idx]
             player.seekToFragment(clip.fragmentId, preferredHref: clip.textHref)
             AppLogger.library.info("ReadAloud start: last synced fragment \(clip.fragmentId)")
-            return
+            return nil
         }
 
         if let locJSON = book.epubLocator,
@@ -417,11 +429,12 @@ final class ReaderReadAloudController {
                 let clip = chapterClips[clipIdx]
                 player.seekToFragment(clip.fragmentId, preferredHref: clip.textHref)
                 AppLogger.library.info("ReadAloud start: persisted locator fallback -> \(clip.fragmentId)")
-                return
+                return nil
             }
         }
 
         AppLogger.library.info("ReadAloud start: no visible/chapter/persisted position found, keeping current clip")
+        return nil
     }
 
     private func firstVisibleOverlayFragment(in navigator: EPUBNavigatorViewController) async -> String? {
@@ -1525,7 +1538,8 @@ final class ReaderReadAloudController {
         let overlayLocatorString = timeline.textLocatorJSONString(
             clipIndex: clipIdx,
             audioTime: audioTime,
-            totalProgression: totalProgression
+            totalProgression: totalProgression,
+            isNarration: true
         )
 
         host?.readAloudDidCommitPosition(
@@ -1608,30 +1622,56 @@ final class ReaderReadAloudController {
 
     func resolvedInitialLocation(
         rawLocator: String,
-        parsed: Locator,
+        parsed: Locator?,
         publication: Publication
     ) async -> Locator? {
+        let candidateHrefs = (publication.readingOrder + publication.resources).map(\.href)
+        let exactText: Locator?
+        if let publicationFileURL,
+            let text = await EpubCFI.resolvingExactTextBookmark(rawLocator, epubFileURL: publicationFileURL) {
+            exactText = try? Locator(jsonString: ReaderLocationController.retargetingHref(text, candidateHrefs: candidateHrefs))
+        } else {
+            exactText = nil
+        }
+        var rawLocator = rawLocator
+        var parsed = parsed
+        if parsed == nil, let publicationFileURL,
+            let resolved = await EpubCFI.resolvingMediaOverlayLocator(rawLocator, epubFileURL: publicationFileURL) {
+            rawLocator = resolved
+            parsed = try? Locator(jsonString: resolved)
+        }
         guard let clips = try? await EPUB3SMILParser.parse(publication: publication, epubFileURL: publicationFileURL),
             !clips.isEmpty
-        else { return nil }
+        else { return exactText }
         let timeline = MediaOverlayTimeline(
             clips: clips,
             orderedAudioDurations: orderedBookAudioDurations(),
             clipTextProgressions: await textProgressions(for: clips, publication: publication)
         )
 
+        if let exactText {
+            if let resolved = timeline.resolveEPUB3Locator(locatorJSON: rawLocator) {
+                primeInitialPosition(clipIndex: resolved.clipIndex, in: clips, offsetInClip: 0)
+            }
+            return exactText
+        }
+
         if let resolved = timeline.resolveEPUB3Locator(locatorJSON: rawLocator) {
-            guard
-                Self.overlayClipKeepsStoredResource(
+            if let parsed, !Self.overlayClipKeepsStoredResource(
                     clipHref: clips[resolved.clipIndex].textHref,
                     storedHref: parsed.href.string,
                     readingOrderHrefs: publication.readingOrder.map(\.href)
-                )
-            else { return ReaderLocationController.strippingCFIFragments(parsed) }
+                ) { return ReaderLocationController.strippingCFIFragments(parsed) }
             let totalProgression =
-                parsed.locations.totalProgression
+                EpubLocationBridge.totalProgression(from: rawLocator)
                 ?? timeline.readingProgression(atAudioTime: resolved.audioTime, clipIndex: resolved.clipIndex)
-            primeInitialPosition(clipIndex: resolved.clipIndex, in: clips)
+            let locations = EpubCFI.jsonObject(rawLocator)?["locations"] as? [String: Any]
+            let clipStart = timeline.clipTimings[resolved.clipIndex].audioStart
+            primeInitialPosition(
+                clipIndex: resolved.clipIndex,
+                in: clips,
+                offsetInClip: locations?["enveSpokenTime"] != nil ? resolved.audioTime - clipStart : nil
+            )
             guard
                 let json = timeline.textLocatorJSONString(
                     clipIndex: resolved.clipIndex,
@@ -1640,7 +1680,6 @@ final class ReaderReadAloudController {
                 )
             else { return nil }
 
-            let candidateHrefs = (publication.readingOrder + publication.resources).map(\.href)
             return try? Locator(
                 jsonString: ReaderLocationController.retargetingHref(json, candidateHrefs: candidateHrefs)
             )
@@ -1656,17 +1695,19 @@ final class ReaderReadAloudController {
             || !readingOrderHrefs.contains { MediaOverlayTimeline.hrefMatches($0, storedHref) }
     }
 
-    private func primeInitialPosition(clipIndex: Int, in clips: [AudioOverlayClip]) {
+    private func primeInitialPosition(clipIndex: Int, in clips: [AudioOverlayClip], offsetInClip: TimeInterval?) {
         guard clips.indices.contains(clipIndex) else { return }
         let clip = clips[clipIndex]
         playback.pendingInitialFragmentId = clip.fragmentId
         playback.pendingInitialHref = clip.textHref
+        playback.pendingInitialClipOffset = offsetInClip
         playback.pendingInitialSetAt = CFAbsoluteTimeGetCurrent()
     }
 
     private func clearPendingInitialPosition() {
         playback.pendingInitialFragmentId = nil
         playback.pendingInitialHref = nil
+        playback.pendingInitialClipOffset = nil
         playback.pendingInitialSetAt = 0
     }
 

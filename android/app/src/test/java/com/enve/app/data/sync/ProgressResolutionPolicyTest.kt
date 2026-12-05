@@ -1,10 +1,30 @@
 package com.enve.app.data.sync
 
 import com.enve.core.data.sync.SyncSnapshot
+import com.enve.core.reader.EpubBridgeCheckpoint
+import com.enve.core.reader.EpubBridgeCheckpointCodec
+import com.enve.core.reader.EpubNarrationPosition
+import com.enve.core.reader.ReaderEngineKind
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ProgressResolutionPolicyTest {
+    @Test
+    fun newestNarrationWinsWithoutBeingTiedToReadingPercentage() {
+        val local = EpubBridgeCheckpoint(
+            publicationSha256 = "fixture", observedAt = 1000L, sourceEngine = ReaderEngineKind.READIUM,
+            narration = EpubNarrationPosition(1, "s2", 100000),
+        )
+        val server = local.copy(narration = EpubNarrationPosition(0, "s2", 20000))
+        val snapshot = SyncSnapshot(
+            percentage = 0.7f, source = "BookOrbit", updatedAt = 1100L,
+            locatorJson = EpubBridgeCheckpointCodec.encode(server),
+        )
+        val cached = EpubBridgeCheckpointCodec.encode(local)
+        assertEquals(ProgressResolutionPolicy.Decision.PULL, ProgressResolutionPolicy.resolve(0.7f, 1000L, snapshot, cached))
+        assertEquals(ProgressResolutionPolicy.Decision.PUSH, ProgressResolutionPolicy.resolve(0.7f, 1200L, snapshot, cached))
+    }
+
     @Test
     fun staleFartherRemoteConflictsWithNewerLocal() {
 

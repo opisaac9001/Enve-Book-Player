@@ -114,7 +114,7 @@ struct BookOrbitConnectionContractTests {
         let (provider, session) = provider()
         defer { session.invalidateAndCancel() }
         let cards = try await provider.fetchRecentBooks(libraryId: "1", limit: 3)
-        #expect(cards.map(\.id) == ["1", "2", "3"])
+        #expect(cards.map(\.id) == ["1", "2", "2_ebook_21", "3"])
         for card in cards {
             let detail = try await provider.fetchFullBookDetails(bookId: card.id, libraryId: "1")
             for book in [card, detail] {
@@ -130,6 +130,12 @@ struct BookOrbitConnectionContractTests {
                     #expect(book.hasAlternateFormat)
                     #expect(book.ebookFormat == "epub")
                     #expect(book.epub3Features?.hasMediaOverlay != true)
+                case "2_ebook_21":
+                    #expect(book.mediaType == .ebook)
+                    #expect(book.audioFileIno == "21")
+                    #expect(book.ebookFormat == "epub")
+                    #expect(book.hasAlternateFormat)
+                    #expect(book.linkedAudiobookStableId == "bookorbit:\(provider.connection.id):2")
                 default:
                     #expect(book.ebookFormat == "pdf")
                     #expect(book.epub3Features?.hasMediaOverlay != true)
@@ -141,7 +147,7 @@ struct BookOrbitConnectionContractTests {
     @Test func catalogImportsUseStableAddedDateOrder() async throws {
         let (provider, session) = provider()
         defer { session.invalidateAndCancel() }
-        #expect(try await provider.fetchBooks(libraryId: "1").map(\.id) == ["1", "2", "3"])
+        #expect(try await provider.fetchBooks(libraryId: "1").map(\.id) == ["1", "2", "2_ebook_21", "3"])
     }
 
     @Test func mixedBookReadingProgressUsesEbookFile() async throws {

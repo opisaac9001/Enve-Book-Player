@@ -19,6 +19,12 @@ struct ProgressConflictResolver: Sendable {
         localLocator: String? = nil,
         serverLocator: String? = nil
     ) -> SyncDirection {
+        let remoteOverlay = EpubCFI.jsonObject(serverLocator ?? "")?["locations"] as? [String: Any]
+        if remoteOverlay?["enveSpineIndex"] is Int,
+            remoteOverlay?["enveNarration"] as? Bool == true || remoteOverlay?["envePreferTextAnchor"] as? Bool == true,
+            serverDate > localDate {
+            return .pull
+        }
         let localCFI = EpubLocationBridge.sourceEngine(from: localLocator) == .foliate
             ? EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: localLocator)) : nil
         let serverCFI = EpubLocationBridge.sourceEngine(from: serverLocator) == .foliate
@@ -80,17 +86,23 @@ struct ProgressConflictResolver: Sendable {
             let href = object["href"] as? String,
             let locations = object["locations"] as? [String: Any]
         else { return nil }
+        let resource: String
+        if href.isEmpty, let index = locations["enveSpineIndex"] as? Int {
+            resource = "spine:\(index)"
+        } else {
+            resource = EpubLocationBridge.normalizedHref(href)
+        }
         if let fragment = (locations["fragments"] as? [Any])?.compactMap({ $0 as? String })
             .first(where: { !$0.hasPrefix("t=") && !$0.hasPrefix("epubcfi(") })
         {
-            return "\(EpubLocationBridge.normalizedHref(href))#\(fragment)"
+            return "\(resource)#\(fragment)"
         }
         if let start = (locations["domRange"] as? [String: Any])?["start"] as? [String: Any],
             let selector = start["cssSelector"] as? String,
             selector.hasPrefix("#"), selector.count > 1,
             !selector.dropFirst().contains(where: { " >.:[".contains($0) })
         {
-            return "\(EpubLocationBridge.normalizedHref(href))\(selector)"
+            return "\(resource)\(selector)"
         }
         return nil
     }

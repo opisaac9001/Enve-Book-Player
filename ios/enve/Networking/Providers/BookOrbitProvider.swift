@@ -42,6 +42,8 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         let epubCFI: String?
         let updatedAt: Date
         let rating: Double?
+        var hasProgress = true
+        var epubLocator: String? = nil
     }
 
     struct ReadingSessionRecord: Sendable {
@@ -401,15 +403,19 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         self.pendingEdits = pendingEdits ?? profileSession?.pendingBookEdits ?? .shared
     }
 
+    nonisolated static let ebookSideIDSeparator = "_ebook_"
+
+    nonisolated static func remoteBookID(_ id: String) -> String {
+        id.components(separatedBy: ebookSideIDSeparator)[0]
+    }
+
     private func pendingEdit(bookId: Int, kind: PendingBookEditKind) -> PendingBookEdit.Value? {
         guard !pendingEdits.isEmpty else { return nil }
-        let key = PendingBookEditKey(
-            connectionId: connection.id,
-            accountKey: ServerMirrorFingerprint.accountKey(for: connection),
-            bookId: String(bookId),
-            kind: kind
-        )
-        return pendingEdits.entry(for: key)?.value
+        let accountKey = ServerMirrorFingerprint.accountKey(for: connection)
+        return pendingEdits.entries.values.filter {
+            $0.key.connectionId == connection.id && $0.key.accountKey == accountKey
+                && $0.key.kind == kind && Self.remoteBookID($0.key.bookId) == String(bookId)
+        }.max { $0.editedAt < $1.editedAt }?.value
     }
 
     private func pendingRating(bookId: Int) -> Double? {
@@ -425,11 +431,12 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     /// Books whose queued edit of `kind` has not reached this account on the server yet.
     func pendingEditBookIds(_ kind: PendingBookEditKind) -> Set<String> {
         guard !pendingEdits.isEmpty else { return [] }
-        return pendingEdits.bookIds(
+        let ids = pendingEdits.bookIds(
             connectionId: connection.id,
             accountKey: ServerMirrorFingerprint.accountKey(for: connection),
             kind: kind
         )
+        return Set(ids.map(Self.remoteBookID))
     }
 
     private var refreshTokenKey: String { "bookorbit_refresh_\(connection.id.uuidString)" }
@@ -963,9 +970,48 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         let updatedAt: Date?
         let textUpdatedAt: Date?
         let narrationUpdatedAt: Date?
+        let mediaOverlayFragment: String?
+        let mediaOverlaySectionIndex: Int?
 
         var textPositionUpdatedAt: Date? {
             textUpdatedAt ?? (narrationUpdatedAt == nil ? updatedAt : nil)
+        }
+
+        var usesNarration: Bool {
+            guard let narrationUpdatedAt,
+                narrationUpdatedAt >= (textPositionUpdatedAt ?? .distantPast),
+                let mediaOverlayFragment, !mediaOverlayFragment.isEmpty,
+                let mediaOverlaySectionIndex, mediaOverlaySectionIndex >= 0
+            else { return false }
+            return true
+        }
+
+        var positionUpdatedAt: Date? { usesNarration ? narrationUpdatedAt : textPositionUpdatedAt }
+
+        var locator: String? {
+            let fraction = min(max((percentage ?? 0) / 100, 0), 1)
+            if usesNarration, let mediaOverlayFragment, let mediaOverlaySectionIndex {
+                let fragment = mediaOverlayFragment.components(separatedBy: "#").last ?? mediaOverlayFragment
+                let seconds = positionSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+                var locations: [String: Any] = [
+                    "totalProgression": fraction, "fragments": [fragment],
+                    "enveSpineIndex": mediaOverlaySectionIndex, "enveNarration": true,
+                ]
+                if let seconds {
+                    locations["enveSpokenTime"] = seconds
+                } else if narrationUpdatedAt == textPositionUpdatedAt,
+                    let cfi = EpubLocationBridge.canonicalFullEPUBCFI(cfi) {
+                    locations["cfi"] = cfi
+                    locations["enveSourceEngine"] = "foliate"
+                    locations["envePreferTextAnchor"] = true
+                    locations["enveNarration"] = false
+                }
+                return EpubCFI.jsonString(["href": "", "type": "application/xhtml+xml", "locations": locations])
+            }
+            return EpubLocationBridge.readiumLocator(
+                href: nil, epubCFI: EpubLocationBridge.canonicalFullEPUBCFI(cfi),
+                fraction: fraction, sourceEngine: .foliate
+            )
         }
     }
 
@@ -1007,6 +1053,8 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         let durationSeconds: Int
         let progressDelta: Double?
         let endProgress: Double?
+        let bookFileId: Int?
+        let format: String?
     }
 
     private struct ReadingSessionsPageDTO: Decodable {
@@ -1104,10 +1152,11 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         let result = try Self.decoder.decode(BooksPageDTO.self, from: data)
         updateRejectedContent(result, libraryId: String(libraryId), fallbackScope: "page-\(page)")
         return LibraryCatalogPage(
-            books: result.items.map { card($0, libraryId: String(libraryId)) },
+            books: result.items.flatMap { cards($0, libraryId: String(libraryId)) },
             totalCount: result.total,
             isLast: result.rawItemCount < pageSize || (page + 1) * pageSize >= result.total,
-            isComplete: result.rejectedItems.isEmpty
+            isComplete: result.rejectedItems.isEmpty,
+            sourceBookIDs: Set(result.items.map { "\(connection.id)_\($0.id)" })
         )
     }
 
@@ -1125,7 +1174,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         }
         let pageDTO = try Self.decoder.decode(BooksPageDTO.self, from: data)
         updateRejectedContent(pageDTO, libraryId: libraryId, fallbackScope: "recent-page-0")
-        return pageDTO.items.map { card($0, libraryId: libraryId) }
+        return pageDTO.items.flatMap { cards($0, libraryId: libraryId) }
     }
 
     private func updateRejectedContent(
@@ -1177,7 +1226,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         }
         let result = try Self.decoder.decode(BooksPageDTO.self, from: data)
         return CollectionPage(
-            books: result.items.map { card($0, libraryId: "") },
+            books: result.items.flatMap { cards($0, libraryId: "") },
             total: result.total,
             page: result.page,
             size: result.size
@@ -1185,6 +1234,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func collectionsContaining(bookId: String) async throws -> [(collection: Collection, containsBook: Bool)] {
+        let bookId = Self.remoteBookID(bookId)
         guard Int(bookId) != nil else { return [] }
         let (data, http) = try await perform("collections", query: [URLQueryItem(name: "bookIds", value: bookId)])
         guard http.statusCode == 200 else {
@@ -1253,6 +1303,15 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             .map { collection($0, editable: true) }
     }
 
+    func relatedSavedBookIDs(for book: Book) -> Set<String> {
+        var ids: Set<String> = [book.uniqueId]
+        let prefix = "bookorbit:\(book.providerId.uuidString):"
+        if let linkedID = book.linkedAudiobookStableId, linkedID.hasPrefix(prefix) {
+            ids.insert("\(book.providerId)_\(linkedID.dropFirst(prefix.count))")
+        }
+        return ids
+    }
+
     func fetchSavedBookIDs(libraryIds: Set<String>) async throws -> [SavedBookList: Set<String>] {
         let collections = try await ownedCollections()
         var snapshot: [SavedBookList: Set<String>] = [:]
@@ -1266,6 +1325,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             }
 
             var ids = Set<String>()
+            var remoteIDs = Set<String>()
             var page = 0
             var expectedTotal: Int?
             repeat {
@@ -1277,9 +1337,10 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
                 else { throw ProviderError.invalidResponse }
                 expectedTotal = result.total
                 ids.formUnion(result.books.map(\.id))
+                remoteIDs.formUnion(result.books.map { Self.remoteBookID($0.id) })
                 page += 1
-            } while ids.count < (expectedTotal ?? 0)
-            guard ids.count == collection.bookCount else { throw ProviderError.invalidResponse }
+            } while remoteIDs.count < (expectedTotal ?? 0)
+            guard remoteIDs.count == collection.bookCount else { throw ProviderError.invalidResponse }
             snapshot[list] = ids
         }
         return snapshot
@@ -1360,7 +1421,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
 
     private func mutateCollectionBooks(_ bookIds: [String], collectionId: String, method: String) async throws {
         guard let remoteId = Int(collectionId) else { throw ProviderError.invalidURL }
-        let ids = bookIds.compactMap(Int.init)
+        let ids = bookIds.compactMap { Int(Self.remoteBookID($0)) }
         guard !ids.isEmpty else { return }
         let body = try JSONSerialization.data(withJSONObject: ["bookIds": Array(Set(ids))])
         let (_, http) = try await perform("collections/\(remoteId)/books", method: method, body: body)
@@ -1380,7 +1441,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         let body = try JSONSerialization.data(withJSONObject: query.body)
         let result: BooksPageDTO = try await requestJSON("smart-scopes/\(scopeId)/books/query", method: "POST", body: body)
         return CollectionPage(
-            books: result.items.map { card($0, libraryId: $0.libraryId.map(String.init) ?? "") },
+            books: result.items.flatMap { cards($0, libraryId: $0.libraryId.map(String.init) ?? "") },
             total: result.total,
             page: result.page,
             size: result.size
@@ -1581,12 +1642,24 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         }
 
         let widget: CurrentlyReadingWidgetDTO = try await requestDashboardWidget("currently-reading")
+        let lookupIDs = Set(widget.books.flatMap { item in
+            let primaryID = "\(connection.id)_\(item.bookId)"
+            return [primaryID] + (item.fileId.map { [primaryID + Self.ebookSideIDSeparator + String($0)] } ?? [])
+        })
+        let storedBooks = await appState.bookStore.booksByAnyIds(lookupIDs)
         var entries: [UserMediaProgress] = []
         entries.reserveCapacity(widget.books.count)
         for (index, item) in widget.books.enumerated() {
             let uniqueId = "\(connection.id)_\(item.bookId)"
-            let knownBook = appState.bookInMemory(uniqueId: uniqueId)
-            let isAudiobook = isAudio(item.fileFormat) || knownBook?.mediaType == .audiobook
+            let primary = appState.bookInMemory(uniqueId: uniqueId) ?? storedBooks[uniqueId]
+            let companionID = item.fileId.map { uniqueId + Self.ebookSideIDSeparator + String($0) }
+            let companion = companionID.flatMap { appState.bookInMemory(uniqueId: $0) ?? storedBooks[$0] }
+            let isAudiobook = item.fileFormat.map { isAudio($0) } ?? (primary?.mediaType == .audiobook)
+            let knownBook = isAudiobook ? primary : (companion ?? primary)
+            if !isAudiobook, let fileID = item.fileId, let selectedID = knownBook?.audioFileIno,
+                knownBook?.mediaType == .ebook, String(fileID) != selectedID { continue }
+            if !isAudiobook, primary?.mediaType == .audiobook, companion == nil { continue }
+            let localID = knownBook?.id ?? String(item.bookId)
             let exact = await fetchCurrentProgress(for: item, isAudiobook: isAudiobook)
             let progress = min(max((exact?.percentage ?? item.progress ?? 0) / 100.0, 0), 1)
             guard progress > 0.001, progress < 0.999 else { continue }
@@ -1597,8 +1670,8 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
 
             entries.append(
                 UserMediaProgress(
-                    id: "bookorbit-\(item.bookId)",
-                    libraryItemId: String(item.bookId),
+                    id: "bookorbit-\(localID)",
+                    libraryItemId: localID,
                     providerId: connection.id,
                     episodeId: nil,
                     currentTime: currentTime,
@@ -1607,12 +1680,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
                     duration: duration,
                     lastUpdate: exact?.updatedAt ?? knownBook?.lastUpdate ?? rankedFallback,
                     ebookProgress: isAudiobook ? nil : progress,
-                    epubLocator: isAudiobook || exact == nil ? nil : EpubLocationBridge.readiumLocator(
-                        href: nil,
-                        epubCFI: EpubLocationBridge.canonicalFullEPUBCFI(exact?.cfi),
-                        fraction: progress,
-                        sourceEngine: .foliate
-                    )
+                    epubLocator: isAudiobook ? nil : exact?.locator
                 )
             )
         }
@@ -1625,7 +1693,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     private func fetchCurrentProgress(
         for item: CurrentlyReadingBookDTO,
         isAudiobook: Bool
-    ) async -> (percentage: Double?, updatedAt: Date?, cfi: String?)? {
+    ) async -> (percentage: Double?, updatedAt: Date?, locator: String?)? {
         if isAudiobook {
             guard let (data, http) = try? await perform("audiobooks/\(item.bookId)/playback-state"),
                 http.statusCode == 200,
@@ -1643,7 +1711,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         else {
             return nil
         }
-        return (progress.percentage, progress.textPositionUpdatedAt ?? .distantPast, progress.cfi)
+        return (progress.percentage, progress.positionUpdatedAt ?? .distantPast, progress.locator)
     }
 
     func fetchActivitySnapshot() async throws -> [ActivityRecord] {
@@ -1739,24 +1807,33 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             }
         }
 
-        return try await mapConcurrently(candidates) { candidate in
-            let exact = try await self.fetchActivityProgress(for: candidate)
-            let fallback = Book.normalizedFractionProgress(candidate.card.readingProgress.map { $0 / 100 }) ?? 0
-            let progress = exact?.progress ?? fallback
-            return ActivityRecord(
-                bookId: String(candidate.card.id),
-                status: candidate.status,
-                progress: progress,
-                epubCFI: exact?.cfi,
-                updatedAt: exact?.updatedAt ?? candidate.statusUpdatedAt,
-                rating: candidate.card.rating
-            )
+        let records = try await mapConcurrently(candidates) { candidate in
+            let books = await self.cards(candidate.card, libraryId: candidate.card.libraryId.map(String.init) ?? "")
+            var records: [ActivityRecord] = []
+            for book in books {
+                let exact = try await self.fetchActivityProgress(for: candidate, book: book)
+                let fallback = book.hasAlternateFormat
+                    ? 0 : (Book.normalizedFractionProgress(candidate.card.readingProgress.map { $0 / 100 }) ?? 0)
+                records.append(ActivityRecord(
+                    bookId: book.id,
+                    status: candidate.status,
+                    progress: exact?.progress ?? fallback,
+                    epubCFI: exact?.cfi,
+                    updatedAt: exact?.updatedAt ?? candidate.statusUpdatedAt,
+                    rating: candidate.card.rating,
+                    hasProgress: exact != nil || !book.hasAlternateFormat
+                        || [.unread, .wantToRead, .read, .skimmed].contains(candidate.status),
+                    epubLocator: exact?.locator
+                ))
+            }
+            return records
         }
+        return records.flatMap { $0 }
     }
 
     private func fetchActivityProgress(
-        for candidate: ActivityCandidate
-    ) async throws -> (progress: Double, cfi: String?, updatedAt: Date?)? {
+        for candidate: ActivityCandidate, book: Book
+    ) async throws -> (progress: Double, cfi: String?, updatedAt: Date?, locator: String?)? {
         switch candidate.status {
         case .reading, .rereading, .onHold, .abandoned:
             break
@@ -1764,8 +1841,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             return nil
         }
 
-        let files = candidate.card.files ?? []
-        if files.contains(where: { isAudio($0.format) }) {
+        if book.mediaType == .audiobook {
             let (data, http) = try await perform("audiobooks/\(candidate.card.id)/playback-state")
             guard http.statusCode == 200 else {
                 throw ProviderError.serverError(
@@ -1777,24 +1853,27 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             return (
                 Book.normalizedFractionProgress(progress.percentage.map { $0 / 100 }) ?? 0,
                 nil,
-                candidate.statusUpdatedAt
+                candidate.statusUpdatedAt,
+                nil
             )
         }
 
-        guard let file = files.first(where: { $0.role?.lowercased() == "primary" }) ?? files.first else {
-            return nil
-        }
-        let (data, http) = try await perform("books/files/\(file.id)/progress")
+        guard let fileID = book.audioFileIno else { return nil }
+        let (data, http) = try await perform("books/files/\(fileID)/progress")
+        if http.statusCode == 204 || http.statusCode == 404 { return nil }
         guard http.statusCode == 200 else {
             throw ProviderError.serverError(
                 "BookOrbit returned HTTP \(http.statusCode) for ebook activity"
             )
         }
-        let progress = try Self.decoder.decode(FileProgressDTO.self, from: data)
+        guard let progress = try Self.decoder.decode(FileProgressDTO?.self, from: data) else { return nil }
+        if book.hasAlternateFormat, progress.percentage == 0, progress.cfi == nil,
+            progress.positionUpdatedAt == nil { return nil }
         return (
             Book.normalizedFractionProgress(progress.percentage.map { $0 / 100 }) ?? 0,
             progress.cfi,
-            progress.textPositionUpdatedAt ?? .distantPast
+            progress.positionUpdatedAt ?? .distantPast,
+            progress.locator
         )
     }
 
@@ -1827,11 +1906,15 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func fetchFullBookDetails(bookId: String, libraryId: String) async throws -> Book {
-        guard let idInt = Int(bookId) else { throw ProviderError.invalidURL }
+        guard let idInt = Int(Self.remoteBookID(bookId)) else { throw ProviderError.invalidURL }
         let (data, http) = try await perform("books/\(idInt)")
         guard http.statusCode == 200 else { throw ProviderError.invalidResponse }
         let detail = try Self.decoder.decode(BookDetailDTO.self, from: data)
-        return detailBook(detail, fallbackLibraryId: libraryId)
+        let ebookFileID = bookId.components(separatedBy: Self.ebookSideIDSeparator).dropFirst().first.flatMap(Int.init)
+        if let ebookFileID, !(detail.files ?? []).contains(where: { $0.id == ebookFileID && $0.isContent && $0.isReadable }) {
+            throw ProviderError.serverError("BookOrbit ebook file unavailable")
+        }
+        return detailBook(detail, fallbackLibraryId: libraryId, ebookFileID: ebookFileID)
     }
 
     private func isAudio(_ format: String?) -> Bool {
@@ -1839,12 +1922,25 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         return ["m4b", "mp3", "m4a", "opus", "ogg", "flac"].contains(f)
     }
 
-    private func card(_ dto: BookCardDTO, libraryId: String) -> Book {
+    private func preferredEbook(in files: [FileDTO]) -> FileDTO? {
+        let readable = files.filter { $0.isContent && $0.isReadable }
+        return (files.contains(where: { $0.isContent && $0.isAudio })
+            ? readable.first(where: { $0.mediaOverlay?.available == true }) : nil)
+            ?? readable.first(where: { $0.role == "primary" })
+            ?? readable.first
+    }
+
+    private func cards(_ dto: BookCardDTO, libraryId: String) -> [Book] {
+        let primary = card(dto, libraryId: libraryId)
+        guard primary.mediaType == .audiobook, let ebookFile = preferredEbook(in: dto.files ?? []) else { return [primary] }
+        return [primary, card(dto, libraryId: libraryId, ebookFileID: ebookFile.id)]
+    }
+
+    private func card(_ dto: BookCardDTO, libraryId: String, ebookFileID: Int? = nil) -> Book {
         let files = (dto.files ?? []).filter(\.isContent)
         let audioFiles = files.filter(\.isAudio)
-        let ebookFiles = files.filter(\.isReadable)
-        let ebookFile = ebookFiles.first(where: { $0.role == "primary" }) ?? ebookFiles.first
-        let isAudiobook = !audioFiles.isEmpty
+        let ebookFile = ebookFileID.flatMap { id in files.first { $0.id == id } } ?? preferredEbook(in: files)
+        let isAudiobook = !audioFiles.isEmpty && ebookFileID == nil
         let primaryFile =
             isAudiobook
             ? (audioFiles.first(where: { $0.role?.lowercased() == "content" }) ?? audioFiles.first)
@@ -1854,7 +1950,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         let tracks: [AudioTrack]? = isAudiobook ? buildTracks(from: audioFiles, durations: false) : nil
 
         var book = Book(
-            id: String(dto.id),
+            id: String(dto.id) + (ebookFileID.map { Self.ebookSideIDSeparator + String($0) } ?? ""),
             title: dto.title ?? "Untitled",
             author: dto.authors?.joined(separator: ", "),
             narrator: dto.narrators?.joined(separator: ", "),
@@ -1863,7 +1959,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             coverURL: coverURL,
             partKey: String(dto.id),
             audioFileIno: primaryFile.map { String($0.id) },
-            audioFileInos: audioFiles.isEmpty ? nil : audioFiles.map { String($0.id) },
+            audioFileInos: isAudiobook ? audioFiles.map { String($0.id) } : nil,
             audioTracks: tracks,
             dateAdded: dto.addedAt,
             description: nil,
@@ -1879,7 +1975,11 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         )
         book.mediaType = isAudiobook ? .audiobook : .ebook
         book.ebookFormat = ebookFile?.format?.lowercased()
-        book.hasAlternateFormat = isAudiobook && ebookFile != nil
+        book.hasAlternateFormat = !audioFiles.isEmpty && ebookFile != nil
+        if book.hasAlternateFormat, let ebookFile {
+            let counterpartID = String(dto.id) + (isAudiobook ? Self.ebookSideIDSeparator + String(ebookFile.id) : "")
+            book.linkedAudiobookStableId = "bookorbit:\(connection.id.uuidString):\(counterpartID)"
+        }
         if !isAudiobook, let overlay = ebookFile?.mediaOverlay, overlay.available {
             book.epub3Features = EPUB3Features(hasMediaOverlay: true, estimatedAudioDuration: overlay.durationSeconds)
         }
@@ -1890,7 +1990,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             book.isFinished = status == .read || status == .skimmed
             book.hideFromContinue = ![.unread, .reading, .rereading].contains(status)
             if !isAudiobook {
-                book.ebookProgress = book.isFinished ? 1 : (pendingStatus == .unread ? 0 : progress)
+                book.ebookProgress = book.isFinished ? 1 : (pendingStatus == .unread ? 0 : (ebookFileID == nil ? progress : nil))
             }
             if pendingStatus == nil, let updatedAt = dto.readStatus?.updatedAt {
                 book.lastUpdate = updatedAt
@@ -1899,12 +1999,11 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         return book
     }
 
-    private func detailBook(_ dto: BookDetailDTO, fallbackLibraryId: String) -> Book {
+    private func detailBook(_ dto: BookDetailDTO, fallbackLibraryId: String, ebookFileID: Int? = nil) -> Book {
         let files = (dto.files ?? []).filter(\.isContent)
         let audioFiles = files.filter(\.isAudio)
-        let ebookFiles = files.filter(\.isReadable)
-        let ebookFile = ebookFiles.first(where: { $0.role == "primary" }) ?? ebookFiles.first
-        let isAudiobook = !audioFiles.isEmpty
+        let ebookFile = ebookFileID.flatMap { id in files.first { $0.id == id } } ?? preferredEbook(in: files)
+        let isAudiobook = !audioFiles.isEmpty && ebookFileID == nil
         let primaryFile =
             isAudiobook
             ? (audioFiles.first(where: { $0.role?.lowercased() == "content" }) ?? audioFiles.first)
@@ -1915,11 +2014,11 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         let totalDuration =
             dto.audioMetadata?.durationSeconds
             ?? (audioFiles.compactMap { $0.durationSeconds }.reduce(0, +))
-        let chapters = makeChapters(dto.audioMetadata?.chapters, totalDuration: totalDuration)
+        let chapters = isAudiobook ? makeChapters(dto.audioMetadata?.chapters, totalDuration: totalDuration) : nil
         let narrator = dto.audioMetadata?.narrators?.map { $0.name }.joined(separator: ", ")
 
         var book = Book(
-            id: String(dto.id),
+            id: String(dto.id) + (ebookFileID.map { Self.ebookSideIDSeparator + String($0) } ?? ""),
             title: dto.title ?? "Untitled",
             author: dto.authors?.map { $0.name }.joined(separator: ", "),
             narrator: narrator,
@@ -1928,7 +2027,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             coverURL: coverURL,
             partKey: String(dto.id),
             audioFileIno: primaryFile.map { String($0.id) },
-            audioFileInos: audioFiles.isEmpty ? nil : audioFiles.map { String($0.id) },
+            audioFileInos: isAudiobook ? audioFiles.map { String($0.id) } : nil,
             audioTracks: tracks,
             dateAdded: dto.addedAt,
             description: dto.description,
@@ -1945,7 +2044,11 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         )
         book.mediaType = isAudiobook ? .audiobook : .ebook
         book.ebookFormat = ebookFile?.format?.lowercased()
-        book.hasAlternateFormat = isAudiobook && ebookFile != nil
+        book.hasAlternateFormat = !audioFiles.isEmpty && ebookFile != nil
+        if book.hasAlternateFormat, let ebookFile {
+            let counterpartID = String(dto.id) + (isAudiobook ? Self.ebookSideIDSeparator + String(ebookFile.id) : "")
+            book.linkedAudiobookStableId = "bookorbit:\(connection.id.uuidString):\(counterpartID)"
+        }
         if !isAudiobook, let overlay = ebookFile?.mediaOverlay, overlay.available {
             book.epub3Features = EPUB3Features(hasMediaOverlay: true, estimatedAudioDuration: overlay.durationSeconds)
         }
@@ -2012,7 +2115,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     func startPlaybackSession(for book: Book) async throws -> PlaybackSessionInfo {
         try await ensureValidToken()
         let detailed = (try? await fetchFullBookDetails(bookId: book.id, libraryId: book.libraryId)) ?? book
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidResponse }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidResponse }
         let manifest = try await fetchAudiobookManifest(bookId: bookId)
         let assets = manifest.assets.sorted { $0.sequence < $1.sequence }
         let sourceTracks = detailed.audioTracks ?? []
@@ -2086,7 +2189,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         isFinished: Bool,
         timeListened: TimeInterval
     ) async throws {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidResponse }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidResponse }
 
         let manifest = try await fetchAudiobookManifest(bookId: bookId)
         let assets = manifest.assets.sorted { $0.sequence < $1.sequence }
@@ -2164,8 +2267,9 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func fetchReadingSessions(for book: Book) async throws -> [ReadingSessionRecord] {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         var records: [ReadingSessionRecord] = []
+        var loaded = 0
         var page = 1
 
         while true {
@@ -2183,7 +2287,16 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
             }
             let response = try Self.decoder.decode(ReadingSessionsPageDTO.self, from: data)
             records.append(
-                contentsOf: response.items.map {
+                contentsOf: response.items.filter { record in
+                    guard book.hasAlternateFormat || book.id.contains(Self.ebookSideIDSeparator) else { return true }
+                    if let fileID = record.bookFileId {
+                        return book.mediaType == .ebook
+                            ? String(fileID) == book.audioFileIno
+                            : (book.audioFileInos ?? []).contains(String(fileID))
+                    }
+                    if let format = record.format { return isAudio(format) == (book.mediaType == .audiobook) }
+                    return !book.id.contains(Self.ebookSideIDSeparator)
+                }.map {
                     ReadingSessionRecord(
                         id: $0.id,
                         startedAt: $0.startedAt,
@@ -2194,23 +2307,28 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
                     )
                 }
             )
-            guard records.count < response.total, !response.items.isEmpty else { break }
+            loaded += response.items.count
+            guard loaded < response.total, !response.items.isEmpty else { break }
             page += 1
         }
         return records
     }
 
     func fetchReaderBookmarks(for book: Book) async throws -> [ReaderBookmarkRecord] {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         let (data, http) = try await perform("books/\(bookId)/bookmarks")
         guard http.statusCode == 200 else {
             throw ProviderError.serverError("Failed to fetch BookOrbit bookmarks (HTTP \(http.statusCode))")
         }
-        return try Self.decoder.decode([ReaderBookmarkDTO].self, from: data).map(Self.readerBookmarkRecord)
+        return try Self.decoder.decode([ReaderBookmarkDTO].self, from: data)
+            .filter { bookmark in
+                !book.hasAlternateFormat || (bookmark.positionSeconds != nil && bookmark.cfi == nil) == (book.mediaType == .audiobook)
+            }
+            .map(Self.readerBookmarkRecord)
     }
 
     func createReaderBookmark(for book: Book, bookmark: Bookmark) async throws -> ReaderBookmarkRecord {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         var payload: [String: Any] = ["title": String(bookmark.title.prefix(500))]
         if bookmark.mediaType == .audiobook {
             payload["positionSeconds"] = max(0, bookmark.position)
@@ -2236,7 +2354,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func deleteReaderBookmark(for book: Book, remoteId: Int) async throws {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         let (_, http) = try await perform("books/\(bookId)/bookmarks/\(remoteId)", method: "DELETE")
         guard http.statusCode == 204 || http.statusCode == 404 else {
             throw ProviderError.serverError("Failed to delete BookOrbit bookmark (HTTP \(http.statusCode))")
@@ -2244,7 +2362,8 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func fetchReaderAnnotations(for book: Book) async throws -> [ReaderAnnotationRecord] {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        if book.hasAlternateFormat, book.mediaType == .audiobook { return [] }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         let (data, http) = try await perform("books/\(bookId)/annotations")
         guard http.statusCode == 200 else {
             throw ProviderError.serverError("Failed to fetch BookOrbit annotations (HTTP \(http.statusCode))")
@@ -2253,7 +2372,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func createReaderAnnotation(for book: Book, annotation: ReaderAnnotation) async throws -> ReaderAnnotationRecord {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         guard let cfi = Self.extractCFI(from: annotation.locator) else { throw ProviderError.noCFI }
         var payload: [String: Any] = [
             "cfi": cfi,
@@ -2277,7 +2396,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func updateReaderAnnotation(for book: Book, annotation: ReaderAnnotation, remoteId: Int) async throws -> ReaderAnnotationRecord {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         let payload: [String: Any] = [
             "note": annotation.note ?? NSNull(),
             "color": String(annotation.colorHex.prefix(20)),
@@ -2295,7 +2414,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func deleteReaderAnnotation(for book: Book, remoteId: Int) async throws {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         let (_, http) = try await perform("books/\(bookId)/annotations/\(remoteId)", method: "DELETE")
         guard http.statusCode == 204 || http.statusCode == 404 else {
             throw ProviderError.serverError("Failed to delete BookOrbit annotation (HTTP \(http.statusCode))")
@@ -2345,7 +2464,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func updateReadStatus(for book: Book, status: BookOrbitReadStatus) async throws {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         let body = try JSONSerialization.data(withJSONObject: ["status": status.rawValue])
         let (_, http) = try await perform("books/\(bookId)/status", method: "PATCH", body: body)
         guard (200...299).contains(http.statusCode) else {
@@ -2360,7 +2479,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func updatePersonalRating(for book: Book, rating: Int) async throws {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         let body = try JSONSerialization.data(withJSONObject: [
             "bookIds": [bookId],
             "rating": min(max(rating, 1), 5)
@@ -2372,8 +2491,8 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     }
 
     func fetchReadStatus(for book: Book) async -> BookOrbitReadStatus? {
-        if let idInt = Int(book.id), let pending = pendingReadStatus(bookId: idInt) { return pending }
-        guard let idInt = Int(book.id),
+        if let idInt = Int(Self.remoteBookID(book.id)), let pending = pendingReadStatus(bookId: idInt) { return pending }
+        guard let idInt = Int(Self.remoteBookID(book.id)),
             let (data, http) = try? await perform("books/\(idInt)"),
             http.statusCode == 200,
             let detail = try? Self.decoder.decode(BookDetailDTO.self, from: data),
@@ -2385,7 +2504,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     func fetchAudiobookProgress(
         for book: Book
     ) async throws -> (positionSeconds: TimeInterval, percentage: Double, trackIndex: Int?, updatedAt: Date?, isFinished: Bool)? {
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidResponse }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidResponse }
         guard let dto = try await fetchAudiobookPlaybackState(bookId: bookId) else { return nil }
         let manifest = try await fetchAudiobookManifest(bookId: bookId)
         let assets = manifest.assets.sorted { $0.sequence < $1.sequence }
@@ -2495,12 +2614,11 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
 
     private func ebookFileId(for book: Book) async throws -> Int {
         if book.mediaType == .ebook, let fileId = book.audioFileIno.flatMap(Int.init) { return fileId }
-        guard let bookId = Int(book.id) else { throw ProviderError.invalidURL }
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
         let (data, http) = try await perform("books/\(bookId)")
         guard http.statusCode == 200 else { throw ProviderError.invalidResponse }
         let detail = try Self.decoder.decode(BookDetailDTO.self, from: data)
-        let files = (detail.files ?? []).filter { $0.isContent && $0.isReadable }
-        guard let file = files.first(where: { $0.role == "primary" }) ?? files.first else {
+        guard let file = preferredEbook(in: detail.files ?? []) else {
             throw ProviderError.serverError("BookOrbit ebook file unavailable")
         }
         return file.id
@@ -2516,13 +2634,32 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     func updateEbookProgress(for book: Book, progress: Double, epubLocator: String?) async throws {
         let fileId = try await ebookFileId(for: book)
         var payload: [String: Any] = ["percentage": min(max(progress * 100, 0), 100)]
-        if let cfi = Self.extractCFI(from: epubLocator) {
+        var cfi = Self.extractCFI(from: epubLocator)
+        #if !os(tvOS)
+        if cfi == nil, let epubLocator, let fileURL = ebookImporter.cachedEbook(for: book),
+            fileURL.pathExtension.lowercased() == "epub" {
+            cfi = await EpubCFI.providerCFI(forLocatorJSON: epubLocator, epubFileURL: fileURL)
+        }
+        #endif
+        if let cfi {
             guard cfi.unicodeScalars.count <= 2_000 else {
                 throw ProgressValidationError(
                     message: "BookOrbit cannot accept this reading position. The saved position on this device has been kept."
                 )
             }
             payload["cfi"] = cfi
+        }
+        if let epubLocator, let seconds = EpubLocationBridge.narratedAudioTime(from: epubLocator),
+            let object = EpubCFI.jsonObject(epubLocator),
+            let locations = object["locations"] as? [String: Any],
+            (locations["enveNarration"] as? Bool) == true,
+            let fragment = (locations["fragments"] as? [String])?.first(where: { !$0.hasPrefix("t=") && !$0.hasPrefix("epubcfi(") }),
+            let cfi, let parsed = EpubCFI.parse(cfi), let itemref = parsed.package.last,
+            itemref.index > 0, itemref.index.isMultiple(of: 2) {
+            payload["positionSeconds"] = (locations["enveSpokenTime"] as? Double) ?? seconds
+            payload["mediaOverlayFragment"] = (object["href"] as? String).map { "\($0)#\(fragment)" } ?? fragment
+            payload["mediaOverlaySectionIndex"] = itemref.index / 2 - 1
+            payload["source"] = "narration"
         }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (_, http) = try await perform("books/files/\(fileId)/progress", method: "POST", body: body)
@@ -2539,13 +2676,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         guard http.statusCode == 200 else { throw ProviderError.invalidResponse }
         guard let dto = try Self.decoder.decode(FileProgressDTO?.self, from: data) else { return nil }
         let progress = (dto.percentage ?? 0) / 100.0
-        let locator = EpubLocationBridge.readiumLocator(
-            href: nil,
-            epubCFI: EpubLocationBridge.canonicalFullEPUBCFI(dto.cfi),
-            fraction: progress,
-            sourceEngine: .foliate
-        )
-        return (progress: progress, locator: locator, updatedAt: dto.textPositionUpdatedAt, isFinished: progress >= Book.finishedProgressThreshold)
+        return (progress: progress, locator: dto.locator, updatedAt: dto.positionUpdatedAt, isFinished: progress >= Book.finishedProgressThreshold)
     }
 
     private static let sessionDateFormatter: ISO8601DateFormatter = {

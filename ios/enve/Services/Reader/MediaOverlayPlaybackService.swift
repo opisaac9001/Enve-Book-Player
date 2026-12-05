@@ -277,7 +277,8 @@ final class MediaOverlayPlaybackService {
                 } ?? false
             let liveTime: TimeInterval
             if readingPositionIsNewer, let activeResult {
-                liveTime = resumeTime(for: playbackBook, result: activeResult)
+                liveTime = await resumeTime(for: playbackBook, result: activeResult)
+                try validatePlayRequest(generation)
                 playback.seek(to: liveTime)
             } else {
                 liveTime = playback.snapshot.position
@@ -318,7 +319,8 @@ final class MediaOverlayPlaybackService {
             await bookRepository.upsertBooks([playbackBook])
             try validatePlayRequest(generation)
 
-            let resumeTime = resumeTime(for: playbackBook, result: result)
+            let resumeTime = await resumeTime(for: playbackBook, result: result)
+            try validatePlayRequest(generation)
             installedSessionId = try await overlayController.playOverlayTracks(
                 result.tracks,
                 book: playbackBook,
@@ -394,14 +396,25 @@ final class MediaOverlayPlaybackService {
             )
             return current
         }
-        guard current.source == .storyteller,
-            let provider = providerResolver.provider(for: current.providerId) as? StorytellerProvider,
-            let server = try? await provider.fetchEbookProgress(for: current),
-            let serverDate = server.updatedAt
+        guard profileSession.pendingSync.entries[current.stableId]?.domainRaw != "ebook",
+            let provider = providerResolver.provider(for: current.providerId),
+            provider.syncCapability.contains(.pullProgress),
+            let progressProvider = provider as? any EbookProgressPulling
         else { return current }
-        guard profileSession.serverSyncEnabled else { return current }
+        let target = current
+        guard let server = try? await PlaybackStartupDeadline.run(seconds: 5, operation: {
+            try await progressProvider.fetchEbookProgress(for: target)
+        }) else { return current }
+        guard profileSession.serverSyncEnabled, !Task.isCancelled,
+            profileSession.pendingSync.entries[current.stableId]?.domainRaw != "ebook" else { return current }
         current = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? current
-        guard serverDate > current.lastUpdate else { return current }
+        let serverDate = server.updatedAt ?? .distantPast
+        guard ProgressConflictResolver.resolve(
+            localPosition: current.canonicalEbookProgress, localDate: current.lastUpdate,
+            serverPosition: server.progress, serverDate: serverDate,
+            protectsAgainstBackwardProgress: true,
+            localLocator: current.epubLocator, serverLocator: server.locator
+        ) == .pull else { return current }
 
         if let updated = libraryCache.mutateBook(
             uniqueId: current.uniqueId,
@@ -425,10 +438,13 @@ final class MediaOverlayPlaybackService {
         return current
     }
 
-    private func resumeTime(for book: Book, result: OverlayAudioResult) -> TimeInterval {
-        if let locator = book.epubLocator,
-            let resolved = result.timeline.resolveEPUB3Locator(locatorJSON: locator)
-        {
+    func resumeTime(for book: Book, result: OverlayAudioResult) async -> TimeInterval {
+        guard var locator = book.epubLocator else { return 0 }
+        if let fileURL = profileSession.downloads.existingReaderAsset(for: book),
+            let resolved = await EpubCFI.resolvingMediaOverlayLocator(locator, epubFileURL: fileURL) {
+            locator = resolved
+        }
+        if let resolved = result.timeline.resolveEPUB3Locator(locatorJSON: locator) {
             return resolved.audioTime
         }
         return 0
@@ -462,7 +478,8 @@ final class MediaOverlayPlaybackService {
             let jsonString = result.timeline.textLocatorJSONString(
                 clipIndex: idx,
                 audioTime: clampedAudioTime,
-                totalProgression: ebookProgress
+                totalProgression: ebookProgress,
+                isNarration: true
             )
         else {
             return

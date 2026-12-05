@@ -1,6 +1,7 @@
 package com.enve.app.data.sync
 
 import com.enve.core.data.sync.SyncSnapshot
+import com.enve.core.reader.EpubBridgeCheckpointCodec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -22,6 +23,13 @@ object ProgressResolutionPolicy {
         localLocatorJson: String? = null,
         localPositionMs: Long? = null,
     ): Decision {
+        val remoteNarration = EpubBridgeCheckpointCodec.narration(remote.locatorJson)
+        val localNarration = EpubBridgeCheckpointCodec.narration(localLocatorJson)
+        val narrationUpdatedAt = remote.updatedAt
+        if (localNarration != remoteNarration && localUpdatedAt != null && narrationUpdatedAt != null) {
+            if (narrationUpdatedAt > localUpdatedAt) return Decision.PULL
+            if (localUpdatedAt > narrationUpdatedAt) return Decision.PUSH
+        }
         val positionsAvailable = localPositionMs != null && remote.positionMs != null
         val localValue = if (positionsAvailable) localPositionMs.coerceAtLeast(0L).toDouble()
             else localPercentage.coerceIn(0f, 1f).toDouble()

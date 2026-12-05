@@ -223,7 +223,7 @@ object EpubCfi {
         val index = document.textIndex()
         val offset = index.offset(point)
         val fragment = narratedFragment(point, overlayFragments)
-        val quote = if (fragment == null) index.quote(offset) else null
+        val quote = if (fragment == null || idSelector(fragment) == null) index.quote(offset) else null
         return buildJsonObject {
             put("href", href)
             put("type", "application/xhtml+xml")
@@ -264,7 +264,12 @@ object EpubCfi {
         }
     }
 
-    fun readiumLocatorJson(cfi: String, totalProgression: Double, epubFile: File): String? {
+    fun readiumLocatorJson(
+        cfi: String,
+        totalProgression: Double,
+        epubFile: File,
+        preferText: Boolean = false,
+    ): String? {
         val parsed = parse(cfi) ?: return null
         return EpubArchive.open(epubFile).use { archive ->
             val spineIndex = spineIndex(parsed, archive.epubPackage) ?: return@use null
@@ -276,19 +281,36 @@ object EpubCfi {
                 document = document,
                 href = archive.epubPackage.spine[spineIndex].href,
                 totalProgression = totalProgression,
-                overlayFragments = archive.overlayFragmentIds(spineIndex),
+                overlayFragments = if (preferText) emptySet() else archive.overlayFragmentIds(spineIndex),
             ).toString()
         }
     }
 
     fun withReadiumAnchor(checkpoint: EpubBridgeCheckpoint, epubFile: File): EpubBridgeCheckpoint {
         if (checkpoint.hasPortableAnchor) return checkpoint
-        val cfi = checkpoint.epubCfi ?: return checkpoint
-        val locator = try {
-            readiumLocatorJson(cfi, checkpoint.totalProgression ?: 0.0, epubFile)
+        val progression = checkpoint.totalProgression ?: 0.0
+        val narration = checkpoint.narration
+        fun resolveText(): String? = try {
+            checkpoint.epubCfi?.let { readiumLocatorJson(it, progression, epubFile, preferText = narration?.prefersTextAnchor == true) }
         } catch (_: IOException) {
             null
-        } ?: return checkpoint
+        }
+        val preferredText = if (narration?.prefersTextAnchor == true) resolveText() else null
+        val narratedLocator = narration?.takeIf { preferredText == null }?.let { marker ->
+            try {
+                EpubArchive.open(epubFile).use { archive ->
+                    val item = archive.epubPackage.spine.getOrNull(marker.spineIndex) ?: return@use null
+                    if (marker.fragment !in archive.overlayFragmentIds(marker.spineIndex)) return@use null
+                    val document = archive.document(marker.spineIndex)
+                    val point = document.element(marker.fragment)?.let { Point(it, null) } ?: return@use null
+                    readiumLocator(point, document, item.href, progression, setOf(marker.fragment)).toString()
+                }
+            } catch (_: IOException) {
+                null
+            }
+        }
+        val fallback = if (checkpoint.narration == null) checkpoint else checkpoint.copy(narration = null)
+        val locator = preferredText ?: narratedLocator ?: resolveText() ?: return fallback
         val resolved = EpubBridgeCheckpointCodec.fromReadiumLocator(
             locatorJson = locator,
             publicationSha256 = checkpoint.publicationSha256,
@@ -296,15 +318,18 @@ object EpubCfi {
             writerEpoch = checkpoint.writerEpoch,
             revision = checkpoint.revision,
             observedAt = checkpoint.observedAt,
-        ) ?: return checkpoint
-        if (!resolved.hasPortableAnchor) return checkpoint
+        ) ?: return fallback
+        if (!resolved.hasPortableAnchor) return fallback
         return checkpoint.copy(
             href = resolved.href,
+            epubCfi = checkpoint.epubCfi.takeIf { narratedLocator == null },
             cssSelector = resolved.cssSelector,
             domRange = resolved.domRange,
             resourceProgression = resolved.resourceProgression,
             textQuote = resolved.textQuote,
             nativeReadiumLocatorJson = locator,
+            narration = narration?.takeIf { preferredText != null || narratedLocator != null }
+                ?.copy(prefersTextAnchor = preferredText != null),
         )
     }
 

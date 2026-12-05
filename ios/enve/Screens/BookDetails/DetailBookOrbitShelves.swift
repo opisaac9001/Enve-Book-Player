@@ -111,7 +111,7 @@ struct DetailBookOrbitShelves: View {
         local: [Int: Book],
         provider: BookOrbitProvider
     ) -> [BookOrbitRelatedEntry] {
-        let currentId = Int(book.id)
+        let currentId = Int(BookOrbitProvider.remoteBookID(book.id))
         return remote
             .filter { $0.id != currentId }
             .map {

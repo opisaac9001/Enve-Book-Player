@@ -98,7 +98,8 @@ final class EbookAudiobookLinker {
 
     func linkedAudiobookAsync(for ebook: Book) async -> Book? {
         if let sync = linkedAudiobook(for: ebook) { return sync }
-        guard let abStableId = await self.bookRepository.linkedAudiobookStableId(forEbookStableId: ebook.stableId) else { return nil }
+        let storedID = await self.bookRepository.linkedAudiobookStableId(forEbookStableId: ebook.stableId)
+        guard let abStableId = storedID ?? ebook.linkedAudiobookStableId else { return nil }
         guard let linked = await self.bookRepository.book(stableId: abStableId),
             linked.mediaType == .audiobook
         else { return nil }
@@ -109,7 +110,8 @@ final class EbookAudiobookLinker {
 
     func linkedEbookAsync(for audiobook: Book) async -> Book? {
         if let sync = linkedEbook(for: audiobook) { return sync }
-        guard let ebStableId = await self.bookRepository.linkedEbookStableId(forAudiobookStableId: audiobook.stableId) else {
+        let storedID = await self.bookRepository.linkedEbookStableId(forAudiobookStableId: audiobook.stableId)
+        guard let ebStableId = storedID ?? audiobook.linkedAudiobookStableId else {
             return nil
         }
         guard let linked = await self.bookRepository.book(stableId: ebStableId),

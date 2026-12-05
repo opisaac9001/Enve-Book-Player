@@ -175,6 +175,7 @@ final class LibraryModel {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var workRefByRep: [String: LibraryWorkRef] = [:]
     @ObservationIgnored private var workHiddenIds: Set<String> = []
+    @ObservationIgnored private var formatMembersByRepresentative: [String: [Book]] = [:]
     @ObservationIgnored private var excludedLibraryKeys: Set<String> = []
     @ObservationIgnored private var lastBrowseQuery: BrowseQuery?
     @ObservationIgnored private var firstPageLimit = LibraryModel.pageSize
@@ -452,7 +453,7 @@ final class LibraryModel {
     }
 
     var resultSummary: String {
-        let loaded = books.count
+        let loaded = displayBooks.count
         switch remoteCatalog {
         case .loading: return "Loading"
         case .loaded(hasMore: true): return "\(loaded.formatted()) loaded"
@@ -460,7 +461,10 @@ final class LibraryModel {
         case .failed: return "Unavailable"
         case .loaded(hasMore: false), nil: break
         }
-        if resultTotalCount > loaded {
+        if resultTotalCount > books.count, loaded != books.count {
+            return "\(loaded.formatted()) loaded"
+        }
+        if resultTotalCount > books.count {
             return "\(loaded.formatted()) of \(resultTotalCount.formatted()) loaded"
         }
         if media == .comics {
@@ -767,12 +771,18 @@ final class LibraryModel {
         }
     }
 
-    var selectedBooks: [Book] {
+    var selectedCards: [Book] {
         displayBooks.filter { selectedIds.contains($0.uniqueId) }
     }
 
+    var selectedBooks: [Book] {
+        selectedCards.flatMap {
+            formatMembersByRepresentative[$0.uniqueId] ?? [$0]
+        }
+    }
+
     var hasPlayableSelection: Bool {
-        selectedBooks.contains { $0.mediaType != .ebook }
+        selectedCards.contains { $0.mediaType != .ebook }
     }
 
     private func libraryEndSelection() {
@@ -797,14 +807,14 @@ final class LibraryModel {
     }
 
     func playSelected() {
-        let targets = selectedBooks
+        let targets = selectedCards.filter { $0.mediaType != .ebook }
         guard (profileSession?.engine ?? EnveEngine.shared).playback.playAll(targets, groupKey: "selection") else { return }
         libraryEndSelection()
         PlatformHaptics.impact(.medium)
     }
 
     func queueSelected() {
-        let targets = selectedBooks.filter { $0.mediaType != .ebook }
+        let targets = selectedCards.filter { $0.mediaType != .ebook }
         libraryEndSelection()
         guard !targets.isEmpty else { return }
         (profileSession?.engine ?? EnveEngine.shared).playback.addLast(targets, groupKey: "selection")
@@ -828,7 +838,7 @@ final class LibraryModel {
     }
 
     func markSelectedFinished() {
-        let targets = selectedBooks.filter { !$0.isFinished }
+        let targets = selectedCards.filter { !$0.isFinished }
         libraryEndSelection()
         guard !targets.isEmpty else { return }
         PlatformHaptics.impact(.light)
@@ -1216,7 +1226,7 @@ final class LibraryModel {
         let mode = pagingMode
         let cursor = pageCursor
         let offset = pageOffset
-        Task { [profileSession] in
+        Task { [self, profileSession] in
             defer { withExtendedLifetime(profileSession) {} }
             guard profileSession?.isRetired != true else { return }
             let library = (profileSession?.engine ?? EnveEngine.shared).library
@@ -1266,7 +1276,15 @@ final class LibraryModel {
             let kept = rawPages.filter {
                 libraryMatchesSource($0) && media.matches($0)
             }
+            let previousVisibleIds = Set(displayBooks.map(\.uniqueId))
             books = kept
+            if pagingMode != .none, let last = displayBooks.last,
+                displayBooks.allSatisfy({ previousVisibleIds.contains($0.uniqueId) }) {
+                Task { [weak self] in
+                    guard let self, gen == generation, profileSession?.isRetired != true else { return }
+                    loadNextPageIfNeeded(currentBookId: last.uniqueId)
+                }
+            }
         }
     }
 
@@ -1690,15 +1708,20 @@ final class LibraryModel {
     }
 
     private func libraryRecollapse() {
-        if workHiddenIds.isEmpty {
-            displayBooks = books
-        } else {
-            displayBooks = books.filter { !workHiddenIds.contains($0.uniqueId) }
+        let selectedMembers = selectedIds.flatMap { id in
+            formatMembersByRepresentative[id]?.map(\.uniqueId) ?? [id]
         }
+        let candidates = books.filter { !workHiddenIds.contains($0.uniqueId) }
+        let grouping = LibraryFormatGrouping(candidates)
+        displayBooks = grouping.books
+        formatMembersByRepresentative = grouping.membersByRepresentative
+        let visibleIds = Set(displayBooks.map(\.uniqueId))
+        selectedIds = Set(selectedMembers.map { grouping.representativeByMember[$0] ?? $0 }).intersection(visibleIds)
     }
 
     func consolidatedWork(for book: Book) -> LibraryWorkRef? {
-        workRefByRep[book.uniqueId]
+        guard formatMembersByRepresentative[book.uniqueId] == nil else { return nil }
+        return workRefByRep[book.uniqueId]
     }
 
     private func loadSeriesAggregates(gen: Int, library: LibraryEngine) async {

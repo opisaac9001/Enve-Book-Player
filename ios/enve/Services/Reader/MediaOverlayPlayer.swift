@@ -105,7 +105,7 @@ final class MediaOverlayPlayer: NSObject, ObservableObject {
         buildQueue(startingAtGroup: 0)
     }
 
-    func play(fromFragment fragmentId: String? = nil) {
+    func play(fromFragment fragmentId: String? = nil, atAudioTime audioTime: TimeInterval? = nil) {
         if let frag = fragmentId, let idx = bestClipIndex(for: frag, preferredHref: nil) {
             currentClipIdx = idx
         }
@@ -116,7 +116,11 @@ final class MediaOverlayPlayer: NSObject, ObservableObject {
         activateAudioSession { [weak self] in
             guard let self else { return }
             self.beginBackgroundTask()
-            self.startPlayback()
+            if let audioTime {
+                self.seekToGlobalTime(audioTime)
+            } else {
+                self.startPlayback()
+            }
             self.updateNowPlayingInfo()
         }
     }

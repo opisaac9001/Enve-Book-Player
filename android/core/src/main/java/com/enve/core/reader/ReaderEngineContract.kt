@@ -109,6 +109,14 @@ data class ReaderVisibleAnchor(
 )
 
 @Serializable
+data class EpubNarrationPosition(
+    val spineIndex: Int,
+    val fragment: String,
+    val audioTimeMs: Long? = null,
+    val prefersTextAnchor: Boolean = false,
+)
+
+@Serializable
 data class EpubBridgeCheckpoint(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val publicationSha256: String,
@@ -125,6 +133,7 @@ data class EpubBridgeCheckpoint(
     val totalProgression: Double? = null,
     val textQuote: ReaderTextQuote? = null,
     val nativeReadiumLocatorJson: String? = null,
+    val narration: EpubNarrationPosition? = null,
 ) {
     val hasPortableAnchor: Boolean
         get() = !href.isNullOrBlank() && (
@@ -155,6 +164,7 @@ data class EpubBridgeCheckpoint(
             totalProgression = null,
             textQuote = null,
             nativeReadiumLocatorJson = null,
+            narration = null,
             observedAt = 0L,
         )
     }
@@ -177,6 +187,23 @@ object EpubBridgeCheckpointCodec {
     fun decode(value: String?): EpubBridgeCheckpoint? {
         val raw = value?.trim()?.takeIf { it.startsWith("{") } ?: return null
         return runCatching { json.decodeFromString<EpubBridgeCheckpoint>(raw) }.getOrNull()
+    }
+
+    fun narration(value: String?): EpubNarrationPosition? {
+        decode(value)?.let { return it.narration }
+        val root = value?.let(EpubCfi::jsonObject) ?: return null
+        return narrationFromLocator(root)
+    }
+
+    private fun narrationFromLocator(locator: JsonObject): EpubNarrationPosition? {
+        val marker = locator["enveNarration"] ?: return null
+        return runCatching { json.decodeFromJsonElement(EpubNarrationPosition.serializer(), marker) }
+            .getOrNull()?.takeIf { it.spineIndex >= 0 && it.fragment.isNotBlank() && (it.audioTimeMs ?: 0L) >= 0L }
+    }
+
+    fun withNarration(locator: JsonObject, narration: EpubNarrationPosition): JsonObject = buildJsonObject {
+        locator.forEach { (key, value) -> put(key, value) }
+        put("enveNarration", json.encodeToJsonElement(EpubNarrationPosition.serializer(), narration))
     }
 
     fun fromReadiumLocator(
@@ -218,6 +245,7 @@ object EpubBridgeCheckpointCodec {
                 )
             },
             nativeReadiumLocatorJson = locatorJson,
+            narration = narrationFromLocator(root),
         )
     }
 

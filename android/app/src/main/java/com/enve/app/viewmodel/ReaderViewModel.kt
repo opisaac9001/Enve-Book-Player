@@ -60,6 +60,12 @@ import com.enve.core.reader.EpubBridgeCheckpoint
 import com.enve.core.reader.EpubBridgeCheckpointCodec
 import com.enve.core.reader.EpubBridgeRestoreMatcher
 import com.enve.core.reader.EpubCfi
+import com.enve.core.reader.EpubArchive
+import com.enve.core.reader.EpubNarrationPosition
+import com.enve.core.reader.EpubPackage
+import com.enve.core.reader.MediaOverlayTimeline
+import java.io.IOException
+import kotlin.math.roundToLong
 import com.enve.core.reader.ReaderCheckpointIdentity
 import com.enve.core.reader.ReaderEngineKind
 import com.enve.app.ui.screens.reader.ReadiumPortableAnchorScript
@@ -340,6 +346,9 @@ class ReaderViewModel @Inject constructor(
     private var readAlongClipUiJob: Job? = null
     private var readAlongPageFlipJob: Job? = null
     private var readAloudTimelinePrepared: Boolean = false
+    private var restoredNarration: EpubNarrationPosition? = null
+    private var bookOrbitTimeline: Pair<EpubPackage, MediaOverlayTimeline>? = null
+    private var latestReadAloudLocatorJson: String? = null
     private var restoredReadAloudFragment: String? = null
     private var restoredReadAloudFragmentAtMs: Long = 0L
 
@@ -653,6 +662,7 @@ class ReaderViewModel @Inject constructor(
         epubCheckpointLease = lease
         readerMovedSinceOpen = false
         latestEpubCheckpoint = selected
+        restoredNarration = selected?.narration
         restoredReadAloudFragment = selected?.let(::narratedFragmentId)
         restoredReadAloudFragmentAtMs = android.os.SystemClock.elapsedRealtime()
         foliateRestoreConfirmed = false
@@ -691,13 +701,13 @@ class ReaderViewModel @Inject constructor(
                 checkpoint.hasPreciseAnchor ||
                     !checkpoint.href.isNullOrBlank() ||
                     checkpoint.resourceProgression != null ||
-                    checkpoint.totalProgression != null
+                    checkpoint.totalProgression != null || checkpoint.narration != null
             }
         }
         val exactCfi = epubCfi
             ?.takeIf(EpubBridgeCheckpointCodec::isFullEpubCfi)
         val exactHref = href?.takeIf { it.isNotBlank() } ?: EpubBridgeCheckpointCodec.href(locator)
-        if (exactCfi != null) {
+        if (exactCfi != null && EpubBridgeCheckpointCodec.narration(locator) == null) {
             return EpubBridgeCheckpoint(
                 publicationSha256 = publicationSha256,
                 providerFileId = providerFileId,
@@ -1071,6 +1081,8 @@ class ReaderViewModel @Inject constructor(
         readAloudCheckpointToken = checkpointToken
         readAloudCheckpointRevision = 0L
         latestReadAloudLocator = null
+        latestReadAloudLocatorJson = null
+        bookOrbitTimeline = null
         readAloudTimelinePrepared = false
         val engine = buildMediaOverlayEngine(pub, epubFile, checkpointToken)
         mediaOverlayEngine = engine
@@ -1191,7 +1203,7 @@ class ReaderViewModel @Inject constructor(
             latestReadAloudLocator?.let { locator ->
                 applicationScope.launch(Dispatchers.Main.immediate) {
                     readAloudCheckpoints.flush(bookId, bookSource, bookConnectionId)
-                    pushProgress(locator)
+                    pushProgress(locator, readAlongActive = bookSource == BookSource.BOOKORBIT)
                 }
             }
         }
@@ -2371,6 +2383,7 @@ class ReaderViewModel @Inject constructor(
             readAlongPageFlipJob?.cancel()
             readAlongPageFlipJob = null
             engine.pause()
+            if (bookSource == BookSource.BOOKORBIT) latestReadAloudLocator?.let(::scheduleSync)
         } else {
             _state.update { it.copy(readAlongPreparing = true) }
             engine.resume()
@@ -2421,6 +2434,8 @@ class ReaderViewModel @Inject constructor(
             android.os.SystemClock.elapsedRealtime() - restoredReadAloudFragmentAtMs < RESTORED_SENTENCE_WINDOW_MS
         }
         restoredReadAloudFragment = null
+        val narration = restoredNarration.takeUnless { readerMovedSinceOpen }
+        restoredNarration = null
 
         postTransientMessage("Preparing read aloud…")
         readAlongStartJob = viewModelScope.launch {
@@ -2430,6 +2445,35 @@ class ReaderViewModel @Inject constructor(
             }
             val nav = navigator
             prepareStorytellerReadAloudTimeline(engine)
+            if (bookSource == BookSource.BOOKORBIT && bookOrbitTimeline == null) {
+                val file = publicationFile
+                bookOrbitTimeline = withContext(Dispatchers.IO) {
+                    try {
+                        file?.let { EpubArchive.open(it).use { archive ->
+                            MediaOverlayTimeline.load(archive, includeTextProgressions = false)
+                                ?.let { archive.epubPackage to it }
+                        } }
+                    } catch (_: IOException) {
+                        null
+                    }
+                }
+            }
+            val timeline = bookOrbitTimeline
+            if (narration != null && timeline != null && !readerMovedSinceOpen) {
+                val (epubPackage, overlay) = timeline
+                val href = epubPackage.spine.getOrNull(narration.spineIndex)?.href
+                val clip = href?.let { engine.bestClipForFragment(narration.fragment, it) }
+                if (href != null && clip != null) {
+                    val timing = overlay.narrationClipIndex(href, narration.fragment)?.let { overlay.clipTimings[it] }
+                    val offset = timing?.let {
+                        val duration = ((it.spokenEnd - it.spokenStart) * 1000).roundToLong()
+                        narration.audioTimeMs?.minus((it.spokenStart * 1000).roundToLong())
+                            ?.takeIf { offset -> offset in 0 until duration }
+                    }
+                    engine.play(clip.textHref, narration.fragment, clip.resourceProgression, offsetInClipMs = offset)
+                    return@launch
+                }
+            }
             phase("findVisibleClip:begin")
             val visibleClip = nav?.let {
                 restoredVisibleReadAlongClip(it, restoredFragment, targetHref)
@@ -2493,6 +2537,11 @@ class ReaderViewModel @Inject constructor(
         submitCurrentReadAloudCheckpoint()
         mediaOverlayEngine?.stop(clearPlaybackQueue = true)
         handleReadAlongStopped(clearHighlight = true)
+        if (bookSource == BookSource.BOOKORBIT) {
+            val locator = latestReadAloudLocator ?: return
+            val json = latestReadAloudLocatorJson
+            viewModelScope.launch { runProgressPush { pushProgress(locator, json, readAlongActive = true) } }
+        }
     }
 
     fun onReaderBackgrounded() {
@@ -2786,10 +2835,28 @@ class ReaderViewModel @Inject constructor(
         val engine = mediaOverlayEngine ?: return
         val progress = (locator.locations.totalProgression ?: currentReadingProgress()).toFloat().coerceIn(0f, 1f)
         latestReadAloudLocator = locator
-        val audioPositionMs = engine.currentAbsoluteAudioPositionMs() ?: return
-        narrationStore.recordNarration(narrationKey(), audioPositionMs / 1000.0)
-        val json = runCatching { locator.toJSON().toString() }.getOrNull()
-            ?: return
+        val audioPositionMs = engine.currentAbsoluteAudioPositionMs()
+        if (audioPositionMs != null) narrationStore.recordNarration(narrationKey(), audioPositionMs / 1000.0)
+        val currentTimeSec = if (bookSource == BookSource.BOOKORBIT) -1L else ((audioPositionMs ?: return) / 1000L).coerceAtLeast(0L)
+        val raw = locator.toJSONOrNull() ?: return
+        val narration = bookOrbitTimeline?.let { (epubPackage, timeline) ->
+            val href = locator.href.toString()
+            val fragment = locator.locations.fragments.firstOrNull() ?: return@let null
+            val section = epubPackage.spineIndex(href) ?: return@let null
+            val index = timeline.narrationClipIndex(epubPackage.spine[section].href, fragment) ?: return@let null
+            val clip = timeline.clips[index]
+            val timing = timeline.clipTimings[index]
+            val position = engine.currentAudioFilePositionMs()?.let { ms ->
+                val offset = (ms / 1000.0 - clip.clipBegin).coerceIn(0.0, clip.duration.coerceAtLeast(0.0))
+                ((timing.spokenStart + offset) * 1000).roundToLong()
+            }
+            EpubNarrationPosition(section, fragment, position)
+        }
+        val locatorJson = narration?.let { marker ->
+            EpubCfi.jsonObject(raw)?.let { EpubBridgeCheckpointCodec.withNarration(it, marker).toString() }
+        } ?: raw
+        val json = readerLocatorJson(locatorJson)
+        latestReadAloudLocatorJson = json
         readAloudCheckpointRevision += 1L
         readAloudCheckpoints.submit(
             token = token,
@@ -2798,7 +2865,7 @@ class ReaderViewModel @Inject constructor(
                 bookId = bookId,
                 connectionId = bookConnectionId,
                 progress = progress,
-                currentTimeSec = (audioPositionMs / 1000L).coerceAtLeast(0L),
+                currentTimeSec = currentTimeSec,
                 locatorJson = json,
                 updatedAtMs = System.currentTimeMillis(),
             ),
@@ -3256,7 +3323,11 @@ class ReaderViewModel @Inject constructor(
         return true
     }
 
-    fun goToLateReadiumLocator(locator: Locator): Boolean = navigator?.go(locator) ?: false
+    fun goToLateReadiumLocator(locator: Locator, checkpoint: EpubBridgeCheckpoint): Boolean {
+        if (readerMovedSinceOpen || _state.value.readAlongActive || navigator?.go(locator) != true) return false
+        restoredNarration = checkpoint.narration
+        return true
+    }
 
     fun setReadiumScrollActive(active: Boolean) {
         if (!active) {
@@ -3882,10 +3953,18 @@ class ReaderViewModel @Inject constructor(
         generation: Long,
     ) {
         val lease = epubCheckpointLease ?: return
-        val candidate = checkpoint.copy(revision = latestEpubCheckpoint?.revision ?: checkpoint.revision)
+        var candidate = checkpoint.copy(revision = latestEpubCheckpoint?.revision ?: checkpoint.revision)
+        val file = publicationFile
+        val native = candidate.nativeReadiumLocatorJson
+        if (bookSource == BookSource.BOOKORBIT && candidate.epubCfi == null && native != null && file != null) {
+            val cfi = withContext(Dispatchers.IO) {
+                try { EpubCfi.providerCfi(native, file) } catch (_: IOException) { null }
+            }
+            if (cfi != null) candidate = candidate.copy(epubCfi = cfi, sourceEngine = ReaderEngineKind.FOLIATE)
+        }
         val committed = epubBridgeCheckpoints.commit(lease, candidate) ?: return
         latestEpubCheckpoint = committed
-        readiumCheckpointFingerprint = checkpointFingerprint(committed)
+        readiumCheckpointFingerprint = checkpointFingerprint(checkpoint)
         readiumCheckpointDirty = heldReadingPosition.generation != generation
         pushProgress(
             locator = locator,
@@ -3975,18 +4054,28 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    private fun readerLocatorJson(json: String): String {
+        val lease = epubCheckpointLease ?: return json
+        if (bookSource != BookSource.BOOKORBIT) return json
+        return EpubBridgeCheckpointCodec.fromReadiumLocator(
+            json, lease.publicationSha256, lease.providerFileId, lease.writerEpoch,
+            latestEpubCheckpoint?.revision ?: 0L, System.currentTimeMillis(),
+        )?.let(EpubBridgeCheckpointCodec::encode) ?: json
+    }
+
     private suspend fun pushProgress(
         locator: Locator,
         locatorJsonOverride: String? = null,
+        readAlongActive: Boolean = _state.value.readAlongActive,
     ) {
-        val readAlongActive = _state.value.readAlongActive
         val effectiveLocator = if (readAlongActive) latestReadAloudLocator ?: return else locator
         val pct = if (readAlongActive) {
             effectiveLocator.locations.totalProgression?.toFloat() ?: return
         } else {
             effectiveLocator.locations.totalProgression?.toFloat() ?: 0f
         }
-        val json = locatorJsonOverride ?: effectiveLocator.toJSONOrNull()
+        val json = locatorJsonOverride ?: if (readAlongActive) latestReadAloudLocatorJson
+            else effectiveLocator.toJSONOrNull()?.let(::readerLocatorJson)
         val tracksUnleasedPosition = !readAlongActive && epubCheckpointLease == null
         if (tracksUnleasedPosition && unleasedReadiumPosition.isUnchanged(json)) return
 
@@ -4008,9 +4097,15 @@ class ReaderViewModel @Inject constructor(
             if (tracksUnleasedPosition) unleasedReadiumPosition.confirm(json)
         }
 
-        if (pct < 0.005f || progressPushesHeld) return
-        val narratedSentenceMoved = readAlongActive && json != lastPushedLocatorJson
-        if (kotlin.math.abs(pct - lastPushedPct) < 0.001f && !narratedSentenceMoved) return
+        val hasBookOrbitPosition = bookSource == BookSource.BOOKORBIT &&
+            (readAlongActive || EpubBridgeCheckpointCodec.foliateCfi(json) != null)
+        if (progressPushesHeld || (pct < 0.005f && !hasBookOrbitPosition)) return
+        val previousLocator = EpubBridgeCheckpointCodec.decode(lastPushedLocatorJson)?.nativeReadiumLocatorJson ?: lastPushedLocatorJson
+        val exactPositionMoved = if (bookSource == BookSource.BOOKORBIT) {
+            EpubBridgeCheckpointCodec.narration(json) != EpubBridgeCheckpointCodec.narration(lastPushedLocatorJson) ||
+                EpubBridgeCheckpointCodec.foliateCfi(json) != EpubBridgeCheckpointCodec.foliateCfi(lastPushedLocatorJson)
+        } else readAlongActive && effectiveLocator.toJSONOrNull() != previousLocator
+        if (kotlin.math.abs(pct - lastPushedPct) < 0.001f && !exactPositionMoved) return
         lastPushedPct = pct
         lastPushedLocatorJson = json
 
@@ -4072,7 +4167,9 @@ class ReaderViewModel @Inject constructor(
             applicationScope.launch(Dispatchers.IO) { ttsPubToClose.close() }
         }
         readingSession.close(
-            book = readingSessionBook(),
+            book = readingSessionBook().copy(
+                epubLocator = latestReadAloudLocatorJson ?: latestEpubCheckpoint?.let(EpubBridgeCheckpointCodec::encode),
+            ),
             endProgress = currentReadingProgress().toFloat(),
             totalPages = _state.value.totalPages,
             endPage = _state.value.currentPage,

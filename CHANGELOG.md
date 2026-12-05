@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### BookOrbit / Android 1.2 build 64
+
+- Keep Read and Listen together for titles with an audiobook and an EPUB. Read opens the narrated EPUB when one is available.
+- Resume Read Aloud at the saved point in a sentence and preserve exact text bookmarks across devices.
+- Send credentials on the first BookOrbit request after Android sign-in.
+
 ### Android 1.2 build 63 / iOS Silo catalog fixes
 
 - Browse the complete Silo catalog with server-side filters and searchable author, series, and narrator directories.

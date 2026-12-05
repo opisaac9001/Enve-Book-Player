@@ -40,10 +40,8 @@ struct BookOrbitFeatureLiveTests {
             type: .bookOrbit, username: config.username, password: config.password), profileSession: profile)
         guard try await provider.validateConnection() else { throw Failure.rejected }
         profile.providerConnections.connections = [provider.connection]
-        var books: [Book] = []
-        for id in config.books {
-            books.append(try await provider.fetchFullBookDetails(bookId: String(id), libraryId: String(config.library_id)))
-        }
+        let catalog = try await provider.fetchBooks(libraryId: String(config.library_id))
+        let books = catalog.filter { config.books.contains(Int(BookOrbitProvider.remoteBookID($0.id)) ?? -1) }
         await profile.libraryDatabase.repository.upsertBooks(books)
     }
 

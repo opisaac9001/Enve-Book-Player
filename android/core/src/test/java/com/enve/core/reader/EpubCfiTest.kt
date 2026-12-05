@@ -66,6 +66,51 @@ class EpubCfiTest {
     private fun JsonObject.locations() = getValue("locations").jsonObject
 
     @Test
+    fun narrationUsesTheOpfSpineAcrossARepeatedSentenceIdAndNonlinearCover() {
+        val file = File.createTempFile("narrated-anchor-", ".epub")
+        try {
+            val files = mapOf(
+                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="EPUB/book.opf"/></rootfiles></container>""",
+                "EPUB/book.opf" to """<package><manifest><item id="cover" href="cover.xhtml"/><item id="one" href="one.xhtml" media-overlay="s1"/><item id="two" href="two.xhtml" media-overlay="s2"/><item id="s1" href="one.smil"/><item id="s2" href="two.smil"/></manifest><spine><itemref idref="cover" linear="no"/><itemref idref="one"/><itemref idref="two"/></spine></package>""",
+                "EPUB/cover.xhtml" to chapter, "EPUB/one.xhtml" to chapter, "EPUB/two.xhtml" to chapter,
+                "EPUB/one.smil" to """<smil><body><par><text src="one.xhtml#s2"/><audio src="track.mp3" clipBegin="0s" clipEnd="30s"/></par></body></smil>""",
+                "EPUB/two.smil" to """<smil><body><par><text src="two.xhtml#s2"/><audio src="track.mp3" clipBegin="35s" clipEnd="65s"/></par></body></smil>""",
+            )
+            ZipOutputStream(file.outputStream()).use { zip ->
+                for ((path, contents) in files) {
+                    zip.putNextEntry(ZipEntry(path))
+                    zip.write(contents.toByteArray())
+                    zip.closeEntry()
+                }
+            }
+            val checkpoint = EpubBridgeCheckpoint(
+                publicationSha256 = "fixture", observedAt = 1000L, sourceEngine = ReaderEngineKind.READIUM,
+                totalProgression = 0.6, narration = EpubNarrationPosition(2, "s2", 34000),
+            )
+            val resolved = EpubCfi.withReadiumAnchor(checkpoint, file)
+            assertEquals("EPUB/two.xhtml", resolved.href)
+            assertEquals("#s2", resolved.cssSelector)
+            assertEquals(checkpoint.narration, resolved.narration)
+            val alignedText = checkpoint.copy(
+                epubCfi = "epubcfi(/6/4!/4/2[ch1]/6/3:1)",
+                narration = EpubNarrationPosition(2, "s2", prefersTextAnchor = true),
+            )
+            val text = EpubCfi.withReadiumAnchor(alignedText, file)
+            assertEquals("EPUB/one.xhtml", text.href)
+            assertEquals(alignedText.epubCfi, text.epubCfi)
+            assertTrue(text.narration!!.prefersTextAnchor)
+            val timeline = MediaOverlayTimeline.load(file)!!
+            val index = timeline.narrationClipIndex(resolved.href!!, "s2")!!
+            assertEquals(1, index)
+            assertEquals(30.0, timeline.clipTimings[index].spokenStart, 0.0)
+            assertEquals(35.0, timeline.clipTimings[index].audioStart, 0.0)
+            assertNull(EpubCfi.withReadiumAnchor(checkpoint.copy(narration = EpubNarrationPosition(99, "s2")), file).narration)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun cfiOnlyCheckpointResolvesAgainstThePublicationWithoutReplacingNativeAnchors() {
         val file = File.createTempFile("shared-cfi-", ".epub")
         try {

@@ -49,14 +49,14 @@ class BookOrbitHistorySessionSync @Inject constructor(
         }
         try {
             repository.saveReadingSession(
-                book = book,
+                book = book.copy(mediaType = session.mediaType),
                 sessionId = session.id,
                 startedAt = Instant.ofEpochMilli(session.startTimeMs),
                 endedAt = Instant.ofEpochMilli(session.endTimeMs),
                 durationSeconds = session.activeDurationSeconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                 progressDelta = progressDelta,
                 endProgress = endProgress,
-                positionSec = if (book.mediaType == AppMediaType.AUDIOBOOK && book.duration > 0L && endProgress != null) {
+                positionSec = if (session.mediaType == AppMediaType.AUDIOBOOK && book.duration > 0L && endProgress != null) {
                     (book.duration * endProgress).toLong()
                 } else {
                     null

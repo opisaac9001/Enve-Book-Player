@@ -230,7 +230,7 @@ interface BookCacheDao {
     @Query("""
         UPDATE book_cache
         SET readProgress = :progress,
-            epubProgress = :progress,
+            epubProgress = CASE WHEN source = 'BOOKORBIT' AND hasEbook = 1 THEN epubProgress ELSE :progress END,
             currentTime = :currentTimeSec,
             lastReadTime = :nowMs,
             isFinished = CASE
@@ -421,10 +421,17 @@ interface BookCacheDao {
 
     @Query("""
         UPDATE book_cache
-        SET readProgress = :progress,
-            epubProgress = :progress,
+        SET readProgress = CASE
+                WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN readProgress
+                ELSE :progress
+            END,
+            epubProgress = CASE
+                WHEN source = 'BOOKORBIT' AND hasEbook = 1 AND :currentTimeSec >= 0 THEN epubProgress
+                ELSE :progress
+            END,
             isFinished = CASE
                 WHEN serverReadStatus IN ('READ', 'COMPLETED', 'FINISHED') THEN 1
+                WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN isFinished
                 WHEN :progress >= 0.99 THEN 1
                 ELSE 0
             END,
@@ -433,13 +440,21 @@ interface BookCacheDao {
                 ELSE currentTime
             END,
             epubLocator = COALESCE(:locatorJson, epubLocator),
-            lastReadTime = :nowMs,
+            lastReadTime = CASE
+                WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN lastReadTime
+                ELSE :nowMs
+            END,
             serverReadStatus = CASE
                 WHEN source IN ('GRIMMORY', 'BOOKORBIT') AND (serverReadStatus IS NULL OR serverReadStatus = 'UNREAD')
                     AND :progress < 0.99 AND (:progress > 0.001 OR :currentTimeSec > 0)
                 THEN 'READING' ELSE serverReadStatus
             END,
             inProgress = CASE
+                WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN
+                    CASE WHEN hideFromContinue = 0 AND (
+                        (:progress > 0.001 AND :progress < 0.99) OR
+                        (isFinished = 0 AND readProgress < 0.99 AND (readProgress > 0.001 OR currentTime > 0))
+                    ) THEN 1 ELSE 0 END
                 WHEN hideFromContinue = 0
                     AND (source != 'GRIMMORY' OR serverReadStatus IS NULL OR serverReadStatus IN ('READING', 'RE_READING', 'UNREAD'))
                     AND :progress < 0.99

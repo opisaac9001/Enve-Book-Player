@@ -1,9 +1,11 @@
 package com.enve.bookorbit
 
 import com.enve.bookorbit.dto.BookOrbitEbookProgressRequest
+import com.enve.bookorbit.dto.BookOrbitFileProgressDto
 import com.enve.core.reader.EpubBridgeCheckpoint
 import com.enve.core.reader.EpubBridgeCheckpointCodec
 import com.enve.core.reader.ReaderEngineKind
+import com.enve.core.reader.EpubNarrationPosition
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -19,6 +21,46 @@ class BookOrbitEbookProgressTest {
         isLenient = true
         coerceInputValues = true
         encodeDefaults = true
+    }
+
+    @Test
+    fun mostRecentNarrationUsesItsOwnChapterAndTime() {
+        val progress = BookOrbitFileProgressDto(
+            cfi = "epubcfi(/6/6!/4/2:10)", percentage = 85.0, positionSeconds = 24.5,
+            textUpdatedAt = "2026-12-04T12:00:00Z", narrationUpdatedAt = "2026-12-04T12:01:00Z",
+            mediaOverlayFragment = "EPUB/one.xhtml#s3", mediaOverlaySectionIndex = 0,
+        )
+        val snapshot = progress.toEbookSnapshot(412)!!
+        assertEquals(0.85f, snapshot.percentage, 0.0001f)
+        assertEquals(bookOrbitDateMillis(progress.narrationUpdatedAt), snapshot.updatedAt)
+        assertEquals(EpubNarrationPosition(0, "s3", 24500), EpubBridgeCheckpointCodec.narration(snapshot.locatorJson))
+        val anchorOnly = progress.copy(positionSeconds = null)
+            .toEbookSnapshot(412)!!
+        assertEquals(EpubNarrationPosition(0, "s3"), EpubBridgeCheckpointCodec.narration(anchorOnly.locatorJson))
+        val alignedText = progress.copy(positionSeconds = null, narrationUpdatedAt = progress.textUpdatedAt)
+            .toEbookSnapshot(412)!!
+        assertEquals(EpubNarrationPosition(0, "s3", prefersTextAnchor = true),
+            EpubBridgeCheckpointCodec.narration(alignedText.locatorJson))
+        val newerText = progress.copy(textUpdatedAt = "2026-12-04T12:02:00Z").toEbookSnapshot(412)!!
+        assertNull(EpubBridgeCheckpointCodec.narration(newerText.locatorJson))
+        assertEquals(progress.cfi, bookOrbitFoliateCfi(newerText.locatorJson))
+    }
+
+    @Test
+    fun onlyNarrationWritesCarryBookOrbitNarrationFields() {
+        val text = EpubBridgeCheckpoint(
+            publicationSha256 = "fixture", providerFileId = "412", observedAt = 1L,
+            sourceEngine = ReaderEngineKind.READIUM, href = "EPUB/two.xhtml",
+        )
+        fun body(checkpoint: EpubBridgeCheckpoint) = transportJson.parseToJsonElement(
+            transportJson.encodeToString(bookOrbitEbookProgressRequest(0.85f, EpubBridgeCheckpointCodec.encode(checkpoint))),
+        ).jsonObject
+        val narrated = body(text.copy(narration = EpubNarrationPosition(1, "s5", 102500)))
+        assertEquals("narration", narrated.getValue("source").jsonPrimitive.content)
+        assertEquals("EPUB/two.xhtml#s5", narrated.getValue("mediaOverlayFragment").jsonPrimitive.content)
+        assertEquals("1", narrated.getValue("mediaOverlaySectionIndex").jsonPrimitive.content)
+        assertEquals("102.5", narrated.getValue("positionSeconds").jsonPrimitive.content)
+        assertEquals(setOf("percentage"), body(text).keys)
     }
 
     @Test
@@ -91,7 +133,7 @@ class BookOrbitEbookProgressTest {
     @Test
     fun aPercentageOnlyPullOffersNoLocatorToReplaceTheLocalOne() {
         for (serverCfi in listOf(null, "", "epubcfi(/4/2:10)", "invalid")) {
-            val snapshot = bookOrbitEbookSnapshot(serverCfi, 42.0, 500L)
+            val snapshot = bookOrbitEbookSnapshot(serverCfi, 42.0, 500L)!!
             assertNull(snapshot.locatorJson)
             assertNull(snapshot.epubCfi)
             assertEquals(0.42f, snapshot.percentage, 0.0001f)
@@ -101,7 +143,7 @@ class BookOrbitEbookProgressTest {
 
     @Test
     fun anExactServerCfiBecomesTheSnapshotLocator() {
-        val snapshot = bookOrbitEbookSnapshot("epubcfi(/6/8!/4/2:10)", 42.0, 500L)
+        val snapshot = bookOrbitEbookSnapshot("epubcfi(/6/8!/4/2:10)", 42.0, 500L)!!
 
         assertEquals("epubcfi(/6/8!/4/2:10)", snapshot.epubCfi)
         assertEquals("epubcfi(/6/8!/4/2:10)", bookOrbitFoliateCfi(snapshot.locatorJson))

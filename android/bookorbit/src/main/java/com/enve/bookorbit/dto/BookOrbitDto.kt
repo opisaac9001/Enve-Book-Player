@@ -267,6 +267,8 @@ data class BookOrbitFileProgressDto(
     val updatedAt: String? = null,
     val textUpdatedAt: String? = null,
     val narrationUpdatedAt: String? = null,
+    val mediaOverlayFragment: String? = null,
+    val mediaOverlaySectionIndex: Int? = null,
 ) {
     val textPositionUpdatedAt: String? get() = textUpdatedAt ?: updatedAt.takeIf { narrationUpdatedAt == null }
 }
@@ -313,6 +315,10 @@ data class BookOrbitAudiobookPlaybackStateRequest(
 data class BookOrbitEbookProgressRequest(
     val percentage: Double,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val cfi: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val source: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val positionSeconds: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val mediaOverlayFragment: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val mediaOverlaySectionIndex: Int? = null,
 )
 
 @Serializable

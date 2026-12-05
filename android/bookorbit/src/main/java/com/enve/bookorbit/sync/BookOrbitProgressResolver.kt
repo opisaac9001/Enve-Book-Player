@@ -17,6 +17,12 @@ internal object BookOrbitProgressResolver {
         localLocator: String? = null,
         remoteLocator: String? = null,
     ): BookOrbitProgressDecision {
+        val remoteNarration = EpubBridgeCheckpointCodec.narration(remoteLocator)
+        val localNarration = EpubBridgeCheckpointCodec.narration(localLocator)
+        if (localNarration != remoteNarration && localUpdatedAt != null && remoteUpdatedAt != null) {
+            if (remoteUpdatedAt > localUpdatedAt) return BookOrbitProgressDecision.PULL
+            if (localUpdatedAt > remoteUpdatedAt) return BookOrbitProgressDecision.PUSH
+        }
         val localCfi = EpubBridgeCheckpointCodec.foliateCfi(localLocator)
         val remoteCfi = EpubBridgeCheckpointCodec.foliateCfi(remoteLocator)
         if (localCfi != null && remoteCfi == null && localUpdatedAt != null) return BookOrbitProgressDecision.PUSH

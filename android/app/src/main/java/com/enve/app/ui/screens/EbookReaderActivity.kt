@@ -95,6 +95,7 @@ import com.enve.core.data.sync.AudioLocatorPosition
 import com.enve.core.data.sync.ProgressConflictPassage
 import com.enve.core.data.sync.SyncSnapshot
 import com.enve.core.reader.EpubCfi
+import com.enve.core.reader.EpubBridgeCheckpoint
 import com.enve.core.reader.EpubBridgeCheckpointCodec
 import com.enve.core.reader.ReaderEngineKind
 import com.enve.core.reader.ReaderEnginePolicy
@@ -194,6 +195,8 @@ class EbookReaderActivity : FragmentActivity() {
     private var bookTitle: String = ""
     private var bookAuthor: String = ""
     private var bookLastReadTime: Long = 0L
+    private var openedEbookIdentity: EpubBridgeCheckpoint? = null
+    private var openedEbookChanged = false
     private var requestedReaderEngine by mutableStateOf(ReaderEngineKind.READIUM)
     private var foliateEngine: FoliateReaderEngine? = null
     private var foliateReady = false
@@ -1026,8 +1029,10 @@ class EbookReaderActivity : FragmentActivity() {
         val cacheRoot = profileBinding.runtime.component.storageLocations().cacheDirectory
         val cachedSource = withContext(Dispatchers.IO) {
             if (!sourceFormat.isEpubPackage && sourceFormat != EbookSourceFormat.AZW3) null
-            else ReaderCachedSource.find(ReaderCachedSource.directory(cacheRoot, bookSource, bookConnectionId), bookId, sourceFormat)
-                ?: localCheckpoint?.let { checkpoint ->
+            else ReaderCachedSource.find(
+                ReaderCachedSource.directory(cacheRoot, bookSource, bookConnectionId), bookId, sourceFormat,
+                localCheckpoint?.providerFileId,
+            ) ?: localCheckpoint?.let { checkpoint ->
                     ReaderCachedSource.find(File(cacheRoot, "ebooks"), bookId, sourceFormat, checkpoint.providerFileId)
                         ?.takeIf { ReaderCachedSource.matches(it, checkpoint.publicationSha256) }
                 }
@@ -1041,13 +1046,30 @@ class EbookReaderActivity : FragmentActivity() {
         )
         val remoteProgressTimeoutMs = if (hasOfflineSource) OFFLINE_REMOTE_PROGRESS_TIMEOUT_MS else REMOTE_PROGRESS_TIMEOUT_MS
         val directAzw3 = sourceFormat == EbookSourceFormat.AZW3
-        val remoteResource = if ((sourceFormat.isEpubPackage || directAzw3) && useReaderNetwork) {
-            runCatching { vm.getEbookResource() }.getOrNull()
+        val resolveProviderFile = useReaderNetwork || (bookSource == BookSource.BOOKORBIT && networkAvailable)
+        val remoteResource = if ((sourceFormat.isEpubPackage || directAzw3) && resolveProviderFile) {
+            try {
+                withTimeoutOrNull(REMOTE_PROGRESS_TIMEOUT_MS) { vm.getEbookResource() }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         } else {
             null
         }
         val downloadStartMs = android.os.SystemClock.elapsedRealtime()
-        val sourceFile = try { cachedSource ?: downloadEbookSource(bookId, sourceFormat, remoteResource) }
+        val matchingCachedSource = if (remoteResource?.providerFileId != null) {
+            withContext(Dispatchers.IO) {
+                ReaderCachedSource.find(
+                    ReaderCachedSource.directory(cacheRoot, bookSource, bookConnectionId),
+                    bookId, sourceFormat, remoteResource.providerFileId,
+                ) ?: cachedSource?.takeIf {
+                    ReaderCachedSource.providerFileId(it, bookId, sourceFormat) == remoteResource.providerFileId
+                }
+            }
+        } else cachedSource
+        val sourceFile = try { matchingCachedSource ?: downloadEbookSource(bookId, sourceFormat, remoteResource) }
         catch (e: Exception) { showError("Download failed: ${e.message}"); return }
         if (bookSource == BookSource.STORYTELLER && sourceFormat == EbookSourceFormat.READALOUD && networkAvailable) {
             try {
@@ -1063,7 +1085,8 @@ class EbookReaderActivity : FragmentActivity() {
         logPhase("downloadOrResolveSource", downloadStartMs)
         val ebookResource = remoteResource ?: if (sourceFormat.isEpubPackage || directAzw3) {
             ProviderEbookResource(url = sourceFile.toURI().toString(), format = sourceFormat.name,
-                providerFileId = localCheckpoint?.providerFileId ?: ReaderCachedSource.providerFileId(sourceFile, bookId, sourceFormat))
+                providerFileId = ReaderCachedSource.providerFileId(sourceFile, bookId, sourceFormat)
+                    ?: localCheckpoint?.takeIf { ReaderCachedSource.matches(sourceFile, it.publicationSha256) }?.providerFileId)
         } else null
 
         val normalizeStartMs = android.os.SystemClock.elapsedRealtime()
@@ -1100,6 +1123,15 @@ class EbookReaderActivity : FragmentActivity() {
         val customFonts = runCatching { customFontRepository.listFonts() }.getOrDefault(emptyList())
         vm.setTtsBookFile(epubFile)
         val publicationSha256 = withContext(Dispatchers.IO) { epubFile.sha256() }
+        openedEbookIdentity = ebookResource?.let {
+            EpubBridgeCheckpoint(publicationSha256 = publicationSha256, providerFileId = it.providerFileId,
+                observedAt = 0L, sourceEngine = ReaderEngineKind.READIUM)
+        }
+        openedEbookChanged = bookSource == BookSource.BOOKORBIT && (
+            localCheckpoint?.let { it.publicationSha256 != publicationSha256 || it.providerFileId != ebookResource?.providerFileId }
+                ?: cachedSource?.let { ReaderCachedSource.providerFileId(it, bookId, sourceFormat) != ebookResource?.providerFileId }
+                ?: false
+            )
         val foliateSupported = FoliateReaderEngine.isSupported()
         if (directAzw3 && !foliateSupported) {
             showError("AZW3 reading requires an updated Android System WebView.")
@@ -1873,9 +1905,12 @@ class EbookReaderActivity : FragmentActivity() {
             return it
         }
 
-        val fallbackLocator = cached?.locator ?: locatorJson
-        val fallbackProgress = cached?.progress?.takeIf { it > epubProgress } ?: epubProgress
-        val fallbackUpdatedAt = cached?.takeIf { it.progress > epubProgress }?.updatedAt ?: bookLastReadTime
+        val fallbackLocator = if (openedEbookChanged) null else cached?.locator ?: locatorJson
+        val fallbackProgress = if (openedEbookChanged) 0f else cached?.progress?.takeIf { it > epubProgress } ?: epubProgress
+        val fallbackUpdatedAt = if (openedEbookChanged) 0L else {
+            EpubBridgeCheckpointCodec.decode(fallbackLocator)?.observedAt
+                ?: cached?.takeIf { it.progress > epubProgress }?.updatedAt ?: bookLastReadTime
+        }
         val localPlan = OpenProgressPlan(
             resolution = OpenProgressResolution(fallbackLocator, fallbackProgress, mayUseCachedAudioPosition = true),
             remote = OpenRemoteProgress(snapshot = null, authority = OpenProgressAuthority.AUTOMATIC),
@@ -1937,7 +1972,7 @@ class EbookReaderActivity : FragmentActivity() {
                 locatorJson = EpubBridgeCheckpointCodec.toReadiumLocatorJson(anchored),
                 progress = snapshot.percentage,
                 bookSource = bookSource,
-            )?.let(vm::goToLateReadiumLocator) == true
+            )?.let { vm.goToLateReadiumLocator(it, anchored) } == true
         }
         android.util.Log.i("EbookReader", "Applied late server position=${snapshot.percentage} moved=$moved")
     }
@@ -2132,7 +2167,17 @@ class EbookReaderActivity : FragmentActivity() {
             source = bookSource,
             connectionId = bookConnectionId,
             mediaType = com.enve.core.data.model.AppMediaType.EBOOK,
-            epubLocator = localLocatorJson,
+            epubLocator = if (bookSource == BookSource.BOOKORBIT) {
+                openedEbookIdentity?.let { identity ->
+                    val checkpoint = EpubBridgeCheckpointCodec.decode(localLocatorJson)
+                        ?.forPublication(identity.publicationSha256, identity.providerFileId)
+                        ?: localLocatorJson?.let {
+                            EpubBridgeCheckpointCodec.fromReadiumLocator(it, identity.publicationSha256,
+                                identity.providerFileId, 0L, 0L, bookLastReadTime)
+                        } ?: identity
+                    EpubBridgeCheckpointCodec.encode(checkpoint)
+                } ?: localLocatorJson
+            } else localLocatorJson,
             epubProgress = localProgress,
 
             lastReadTime = bookLastReadTime,
@@ -2145,7 +2190,9 @@ class EbookReaderActivity : FragmentActivity() {
     ): File {
 
         val offlineFile = comicOfflineStorage.getDownloadedFile(offlineDownloadKey(bookSource, bookConnectionId, bookId))
-        if (offlineFile != null && offlineFile.exists() && offlineFile.length() > 0) {
+        if (offlineFile != null && offlineFile.exists() && offlineFile.length() > 0 &&
+            (bookSource != BookSource.BOOKORBIT || resource?.providerFileId == null)
+        ) {
             setStatus("Loading offline ${format.displayName}\u2026")
             validateDownloadedEbookSource(offlineFile, format)
             return offlineFile
