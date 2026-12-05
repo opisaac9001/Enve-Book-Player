@@ -213,7 +213,7 @@ struct PlayerScreen: View {
                         )
                             .frame(width: geo.size.width, height: geo.size.height)
                     case .sideBySide:
-                        sideBySideLayout(book: book, coverWidth: coverWidth, showsTopRow: showsTopRow)
+                        sideBySideLayout(book: book, coverWidth: coverWidth, showsTopRow: showsTopRow, width: geo.size.width)
                             .frame(maxWidth: PlayerLayoutPolicy.sideBySideContentWidth)
                             .frame(width: geo.size.width, height: geo.size.height)
                             .background {
@@ -524,7 +524,7 @@ struct PlayerScreen: View {
         .padding(.bottom, 14)
     }
 
-    private func sideBySideLayout(book: Book, coverWidth: CGFloat, showsTopRow: Bool) -> some View {
+    private func sideBySideLayout(book: Book, coverWidth: CGFloat, showsTopRow: Bool, width: CGFloat) -> some View {
         VStack(spacing: 0) {
             if showsTopRow {
                 topRow
@@ -540,7 +540,7 @@ struct PlayerScreen: View {
                     Spacer(minLength: 0)
                     ribbonSection
                     Spacer(minLength: 18)
-                    transportRow(book: book)
+                    transportRow(book: book, spacing: PlayerLayoutPolicy.transportSpacing(sideBySideWidth: width))
                     errorNotice(book: book)
                     Spacer(minLength: 18)
                     utilityRow(book: book)

@@ -73,7 +73,9 @@ keeps the hinge's clearance on both sides), never at a presumed halfway line.
   cover's budget, and the flat half from the measured fold; the facing page keeps its own horizontal row,
   because those controls belong to that pane. The stacked column sits in a scroll view with the canvas as its
   minimum height, so it spreads out as before where it fits and scrolls on a short canvas such as the
-  facing page instead of pushing its top row above the screen.
+  facing page instead of pushing its top row above the screen. A landscape canvas too short for the stacked
+  column, such as the closed display held sideways (594×466), places the controls beside the cover down to
+  560 pt wide, with a tighter transport spacing below 600 pt.
 - `enve/Screens/Reader/ReaderScreen.swift` and `ReaderSpreadPolicy`: the facing-page spread, the lectern,
   and the side chrome (close at the top of the column, Contents, Appearance, Search and More at its foot).
   The reader spine uses the measured vertical fold in the reader canvas. Spread content balances the
