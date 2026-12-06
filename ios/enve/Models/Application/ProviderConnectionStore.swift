@@ -363,23 +363,10 @@ final class ProviderConnectionStore: ProviderConnectionAccessing, ProviderConnec
     }
 
     func bookloreProvider(for url: URL) -> BookloreProvider? {
-        // Match the whole origin: another server on the same host (another port) must not get the Booklore token.
-        guard let origin = Self.origin(of: url),
-            let connection = connections.first(where: {
-                $0.type == .booklore
-                    && !$0.isArchived
-                    && URL(string: BookloreBookMapper.normalizedBaseURL($0.url)).flatMap(Self.origin(of:)) == origin
-            })
-        else {
-            return nil
-        }
+        guard let connection = connections.first(where: {
+            $0.type == .booklore && !$0.isArchived && BookloreTransport.origin(for: $0.url)?.matches(url) == true
+        }) else { return nil }
         return self[connection.id] as? BookloreProvider
-    }
-
-    private static func origin(of url: URL) -> String? {
-        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
-        let port = url.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : -1)
-        return "\(scheme)://\(host):\(port)"
     }
 
     func markNeedsReauthentication(providerId: UUID, error: Error) {

@@ -23,7 +23,7 @@ final class BookloreTransport: @unchecked Sendable {
         authDelegate = BookloreAuthDelegate(
             username: connection.username ?? "",
             password: connection.password ?? "",
-            serverHost: URL(string: connection.url)?.host,
+            origin: Self.origin(for: connection.url),
             certificateTransport: profileSession?.transport ?? .delegateInstance
         )
         session = URLSession(configuration: configuration, delegate: authDelegate, delegateQueue: nil)
@@ -46,7 +46,7 @@ final class BookloreTransport: @unchecked Sendable {
         includeAuth: Bool = true,
         allowBasicFallback: Bool = false
     ) throws -> URLRequest {
-        let base = Self.normalize(connection.url)
+        let base = BookloreBookMapper.normalizedBaseURL(connection.url)
         guard var components = URLComponents(string: "\(base)\(path)") else {
             throw ProviderError.invalidURL
         }
@@ -101,31 +101,23 @@ final class BookloreTransport: @unchecked Sendable {
         try await requests.data(for: request)
     }
 
-    private static func normalize(_ value: String) -> String {
-        var result = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if result.hasSuffix("/") { result.removeLast() }
-        if !result.hasPrefix("http") { result = "http://\(result)" }
-        return result
+    static func origin(for serverURL: String) -> HTTPOrigin? {
+        ServerURLNormalizer.normalize(rawURL: serverURL, providerType: .booklore).map(HTTPOrigin.init(url:))
     }
 }
 
 final class BookloreAuthDelegate: NSObject, URLSessionTaskDelegate, URLSessionDelegate, @unchecked Sendable {
     let credential: URLCredential
-    private let serverHost: String?
+    private let origin: HTTPOrigin?
     private let certificateTransport: InsecureURLSession
     private var challengeCount = 0
     var customHeadersProvider: (() -> [String: String]?)?
 
-    init(username: String, password: String, serverHost: String?, certificateTransport: InsecureURLSession = .delegateInstance) {
+    init(username: String, password: String, origin: HTTPOrigin?, certificateTransport: InsecureURLSession = .delegateInstance) {
         credential = URLCredential(user: username, password: password, persistence: .forSession)
-        self.serverHost = serverHost?.lowercased()
+        self.origin = origin
         self.certificateTransport = certificateTransport
         super.init()
-    }
-
-    private func isServerHost(_ host: String?) -> Bool {
-        guard let serverHost, let host else { return false }
-        return host.lowercased() == serverHost
     }
 
     @objc func urlSession(
@@ -135,20 +127,32 @@ final class BookloreAuthDelegate: NSObject, URLSessionTaskDelegate, URLSessionDe
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        if let redirectURL = request.url,
-            let host = redirectURL.host?.lowercased(),
-            host.contains("cloudflareaccess.com") || redirectURL.path.hasPrefix("/cdn-cgi/access/")
-        {
-            AppLogger.network.warning("Blocked redirect to Cloudflare Access login: \(redirectURL)")
+        guard let url = request.url, HTTPRedirectPolicy.isFollowable(url, from: response.url),
+            !(url.host?.lowercased().contains("cloudflareaccess.com") == true || url.path.hasPrefix("/cdn-cgi/access/"))
+        else {
             completionHandler(nil)
             return
         }
-        var redirectRequest = request
-        for (key, value) in customHeadersProvider?() ?? [:]
-        where isServerHost(request.url?.host) && redirectRequest.value(forHTTPHeaderField: key) == nil {
-            redirectRequest.setValue(value, forHTTPHeaderField: key)
+        let original = task.originalRequest
+        let requestOrigin = HTTPRedirectPolicy.origin(ofOriginalRequestIn: task)
+        let customNames = Set((customHeadersProvider?() ?? [:]).keys)
+        // A setting may change while this request is in flight.
+        let publicHeaders = ["accept", "accept-language", "content-type", "range", "user-agent"]
+        let originalNames = (original?.allHTTPHeaderFields ?? [:]).keys.filter { !publicHeaders.contains($0.lowercased()) }
+        var redirected = HTTPRedirectPolicy.sanitized(request, keepingCredentialsFor: requestOrigin, alsoStripping: customNames.union(originalNames))
+        if requestOrigin?.matches(url) == true {
+            for name in customNames where redirected.value(forHTTPHeaderField: name) == nil {
+                redirected.setValue(original?.value(forHTTPHeaderField: name), forHTTPHeaderField: name)
+            }
+        } else if let originalURL = task.originalRequest?.url,
+            let token = URLComponents(url: originalURL, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "token" })?.value,
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.value == token }) == true
+        {
+            // A redirected cover can carry the server token in its URL as well as its headers.
+            completionHandler(nil)
+            return
         }
-        completionHandler(redirectRequest)
+        completionHandler(redirected)
     }
 
     @objc nonisolated func urlSession(
@@ -158,7 +162,7 @@ final class BookloreAuthDelegate: NSObject, URLSessionTaskDelegate, URLSessionDe
     ) {
         let method = challenge.protectionSpace.authenticationMethod
         let host = challenge.protectionSpace.host
-        if method == NSURLAuthenticationMethodClientCertificate {
+        if method == NSURLAuthenticationMethodClientCertificate, origin?.matches(challenge.protectionSpace) == true {
             certificateTransport.urlSession(session, didReceive: challenge, completionHandler: completionHandler)
         } else if method == NSURLAuthenticationMethodServerTrust,
             let trust = challenge.protectionSpace.serverTrust,
@@ -178,10 +182,10 @@ final class BookloreAuthDelegate: NSObject, URLSessionTaskDelegate, URLSessionDe
     ) {
         let method = challenge.protectionSpace.authenticationMethod
         AppLogger.network.debug("Booklore auth challenge method=\(method) attempt=\(challengeCount + 1)")
-        if method == NSURLAuthenticationMethodClientCertificate {
+        if method == NSURLAuthenticationMethodClientCertificate, origin?.matches(challenge.protectionSpace) == true {
             certificateTransport.urlSession(session, didReceive: challenge, completionHandler: completionHandler)
         } else if (method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest)
-            && challengeCount < 2 && isServerHost(challenge.protectionSpace.host)
+            && challengeCount < 2 && origin?.matches(challenge.protectionSpace) == true
         {
             challengeCount += 1
             completionHandler(.useCredential, credential)
