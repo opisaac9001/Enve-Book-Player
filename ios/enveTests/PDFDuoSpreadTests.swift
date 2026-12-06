@@ -37,6 +37,35 @@ final class PDFDuoSpreadTests {
         #expect(!ReaderSpreadPolicy.showsPDFSpread(canvas: CGSize(width: 700, height: 669), fold: hinge, scrollEnabled: false))
     }
 
+    @Test func accessibilitySizesKeepTheStoredChoice() {
+        let automatic = ReaderSpreadPolicy.showsPDFSpread(
+            canvas: CGSize(width: 867, height: 669), fold: hinge, scrollEnabled: false, usesAccessibilityType: true
+        )
+        #expect(!automatic)
+        let reader = makeReader()
+        reader.setPDFSpread(true)
+        reader.setPDFSpread(automatic)
+        #expect(!reader.pdfLayout.twoPageEnabled)
+        var manual = reader.pdfLayout
+        manual.twoPageEnabled = true
+        reader.setPDFLayout(manual)
+        #expect(reader.pdfLayout.twoPageEnabled)
+    }
+
+    @Test func fullBleedPDFViewportUsesTheHingeInReaderCoordinates() {
+        let full = CGRect(x: 0, y: 0, width: 951, height: 669)
+        #expect(ReaderSpreadPolicy.pdfViewport(in: full, centeredOn: hinge) == full)
+        var offsetFold = hinge
+        offsetFold.center -= 84
+        let leadingStatusColumn = full.offsetBy(dx: -84, dy: 0)
+        #expect(ReaderSpreadPolicy.pdfViewport(in: leadingStatusColumn, centeredOn: offsetFold) == leadingStatusColumn)
+        let narrow = CGRect(x: 100, y: 0, width: 771, height: 669)
+        let spread = ReaderSpreadPolicy.pdfViewport(in: narrow, centeredOn: hinge)
+        #expect(spread.midX == hinge.center)
+        #expect(narrow.contains(spread))
+        #expect(ReaderSpreadPolicy.pdfViewport(in: narrow, centeredOn: nil) == narrow)
+    }
+
     @Test func theSpreadTurnsTwoPagesOnAndOffWithTheCanvas() {
         let reader = makeReader()
         #expect(!reader.pdfLayout.twoPageEnabled)

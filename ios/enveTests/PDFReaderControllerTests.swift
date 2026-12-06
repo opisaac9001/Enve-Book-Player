@@ -152,6 +152,28 @@ final class PDFReaderControllerTests {
         #expect(callbacks.isEmpty)
     }
 
+    @Test func renderedFacingPagesMeetAtTheMeasuredFold() throws {
+        let document = try #require(PDFDocument(url: pdfURL))
+        let leftPage = try #require(document.page(at: 0))
+        let rightPage = try #require(document.page(at: 1))
+        let controller = PDFReaderController(document: document, initialPageIndex: 0, scrollEnabled: false,
+            layout: twoPage, onPageChange: { _ in }, onTap: { _, _ in })
+        let canvas = UIView(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
+        canvas.addSubview(controller.view)
+        let pdf = try embeddedPDFView(in: controller)
+        for center: CGFloat in [475.5, 433.5] {
+            let fold = FoldLine(axis: .vertical, center: center, clearance: 40.5, isActive: false)
+            controller.view.frame = ReaderSpreadPolicy.pdfViewport(in: canvas.bounds, centeredOn: fold)
+            controller.view.layoutIfNeeded()
+            pdf.layoutDocumentView()
+            let left = pdf.convert(pdf.convert(leftPage.bounds(for: pdf.displayBox), from: leftPage), to: canvas)
+            let right = pdf.convert(pdf.convert(rightPage.bounds(for: pdf.displayBox), from: rightPage), to: canvas)
+            #expect(left.width > 0 && right.width > 0)
+            #expect(left.midX < center && right.midX > center)
+            #expect(abs((left.maxX + right.minX) / 2 - center) <= 2)
+        }
+    }
+
     @Test func pageAdjustSetsPDFKitsRestingScaleAndPinchRangeAndRefitsOnRotation() throws {
         let document = try #require(PDFDocument(url: pdfURL))
         var callbacks: [Int] = []
