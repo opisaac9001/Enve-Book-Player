@@ -438,14 +438,7 @@ final class PDFReaderController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        pdfView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(pdfView)
-        NSLayoutConstraint.activate([
-            pdfView.topAnchor.constraint(equalTo: view.topAnchor),
-            pdfView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            pdfView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            pdfView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
+        installPDFView()
     }
 
     override func viewDidLayoutSubviews() {
@@ -506,15 +499,16 @@ final class PDFReaderController: UIViewController {
         NotificationCenter.default.removeObserver(self)
         pdfView.removeFromSuperview()
         buildPDFView(navigateToIndex: currentIndex)
-        pdfView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(pdfView)
-        NSLayoutConstraint.activate([
-            pdfView.topAnchor.constraint(equalTo: view.topAnchor),
-            pdfView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            pdfView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            pdfView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
+        if isViewLoaded { installPDFView() }
         suppressNotifications = false
+    }
+
+    private func installPDFView() {
+        // Reapplying identical bounds during a constraint pass resets PDFKit’s pinch zoom.
+        pdfView.frame = view.bounds
+        pdfView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(pdfView)
+        view.setNeedsLayout()
     }
 
     private func buildPDFView(navigateToIndex index: Int) {
