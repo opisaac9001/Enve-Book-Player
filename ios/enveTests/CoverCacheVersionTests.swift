@@ -21,7 +21,7 @@ struct CoverCacheVersionTests {
         #expect(CachedAsyncCoverImage.coverOverrideIsCurrent(at: fileURL, for: sourceURL))
     }
 
-    @Test @MainActor func savingCoverPersistsOnlyItsRevisionAndClearsItOnReplacement() throws {
+    @Test @MainActor func sourceMetadataIsOpaqueAndManualReplacementTakesPrecedence() throws {
         let key = "CoverCacheVersionTests-\(UUID().uuidString)"
         let sourceURL = try #require(URL(string: "https://books.example/cover?apiKey=fixture-secret&enveCoverRevision=volume:7:revision"))
         let imageData = Data("new volume cover".utf8)
@@ -32,12 +32,17 @@ struct CoverCacheVersionTests {
             try? FileManager.default.removeItem(at: revisionURL)
         }
         #expect(try Data(contentsOf: path) == imageData)
-        #expect(try String(contentsOf: revisionURL, encoding: .utf8) == "volume:7:revision")
+        #expect(try String(contentsOf: revisionURL, encoding: .utf8) == "sha256:" + DiskImageCache.artworkIdentifier(for: sourceURL))
+        let rotated = try #require(URL(string: "https://BOOKS.example:443/cover?enveCoverRevision=volume:7:revision&X-Amz-Signature=rotated"))
+        #expect(CachedAsyncCoverImage.coverOverrideIsCurrent(at: path, for: rotated))
+        let newer = try #require(URL(string: "https://books.example/cover?enveCoverRevision=volume:7:new"))
+        #expect(!CachedAsyncCoverImage.coverOverrideIsCurrent(at: path, for: newer))
         #expect(CachedAsyncCoverImage.coverOverrideIsCurrent(at: path, for: sourceURL))
 
         _ = try LocalStorageManager.shared.saveCoverOverride(for: key, imageData: Data("replacement".utf8))
-        #expect(!FileManager.default.fileExists(atPath: revisionURL.path))
-        #expect(!CachedAsyncCoverImage.coverOverrideIsCurrent(at: path, for: sourceURL))
+        #expect(CachedAsyncCoverImage.coverOverrideIsCurrent(at: path, for: newer))
+        _ = try LocalStorageManager.shared.saveCoverOverride(for: key, imageData: imageData, sourceURL: newer)
+        #expect(try Data(contentsOf: path) == Data("replacement".utf8))
     }
 
     @Test func versionedCoverRejectsAnOlderPersistentCopy() throws {

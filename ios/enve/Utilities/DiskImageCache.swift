@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import ImageIO
 import Logging
 import SwiftUI
@@ -126,10 +127,6 @@ class DiskImageCache {
             return url.absoluteString
         }
 
-        let volatileQueryNames: Set<String> = [
-            "token", "access_token", "auth", "authorization", "api_key", "apikey",
-            "key", "signature", "sig", "expires", "expiry", "x-plex-token",
-        ]
         if let queryItems = components.queryItems {
             let stableItems = queryItems.filter { !volatileQueryNames.contains($0.name.lowercased()) }
             components.queryItems = stableItems.isEmpty ? nil : stableItems
@@ -148,6 +145,39 @@ class DiskImageCache {
         let fileURL = cacheDirectory.appendingPathComponent(key)
         return FileManager.default.fileExists(atPath: fileURL.path)
     }
+
+    nonisolated static func artworkIdentifier(for url: URL) -> String {
+        let identity: String
+        if var components = URLComponents(url: url, resolvingAgainstBaseURL: true) {
+            components.scheme = components.scheme?.lowercased()
+            components.host = components.host?.lowercased()
+            if (components.scheme == "https" && components.port == 443) || (components.scheme == "http" && components.port == 80) {
+                components.port = nil
+            }
+            components.user = nil
+            components.password = nil
+            components.fragment = nil
+            let stableItems = components.queryItems?.filter { !isAuthorizationParameter($0.name) }
+                .sorted { $0.name < $1.name }
+            components.queryItems = stableItems?.isEmpty == false ? stableItems : nil
+            identity = components.string ?? url.absoluteString
+        } else {
+            identity = url.absoluteString
+        }
+        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated private static func isAuthorizationParameter(_ name: String) -> Bool {
+        let key = name.lowercased()
+        return volatileQueryNames.contains(key) || key.hasPrefix("x-amz-") || key.hasPrefix("x-goog-")
+            || ["x-emby-token", "x-mediabrowser-token", "x-api-key", "refresh_token", "key-pair-id", "policy",
+                "awsaccesskeyid", "googleaccessid", "credential", "password"].contains(key)
+    }
+
+    nonisolated private static let volatileQueryNames: Set<String> = [
+        "token", "access_token", "auth", "authorization", "api_key", "apikey",
+        "key", "signature", "sig", "expires", "expiry", "x-plex-token",
+    ]
 
     func shouldSkipRemoteFetch(for url: URL) -> Bool {
         let key = cacheKey(for: url) as NSString
@@ -317,7 +347,19 @@ struct CachedAsyncCoverImage: View {
     }
 
     private func loadImage(from url: URL) async {
-
+        if let book {
+            let coverPath = LocalStorageManager.shared.coverOverridePath(for: book.downloadKey)
+            let manual: UIImage? = await Task.detached(priority: .userInitiated) {
+                guard LocalStorageManager.CoverOverride(at: coverPath).isManual,
+                    let data = try? Data(contentsOf: coverPath) else { return nil }
+                return DiskImageCache.decodeDownsampled(data)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let manual {
+                self.image = manual
+                return
+            }
+        }
         if let cached = DiskImageCache.shared.memoryImage(for: url) {
             self.image = cached
             return
@@ -375,7 +417,8 @@ struct CachedAsyncCoverImage: View {
                         DiskImageCache.shared.save(img, for: url)
                         DiskImageCache.shared.clearRemoteFetchFailure(for: url)
                         await AppCache.shared.setCoverData(data, for: identityBook)
-                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: identityBook.downloadKey, imageData: data)
+                        guard !Task.isCancelled else { return }
+                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: identityBook.downloadKey, imageData: data, sourceURL: url)
                         await MainActor.run {
                             self.image = img
                             self.isLoading = false
@@ -408,6 +451,7 @@ struct CachedAsyncCoverImage: View {
                         DiskImageCache.shared.save(img, for: url)
                         DiskImageCache.shared.clearRemoteFetchFailure(for: url)
                         await AppCache.shared.setCoverData(data, for: identityBook)
+                        guard !Task.isCancelled else { return }
                         _ = try? LocalStorageManager.shared.saveCoverOverride(for: identityBook.downloadKey, imageData: data, sourceURL: url)
                         await MainActor.run {
                             self.image = img
@@ -446,7 +490,8 @@ struct CachedAsyncCoverImage: View {
                     DiskImageCache.shared.save(img, for: url)
                     if let bookRef = book {
                         await AppCache.shared.setCoverData(data, for: bookRef)
-                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data)
+                        guard !Task.isCancelled else { return }
+                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
                     }
                     await MainActor.run {
                         self.image = img; self.isLoading = false
@@ -475,7 +520,8 @@ struct CachedAsyncCoverImage: View {
                     DiskImageCache.shared.save(img, for: url)
                     if let bookRef = book {
                         await AppCache.shared.setCoverData(data, for: bookRef)
-                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data)
+                        guard !Task.isCancelled else { return }
+                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
                     }
                     await MainActor.run {
                         self.image = img; self.isLoading = false
@@ -533,7 +579,8 @@ struct CachedAsyncCoverImage: View {
                         DiskImageCache.shared.clearRemoteFetchFailure(for: candidateURL)
                         if let bookRef = book {
                             await AppCache.shared.setCoverData(data, for: bookRef)
-                            _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data)
+                            guard !Task.isCancelled else { return }
+                            _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
                         }
                         await MainActor.run {
                             self.image = downloadedImage
@@ -574,21 +621,7 @@ struct CachedAsyncCoverImage: View {
     }
 
     nonisolated static func coverOverrideIsCurrent(at fileURL: URL, for sourceURL: URL) -> Bool {
-        if let revision = URLComponents(url: sourceURL, resolvingAgainstBaseURL: false)?.queryItems?
-            .first(where: { $0.name == "enveCoverRevision" })?.value {
-            let saved = try? String(contentsOf: fileURL.appendingPathExtension("revision"), encoding: .utf8)
-            return saved == revision
-        }
-        guard let version = URLComponents(url: sourceURL, resolvingAgainstBaseURL: false)?.queryItems?
-            .first(where: { $0.name == "v" })?.value,
-            let updatedAt = FlexibleDate.parse(version)
-        else {
-            return true
-        }
-        guard let modifiedAt = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else {
-            return false
-        }
-        return modifiedAt >= updatedAt
+        LocalStorageManager.CoverOverride(at: fileURL).isCurrent(for: sourceURL)
     }
 
     @MainActor

@@ -16,7 +16,9 @@ extension UnifiedDownloadService {
             AppLogger.network.error("Could not persist offline download metadata")
         }
 
-        if let coverURL = book.coverURL {
+        let saved = storageManager.coverOverridePath(for: bookId)
+        let original = LocalStorageManager.CoverOverride(at: saved)
+        if let coverURL = book.coverURL, !original.isCurrent(for: coverURL) {
             do {
                 if !imageCache.hasImage(for: coverURL) {
                     let coverData: Data?
@@ -39,24 +41,21 @@ extension UnifiedDownloadService {
                     guard !Task.isCancelled, !isRetired else { return }
                     if let data = coverData, let image = UIImage(data: data) {
                         imageCache.save(image, for: coverURL)
-                        _ = try? storageManager.saveCoverOverride(for: bookId, imageData: data)
+                        if LocalStorageManager.CoverOverride(at: saved) == original {
+                            _ = try? storageManager.saveCoverOverride(for: bookId, imageData: data, sourceURL: coverURL)
+                        }
                         AppLogger.network.debug("[Download] Cover cached bookDiagnosticID=\(diagnosticID)")
                     }
-                } else {
-                    // The cache holds a downsampled copy; never let it replace a saved full-size cover.
-                    let saved = storageManager.coverOverridePath(for: bookId)
-                    if !(FileManager.default.fileExists(atPath: saved.path)
-                        && CachedAsyncCoverImage.coverOverrideIsCurrent(at: saved, for: coverURL)),
-                        let img = await imageCache.image(for: coverURL),
-                        let data = img.jpegData(compressionQuality: 0.85)
-                    {
-                        _ = try? storageManager.saveCoverOverride(for: bookId, imageData: data)
-                    }
+                } else if let image = await imageCache.image(for: coverURL),
+                    !Task.isCancelled, !isRetired, LocalStorageManager.CoverOverride(at: saved) == original,
+                    let data = image.jpegData(compressionQuality: 0.85)
+                {
+                    _ = try? storageManager.saveCoverOverride(for: bookId, imageData: data, sourceURL: coverURL)
                     AppLogger.network.debug("[Download] Cover promoted bookDiagnosticID=\(diagnosticID)")
                 }
             } catch {
                 AppLogger.network.error(
-                    "Failed to cache cover bookDiagnosticID=\(diagnosticID): \(error.localizedDescription)"
+                    "Failed to cache cover bookDiagnosticID=\(diagnosticID), code=\((error as NSError).code)"
                 )
             }
         }

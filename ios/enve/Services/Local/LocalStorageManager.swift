@@ -772,19 +772,50 @@ final class LocalStorageManager {
         return coverOverridesDirectory.appendingPathComponent(fileName, isDirectory: false)
     }
 
+    nonisolated struct CoverOverride: Equatable, Sendable {
+        private let fileNumber: UInt64?
+        private let modifiedAt: Date?
+        private let source: String?
+
+        init(at url: URL) {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            fileNumber = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+            modifiedAt = attributes?[.modificationDate] as? Date
+            source = attributes == nil ? nil : try? String(contentsOf: url.appendingPathExtension("revision"), encoding: .utf8)
+        }
+
+        static let manualMarker = "enve-manual-cover-v1"
+        static func remoteMarker(for url: URL) -> String { "sha256:" + DiskImageCache.artworkIdentifier(for: url) }
+
+        var isManual: Bool { source == Self.manualMarker }
+
+        func isCurrent(for url: URL) -> Bool {
+            guard let modifiedAt else { return false }
+            if isManual { return true }
+            if let source, source.hasPrefix("sha256:") { return source == Self.remoteMarker(for: url) }
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            if let revision = query?.first(where: { $0.name == "enveCoverRevision" })?.value { return source == revision }
+            guard source == nil else { return false }
+            if let version = query?.first(where: { $0.name == "v" })?.value, let updatedAt = FlexibleDate.parse(version) {
+                return modifiedAt >= updatedAt
+            }
+            // Older unmarked files may be the user's only full-size or hand-picked cover.
+            return true
+        }
+    }
+
     @discardableResult
     func saveCoverOverride(for bookId: String, imageData: Data, sourceURL: URL? = nil) throws -> URL {
         try FileManager.default.createDirectory(at: coverOverridesDirectory, withIntermediateDirectories: true)
         let url = coverOverridePath(for: bookId)
+        if sourceURL != nil, CoverOverride(at: url).isManual { return url }
         let revisionURL = url.appendingPathExtension("revision")
         if FileManager.default.fileExists(atPath: revisionURL.path) {
             try FileManager.default.removeItem(at: revisionURL)
         }
         try imageData.write(to: url, options: .atomic)
-        if let sourceURL, let revision = URLComponents(url: sourceURL, resolvingAgainstBaseURL: false)?.queryItems?
-            .first(where: { $0.name == "enveCoverRevision" })?.value {
-            try Data(revision.utf8).write(to: revisionURL, options: .atomic)
-        }
+        let marker = sourceURL.map(CoverOverride.remoteMarker(for:)) ?? CoverOverride.manualMarker
+        try Data(marker.utf8).write(to: revisionURL, options: .atomic)
         AppLogger.network.info("Saved cover override \(DiagnosticLogSanitizer.fileDescriptor(for: url))")
         return url
     }

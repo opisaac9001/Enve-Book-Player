@@ -37,4 +37,46 @@ struct DownloadCoverTests {
         #expect(kept.size.height * kept.scale == 1387)
         await fixture.close()
     }
+
+    @Test func downloadReplacesArtworkWhenItsSourceChanges() async throws {
+        let fixture = try DownloadLifecycleFixture()
+        let old = try #require(URL(string: "https://img.example.invalid/previous-art.jpg"))
+        let url = try #require(URL(string: "https://img.example.invalid/replacement.jpg"))
+        let book = Book(id: "replacement", title: "Cover", coverURL: url, mediaType: .ebook, providerId: UUID(), source: .plex)
+        let storage = fixture.session.localStorage
+        let saved = try storage.saveCoverOverride(for: book.downloadKey, imageData: Self.jpeg(width: 944, height: 1387), sourceURL: old)
+        let cache = fixture.session.downloads.imageCache
+        let replacement = Self.jpeg(width: 400, height: 600)
+        cache.save(try #require(UIImage(data: replacement)), for: url)
+        _ = await cache.diskBytes()
+
+        await fixture.session.downloads.cacheAssetsForOffline(book: book)
+
+        let image = try #require(UIImage(contentsOfFile: saved.path))
+        #expect(image.cgImage?.height == 600)
+        #expect(CachedAsyncCoverImage.coverOverrideIsCurrent(at: saved, for: url))
+        #expect(!CachedAsyncCoverImage.coverOverrideIsCurrent(at: saved, for: old))
+        await fixture.close()
+    }
+
+    @Test func cachePromotionPreservesFullSizeArtworkAcrossTokenRotationAndManualReplacements() async throws {
+        let fixture = try DownloadLifecycleFixture()
+        let old = try #require(URL(string: "https://img.example.invalid/cover?v=2&token=first"))
+        let refreshed = try #require(URL(string: "https://img.example.invalid/cover?token=second&v=2"))
+        let book = Book(id: "rotation", title: "Cover", coverURL: refreshed, mediaType: .ebook, providerId: UUID(), source: .plex)
+        let storage = fixture.session.localStorage
+        let original = Self.jpeg(width: 944, height: 1387)
+        let saved = try storage.saveCoverOverride(for: book.downloadKey, imageData: original, sourceURL: old)
+        let cache = fixture.session.downloads.imageCache
+        cache.save(try #require(DiskImageCache.decodeDownsampled(original)), for: refreshed)
+        _ = await cache.diskBytes()
+        await fixture.session.downloads.cacheAssetsForOffline(book: book)
+        #expect(try Data(contentsOf: saved) == original)
+
+        let manual = Self.jpeg(width: 301, height: 450)
+        try storage.saveCoverOverride(for: book.downloadKey, imageData: manual)
+        await fixture.session.downloads.cacheAssetsForOffline(book: book)
+        #expect(try Data(contentsOf: saved) == manual)
+        await fixture.close()
+    }
 }
