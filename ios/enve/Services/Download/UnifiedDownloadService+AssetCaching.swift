@@ -21,7 +21,8 @@ extension UnifiedDownloadService {
                 if !imageCache.hasImage(for: coverURL) {
                     let coverData: Data?
                     if book.source == .booklore,
-                        let provider = providerConnections.provider(for: book) as? BookloreProvider
+                        let provider = providerConnections.provider(for: book) as? BookloreProvider,
+                        BookloreTransport.origin(for: provider.connection.url)?.matches(coverURL) == true
                     {
                         let (fetched, _) = try await provider.fetchImageData(url: coverURL)
                         coverData = UIImage(data: fetched) != nil ? fetched : nil

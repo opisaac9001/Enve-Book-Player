@@ -13,6 +13,9 @@ extension BookloreProvider {
     }
 
     func fetchImageData(url: URL) async throws -> (Data, Int) {
+        guard BookloreTransport.origin(for: connection.url)?.matches(url) == true else {
+            throw ProviderError.invalidURL
+        }
         let requestedURL = BookloreBookMapper.rewriteCoverURL(url)
 
         if await coverCircuitBreaker.isOpen() {
@@ -46,7 +49,8 @@ extension BookloreProvider {
         }
 
         func makeTokenURL(_ baseURL: URL, token: String) -> URL? {
-            guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
+            guard BookloreTransport.origin(for: connection.url)?.matches(baseURL) == true,
+                var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
             var queryItems = components.queryItems ?? []
             queryItems.removeAll { $0.name == "token" }
             queryItems.append(URLQueryItem(name: "token", value: token))

@@ -165,10 +165,7 @@ enum BookloreBookMapper {
     }
 
     static func normalizedBaseURL(_ urlString: String) -> String {
-        var str = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if str.hasSuffix("/") { str.removeLast() }
-        if !str.hasPrefix("http") { str = "http://\(str)" }
-        return str
+        ServerURLNormalizer.normalize(rawURL: urlString, providerType: .booklore)?.absoluteString ?? ""
     }
 
     static func rewriteCoverPath(_ path: String, mediaType: AppMediaType? = nil) -> String {
