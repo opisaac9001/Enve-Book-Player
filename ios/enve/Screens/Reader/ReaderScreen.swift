@@ -123,8 +123,8 @@ struct ReaderScreen: View {
             }
             ZStack {
                 content
-                    .padding(.leading, showsSpine ? max(0, 2 * spineCenter - canvasSize.width) : 0)
-                    .padding(.trailing, showsSpine ? max(0, canvasSize.width - 2 * spineCenter) : 0)
+                    .padding(.leading, showsEPUBSpine ? max(0, 2 * spineCenter - canvasSize.width) : 0)
+                    .padding(.trailing, showsEPUBSpine ? max(0, canvasSize.width - 2 * spineCenter) : 0)
                 if showsSpine {
                     HearthSpineShadow(axis: .vertical, depth: hinge.spineDepth(flat: 0.45))
                         .frame(width: 84)
@@ -138,6 +138,7 @@ struct ReaderScreen: View {
             .frame(height: lectern?.upperHeight)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .coordinateSpace(.named("reader-spread-canvas"))
         .onGeometryChange(for: ReaderCanvasGeometry.self) {
             ReaderCanvasGeometry(size: $0.size, column: $0.hearthSideColumn(), fold: $0.hearthFold())
         } action: { geometry in
@@ -152,7 +153,7 @@ struct ReaderScreen: View {
         .onChange(of: showsSpine, initial: true) { _, spread in
             model.setSpreadRequested(spread)
         }
-        .onChange(of: showsPDFSpread, initial: true) { _, spread in
+        .onChange(of: showsPDFSpread(usesAccessibilityType: dynamicTypeSize.isAccessibilitySize), initial: true) { _, spread in
             model.setPDFSpread(spread)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsSpine)
@@ -837,9 +838,16 @@ struct ReaderScreen: View {
             }
         case .readyPDF:
             if let controller = model.pdfController {
-                PDFReaderBridge(controller: controller)
-                    .ignoresSafeArea()
-                    .simultaneousGesture(pdfPageTurnGesture)
+                GeometryReader { geometry in
+                    // The PDF canvas extends through the status column; the fold is measured in the reader's safe area.
+                    let bounds = geometry.frame(in: .named("reader-spread-canvas"))
+                    let viewport = ReaderSpreadPolicy.pdfViewport(in: bounds, centeredOn: showsSpine ? canvasFold : nil)
+                    PDFReaderBridge(controller: controller)
+                        .frame(width: viewport.width, height: viewport.height)
+                        .position(x: viewport.midX - bounds.minX, y: geometry.size.height / 2)
+                }
+                .ignoresSafeArea()
+                .simultaneousGesture(pdfPageTurnGesture)
             }
         case .readyComic:
             ComicReaderBridge(
@@ -1096,8 +1104,14 @@ struct ReaderScreen: View {
     }
 
     private var showsSpine: Bool {
-        if case .readyPDF = model.state { return showsPDFSpread && model.pdfLayout.twoPageEnabled }
-        return isEPUB
+        if case .readyPDF = model.state {
+            return model.pdfLayout.twoPageEnabled && showsPDFSpread(usesAccessibilityType: false)
+        }
+        return showsEPUBSpine
+    }
+
+    private var showsEPUBSpine: Bool {
+        isEPUB
             && ReaderSpreadPolicy.showsSpine(
                 canvas: canvasSize,
                 columnMode: model.appearance.columnMode,
@@ -1107,9 +1121,12 @@ struct ReaderScreen: View {
             )
     }
 
-    private var showsPDFSpread: Bool {
+    private func showsPDFSpread(usesAccessibilityType: Bool) -> Bool {
         guard case .readyPDF = model.state else { return false }
-        return ReaderSpreadPolicy.showsPDFSpread(canvas: canvasSize, fold: canvasFold, scrollEnabled: model.appearance.pdfScrollEnabled)
+        return ReaderSpreadPolicy.showsPDFSpread(
+            canvas: canvasSize, fold: canvasFold, scrollEnabled: model.appearance.pdfScrollEnabled,
+            usesAccessibilityType: usesAccessibilityType
+        )
     }
 
     // The left button always turns towards the left page, so a right-to-left book swaps the labels, not the glyphs.
