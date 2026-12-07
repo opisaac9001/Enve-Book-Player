@@ -11,6 +11,7 @@ struct ReaderAnnotateBar: View {
     let onDefine: () -> Void
     let onTranslate: () -> Void
     let onWikipedia: () -> Void
+    let onLibrarian: (() -> Void)?
 
     @Environment(\.hearth) private var hearth
 
@@ -26,7 +27,8 @@ struct ReaderAnnotateBar: View {
     var body: some View {
         GeometryReader { proxy in
             let compact = proxy.size.width < 390
-            HStack(spacing: compact ? 4 : 8) {
+            let inlineLibrarian = onLibrarian != nil && proxy.size.width >= 370
+            HStack(spacing: inlineLibrarian ? 3 : compact ? 4 : 8) {
                 selectedColorButton(compact: compact)
                 colorMenu(compact: compact)
 
@@ -37,9 +39,12 @@ struct ReaderAnnotateBar: View {
                 barGlyph("square.and.pencil", label: "Note", compact: compact, action: onNote)
                 barGlyph("doc.on.doc", label: "Copy", compact: compact, action: onCopy)
                 barGlyph("character.book.closed", label: "Define", compact: compact, action: onDefine)
-                styleMenu(compact: compact)
+                if inlineLibrarian, let onLibrarian {
+                    barGlyph("books.vertical", label: "Who is this?", compact: compact, action: onLibrarian)
+                }
+                styleMenu(compact: compact, includesLibrarian: !inlineLibrarian)
             }
-            .padding(.horizontal, compact ? 6 : 10)
+            .padding(.horizontal, compact || inlineLibrarian ? 6 : 10)
             .padding(.vertical, (ReaderAnnotationToolbarLayout.barHeight - Self.target) / 2)
             .frame(maxWidth: proxy.size.width - 28)
             .background {
@@ -109,7 +114,7 @@ struct ReaderAnnotateBar: View {
         .accessibilityLabel("Highlight colors")
     }
 
-    private func styleMenu(compact: Bool) -> some View {
+    private func styleMenu(compact: Bool, includesLibrarian: Bool) -> some View {
         Menu {
             Section {
                 Button(action: onUnderline) {
@@ -123,6 +128,11 @@ struct ReaderAnnotateBar: View {
                 }
             }
             Section("Look Up") {
+                if includesLibrarian, let onLibrarian {
+                    Button(action: onLibrarian) {
+                        Label("Who is this?", systemImage: "books.vertical")
+                    }
+                }
                 Button(action: onTranslate) {
                     Label("Translate", systemImage: "translate")
                 }
@@ -139,7 +149,7 @@ struct ReaderAnnotateBar: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel("More annotation styles")
-        .accessibilityHint("Underline, strikethrough, squiggle, translate, or search Wikipedia")
+        .accessibilityHint("Show more highlight and lookup actions")
     }
 
     private var currentColorLabel: String {

@@ -254,7 +254,14 @@ final class ReaderProgressController {
     private func hydrateServerPositionIfNeeded() async -> String? {
         guard profileSession.serverSyncEnabled else { return nil }
         guard profileSession.pendingSync.entries[book.stableId]?.domainRaw != "ebook" else { return nil }
-        guard let provider = providerResolver.provider(for: book.providerId),
+        #if os(iOS)
+        let target = profileSession.progress.syncProgressToServer
+            ? await profileSession.engine.grimmoryUploads.linkedBook(for: book) ?? book : book
+        #else
+        let target = book
+        #endif
+        guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook",
+              let provider = providerResolver.provider(for: target.providerId),
             provider.syncCapability.contains(.pullProgress)
         else { return nil }
         if book.isStorytellerReadAloud,
@@ -263,11 +270,12 @@ final class ReaderProgressController {
             return await hydrateStorytellerPosition(through: storyteller)
         }
         guard let progressProvider = provider as? any EbookProgressPulling,
-            let result = try? await progressProvider.fetchEbookProgress(for: book)
+            let result = try? await progressProvider.fetchEbookProgress(for: target)
         else { return nil }
 
         guard profileSession.serverSyncEnabled else { return nil }
         guard profileSession.pendingSync.entries[book.stableId]?.domainRaw != "ebook" else { return nil }
+        guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook" else { return nil }
         let serverProgress = result.progress
         let serverLocator = result.locator
         let serverDate = result.updatedAt ?? .distantPast
@@ -312,8 +320,7 @@ final class ReaderProgressController {
         guard let local else { return nil }
 
         if local.direction == .push,
-            local.book.source == .storyteller,
-            provider is StorytellerProvider
+            target.uniqueId != book.uniqueId || (local.book.source == .storyteller && provider is StorytellerProvider)
         {
             var syncBook = syncSourceBook(for: local.book)
             syncBook.ebookProgress = local.progress
@@ -337,7 +344,7 @@ final class ReaderProgressController {
                         book.ebookProgress = serverProgress
                         if let loc = serverLocator, !loc.isEmpty {
                             book.epubLocator = loc
-                        } else if self.book.source == .booklore {
+                        } else if target.source == .booklore {
                             book.epubLocator = nil
                         }
                         book.lastUpdate = serverDate
@@ -351,6 +358,9 @@ final class ReaderProgressController {
         }
         guard let hydratedBook else { return nil }
         includeUnmovedPosition(progression: serverProgress, locatorJSON: hydratedBook.epubLocator)
+        #if os(iOS)
+        await profileSession.engine.grimmoryUploads.mirrorPosition(of: hydratedBook)
+        #endif
         await profileSession.linkedProgress.recordEbookProgress(
             book: hydratedBook,
             progression: serverProgress,

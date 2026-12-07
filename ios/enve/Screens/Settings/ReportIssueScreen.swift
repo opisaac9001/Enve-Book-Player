@@ -209,13 +209,11 @@ struct ReportIssueScreen: View {
             try FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true)
             try reportText.write(to: logsDirectory.appendingPathComponent("debug-report.txt"), atomically: true, encoding: .utf8)
 
-            if let consoleLogURL = FeedbackCollector.shared.getConsoleLogFileURL() {
+            if includeDebugInfo, let consoleLogURL = FeedbackCollector.shared.getConsoleLogFileURL() {
                 let destination = logsDirectory.appendingPathComponent("console.log")
-                if let rawLog = try? String(contentsOf: consoleLogURL, encoding: .utf8) {
-                    try? reportAnonymize(rawLog).write(to: destination, atomically: true, encoding: .utf8)
-                } else {
-                    try? FileManager.default.copyItem(at: consoleLogURL, to: destination)
-                }
+                defer { try? FileManager.default.removeItem(at: consoleLogURL) }
+                let rawLog = try String(contentsOf: consoleLogURL, encoding: .utf8)
+                try reportAnonymize(rawLog).write(to: destination, atomically: true, encoding: .utf8)
             }
 
             let zipURL = tempDir.appendingPathComponent("enve-logs-\(timestamp).zip")
@@ -270,20 +268,7 @@ struct ReportIssueScreen: View {
 }
 
 private func reportAnonymize(_ input: String) -> String {
-    var text = input
-    let patterns: [(String, String)] = [
-        (#"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#, "<redacted email>"),
-        (#"\b(?:\d{1,3}\.){3}\d{1,3}\b"#, "<redacted ip>"),
-        (#"(https?:\/\/)[^\s@\/]+:[^\s@\/]+@"#, "$1<redacted>:<redacted>@"),
-        (#"(?i)(token|access_token|api_key|apikey|password|passwd|pwd|secret|username|user)\s*[:=]\s*[^\s&]+"#, "$1=<redacted>"),
-    ]
-    for (pattern, replacement) in patterns {
-        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-            let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: replacement)
-        }
-    }
-    return text
+    DiagnosticLogSanitizer.sanitize(input)
 }
 
 private struct ReportMailComposer: UIViewControllerRepresentable {

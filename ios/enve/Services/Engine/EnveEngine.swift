@@ -6,6 +6,9 @@ final class EnveEngine {
     static var shared: EnveEngine { ProfileSession.owner.engine }
 
     private unowned let profileSession: ProfileSession?
+    #if os(iOS)
+    let grimmoryUploads: GrimmoryUploadService
+    #endif
     let library: LibraryEngine
     let downloads: DownloadsEngine
     let playback: PlaybackEngine
@@ -50,6 +53,9 @@ final class EnveEngine {
     }
 
     func retire() async {
+        #if os(iOS)
+        await grimmoryUploads.retire()
+        #endif
         await keepNextOffline.retire()
         podcastAutoQueue.retire()
     }
@@ -69,6 +75,9 @@ final class EnveEngine {
         profileSession: ProfileSession? = nil
     ) {
         self.profileSession = profileSession
+        #if os(iOS)
+        self.grimmoryUploads = GrimmoryUploadService(session: profileSession)
+        #endif
         self.library = library
         self.downloads = downloads
         self.playback = playback

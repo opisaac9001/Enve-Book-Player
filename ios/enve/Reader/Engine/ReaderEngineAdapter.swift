@@ -10,6 +10,13 @@ struct ReaderSelectionSnapshot: Equatable {
     let frame: CGRect?
     let epubCFI: String?
 
+    var librarianName: String? {
+        guard let name = locator.text.highlight?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !name.isEmpty, name.count <= 120
+        else { return nil }
+        return name
+    }
+
     init(
         locator: Locator,
         locatorJSON: String? = nil,

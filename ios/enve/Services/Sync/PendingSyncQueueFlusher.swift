@@ -68,6 +68,12 @@ final class ProviderPendingSyncTransport: PendingSyncTransporting {
         book.isFinished = entry.isFinished ?? (entry.duration > 0 && entry.position >= entry.duration * Book.finishedProgressThreshold)
         book.lastUpdate = Date(timeIntervalSince1970: entry.updatedAt)
         guard serverSyncEnabled() else { return .retain }
+        if entry.domain == .ebook, book.source == .booklore,
+           let pulling = provider as? any EbookProgressPulling, provider.syncCapability.contains(.pullProgress) {
+            let remote = try await pulling.fetchEbookProgressState(for: book)
+            guard serverSyncEnabled(), pendingSync == nil || pendingSync?.entries[stableId] == entry else { return .retain }
+            if let remoteDate = remote?.updatedAt, remoteDate > book.lastUpdate { return .remove }
+        }
         if let pendingSync, pendingSync.entries[stableId] == entry,
             entry.domain == .audiobook, entry.downloadedBaseline == nil, isDownloaded(book),
             provider is any AudiobookProgressPulling, provider.syncCapability.contains(.pullProgress)

@@ -219,6 +219,85 @@ class KavitaProvider: IncrementalCatalogProvider, EbookProgressProvider, EbookDo
         return try JSONDecoder().decode(KavitaSeries.self, from: data)
     }
 
+    /// One page of the signed-in user's Want to Read series, each as the issue to read next.
+    func fetchWantToRead(page: Int, pageSize: Int) async throws -> KavitaShelfPage<Book> {
+        try await ensureAuthenticated()
+        var request = try makeRequest(path: "/api/want-to-read/v2", queryItems: Self.pageQuery(page: page, pageSize: pageSize))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // An empty filter keeps every series; name order keeps pages stable between requests.
+        let filter: [String: Any] = [
+            "statements": [[String: Any]](),
+            "combination": 1,
+            "sortOptions": ["sortField": 1, "isAscending": true],
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: filter)
+        let (data, response) = try await send(request)
+        try Self.requireShelf(response)
+        let result = try JSONDecoder().decode(LossyDecodableArray<KavitaSeries>.self, from: data)
+        let resolved = try await issues(for: result.values, libraryId: "", skippingUnreadableSeries: true)
+        let next = result.values.compactMap { series -> Book? in
+            let books = resolved.filter { $0.seriesId == series.id }.map { $0.book }
+            return books.first { !$0.isFinished } ?? books.first
+        }
+        return KavitaShelfPage(
+            items: next,
+            hasMore: Self.hasNextPage(response, received: result.values.count + result.rejectedItems.count, pageSize: pageSize)
+        )
+    }
+
+    /// One page of the reading lists the signed-in user may see: their own and promoted ones. No list body is loaded.
+    func fetchReadingLists(page: Int, pageSize: Int) async throws -> KavitaShelfPage<KavitaReadingList> {
+        try await ensureAuthenticated()
+        var request = try makeRequest(
+            path: "/api/ReadingList/lists",
+            queryItems: [URLQueryItem(name: "includePromoted", value: "true")] + Self.pageQuery(page: page, pageSize: pageSize)
+        )
+        request.httpMethod = "POST"
+        let (data, response) = try await send(request)
+        try Self.requireShelf(response)
+        let result = try JSONDecoder().decode(LossyDecodableArray<KavitaReadingListSummary>.self, from: data)
+        return KavitaShelfPage(
+            items: result.values.map { KavitaReadingList(id: $0.id, title: $0.title, itemCount: $0.itemCount) },
+            hasMore: Self.hasNextPage(response, received: result.values.count + result.rejectedItems.count, pageSize: pageSize)
+        )
+    }
+
+    /// A reading list's entries in the server's order.
+    func fetchReadingListEntries(listId: Int) async throws -> [KavitaReadingListEntry] {
+        try await ensureAuthenticated()
+        let request = try makeRequest(path: "/api/ReadingList/items", queryItems: [
+            URLQueryItem(name: "readingListId", value: String(listId))
+        ])
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else {
+            if response.statusCode == 401 { throw ProviderError.unauthorized }
+            throw ProviderError.serverError("Failed to fetch Kavita reading list (HTTP \(response.statusCode))")
+        }
+        return try JSONDecoder().decode(LossyDecodableArray<KavitaReadingListItem>.self, from: data).values
+            .enumerated()
+            .sorted { ($0.element.order ?? $0.offset, $0.offset) < ($1.element.order ?? $1.offset, $1.offset) }
+            .map {
+                KavitaReadingListEntry(seriesId: $0.element.seriesId, chapterId: $0.element.chapterId, libraryId: $0.element.libraryId)
+            }
+    }
+
+    /// The issue each entry names, in the entries' order. An entry whose chapter is gone or unreadable is left out.
+    func fetchReadingListBooks(_ entries: [KavitaReadingListEntry]) async throws -> [Book] {
+        try await ensureAuthenticated()
+        var seriesIds: [Int] = []
+        for entry in entries where !seriesIds.contains(entry.seriesId) { seriesIds.append(entry.seriesId) }
+        var series: [KavitaSeries] = []
+        for id in seriesIds {
+            try Task.checkCancellation()
+            series.append(try await fetchSeriesDetails(id: id))
+        }
+        let resolved = try await issues(for: series, libraryId: "", skippingUnreadableSeries: true)
+        return entries.compactMap { entry in
+            resolved.first { $0.seriesId == entry.seriesId && $0.chapterId == entry.chapterId }?.book
+        }
+    }
+
     func getAudioURL(for book: Book) -> URL? { nil }
     func getStreamingHeaders() -> [String: String] {
         guard let token = jwtToken else { return [:] }
@@ -533,6 +612,12 @@ class KavitaProvider: IncrementalCatalogProvider, EbookProgressProvider, EbookDo
     }
 
     private func issueBooks(for seriesList: [KavitaSeries], libraryId: String, bookId: String? = nil) async throws -> [Book] {
+        try await issues(for: seriesList, libraryId: libraryId, bookId: bookId).map { $0.book }
+    }
+
+    private func issues(
+        for seriesList: [KavitaSeries], libraryId: String, bookId: String? = nil, skippingUnreadableSeries: Bool = false
+    ) async throws -> [(seriesId: Int, chapterId: Int, book: Book)] {
         let refreshedAt = Date.now
         let volumesByIndex = try await withThrowingTaskGroup(of: (Int, [KavitaVolume]).self) { group in
             var volumes = Array(repeating: [KavitaVolume](), count: seriesList.count)
@@ -562,10 +647,11 @@ class KavitaProvider: IncrementalCatalogProvider, EbookProgressProvider, EbookDo
             if libraryTypes == nil { libraryTypes = [:] }
         }
         let types = libraryTypes ?? [:]
-        var books: [Book] = []
+        var issues: [(seriesId: Int, chapterId: Int, book: Book)] = []
         for (index, series) in seriesList.enumerated() {
             let volumes = volumesByIndex[index]
             guard let legacyChapterId = legacyChapterIds[series.id] else {
+                if skippingUnreadableSeries { continue }
                 throw ProviderError.serverError("Kavita returned a series without readable issues")
             }
             let libraryType = types[series.libraryId.map(String.init) ?? libraryId]
@@ -619,7 +705,7 @@ class KavitaProvider: IncrementalCatalogProvider, EbookProgressProvider, EbookDo
                     )
                     let displayLabel = comicMetadata?.section == .specials ? (comicMetadata?.issueLabel ?? label) : issueLabel
                     let title = chapterCount == 1 ? series.name : "\(series.name) · \(displayLabel)"
-                    books.append(Book(
+                    var book = Book(
                         id: id, title: title, author: series.writers?.first, narrator: nil,
                         seriesInfo: SeriesInfo(name: series.name, sequence: number ?? volumeName),
                         duration: 0,
@@ -629,12 +715,39 @@ class KavitaProvider: IncrementalCatalogProvider, EbookProgressProvider, EbookDo
                         progress: 0, currentTime: 0, isFinished: progress >= Book.finishedProgressThreshold,
                         lastUpdate: .distantPast, libraryId: series.libraryId.map(String.init) ?? libraryId,
                         providerId: connection.id, source: .kavita, rawMetadata: nil
-                    ))
-                    books[books.count - 1].ebookProgress = progress
+                    )
+                    book.ebookProgress = progress
+                    issues.append((series.id, chapter.id, book))
                 }
             }
         }
-        return books
+        return issues
+    }
+
+    private static func pageQuery(page: Int, pageSize: Int) -> [URLQueryItem] {
+        [
+            URLQueryItem(name: "pageNumber", value: String(page + 1)),
+            URLQueryItem(name: "pageSize", value: String(max(1, pageSize))),
+        ]
+    }
+
+    private static func requireShelf(_ response: HTTPURLResponse) throws {
+        switch response.statusCode {
+        case 200: return
+        case 401: throw ProviderError.unauthorized
+        // A server older than the shelf answers as if the route did not exist.
+        case 404, 405: throw ProviderError.notImplemented
+        default: throw ProviderError.serverError("Kavita couldn't load this shelf (HTTP \(response.statusCode))")
+        }
+    }
+
+    // Paged endpoints describe themselves in a `Pagination` header; a full page stands in when it is missing.
+    private static func hasNextPage(_ response: HTTPURLResponse, received: Int, pageSize: Int) -> Bool {
+        if let header = response.value(forHTTPHeaderField: "Pagination"),
+            let pagination = try? JSONDecoder().decode(KavitaPagination.self, from: Data(header.utf8)) {
+            return pagination.currentPage < pagination.totalPages
+        }
+        return received >= pageSize
     }
 
     private func coverURL(series: KavitaSeries, volume: KavitaVolume, chapter: KavitaChapter, chapterCount: Int, refreshedAt: Date) -> URL? {
@@ -775,6 +888,42 @@ class KavitaProvider: IncrementalCatalogProvider, EbookProgressProvider, EbookDo
             let id: Int
         }
     }
+
+    private struct KavitaPagination: Decodable {
+        let currentPage: Int
+        let totalPages: Int
+    }
+
+    private struct KavitaReadingListSummary: Decodable {
+        let id: Int
+        let title: String
+        let itemCount: Int?
+    }
+
+    private struct KavitaReadingListItem: Decodable {
+        let seriesId: Int
+        let chapterId: Int
+        let libraryId: Int?
+        let order: Int?
+    }
+}
+
+struct KavitaShelfPage<Item> {
+    let items: [Item]
+    let hasMore: Bool
+}
+
+nonisolated struct KavitaReadingList: Identifiable, Hashable, Sendable {
+    let id: Int
+    let title: String
+    let itemCount: Int?
+}
+
+/// One reading-list entry; `chapterId` names the exact issue rather than its series.
+struct KavitaReadingListEntry: Hashable, Sendable {
+    let seriesId: Int
+    let chapterId: Int
+    let libraryId: Int?
 }
 
 private struct KavitaBookReference {

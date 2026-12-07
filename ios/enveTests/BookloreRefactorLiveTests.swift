@@ -9,6 +9,91 @@ import UIKit
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ENVE_LAB_SERVICE"] == "BookloreRefactor"
     && ProcessInfo.processInfo.environment["ENVE_LAB_DOCUMENT"] != nil))
 struct BookloreRefactorLiveTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ENVE_LAB_UPLOAD_EPUB"] != nil))
+    func uploadedLocalEPUBResumesIndexingAndSyncsProgress() async throws {
+        try await Fixture.run { fixture in
+            let session = fixture.session
+            let provider = fixture.provider
+            let title = "Enve iOS Upload Check 1204"
+            let original = try Data(contentsOf: URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["ENVE_LAB_UPLOAD_EPUB"])))
+            let file = session.ebooks.localEbooksRoot.appendingPathComponent(title + ".epub")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try original.write(to: file)
+            let library = try #require(try await provider.uploadLibraries().first { $0.name == "Enve Upload Tests" })
+            let path = try #require(library.paths.first { $0.path == "/app/data/enve-upload-tests" })
+            let record = try await fixture.book(search: title)
+            try #require(record.title == title && record.libraryId == String(library.id))
+            ProfileServerSyncPreferences(defaults: session.defaults, isOwner: false).isEnabled = true
+            session.configureSyncPlugins()
+            var connection = provider.connection
+            connection.isConnected = true
+            session.providerConnections.connections = [connection]
+            session.providerConnections[connection.id] = provider
+            var source = Book(id: UUID().uuidString, title: title, author: "Enve", source: .local,
+                              mediaType: .ebook, ebookFormat: "epub", ebookFileURL: file)
+            try #require(session.ebooks.offlineEbookURL(for: source) != nil)
+            await session.bookStore.upsertBooks([source])
+            session.appState.hotCache.insert(source)
+            let digest = try await EpubPublicationFingerprint.sha256(fileURL: file)
+            let uploads = session.engine.grimmoryUploads
+            uploads.recordAccepted(source, serverID: connection.id, libraryID: library.id, pathID: path.id,
+                                   bytes: original.count, digest: digest, at: record.dateAdded ?? .distantPast)
+            var linked: Book?
+            for _ in 0..<60 {
+                linked = await uploads.linkedBook(for: source)
+                if linked != nil { break }
+                try await Task.sleep(for: .seconds(1))
+            }
+            let target = try #require(linked)
+            try #require(target.uniqueId == record.uniqueId)
+            let originalSink = try #require(session.registry.sinks(applicableTo: target, domain: .ebook)
+                .first(where: { $0.id == ProviderSyncSink.identifier }))
+            session.registry.unregister(sinkId: originalSink.id)
+            session.registry.register(sink: OfflineEPUBSink())
+            source.ebookProgress = 0.32
+            source.lastUpdate = Date()
+            source.epubLocator = #"{"href":"chapter.xhtml","type":"application/xhtml+xml","locations":{"totalProgression":0.32}}"#
+            session.appState.hotCache.insert(source)
+            await session.sync.pushProgress(book: source, forceImmediate: true, domain: .ebook)
+            let queued = try #require(session.pendingSync.entries[target.stableId])
+            try #require(queued.domain == .ebook && queued.progress == 0.32 && queued.locator == source.epubLocator)
+            session.registry.unregister(sinkId: originalSink.id)
+            session.registry.register(sink: originalSink)
+            await session.sync.flushPendingSyncs()
+            try #require(session.pendingSync.entries[target.stableId] == nil)
+            let pushed = try #require(try await provider.fetchEbookProgressState(for: target))
+            try #require(abs(pushed.progress - 0.32) < 0.001)
+            session.registry.unregister(sinkId: originalSink.id)
+            session.registry.register(sink: OfflineEPUBSink())
+            await session.sync.pushProgress(book: source, forceImmediate: true, domain: .ebook)
+            try #require(session.pendingSync.entries[target.stableId]?.progress == 0.32)
+            session.registry.unregister(sinkId: originalSink.id)
+            session.registry.register(sink: originalSink)
+            try await Task.sleep(for: .seconds(2))
+            try await provider.updateEbookProgress(for: target, progress: 0.67, epubLocator: nil)
+            let onOtherDevice = try #require(try await provider.fetchEbookProgressState(for: target))
+            let otherDeviceDate = try #require(onOtherDevice.updatedAt)
+            try #require(otherDeviceDate > source.lastUpdate)
+            await session.sync.flushPendingSyncs()
+            try #require(session.pendingSync.entries[target.stableId] == nil)
+            let afterReconnect = try #require(try await provider.fetchEbookProgressState(for: target))
+            try #require(abs(afterReconnect.progress - 0.67) < 0.001)
+            await session.sync.pullOnOpen(book: source, domain: .ebook)
+            let pulled = try #require(await session.bookStore.book(uniqueId: source.uniqueId))
+            try #require(abs(pulled.canonicalEbookProgress - 0.67) < 0.001)
+            #expect(try Data(contentsOf: file) == original)
+            fixture.record("matched byte-identical uploaded EPUB; replayed offline local position 32%; preserved newer remote 67% across a stale retry and pulled it onto original local source")
+        }
+    }
+
+    private final class OfflineEPUBSink: SyncSink {
+        let id = ProviderSyncSink.identifier
+        let displayName = "Offline transport"
+        func isApplicable(to book: Book, domain: ProgressSyncDomain) -> Bool { book.source == .booklore && domain == .ebook }
+        func pull(book: Book, domain: ProgressSyncDomain) async throws -> SyncSnapshot? { throw URLError(.notConnectedToInternet) }
+        func push(_ update: ProgressUpdate) async throws { throw URLError(.notConnectedToInternet) }
+    }
+
     @Test func refreshRecoveryAndReopenedCredentials() async throws {
         try await Fixture.run { fixture in
             let provider = fixture.provider

@@ -104,31 +104,44 @@ struct PodcastRoutineEditorScreen: View {
     let routineID: UUID
 
     @Environment(EnveEngine.self) private var engine
+    @State private var resolved: PodcastRoutine?
+
+    var body: some View {
+        if let routine = resolved ?? engine.podcasts.routines.routine(id: routineID) {
+            PodcastRoutineDraftEditor(routine: routine)
+                .onAppear { if resolved == nil { resolved = routine } }
+        } else {
+            SettingsScaffold(overline: "Routine", title: "Routine") { EmptyView() }
+                .accessibilityIdentifier("podcast-routine-editor")
+        }
+    }
+}
+
+private struct PodcastRoutineDraftEditor: View {
+    @Environment(EnveEngine.self) private var engine
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
 
-    @State private var draft: PodcastRoutine?
+    @State private var draft: PodcastRoutine
     @State private var confirmingDelete = false
 
     private var store: PodcastRoutineStore { engine.podcasts.routines }
 
+    init(routine: PodcastRoutine) {
+        _draft = State(initialValue: routine)
+    }
+
     var body: some View {
-        SettingsScaffold(overline: "Routine", title: draft?.name ?? "Routine") {
-            if let routine = Binding($draft) {
-                editor(routine)
-            }
+        SettingsScaffold(overline: "Routine", title: draft.name) {
+            editor($draft)
         }
         .accessibilityIdentifier("podcast-routine-editor")
-        .onAppear {
-            if draft == nil { draft = store.routine(id: routineID) }
-        }
         .onChange(of: draft) { _, routine in
-            if let routine { store.save(routine) }
+            store.save(routine)
         }
         .confirmationDialog("Delete this routine?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete routine", role: .destructive) {
-                store.delete(id: routineID)
-                draft = nil
+                store.delete(id: draft.id)
                 dismiss()
             }
             Button("Cancel", role: .cancel) {}

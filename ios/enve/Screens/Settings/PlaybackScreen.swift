@@ -7,6 +7,7 @@ struct PlaybackScreen: View {
 
     @State private var prefs: UserPreferences
     private var intelligence: BookIntelligenceSettingsStore { BookIntelligenceSettingsStore.shared }
+    private let librarianOnly: Bool
 
     @State private var healthAuthorized: Bool
     @State private var healthUnavailable = !HKHealthStore.isHealthDataAvailable()
@@ -14,6 +15,7 @@ struct PlaybackScreen: View {
     @State private var showHealthExplainer = false
 
     @State private var librarianAPIKeyDraft = ""
+    @State private var librarianKeySaved = false
     @State private var librarianServerModels: [String] = []
     @State private var librarianServerStatus: String?
     @State private var isTestingLibrarianServer = false
@@ -26,7 +28,8 @@ struct PlaybackScreen: View {
     private static let snoozeMinutes = [5, 10, 15, 20, 30]
     private static let fadeSeconds: [TimeInterval] = [10, 15, 20, 30, 45, 60]
 
-    init(profileSession: ProfileSession = .owner) {
+    init(profileSession: ProfileSession = .owner, librarianOnly: Bool = false) {
+        self.librarianOnly = librarianOnly
         _prefs = State(initialValue: profileSession.preferences.loadPreferences())
         _healthAuthorized = State(initialValue: profileSession.isOwner && SleepDataService.shared.hasRequestedAuthorization)
     }
@@ -36,16 +39,22 @@ struct PlaybackScreen: View {
     var body: some View {
         SettingsScaffold(
             overline: "Playback & experience",
-            title: "Playback",
-            subtitle: "Speed, skips, smart rewind, and the sleep timer's habits."
+            title: librarianOnly ? "Librarian setup" : "Playback",
+            subtitle: librarianOnly
+                ? "Choose the model that answers questions about your books."
+                : "Speed, skips, smart rewind, and the sleep timer's habits."
         ) {
-            speedCard
-            skipCard
-            smartRewindCard
-            sleepTimerCard
-            playerDisplayCard
-            if session.isOwner { librarianCard }
-            screenCard
+            if librarianOnly {
+                if session.isOwner { librarianCard }
+            } else {
+                speedCard
+                skipCard
+                smartRewindCard
+                sleepTimerCard
+                playerDisplayCard
+                if session.isOwner { librarianCard }
+                screenCard
+            }
         }
         .alert("Apple Health access", isPresented: $showHealthExplainer) {
             Button("Allow access") { requestHealthAccess() }
@@ -332,15 +341,17 @@ struct PlaybackScreen: View {
 
     private var librarianCard: some View {
         SourcesCard {
-            Overline("Librarian")
-            SourcesToggleRow(
-                title: "Show the Librarian in the player",
-                subtitle: "Spoiler-safe transcripts and catch-up for the current book.",
-                isOn: Binding(
-                    get: { intelligence.showPlayerButton },
-                    set: { intelligence.showPlayerButton = $0 }
+            Overline(librarianOnly ? "Provider" : "Librarian")
+            if !librarianOnly {
+                SourcesToggleRow(
+                    title: "Show the Librarian in the player",
+                    subtitle: "Spoiler-safe transcripts and catch-up for the current book.",
+                    isOn: Binding(
+                        get: { intelligence.showPlayerButton },
+                        set: { intelligence.showPlayerButton = $0 }
+                    )
                 )
-            )
+            }
             HStack(spacing: 8) {
                 HearthChip(
                     title: "Apple Intelligence",
@@ -349,7 +360,7 @@ struct PlaybackScreen: View {
                     intelligence.librarianBackendID = "apple"
                 }
                 HearthChip(
-                    title: "Local Server",
+                    title: "AI Server",
                     isSelected: intelligence.librarianBackendID == "server"
                 ) {
                     intelligence.librarianBackendID = "server"
@@ -360,9 +371,15 @@ struct PlaybackScreen: View {
                     label: "Server URL",
                     text: Binding(
                         get: { intelligence.librarianServerURLString },
-                        set: { intelligence.librarianServerURLString = $0 }
+                        set: {
+                            intelligence.librarianServerURLString = $0
+                            librarianAPIKeyDraft = ""
+                            librarianKeySaved = intelligence.librarianServerAPIKey != nil
+                            librarianServerModels = []
+                            librarianServerStatus = nil
+                        }
                     ),
-                    placeholder: "192.168.1.10:11434",
+                    placeholder: "https://api.openai.com/v1",
                     keyboard: .URL
                 )
                 SourcesField(
@@ -376,9 +393,21 @@ struct PlaybackScreen: View {
                 SourcesField(
                     label: "API key (optional)",
                     text: $librarianAPIKeyDraft,
-                    placeholder: intelligence.librarianServerAPIKey == nil ? "" : "Saved - type to replace",
+                    placeholder: librarianKeySaved ? "Saved · type to replace" : "Enter your API key",
                     secure: true
                 )
+                HStack {
+                    if !librarianAPIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        QuietButton(title: "Save key", systemImage: nil) { saveLibrarianAPIKey() }
+                            .disabled(intelligence.librarianServerBaseURL == nil)
+                    }
+                    if librarianKeySaved {
+                        QuietButton(title: "Remove key", systemImage: nil) {
+                            intelligence.librarianServerAPIKey = nil
+                            librarianKeySaved = false
+                        }
+                    }
+                }
                 if !librarianServerModels.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -404,32 +433,43 @@ struct PlaybackScreen: View {
                             .foregroundStyle(hearth.textSecondary)
                     }
                 }
-                Text("Works with Ollama, LM Studio, llama.cpp, and any OpenAI-compatible server on your network.")
+                Text("Use your own API key with an OpenAI-compatible provider, or enter the address of a self-hosted model.")
                     .font(.hearthUI(11))
                     .foregroundStyle(hearth.textTertiary)
             }
         }
+        .onAppear { librarianKeySaved = intelligence.librarianServerAPIKey != nil }
+    }
+
+    private func saveLibrarianAPIKey() {
+        guard intelligence.librarianServerBaseURL != nil,
+            !librarianAPIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        intelligence.librarianServerAPIKey = librarianAPIKeyDraft
+        librarianAPIKeyDraft = ""
+        librarianKeySaved = intelligence.librarianServerAPIKey != nil
     }
 
     private func testLibrarianServer() {
         isTestingLibrarianServer = true
         librarianServerStatus = nil
-        if !librarianAPIKeyDraft.isEmpty {
-            intelligence.librarianServerAPIKey = librarianAPIKeyDraft
-        }
+        saveLibrarianAPIKey()
+        let endpoint = intelligence.librarianServerBaseURL
         Task {
+            defer { isTestingLibrarianServer = false }
             do {
                 let models = try await OpenAICompatibleLibrarianBackend.shared.availableModels()
+                guard intelligence.librarianServerBaseURL == endpoint else { return }
                 librarianServerModels = models
                 if intelligence.librarianServerModel.isEmpty, let first = models.first {
                     intelligence.librarianServerModel = first
                 }
                 librarianServerStatus = "Connected - \(models.count) model\(models.count == 1 ? "" : "s")"
             } catch {
+                guard intelligence.librarianServerBaseURL == endpoint else { return }
                 librarianServerModels = []
                 librarianServerStatus = error.localizedDescription
             }
-            isTestingLibrarianServer = false
         }
     }
 

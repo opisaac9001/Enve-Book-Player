@@ -101,6 +101,10 @@ final class BookloreTransport: @unchecked Sendable {
         try await requests.data(for: request)
     }
 
+    func upload(for request: URLRequest, fromFile file: URL) async throws -> (Data, URLResponse) {
+        try await requests.upload(for: request, fromFile: file)
+    }
+
     static func origin(for serverURL: String) -> HTTPOrigin? {
         ServerURLNormalizer.normalize(rawURL: serverURL, providerType: .booklore).map(HTTPOrigin.init(url:))
     }
@@ -127,6 +131,10 @@ final class BookloreAuthDelegate: NSObject, URLSessionTaskDelegate, URLSessionDe
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
+        if task is URLSessionUploadTask {
+            completionHandler(nil)
+            return
+        }
         guard let url = request.url, HTTPRedirectPolicy.isFollowable(url, from: response.url),
             !(url.host?.lowercased().contains("cloudflareaccess.com") == true || url.path.hasPrefix("/cdn-cgi/access/"))
         else {

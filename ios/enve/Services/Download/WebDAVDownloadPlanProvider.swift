@@ -52,11 +52,16 @@ final class WebDAVDownloadPlanProvider: DownloadPlanProviding {
 
         let headers = authorizationHeaders(for: connection)
         if tracks.count <= 1 {
-            try await service.rawHTTP11Download(
+            var request = URLRequest(url: url)
+            headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            request.setValue("Enve/1.0", forHTTPHeaderField: "User-Agent")
+            // Background sessions bypass the redirect delegate that scopes WebDAV credentials.
+            await service.startURLSessionDownload(
                 taskId: task.id,
                 bookId: task.bookId,
-                url: url,
-                headers: headers
+                request: request,
+                preferForegroundSession: true
             )
         } else {
             try await service.downloadMultipleRemoteFiles(task: task, tracks: tracks, headers: headers)

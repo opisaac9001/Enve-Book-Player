@@ -4,36 +4,36 @@ import Pulse
 import PulseLogHandler
 
 enum AppLogger {
-    nonisolated static let player = Logging.Logger(label: "player")
-    nonisolated static let network = Logging.Logger(label: "network")
-    nonisolated static let sync = Logging.Logger(label: "sync")
-    nonisolated static let library = Logging.Logger(label: "library")
-    nonisolated static let general = Logging.Logger(label: "general")
-    nonisolated static let carplay = Logging.Logger(label: "carplay")
-    nonisolated static let stats = Logging.Logger(label: "stats")
-    nonisolated static let feedback = Logging.Logger(label: "feedback")
+    nonisolated static let player = makeLogger(label: "player")
+    nonisolated static let network = makeLogger(label: "network")
+    nonisolated static let sync = makeLogger(label: "sync")
+    nonisolated static let library = makeLogger(label: "library")
+    nonisolated static let general = makeLogger(label: "general")
+    nonisolated static let carplay = makeLogger(label: "carplay")
+    nonisolated static let stats = makeLogger(label: "stats")
+    nonisolated static let feedback = makeLogger(label: "feedback")
 
     static func bootstrap() {
         #if DEBUG
         configureNetworkLogger()
+        #endif
+        LoggingSystem.bootstrap { makeHandler(label: $0, store: .shared) }
+    }
 
-        let pulseEnabled = ProcessInfo.processInfo.environment["ENVE_ENABLE_PULSE_LOGS"] == "1"
-        LoggingSystem.bootstrap { label in
-            if pulseEnabled {
-                return PrivacyRedactingLogHandler(
-                    MultiplexLogHandler([
-                        StreamLogHandler.standardOutput(label: label),
-                        PersistentLogHandler(label: label),
-                    ])
-                )
-            } else {
-                return PrivacyRedactingLogHandler(StreamLogHandler.standardOutput(label: label))
-            }
-        }
+    nonisolated static func makeLogger(label: String, store: LoggerStore = .shared) -> Logging.Logger {
+        // Startup services can create these loggers before the global logging bootstrap.
+        Logging.Logger(label: label) { makeHandler(label: $0, store: store) }
+    }
+
+    nonisolated static func makeHandler(label: String, store: LoggerStore) -> PrivacyRedactingLogHandler {
+        let persistent = PersistentLogHandler(label: label, store: store)
+        #if DEBUG
+        return PrivacyRedactingLogHandler(MultiplexLogHandler([
+            StreamLogHandler.standardOutput(label: label),
+            persistent,
+        ]))
         #else
-        LoggingSystem.bootstrap { label in
-            PrivacyRedactingLogHandler(SwiftLogNoOpLogHandler())
-        }
+        return PrivacyRedactingLogHandler(persistent)
         #endif
     }
 

@@ -67,7 +67,7 @@ struct ReaderContentsTray: View {
         }
         .sheet(item: $clubAnnotation) { annotation in
             if let clubs = profileSession.clubs {
-                ClubSharePassage(store: clubs, book: model.book, annotation: annotation)
+                ClubSharePassage(connections: clubs, book: model.book, annotation: annotation)
                     .enveEnvironment(session: profileSession)
             }
         }
@@ -372,7 +372,7 @@ struct ReaderContentsTray: View {
             .tint(hearth.statusOK)
         }
         .contextMenu {
-            if let clubs = profileSession.clubs, clubs.account != nil, !clubs.linkedCopies(for: model.book).isEmpty,
+            if let clubs = profileSession.clubs, !clubs.linkedCopies(for: model.book).isEmpty,
                !annotation.text.clubTrimmed.isEmpty {
                 Button { clubAnnotation = annotation } label: { Label("Share with a Club", systemImage: "person.2") }
             }

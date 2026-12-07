@@ -70,6 +70,11 @@ final class ReaderTTSControlsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Pause"].firstMatch.exists)
         XCTAssertTrue(app.buttons["Previous paragraph"].firstMatch.exists)
         XCTAssertTrue(app.buttons["Next paragraph"].firstMatch.exists)
+        let pace = sheet.sliders.firstMatch
+        XCTAssertTrue(pace.isHittable)
+        pace.adjust(toNormalizedSliderPosition: 1)
+        XCTAssertTrue(sheet.staticTexts["3.00×"].waitForExistence(timeout: 5))
+        pace.adjust(toNormalizedSliderPosition: 0.2)
         let chooseVoice = app.buttons["Choose a voice"].firstMatch
         for _ in 0..<4 where !chooseVoice.isHittable { sheet.swipeUp() }
         XCTAssertTrue(chooseVoice.isHittable)

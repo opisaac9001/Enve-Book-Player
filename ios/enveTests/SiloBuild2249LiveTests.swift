@@ -81,9 +81,11 @@ struct SiloBuild2249LiveTests {
     func authorSearchBeyondPreviewAndCompoundFilters() async throws {
         try await withProvider { (provider: SiloProvider) async throws in
             for library in ["1", "2"] {
-                let preview = try await provider.fetchRemoteCatalogFacetValues(libraryId: library, mediaType: nil, facet: .author, search: "")
-                #expect(preview.values.count == 24)
-                #expect(preview.hasMore)
+                let directory = try await provider.fetchRemoteCatalogFacetValues(libraryId: library, mediaType: nil, facet: .author, search: "")
+                #expect(directory.values.count > 24)
+                #expect(directory.values.contains("ZZ Beyond Preview Author"))
+                #expect(directory.nextCursor == nil)
+                #expect(!directory.hasMore)
                 let search = try await provider.fetchRemoteCatalogFacetValues(libraryId: library, mediaType: nil, facet: .author, search: "ZZ")
                 #expect(search.values == ["ZZ Beyond Preview Author"])
                 var request = RemoteCatalogRequest(search: nil, mediaType: nil, sort: .title)

@@ -17,6 +17,41 @@ final class ClubsStore {
         var reminders: Set<String> = []
     }
 
+    private struct CredentialChange: Encodable {
+        var password: String?
+        var username: String?
+        var currentPassword: String?
+        var recoveryKey: String?
+
+        init(password: String? = nil, username: String? = nil, proof: ClubIdentityProof?) {
+            self.password = password
+            self.username = username
+            switch proof {
+            case .currentPassword(let value): currentPassword = value
+            case .recoveryKey(let value): recoveryKey = value
+            case nil: break
+            }
+        }
+    }
+
+    private struct NewAccount: Encodable {
+        let name: String
+        let username: String?
+        let password: String?
+        let invitation: String?
+        let clubCode: String?
+    }
+
+    private struct NewAccountResult: Decodable {
+        let account: ClubAccount
+        let token: String
+        let recoveryKey: String?
+        let joinedClubID: String?
+    }
+
+    let origin: ClubOrigin
+    private(set) var discovery: ClubInstanceDiscovery?
+    @ObservationIgnored var onDiscoveryChange: ((ClubInstanceDiscovery) -> Void)?
     private let api: ClubsAPI
     private let keychain: ClubCredentialStore
     private let defaults: UserDefaults
@@ -24,6 +59,7 @@ final class ClubsStore {
     private let notificationPrefix: String
     private var credentials: ClubCredentials?
     private(set) var account: ClubAccount?
+    private(set) var profile: ClubAccountProfile?
     private(set) var clubSummaries: [ClubSummary] = []
     private(set) var storageError: String?
     private var local = LocalState()
@@ -35,49 +71,66 @@ final class ClubsStore {
     @ObservationIgnored private var lastSent: [String: Date] = [:]
     @ObservationIgnored private var retired = false
     @ObservationIgnored private var clubRefreshVersion = 0
-    @ObservationIgnored private var passageSearch: (bookID: String, text: String, expires: Date)?
-    @ObservationIgnored private var pendingBook: (Book, position: TimeInterval?, passage: String?)?
 
-    func queueBook(_ book: Book, position: TimeInterval? = nil, passage: String? = nil) {
-        pendingBook = (book, position, passage)
-    }
-
-    func openQueuedBook(using playback: PlaybackEngine) {
-        guard let (book, position, passage) = pendingBook, !retired else { return }
-        pendingBook = nil
-        if let passage {
-            passageSearch = (book.uniqueId, passage, .now.addingTimeInterval(90))
-            playback.openEbook(book)
-        } else if book.mediaType == .ebook {
-            playback.openEbook(book)
-        } else {
-            playback.play(book, from: position)
-        }
-    }
-
-    func consumePassageSearch(for book: Book) -> String? {
-        guard let passageSearch, passageSearch.bookID == book.uniqueId else { return nil }
-        self.passageSearch = nil
-        return passageSearch.expires > .now ? passageSearch.text : nil
-    }
-
-
-    init(profileID: String, defaults: UserDefaults, url: URL) {
-        api = ClubsAPI(baseURL: url)
-        keychain = ClubCredentialStore(profileID: profileID, service: url)
+    /// `legacyURL`: the former single-instance URL whose saved sign-in, state and reminders move to `instance.origin`.
+    init(profileID: String, defaults: UserDefaults, instance: ClubInstance, legacyURL: URL? = nil) {
+        origin = instance.origin
+        discovery = instance.discovery
+        api = ClubsAPI(baseURL: instance.origin.url)
+        keychain = ClubCredentialStore(profileID: profileID, service: instance.origin.url)
         self.defaults = defaults
-        storageKey = "bookClubs.local.\(url.absoluteString)"
-        notificationPrefix = "enve.clubs.\(profileID)."
+        storageKey = "bookClubs.local.\(instance.origin.string)"
+        notificationPrefix = "enve.clubs.\(profileID).\(instance.origin.storageKey)."
         do {
+            if let legacyURL {
+                try migrateLegacyState(from: legacyURL, profileID: profileID)
+            }
             credentials = try keychain.load()
             account = credentials?.account
-            if let account, let data = defaults.data(forKey: storageKey + "." + account.id) {
-                local = (try? JSONDecoder().decode(LocalState.self, from: data)) ?? LocalState()
-            }
+            if let account { local = loadLocal(accountID: account.id) }
         } catch {
             storageError = error.localizedDescription
         }
         scheduleFlush()
+    }
+
+    private func migrateLegacyState(from legacyURL: URL, profileID: String) throws {
+        let legacyKey = "bookClubs.local.\(legacyURL.absoluteString)"
+        if legacyURL.absoluteString != origin.string {
+            let legacy = ClubCredentialStore(profileID: profileID, service: legacyURL)
+            if let saved = try legacy.load() {
+                if try keychain.load() == nil { try keychain.save(saved) }
+                try legacy.remove()
+            }
+            for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(legacyKey + ".") {
+                let accountID = key.dropFirst(legacyKey.count + 1)
+                guard !accountID.contains("."), defaults.object(forKey: storageKey + "." + accountID) == nil else { continue }
+                defaults.set(value, forKey: storageKey + "." + accountID)
+                defaults.removeObject(forKey: key)
+            }
+        }
+        let legacyPrefix = "enve.clubs.\(profileID)."
+        let prefix = notificationPrefix
+        let originKey = origin.storageKey
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let legacy = await center.pendingNotificationRequests().filter {
+                $0.identifier.hasPrefix(legacyPrefix) && !$0.identifier.dropFirst(legacyPrefix.count).hasPrefix(originKey + ".")
+            }
+            for request in legacy {
+                guard let due = (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate(),
+                      due.timeIntervalSinceNow >= 1 else { continue }
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: due.timeIntervalSinceNow, repeats: false)
+                let identifier = prefix + request.identifier.dropFirst(legacyPrefix.count)
+                try? await center.add(UNNotificationRequest(identifier: identifier, content: request.content, trigger: trigger))
+            }
+            center.removePendingNotificationRequests(withIdentifiers: legacy.map(\.identifier))
+        }
+    }
+
+    private func loadLocal(accountID: String) -> LocalState {
+        guard let data = defaults.data(forKey: storageKey + "." + accountID) else { return LocalState() }
+        return (try? JSONDecoder().decode(LocalState.self, from: data)) ?? LocalState()
     }
 
     func bindPlayback(_ source: @escaping () -> AnyPublisher<PlaybackSnapshot, Never>?) {
@@ -104,33 +157,189 @@ final class ClubsStore {
 
     var recoveryKey: String? { credentials?.recoveryKey }
 
-    func authorize(name: String? = nil, recoveryKey: String? = nil) async throws {
-        let path = name == nil ? "sessions" : "accounts"
-        let body = name.map { ["name": $0] } ?? ["recoveryKey": recoveryKey ?? ""]
-        let credentials: ClubCredentials = try await api.request(path, method: "POST", token: nil, body: body)
-        guard !retired, !Task.isCancelled else { throw CancellationError() }
-        try keychain.save(credentials)
-        self.credentials = credentials
-        clubSummaries = []
-        account = credentials.account
-        storageError = nil
-        if let data = defaults.data(forKey: storageKey + "." + credentials.account.id) {
-            local = (try? JSONDecoder().decode(LocalState.self, from: data)) ?? LocalState()
-        } else {
-            local = LocalState()
-        }
-        scheduleFlush()
-        updatePlaybackObservation()
+    var canCreateClubs: Bool {
+        guard account != nil, let profile else { return false }
+        if let role = profile.role { return role != .member }
+        return discovery?.supportsRoles == false
     }
 
-    func endSession(deleting: Bool) async throws {
-        let _: ClubsAPI.OK = try await request(deleting ? "me" : "me/session", method: "DELETE")
-        if let account, deleting { defaults.removeObject(forKey: storageKey + "." + account.id) }
-        for clubID in local.reminders { await clearReminders(clubID: clubID) }
-        try keychain.remove()
+    var isAdministrator: Bool { account != nil && profile?.role == .admin }
+
+    private var hasPassword: Bool { profile?.hasPassword ?? (credentials?.account.username != nil) }
+
+    func refreshDiscovery() async throws {
+        let fresh = try await api.discovery()
+        guard !retired, !Task.isCancelled else { throw CancellationError() }
+        apply(fresh)
+    }
+
+    func apply(_ discovery: ClubInstanceDiscovery) {
+        self.discovery = discovery
+        onDiscoveryChange?(discovery)
+    }
+
+    /// Returns the joined club when `clubCode` was accepted; the server joins atomically with sign-up.
+    @discardableResult
+    func createAccount(name: String, username: String? = nil, password: String? = nil,
+                       invitation: String? = nil, clubCode: String? = nil) async throws -> String? {
+        let club = try clubCode.flatMap { $0.clubTrimmed.isEmpty ? nil : $0 }.map { value in
+            guard let code = ClubInvitationLink.normalizedCode(value, length: ClubInvitationLink.clubCodeLength) else {
+                throw ClubsResponseError(status: 400, message: "Check the club invite code and try again.", code: "club_invitation_invalid")
+            }
+            return code
+        }
+        try await refreshDiscovery()
+        guard let discovery else { throw CancellationError() }
+        if discovery.registration == .closed {
+            throw ClubsResponseError(status: 403, message: "This server isn’t accepting new members.", code: "registration_closed")
+        }
+        let code = try invitation.flatMap { $0.clubTrimmed.isEmpty ? nil : $0 }.map { value in
+            guard let code = ClubInvitationLink.normalizedCode(value, length: ClubInvitationLink.signupInvitationLength) else {
+                throw ClubsResponseError(status: 400, message: "Check the invitation code and try again.", code: "invitation_invalid")
+            }
+            return code
+        }
+        if discovery.registration == .invite && code == nil {
+            throw ClubsResponseError(status: 403, message: "Joining this server needs an invitation from its administrator.",
+                                     code: "invitation_required")
+        }
+        guard (username == nil) == (password == nil) else {
+            throw ClubsResponseError(status: 400, message: "Enter a username and a password.")
+        }
+        if username != nil, !discovery.supportsPasswords {
+            throw ClubsResponseError(status: 400, message: "This server doesn’t offer password sign-in.", code: "passwords_unavailable")
+        }
+        let body = NewAccount(name: name, username: username, password: password, invitation: code, clubCode: club)
+        let result: NewAccountResult = try await api.request("accounts", method: "POST", token: nil, body: body)
+        try await adopt(ClubCredentials(account: result.account, token: result.token, recoveryKey: result.recoveryKey))
+        return result.joinedClubID
+    }
+
+    func join(code: String, name: String? = nil) async throws -> String {
+        guard let code = ClubInvitationLink.normalizedCode(code, length: ClubInvitationLink.clubCodeLength) else {
+            throw ClubsResponseError(status: 400, message: "Check the club invite code and try again.")
+        }
+        var body = ["code": code]
+        body["name"] = name
+        let joined: ClubsAPI.ID = try await request("clubs/join", method: "POST", body: body)
+        return joined.id
+    }
+
+    func canManage(_ club: ClubDetails) -> Bool {
+        guard let account else { return false }
+        return club.ownerID == account.id || isAdministrator
+    }
+
+    func signIn(username: String, password: String) async throws {
+        try await refreshDiscovery()
+        guard discovery?.supportsPasswords == true else {
+            throw ClubsResponseError(status: 400, message: "This server doesn’t offer password sign-in.", code: "passwords_unavailable")
+        }
+        try await adopt(api.request("sessions", method: "POST", token: nil, body: ["username": username, "password": password]))
+    }
+
+    func signIn(recoveryKey: String) async throws {
+        guard let key = ClubInvitationLink.normalizedCode(recoveryKey, length: 32) else {
+            throw ClubsResponseError(status: 400, message: "Check the recovery key and try again.")
+        }
+        try await refreshDiscovery()
+        try await adopt(api.request("sessions", method: "POST", token: nil, body: ["recoveryKey": key]))
+    }
+
+    private func adopt(_ new: ClubCredentials) async throws {
+        guard !retired, !Task.isCancelled else { throw CancellationError() }
+        try keychain.save(new)
+        if account?.id != new.account.id {
+            lastPosition = [:]
+            lastChapter = [:]
+            lastSent = [:]
+        }
+        credentials = new
+        clubSummaries = []
+        profile = nil
+        account = new.account
+        storageError = nil
+        local = loadLocal(accountID: new.account.id)
+        scheduleFlush()
+        updatePlaybackObservation()
+        try? await refreshAccount()
+    }
+
+    func refreshAccount() async throws {
+        let me: ClubAccountProfile = try await request("me")
+        guard var credentials, me.id == credentials.account.id else { return }
+        profile = me
+        let updated = ClubAccount(id: me.id, name: me.name, username: me.username)
+        guard updated != credentials.account else { return }
+        credentials.account = updated
+        try keychain.save(credentials)
+        self.credentials = credentials
+        account = updated
+    }
+
+    /// Recovery-only profiles keep their key; password profiles drop it once saved, so it can't bypass password proof.
+    func acknowledgeRecoveryKey() throws {
+        guard hasPassword, var credentials, credentials.recoveryKey != nil else { return }
+        credentials.recoveryKey = nil
+        try keychain.save(credentials)
+        self.credentials = credentials
+    }
+
+    func setPassword(username: String?, password: String, proof: ClubIdentityProof?) async throws {
+        try await refreshDiscovery()
+        guard discovery?.supportsPasswords == true else {
+            throw ClubsResponseError(status: 400, message: "This server doesn’t offer password sign-in.", code: "passwords_unavailable")
+        }
+        let _: ClubsAPI.OK = try await request("me/password", method: "PUT",
+                                               body: CredentialChange(password: password, username: username, proof: proof))
+        try await refreshAccount()
+    }
+
+    func rotateRecoveryKey(proof: ClubIdentityProof?) async throws {
+        let result: ClubsAPI.Recovery = try await request("me/recovery", method: "POST", body: CredentialChange(proof: proof))
+        guard var credentials else { return }
+        credentials.recoveryKey = result.recoveryKey
+        try keychain.save(credentials)
+        self.credentials = credentials
+    }
+
+    func endOtherSessions() async throws {
+        let _: ClubsAPI.OK = try await request("me/sessions", method: "DELETE")
+    }
+
+    func signOut() async throws {
+        do {
+            let _: ClubsAPI.OK = try await request("me/session", method: "DELETE")
+        } catch let error as ClubsResponseError where error.status == 401 {}
+        await removeAllReminders()
+        clearSession(removingLocalState: false)
+        try removeSavedSignIn()
+    }
+
+    func deleteAccount(proof: ClubIdentityProof?) async throws {
+        let _: ClubsAPI.OK = try await request("me", method: "DELETE", body: CredentialChange(proof: proof))
+        await removeAllReminders()
+        clearSession(removingLocalState: true)
+        try removeSavedSignIn()
+    }
+
+    /// The server session has already ended, so a surviving item stays reported until signOut() is retried or the server is forgotten.
+    private func removeSavedSignIn() throws {
+        do {
+            try keychain.remove()
+            storageError = nil
+        } catch {
+            storageError = error.localizedDescription
+            throw error
+        }
+    }
+
+    private func clearSession(removingLocalState: Bool) {
+        if let account, removingLocalState { defaults.removeObject(forKey: storageKey + "." + account.id) }
         credentials = nil
         clubSummaries = []
         account = nil
+        profile = nil
         local = LocalState()
         playbackObservation = nil
         lastPosition = [:]
@@ -140,12 +349,40 @@ final class ClubsStore {
         worker = nil
     }
 
-    func rotateRecoveryKey() async throws {
-        let result: ClubsAPI.Recovery = try await request("me/recovery", method: "POST")
-        guard var credentials else { return }
-        credentials.recoveryKey = result.recoveryKey
-        self.credentials = credentials
-        try keychain.save(credentials)
+    func removeAllReminders() async {
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(notificationPrefix) }
+        center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
+    }
+
+    /// Retires the store first; throws before erasing saved state if the Keychain item can't be removed.
+    func forgetLocally() throws {
+        retire()
+        try keychain.remove()
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(storageKey + ".") {
+            if !key.dropFirst(storageKey.count + 1).contains(".") { defaults.removeObject(forKey: key) }
+        }
+        clearSession(removingLocalState: true)
+    }
+
+    func inviteLink(for invite: ClubInvite) -> ClubInvitationLink {
+        ClubInvitationLink(origin: origin, clubCode: invite.code)
+    }
+
+    func shareText(for invite: ClubInvite) -> String {
+        // The envemedia.com page forwards only a code, so it can only serve the build-configured instance.
+        if origin == ClubOrigin.buildDefault, origin.isEncrypted {
+            var page = URLComponents()
+            page.scheme = "https"
+            page.host = "envemedia.com"
+            page.path = "/books/clubs/join/"
+            page.fragment = "code=\(invite.code)"
+            if let url = page.url { return "Join my Enve book club: \(url.absoluteString)\nInvite code: \(invite.displayCode)" }
+        }
+        var lines = ["Join my Enve book club on \(origin.displayHost): \(inviteLink(for: invite).url.absoluteString)"]
+        if discovery?.supportsBrowser == true { lines.append("In a web browser: \(origin.string)/#join=\(invite.code)") }
+        lines.append("Invite code: \(invite.displayCode)")
+        return lines.joined(separator: "\n")
     }
 
     func request<Value: Decodable>(
@@ -171,6 +408,7 @@ final class ClubsStore {
             if self.credentials?.token == credentials.token {
                 clubSummaries = []
                 account = nil
+                profile = nil
                 playbackObservation = nil
             }
             throw error
@@ -182,6 +420,7 @@ final class ClubsStore {
         let version = clubRefreshVersion
         let summaries: [ClubSummary] = try await request("clubs")
         if version == clubRefreshVersion { clubSummaries = summaries }
+        try? await refreshAccount()
     }
 
     func change(_ path: String, method: String = "PUT", body: (any Encodable)? = nil) async throws {

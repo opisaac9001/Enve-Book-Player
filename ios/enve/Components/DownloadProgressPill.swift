@@ -3,6 +3,7 @@ import SwiftUI
 
 struct DownloadProgressPill: View {
     let tasks: [BookDownloadTask]
+    var failedCount = 0
     var onOpen: () -> Void
 
     @Environment(\.hearth) private var hearth
@@ -10,20 +11,36 @@ struct DownloadProgressPill: View {
     @ScaledMetric(relativeTo: .caption) private var ringSize: CGFloat = 22
 
     var body: some View {
-        if !tasks.isEmpty {
+        if !tasks.isEmpty || failedCount > 0 {
             let transferring = tasks.contains { $0.status == .downloading }
             let fraction = Self.fraction(of: tasks)
             Button(action: onOpen) {
                 HStack(spacing: 8) {
-                    ring(fraction: fraction, transferring: transferring)
-                    Text(label(count: tasks.count, transferring: transferring))
-                        .font(.hearthUI(13, weight: .semibold))
-                        .foregroundStyle(hearth.text)
-                        .lineLimit(1)
-                    if transferring {
-                        Text(fraction, format: .percent.precision(.fractionLength(0)))
-                            .font(.hearthCaption.monospacedDigit())
-                            .foregroundStyle(hearth.textSecondary)
+                    if tasks.isEmpty {
+                        failedGlyph
+                        Text(Self.failedLabel(failedCount))
+                            .font(.hearthUI(13, weight: .semibold))
+                            .foregroundStyle(hearth.text)
+                            .lineLimit(1)
+                    } else {
+                        ring(fraction: fraction, transferring: transferring)
+                        Text(label(count: tasks.count, transferring: transferring))
+                            .font(.hearthUI(13, weight: .semibold))
+                            .foregroundStyle(hearth.text)
+                            .lineLimit(1)
+                        if transferring {
+                            Text(fraction, format: .percent.precision(.fractionLength(0)))
+                                .font(.hearthCaption.monospacedDigit())
+                                .foregroundStyle(hearth.textSecondary)
+                        }
+                        if failedCount > 0 {
+                            HStack(spacing: 4) {
+                                failedGlyph
+                                Text("\(failedCount)")
+                                    .font(.hearthCaption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(hearth.text)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 14)
@@ -37,11 +54,21 @@ struct DownloadProgressPill: View {
             .buttonStyle(PressableStyle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Downloads")
-            .accessibilityValue(accessibilityValue(count: tasks.count, transferring: transferring, fraction: fraction))
-            .accessibilityHint("Opens Downloads")
+            .accessibilityValue(
+                Self.accessibilityValue(
+                    activeCount: tasks.count, transferring: transferring, fraction: fraction, failedCount: failedCount
+                )
+            )
+            .accessibilityHint(failedCount > 0 ? "Opens Downloads, where failed downloads can be retried" : "Opens Downloads")
             .accessibilityIdentifier("download-progress-pill")
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
+    }
+
+    private var failedGlyph: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .font(.hearthUI(12, weight: .semibold))
+            .foregroundStyle(hearth.statusWarn)
     }
 
     private func ring(fraction: Double, transferring: Bool) -> some View {
@@ -67,13 +94,22 @@ struct DownloadProgressPill: View {
         return "\(count) queued"
     }
 
-    private func accessibilityValue(count: Int, transferring: Bool, fraction: Double) -> String {
-        let items = count == 1 ? "1 item" : "\(count) items"
-        guard transferring else { return "\(items) queued" }
-        return "\(items), \(Int((fraction * 100).rounded())) percent"
+    nonisolated static func failedLabel(_ count: Int) -> String {
+        count == 1 ? "1 download failed" : "\(count) downloads failed"
+    }
+
+    nonisolated static func accessibilityValue(activeCount: Int, transferring: Bool, fraction: Double, failedCount: Int) -> String {
+        var parts: [String] = []
+        if activeCount > 0 {
+            let items = activeCount == 1 ? "1 item" : "\(activeCount) items"
+            parts.append(transferring ? "\(items), \(Int((fraction * 100).rounded())) percent" : "\(items) queued")
+        }
+        if failedCount > 0 { parts.append(failedLabel(failedCount)) }
+        return parts.joined(separator: ", ")
     }
 
     private static func fraction(of tasks: [BookDownloadTask]) -> Double {
+        guard !tasks.isEmpty else { return 0 }
         let totalBytes = tasks.reduce(Int64(0)) { $0 + $1.totalBytes }
         let value: Double
         if tasks.allSatisfy({ $0.totalBytes > 0 }) {

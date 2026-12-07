@@ -75,20 +75,21 @@ extension BookloreProvider {
         )
     }
 
-    func uploadEbookReadingSession(
+    func ebookReadingSession(
         for book: Book,
-        startDate: Date,
+        startTime: Date,
+        endTime: Date,
         activeSeconds: Int,
         startProgress: Double,
         endProgress: Double,
         epubLocator: String?
-    ) async throws {
-        guard !useLegacyRestAPI, !useKomgaFallback else { return }
-        guard let bookId = resolveGrimmoryBookId(for: book) else { return }
-        try await readingSessionClient.uploadEbookSession(
+    ) -> GrimmoryEbookReadingSession? {
+        guard acceptsReadingSessions, let bookId = resolveGrimmoryBookId(for: book) else { return nil }
+        return BookloreReadingSessionClient.ebookSession(
             for: book,
             bookId: bookId,
-            startDate: startDate,
+            startTime: startTime,
+            endTime: endTime,
             activeSeconds: activeSeconds,
             startProgress: startProgress,
             endProgress: endProgress,
@@ -173,5 +174,24 @@ extension BookloreProvider {
             result.updatedAt,
             result.readState.isFinished
         )
+    }
+}
+
+extension BookloreProvider: GrimmoryReadingSessionEndpoint {
+    var acceptsReadingSessions: Bool { !useLegacyRestAPI && !useKomgaFallback }
+
+    var readingSessionServerKey: String { ServerMirrorFingerprint.cursor(connection.url) }
+
+    func readingSessionAccount() async throws -> (id: String, username: String) {
+        let user = try await fetchCurrentUser()
+        return (String(user.id), user.username)
+    }
+
+    func uploadEbookReadingSession(_ session: GrimmoryEbookReadingSession) async throws {
+        try await readingSessionClient.uploadEbookSession(session)
+    }
+
+    func containsEbookReadingSession(_ session: GrimmoryEbookReadingSession) async throws -> Bool {
+        try await readingSessionClient.containsEbookSession(session)
     }
 }

@@ -162,6 +162,75 @@ struct SiloV2ContractTests {
         }
     }
 
+    @Test func remoteBookCountUsesServerTotalsForSelectedBookLibraries() async throws {
+        let selections: [(Set<String>?, Int)] = [
+            (nil, 427_000), ([], 427_000), (["3"], 255_000), (["4"], 172_000), (["missing"], 0),
+        ]
+        for (selected, expected) in selections {
+            SiloV2Fixture.install { request, _ in
+                if request.path == "/api/v2/user/libraries" {
+                    return (200, ["items": [
+                        ["id": "3", "name": "Audio", "type": "audiobooks", "sort_order": 0, "box_sets_enabled": false],
+                        ["id": "4", "name": "Ebooks", "type": "books", "sort_order": 1, "box_sets_enabled": false],
+                        ["id": "5", "name": "Movies", "type": "movies", "sort_order": 2, "box_sets_enabled": false],
+                    ]])
+                }
+                guard request.path == "/api/v2/catalog" else { return (404, nil) }
+                let audio = request.query("library_id") == ["3"]
+                return (200, page([card("fixture", audio ? "audiobook" : "ebook")], next: "more",
+                                  extra: ["total": audio ? 255_000 : 172_000, "total_exact": true]))
+            }
+            let harness = makeHarness()
+            defer { harness.cleanup() }
+            harness.provider.connection.selectedLibraryIds = selected
+            #expect(try await harness.provider.fetchRemoteCatalogBookCount() == expected)
+            let requests = SiloV2Fixture.requests().filter { $0.path == "/api/v2/catalog" }
+            let expectedIDs = selected.flatMap { $0.isEmpty ? nil : $0 } ?? ["3", "4"]
+            #expect(Set(requests.flatMap { $0.query("library_id") }) == expectedIDs.intersection(["3", "4"]))
+            #expect(requests.allSatisfy {
+                $0.query("limit") == ["1"] && $0.query("skip_total") == ["false"] && $0.query("cursor").isEmpty
+                    && $0.query("type") == ($0.query("library_id") == ["3"] ? ["audiobook"] : ["ebook"])
+                    && $0.headers["X-Profile-Id"] == "p-main"
+            })
+            #expect(SiloV2Fixture.requests().count == requests.count + 1)
+        }
+    }
+
+    @Test(arguments: [0, 100_000])
+    func remoteBookCountAcceptsOlderServerTotalsWithoutExactFlag(total: Int) async throws {
+        SiloV2Fixture.install { request, _ in
+            if request.path == "/api/v2/user/libraries" {
+                return (200, ["items": [["id": "3", "name": "Audio", "type": "audiobooks",
+                                         "sort_order": 0, "box_sets_enabled": false]]])
+            }
+            return (200, ["total": total])
+        }
+        let harness = makeHarness()
+        defer { harness.cleanup() }
+        #expect(try await harness.provider.fetchRemoteCatalogBookCount() == total)
+    }
+
+    @Test(arguments: ["approximate", "negative", "missing", "unavailable"])
+    func remoteBookCountRejectsIncompleteTotals(mode: String) async throws {
+        SiloV2Fixture.install { request, _ in
+            if request.path == "/api/v2/user/libraries" {
+                return (200, ["items": ["3", "4"].map {
+                    ["id": $0, "name": "Audio", "type": "audiobooks", "sort_order": 0, "box_sets_enabled": false]
+                }])
+            }
+            if request.query("library_id") == ["3"] { return (200, ["total": 200, "total_exact": true]) }
+            switch mode {
+            case "approximate": return (200, ["total": 24, "total_exact": false])
+            case "negative": return (200, ["total": -1])
+            case "missing": return (200, [:])
+            default: return (403, problem("forbidden", 403))
+            }
+        }
+        let harness = makeHarness()
+        defer { harness.cleanup() }
+        #expect((try? await harness.provider.fetchRemoteCatalogBookCount()) == nil)
+    }
+
     @Test func remoteCardsRetainAvailableMetadataAndServerProgressWithoutDetails() async throws {
         SiloV2Fixture.install { request, _ in
             guard request.path == "/api/v2/catalog" else { return (500, nil) }

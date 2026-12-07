@@ -4,12 +4,109 @@ import Foundation
 struct ClubAccount: Codable, Equatable {
     let id: String
     let name: String
+    var username: String?
 }
 
 struct ClubCredentials: Codable {
-    let account: ClubAccount
+    var account: ClubAccount
     let token: String
-    var recoveryKey: String
+    var recoveryKey: String?
+}
+
+enum ClubRole: String, Decodable {
+    case member, host, admin
+}
+
+struct ClubAccountProfile: Decodable, Equatable {
+    let id: String
+    let name: String
+    let username: String?
+    let role: ClubRole?
+    let canHost: Bool?
+    let hasPassword: Bool?
+    let recovered: Bool?
+
+    private enum CodingKeys: String, CodingKey { case id, name, username, role, canHost, hasPassword, recovered }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        username = try container.decodeIfPresent(String.self, forKey: .username)
+        role = try container.decodeIfPresent(String.self, forKey: .role).flatMap(ClubRole.init(rawValue:))
+        canHost = try container.decodeIfPresent(Bool.self, forKey: .canHost)
+        hasPassword = try container.decodeIfPresent(Bool.self, forKey: .hasPassword)
+        recovered = try container.decodeIfPresent(Bool.self, forKey: .recovered)
+    }
+}
+
+enum ClubIdentityProof {
+    case currentPassword(String)
+    case recoveryKey(String)
+}
+
+enum ClubRegistration: String, Codable {
+    case open, invite, closed
+}
+
+struct ClubInstanceDiscovery: Codable, Equatable {
+    let name: String
+    let version: String
+    let registration: ClubRegistration
+    let features: Set<String>
+    let sourceURL: URL?
+
+    var supportsPasswords: Bool { features.contains("password-accounts") }
+    var supportsRoles: Bool { features.contains("roles") }
+    var supportsSignupInvitations: Bool { features.contains("signup-invitations") }
+    var supportsBrowser: Bool { features.contains("browser-sessions") }
+    var supportsHostedCopies: Bool { features.contains("hosted-copies") }
+
+    private struct Wire: Decodable {
+        let name: String?
+        let `protocol`: String
+        let version: String?
+        let api: String
+        let registration: String?
+        let source: String?
+        let features: [String]?
+    }
+
+    /// Servers predating registration policies accepted anyone.
+    static func validated(_ data: Data) throws -> ClubInstanceDiscovery {
+        let wire = try JSONDecoder().decode(Wire.self, from: data)
+        guard wire.protocol == "book-club", wire.api == "/v1" else { throw URLError(.cannotParseResponse) }
+        let registration = wire.registration.map { ClubRegistration(rawValue: $0) ?? .invite } ?? .open
+        let source = wire.source.flatMap(URL.init(string:)).flatMap { url in
+            ["https", "http"].contains(url.scheme?.lowercased()) && url.host != nil && url.user == nil ? url : nil
+        }
+        let features = (wire.features ?? []).prefix(200).filter { feature in
+            feature.utf8.count <= 64 && feature.unicodeScalars.allSatisfy { $0.isASCII && !CharacterSet.controlCharacters.contains($0) }
+        }
+        return ClubInstanceDiscovery(name: sanitized(wire.name, limit: 60) ?? "Book club server",
+                                     version: sanitized(wire.version, limit: 24) ?? "",
+                                     registration: registration, features: Set(features), sourceURL: source)
+    }
+
+    private static func sanitized(_ value: String?, limit: Int) -> String? {
+        let cleaned = (value ?? "").components(separatedBy: .controlCharacters).joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : String(cleaned.prefix(limit))
+    }
+}
+
+struct ClubInstance: Codable, Identifiable, Equatable {
+    let origin: ClubOrigin
+    var discovery: ClubInstanceDiscovery?
+    var verifiedAt: Date?
+
+    var id: ClubOrigin { origin }
+    var isBuildDefault: Bool { origin == ClubOrigin.buildDefault }
+}
+
+struct ClubLinkedCopy {
+    let store: ClubsStore
+    let copy: ClubCopy
 }
 
 struct ClubSummary: Decodable, Identifiable {
@@ -150,14 +247,7 @@ struct ClubInvite: Decodable {
     let code: String
     let expiresAt: Date
 
-    var displayCode: String { "\(code.prefix(5))-\(code.suffix(5))" }
-
-    var shareText: String {
-        if let url = ClubsAPI.inviteURL(code: code) {
-            return "Join my Enve book club: \(url.absoluteString)\nInvite code: \(displayCode)"
-        }
-        return "Join my Enve book club with invite code \(displayCode)."
-    }
+    var displayCode: String { ClubInvitationLink.displayCode(code) }
 }
 
 struct ClubPost: Decodable, Identifiable {

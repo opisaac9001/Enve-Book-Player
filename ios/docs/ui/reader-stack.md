@@ -184,6 +184,12 @@ Formats (`enum EbookFormat`, `Models/LocalLibrary.swift:396`): `epub`, `pdf`, `c
 
 ---
 
+## Enve Librarian
+
+Tap **Librarian** in the controls of a reflowable ebook to ask about the story or catch up on recent pages. Select a name and tap **Who is this?** for a quick lookup. On narrow screens, find **Who is this?** under the selection toolbar’s more actions. Tap a source passage to open it in a bottom pane while your current page stays visible above. Close the pane to return to the Librarian conversation, or choose **Open in book** to jump to the passage. The reader sends text only up to the first visible words or the end of the selected name. If the position cannot be matched, the open section is excluded.
+
+Choose Apple Intelligence or an OpenAI-compatible endpoint and model from **Set up Librarian** in the Librarian sheet or under **Settings → Playback → Librarian**. Server requests require consent when opening a new Librarian session. Only the question and the selected excerpts go to that endpoint. API keys are optional for self-hosted models and are stored in Keychain for the configured endpoint.
+
 ## Ebook Shortcuts and Spotlight
 
 `Services/System/EbookIntents.swift` exposes **Open Ebook** and **Continue Reading** alongside the audiobook shortcuts. Entity searches use the full saved ebook database (up to 50 matches per query), not the library's loaded page. Suggestions show up to 20 books. Continue Reading prefers the last opened visible, unfinished ebook, then the existing continue-reading query. Comics and PDFs follow the same ebook-opening path.

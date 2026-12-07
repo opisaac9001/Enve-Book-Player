@@ -12,6 +12,15 @@ enum RemoteCatalogStatus: Equatable, Sendable {
 enum RemoteCatalogFacet: String, CaseIterable, Sendable {
     case author, narrator, series, genre
 
+    func sortedDirectoryValues(_ values: [String]) -> [String] {
+        if self == .genre { return LibraryAdvancedFilterPolicy.uniqueSorted(values) }
+        var seen = Set<String>()
+        return values
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
     func values(in book: Book) -> [String] {
         switch self {
         case .author: book.authors ?? book.author.map { [$0] } ?? []
@@ -24,7 +33,10 @@ enum RemoteCatalogFacet: String, CaseIterable, Sendable {
 
 struct RemoteCatalogFacetValues: Sendable {
     var values: [String] = []
+    /// The source holds names it will not list here; only a narrower search reaches them.
     var hasMore = false
+    /// Continues this library's directory from where `values` ended. Independent of `hasMore`.
+    var nextCursor: String?
 }
 
 struct RemoteCatalogRequest: Equatable, Sendable {
@@ -113,6 +125,8 @@ struct RemoteCatalogPage {
 
 // Summary pages apply filters before pagination and never authorize catalog deletion.
 protocol RemoteCatalogBrowsingProvider: LibraryProvider {
+    func fetchRemoteCatalogBookCount() async throws -> Int
+
     func fetchRemoteCatalogPage(
         libraryId: String,
         request: RemoteCatalogRequest,
@@ -125,7 +139,7 @@ protocol RemoteCatalogBrowsingProvider: LibraryProvider {
     ) async throws -> RemoteCatalogFilterOptions
 
     func fetchRemoteCatalogFacetValues(
-        libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
+        libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String, cursor: String?
     ) async throws -> RemoteCatalogFacetValues
 }
 
@@ -136,10 +150,22 @@ struct RemoteCatalogFilterOptions: Sendable {
 }
 
 extension RemoteCatalogBrowsingProvider {
+    func fetchRemoteCatalogBookCount() async throws -> Int {
+        throw ProviderError.notImplemented
+    }
+
+    func fetchRemoteCatalogFacetValues(
+        libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String, cursor: String?
+    ) async throws -> RemoteCatalogFacetValues {
+        throw ProviderError.notImplemented
+    }
+
     func fetchRemoteCatalogFacetValues(
         libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
     ) async throws -> RemoteCatalogFacetValues {
-        throw ProviderError.notImplemented
+        try await fetchRemoteCatalogFacetValues(
+            libraryId: libraryId, mediaType: mediaType, facet: facet, search: search, cursor: nil
+        )
     }
 
     func fetchRemoteCatalogFilterOptions(

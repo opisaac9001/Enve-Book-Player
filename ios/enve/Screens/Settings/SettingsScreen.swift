@@ -8,6 +8,7 @@ struct SettingsScreen: View {
     @Environment(ProfileSwitchCoordinator.self) private var profiles
 
     @State private var showTour = false
+    @State private var showBookClubs = false
     @State private var bookCounts: [UUID: Int] = [:]
     @State private var smbSources: [SMBLibrarySource] = []
     @State private var showArchived = false
@@ -60,6 +61,17 @@ struct SettingsScreen: View {
         .fullScreenCover(isPresented: $showTour) {
             HearthTour().enveEnvironment()
         }
+        #if os(iOS)
+        .sheet(isPresented: $showBookClubs, onDismiss: {
+            session.clubs?.openQueuedBook(using: engine.playback)
+        }) {
+            if let clubs = session.clubs {
+                ClubsHomeScreen(connections: clubs, session: session)
+                    .enveEnvironment(session: session)
+                    .hearthPresentationBackground()
+            }
+        }
+        #endif
         .onAppear(perform: refreshDetailChips)
         .task {
             refreshDetailChips()
@@ -96,6 +108,14 @@ struct SettingsScreen: View {
         sourcesSnapshot.archivedConnections
     }
 
+    private var showsBookClubs: Bool {
+        #if os(iOS)
+        session.clubs != nil
+        #else
+        false
+        #endif
+    }
+
     private var settingsHub: some View {
         VStack(alignment: .leading, spacing: 12) {
             Overline("Browse")
@@ -108,6 +128,19 @@ struct SettingsScreen: View {
                         subtitle: "Separate libraries and positions for each person",
                         systemImage: "person.2.fill"
                     )
+                }
+                if showsBookClubs {
+                    Button {
+                        showBookClubs = true
+                    } label: {
+                        SettingsLinkRow(
+                            title: "Book Clubs",
+                            subtitle: "Connect a server, join clubs, and manage your account",
+                            systemImage: "person.3.fill"
+                        )
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityIdentifier("settings-book-clubs")
                 }
                 settingsNav(
                     settingsCategory(
@@ -307,9 +340,14 @@ struct SettingsScreen: View {
                 Overline(results.count == 1 ? "1 result" : "\(results.count) results")
                 SourcesCard {
                     ForEach(results) { item in
-                        if item.destination == .tour {
+                        if item.destination == .tour || item.destination == .bookClubs {
                             Button {
-                                showTour = true
+                                if item.destination == .tour {
+                                    showTour = true
+                                } else {
+                                    isSearchFocused = false
+                                    showBookClubs = true
+                                }
                             } label: {
                                 SettingsLinkRow(
                                     title: item.title,
@@ -340,6 +378,7 @@ struct SettingsScreen: View {
         guard !words.isEmpty else { return [] }
         return SettingsSearchItem.all.filter { item in
             guard session.isOwner || !item.destination.isOwnerOnly else { return false }
+            guard item.destination != .bookClubs || showsBookClubs else { return false }
             let haystack = item.searchableText.folding(
                 options: [.diacriticInsensitive, .caseInsensitive],
                 locale: .current
@@ -351,8 +390,10 @@ struct SettingsScreen: View {
     @ViewBuilder
     private func searchDestination(_ destination: SettingsSearchDestination) -> some View {
         switch destination {
+        case .profiles: ProfilesScreen()
         case .sources:
             settingsCategory(title: "Sources & servers", subtitle: "Connections, imports, and server libraries") { sourcesGroup }
+        case .libraryHealth: LibraryHealthScreen(profileSession: session)
         case .opds: SettingsParentGate { SourcesOPDSBrowseScreen() }
         case .video: VideoPromoScreen()
         case .libraryDisplay: LibraryDisplayScreen(profileSession: session)
@@ -400,7 +441,7 @@ struct SettingsScreen: View {
         case .news: NewsScreen()
         case .tipJar: TipJarScreen()
         case .reportIssue: ReportIssueScreen()
-        case .tour:
+        case .bookClubs, .tour:
             EmptyView()
         }
     }
@@ -723,8 +764,10 @@ struct SettingsScreen: View {
     }
 
     private var activeDownloadDetail: String? {
-        let count = engine.downloads.activeTasks.count
-        return count == 0 ? nil : "\(count) active"
+        let active = engine.downloads.activeTasks.count
+        let failed = engine.downloads.failedTasks.count
+        let parts = [active > 0 ? "\(active) active" : nil, failed > 0 ? "\(failed) failed" : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var statsGroup: some View {
@@ -900,12 +943,14 @@ struct SettingsScreen: View {
     }
 
     private func loadBookCounts() async {
-        bookCounts = await engine.sources.bookCountsByConnection(activeConnections)
+        let counts = await engine.sources.bookCountsByConnection(activeConnections)
+        guard !Task.isCancelled else { return }
+        bookCounts = counts
     }
 }
 
 private enum SettingsSearchDestination: String {
-    case sources, opds, video, libraryDisplay, metadataMatching, pendingMatches, collections, duplicates
+    case profiles, bookClubs, sources, libraryHealth, opds, video, libraryDisplay, metadataMatching, pendingMatches, collections, duplicates
     case bookSync, storyAlign, koReader, hardcover, vocabulary, dictionaries, obsidian, readwise, dragAndDrop
     case hiddenBooks, recentlyDeleted, rejectedContent, home, comicReader, restReminder, playback, appearance, accessibility
     case playbackHistory, downloads, narratorModels, storage, dataManagement, settingsBackup, sync, achievements, statsImport, advanced, metadataKeys
@@ -927,7 +972,10 @@ private struct SettingsSearchItem: Identifiable {
     var searchableText: String { "\(title) \(subtitle) \(keywords)" }
 
     static let all: [SettingsSearchItem] = [
+        item(.profiles, "Profiles", "Separate libraries and positions for each person", "person.2.fill", "family child kids users accounts switch people household"),
+        item(.bookClubs, "Book Clubs", "Connect a server, join clubs, and manage your account", "person.3.fill", "book clubs join server invitation account"),
         item(.sources, "Sources & servers", "Connections and server libraries", "server.rack", "add source smb plex jellyfin emby audiobookshelf komga kavita booklore silo bookorbit"),
+        item(.libraryHealth, "Library health", "Sources, sync, downloads, and this phone", "heart.text.square.fill", "status check catalog reading progress failed refresh retry reconnect problems errors"),
         item(.podcastTransfer, "Move your podcasts", "Subscriptions and listening history", "arrow.left.arrow.right", "podcast import export migration opml overcast pocket casts"),
         item(.podcastRoutines, "Listening routines", "Episode queues from your shows", "list.bullet.rectangle", "podcasts newest next episodes unplayed playlist"),
         item(.opds, "OPDS catalogue", "Browse a feed, search it, and download", "tray.and.arrow.down.fill", "catalog feed opds search"),
@@ -1013,8 +1061,8 @@ private struct SettingsSourceRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            if let bookCount, bookCount > 0 {
-                Text("\(bookCount)")
+            if let bookCount {
+                Text(bookCount.formatted())
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.text)
             }

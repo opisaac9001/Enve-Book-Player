@@ -2407,13 +2407,7 @@ extension UnifiedDownloadService: URLSessionDownloadDelegate {
             !(200...299).contains(httpResponse.statusCode)
         {
 
-            var errorMsg = "Server returned error \(httpResponse.statusCode)"
-            if let data = try? Data(contentsOf: location),
-                let body = String(data: data, encoding: .utf8)
-            {
-                let truncated = body.prefix(200)
-                errorMsg += ": \(truncated)"
-            }
+            let errorMsg = "Server returned error \(httpResponse.statusCode)"
 
             AppLogger.network.error("Download failed with status \(httpResponse.statusCode)")
 
@@ -2445,13 +2439,7 @@ extension UnifiedDownloadService: URLSessionDownloadDelegate {
             let ct = httpResponse.value(forHTTPHeaderField: "Content-Type")?.lowercased()
         {
             if ct.contains("text/html") || ct.contains("text/plain") {
-                let snippet: String
-                if let data = try? Data(contentsOf: location, options: .mappedIfSafe) {
-                    snippet = String(data: data.prefix(200), encoding: .utf8) ?? "<binary>"
-                } else {
-                    snippet = "<unreadable>"
-                }
-                let errorMsg = "Server returned \(ct) instead of audio. Re-authentication may be needed. (\(String(snippet.prefix(80))))"
+                let errorMsg = "Server returned text instead of audio. Re-authentication may be needed."
                 AppLogger.network.error("Non-audio content: \(errorMsg)")
                 try? FileManager.default.removeItem(at: location)
                 Task { @MainActor [weak self] in

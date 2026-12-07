@@ -139,6 +139,8 @@ struct BookloreLegacyLibrary: Decodable {
 
 // Grimmory's `Book` DTO, returned by the browse, batch, book, and library endpoints.
 struct BookloreLegacyBook: Decodable {
+    struct PathReference: Decodable { let id: Int }
+    let libraryPath: PathReference?
     struct PageProgress: Decodable {
         let page: Int?
         let percentage: Double?
@@ -214,6 +216,7 @@ struct BookloreLegacyBookFile: Decodable {
     let fileExtension: String?
     let fileName: String?
     let filePath: String?
+    let fileSizeKb: Int?
     let folderBased: Bool?
 
     enum CodingKeys: String, CodingKey {
@@ -227,11 +230,13 @@ struct BookloreLegacyBookFile: Decodable {
         case fileName
         case filename
         case filePath
+        case fileSizeKb
         case folderBased
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        fileSizeKb = try container.decodeIfPresent(Int.self, forKey: .fileSizeKb)
         id = try container.decodeIfPresent(FlexibleID.self, forKey: .id)
         bookType = try container.decodeIfPresent(String.self, forKey: .bookType)
         fileType =

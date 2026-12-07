@@ -29,3 +29,15 @@
 - Restoration inventories native tasks, resumes owned suspended tasks, retains partial staging for live attempts, and records an interruption when a required transfer is gone. Startup cleanup preserves staging named by the manifest. Completed results remain durable until offline metadata and queue completion are recorded. These writes finish before the matching OS background-events completion handler is called; optional cover fetching and media probing happen afterward.
 - Both background session identifiers route through `CarPlayAppDelegate` and `ProfileSwitchCoordinator` to their original profile. HTTP staging, audio, and transfer manifests use file protection that permits access after the device has first been unlocked. Ordinary screen lock is supported; user force-quit is a separate OS cancellation case. SMB, local copies, and the custom Real-Debrid HTTP/1.1 transport do not gain OS-owned background transfers from this mechanism.
 - Provider-specific download behavior belongs in a `DownloadPlanProviding` implementation, not in the scheduler.
+- Single-file WebDAV, Premiumize, and Torbox audio uses the scheduler's foreground `URLSession`, which follows redirects through `HTTPRedirectPolicy`. Credentials stay on their original origin and HTTPS downgrades are refused. These transfers remain in-process; multi-file WebDAV audio retains the managed background path. The raw HTTP/1.1 transport remains for Real-Debrid and uses normal public-host certificate validation, with the existing local-network exception.
+
+## WebDAV regression checks
+
+`WebDAVDownloadTests` exercises single-file redirects and credential scoping against disposable HTTP listeners, plus multi-file downloads and redirect failures. After `build-for-testing` with the `AllTests` plan, run the TLS cases with:
+
+```sh
+python3 scripts/test-webdav-tls.py <AllTests.xctestrun> <iPhone-Air-simulator-UDID> \
+  --result-bundle <result.xcresult>
+```
+
+The script creates a short-lived self-signed certificate and loopback TLS server, then sets `ENVE_WEBDAV_TLS_PORT` in a temporary copy of the test run configuration. It verifies rejection for the public hostname `localhost.direct` and acceptance for `localhost`, without installing trust roots or using account credentials. DNS must resolve `localhost.direct` to `127.0.0.1`; the trusted-public-TLS smoke test also requires access to `https://sha256.badssl.com/`. Add `--all-tests` to run the complete built test plan with these cases enabled.

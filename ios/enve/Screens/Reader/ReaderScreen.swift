@@ -49,7 +49,10 @@ struct ReaderScreen: View {
     @State private var wikipediaRequest: ReaderWikipediaRequest?
     @State private var progressConflict: EbookSyncConflict?
     @State private var linkedAudiobook: Book?
-    @State private var showingLibrarian = false
+    @State private var librarianConversation: LibrarianChatModel?
+    @State private var pendingLibrarianPassage: ReaderLibrarianPassage?
+    @State private var librarianPassage: ReaderLibrarianPassage?
+    @State private var librarianPassageExit: ReaderLibrarianPassage.Exit?
     @State private var librarianMessage: String?
     @State private var comicScrubTargetIndex: Int?
     @State private var epubScrubProgress: Double?
@@ -385,9 +388,22 @@ struct ReaderScreen: View {
             .preferredColorScheme(model.preferredColorScheme)
             .enveEnvironment()
         }
-        .fullScreenCover(isPresented: $showingLibrarian) {
-            LibrarianChatScreen(book: book, currentEbookProgress: model.currentProgress ?? book.canonicalEbookProgress)
-                .enveEnvironment()
+        .fullScreenCover(item: $librarianConversation, onDismiss: showPendingLibrarianPassage) { conversation in
+            LibrarianChatScreen(book: book, readerConversation: conversation) { citation in
+                pendingLibrarianPassage = ReaderLibrarianPassage(citation: citation, conversation: conversation)
+            }
+            .enveEnvironment()
+        }
+        .sheet(item: $librarianPassage, onDismiss: finishLibrarianPassage) { passage in
+            LibrarianPassageSheet(bookTitle: book.title, excerpt: passage.citation.excerpt) {
+                librarianPassageExit = .book(passage.citation.locatorJSON)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(model.preferredColorScheme)
+            .hearthPresentationBackground()
+            .enveEnvironment()
         }
         .fullScreenCover(
             item: Binding(
@@ -1060,23 +1076,70 @@ struct ReaderScreen: View {
         .frame(maxWidth: 720)
     }
 
+    @ViewBuilder
     private func toolButtons(spacing: CGFloat) -> some View {
-        let layout = chromeColumn == nil ? AnyLayout(HStackLayout(spacing: spacing)) : AnyLayout(VStackLayout(spacing: spacing))
-        return layout {
-            GlyphButton(systemImage: "list.bullet", label: "Contents") { tray = .contents }
-            if showsAppearance {
-                GlyphButton(
-                    systemImage: isComicReader ? "slider.horizontal.3" : "textformat.size",
-                    label: isComicReader ? "Comic settings" : "Appearance"
-                ) { tray = .appearance }
+        if chromeColumn != nil {
+            VStack(spacing: spacing) { readerToolActions(labelLibrarian: false) }
+        } else if showsLibrarian {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: spacing) { readerToolActions(labelLibrarian: true) }
+                    .fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: min(spacing, 12)) { readerToolActions(labelLibrarian: false) }
             }
-            if isEPUB {
-                GlyphButton(systemImage: "magnifyingglass", label: "Search") { tray = .search }
-            }
-            if isEPUB || model.hasMediaOverlay {
-                moreMenu
-            }
+        } else {
+            HStack(spacing: spacing) { readerToolActions(labelLibrarian: false) }
         }
+    }
+
+    @ViewBuilder
+    private func readerToolActions(labelLibrarian: Bool) -> some View {
+        GlyphButton(systemImage: "list.bullet", label: "Contents") { tray = .contents }
+        if showsAppearance {
+            GlyphButton(
+                systemImage: isComicReader ? "slider.horizontal.3" : "textformat.size",
+                label: isComicReader ? "Comic settings" : "Appearance"
+            ) { tray = .appearance }
+        }
+        if isEPUB {
+            GlyphButton(systemImage: "magnifyingglass", label: "Search") { tray = .search }
+        }
+        if showsLibrarian {
+            librarianControl(showLabel: labelLibrarian)
+        }
+        if isEPUB || model.hasMediaOverlay {
+            moreMenu
+        }
+    }
+
+    @ViewBuilder
+    private func librarianControl(showLabel: Bool) -> some View {
+        if showLabel {
+            Button {
+                readerOpenLibrarian()
+            } label: {
+                Label("Librarian", systemImage: "books.vertical")
+                    .font(.hearthUI(13, weight: .semibold))
+                    .foregroundStyle(hearth.text)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .background {
+                        HearthChromeBackground(
+                            shape: .capsule, fill: hearth.bgElevated,
+                            stroke: hearth.hairline, tint: hearth.bgElevated
+                        )
+                    }
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityIdentifier("Reader.Librarian")
+        } else {
+            GlyphButton(systemImage: "books.vertical", label: "Librarian") { readerOpenLibrarian() }
+                .accessibilityIdentifier("Reader.Librarian")
+        }
+    }
+
+    private var showsLibrarian: Bool {
+        profileSession.isOwner && isEPUB && !model.isFixedLayoutBook
     }
 
     private var bottomVeil: some View {
@@ -1272,11 +1335,6 @@ struct ReaderScreen: View {
                 }
             }
             if isEPUB {
-                Button {
-                    readerOpenLibrarian()
-                } label: {
-                    Label("Ask the librarian", systemImage: "books.vertical")
-                }
                 Button {
                     tray = .export
                 } label: {
@@ -1586,7 +1644,14 @@ struct ReaderScreen: View {
                 onCopy: { withLiveSelection { copySelection(currentEPUBSelection(fallback: selection)) } },
                 onDefine: { withLiveSelection { handleDefine() } },
                 onTranslate: { withLiveSelection { handleTranslate(currentEPUBSelection(fallback: selection)) } },
-                onWikipedia: { withLiveSelection { handleWikipedia(currentEPUBSelection(fallback: selection)) } }
+                onWikipedia: { withLiveSelection { handleWikipedia(currentEPUBSelection(fallback: selection)) } },
+                onLibrarian: showsLibrarian && selection.librarianName != nil ? {
+                    withLiveSelection {
+                        let current = currentEPUBSelection(fallback: selection)
+                        guard current.librarianName != nil else { return }
+                        readerOpenLibrarian(selection: current)
+                    }
+                } : nil
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("reader-annotation-toolbar")
@@ -1602,16 +1667,36 @@ struct ReaderScreen: View {
         .transition(.opacity)
     }
 
-    private func readerOpenLibrarian() {
-        guard profileSession.isOwner else {
-            librarianMessage = "Librarian is available in the adult profile."
-            return
+    private func readerOpenLibrarian(selection: ReaderSelectionSnapshot? = nil) {
+        PlatformHaptics.selection()
+        Task {
+            guard let context = await model.librarianReadingContext(selection: selection) else {
+                librarianMessage = "Enve couldn’t locate the current page. Turn a page, then try again."
+                return
+            }
+            dismissPendingSelection()
+            librarianConversation = LibrarianChatModel(book: book, readingContext: context, profileSession: profileSession)
         }
-        if let message = EnveLibrarianService.shared.availabilityMessage() {
-            librarianMessage = message
-            return
+    }
+
+    private func showPendingLibrarianPassage() {
+        guard let passage = pendingLibrarianPassage else { return }
+        pendingLibrarianPassage = nil
+        librarianPassageExit = .librarian(passage.conversation)
+        librarianPassage = passage
+    }
+
+    private func finishLibrarianPassage() {
+        let destination = librarianPassageExit
+        librarianPassageExit = nil
+        switch destination {
+        case .librarian(let conversation):
+            librarianConversation = conversation
+        case .book(let locatorJSON):
+            model.navigateTo(locatorJSON: locatorJSON)
+        case nil:
+            break
         }
-        showingLibrarian = true
     }
 
     private func handleDefine() {
@@ -1902,7 +1987,8 @@ struct ReaderScreen: View {
                 translationText == nil,
                 progressConflict == nil,
                 !showingRestReminderSettings,
-                !showingLibrarian,
+                librarianConversation == nil,
+                librarianPassage == nil,
                 !UIAccessibility.isVoiceOverRunning
             else { return }
             withAnimation(.smooth(duration: 0.25)) {
@@ -1956,7 +2042,6 @@ struct ReaderScreen: View {
         NotificationCenter.default.post(name: .ebookReaderPresented, object: nil)
         BookStoreChangeNotifier.beginQuietPeriod()
         model.startIfNeeded()
-        model.sessionStartDate = Date()
         model.sessionStartProgress = model.currentProgress ?? book.canonicalEbookProgress
         Task {
             await profileSession.readingStats.startSession(
@@ -2029,11 +2114,11 @@ struct ReaderScreen: View {
         }
 
         let capturedBook = book
-        let startDate = model.sessionStartDate
         let startProgress = model.sessionStartProgress
         let locatorJSON = model.lastKnownLocatorJSON
+        let deliversGrimmorySession = book.source == .booklore && profileSession.progress.syncProgressToServer
         var bgTaskId: UIBackgroundTaskIdentifier = .invalid
-        if book.source == .booklore, profileSession.progress.syncProgressToServer {
+        if deliversGrimmorySession {
             bgTaskId = UIApplication.shared.beginBackgroundTask {
                 UIApplication.shared.endBackgroundTask(bgTaskId)
                 bgTaskId = .invalid
@@ -2050,19 +2135,36 @@ struct ReaderScreen: View {
             let session = await profileSession.readingStats.endSession(
                 bookId: capturedBook.stableId,
                 finalProgression: finalProgression,
-                location: sectionTitle
+                location: sectionTitle,
+                uploadToServer: !deliversGrimmorySession
             )
-            guard bgTaskId != .invalid, let session,
-                let provider = profileSession.appState.getProvider(capturedBook.providerId) as? BookloreProvider
-            else { return }
-            try? await provider.uploadEbookReadingSession(
-                for: capturedBook,
-                startDate: startDate,
-                activeSeconds: session.durationSeconds,
-                startProgress: startProgress,
-                endProgress: progress,
-                epubLocator: locatorJSON
-            )
+            guard deliversGrimmorySession, let session else { return }
+
+            let outbox = profileSession.grimmoryReadingSessions
+            if let provider = profileSession.appState.getProvider(capturedBook.providerId) as? BookloreProvider,
+                let readingSession = provider.ebookReadingSession(
+                    for: capturedBook,
+                    startTime: session.startTime,
+                    endTime: session.endTime,
+                    activeSeconds: session.durationSeconds,
+                    startProgress: session.startProgress ?? startProgress,
+                    endProgress: session.endProgress ?? progress,
+                    epubLocator: locatorJSON
+                ) {
+                outbox.enqueue(
+                    GrimmoryReadingSessionEvent(
+                        connectionId: provider.connection.id,
+                        serverKey: provider.readingSessionServerKey,
+                        accountID: provider.connection.userId.flatMap(Int.init).map(String.init),
+                        username: provider.connection.username,
+                        bookStableId: capturedBook.stableId,
+                        session: readingSession
+                    )
+                )
+            }
+            async let replay: Void = outbox.flush()
+            _ = await profileSession.historySync.submit(session)
+            await replay
         }
     }
 
@@ -2822,6 +2924,18 @@ struct ReaderNarrationIconButton: View {
         .buttonStyle(PressableStyle())
         .accessibilityLabel(label)
     }
+}
+
+private struct ReaderLibrarianPassage: Identifiable {
+    enum Exit {
+        case librarian(LibrarianChatModel)
+        case book(String)
+    }
+
+    let citation: LibrarianReadingCitation
+    let conversation: LibrarianChatModel
+
+    var id: Int { citation.id }
 }
 
 enum ReaderAnnotationToolbarLayout {

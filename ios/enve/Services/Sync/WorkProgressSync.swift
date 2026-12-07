@@ -25,7 +25,13 @@ final class WorkProgressSync {
         let siblings = await profileSession.bookStore.books(editionKey: editionKey)
             .filter { $0.stableId != book.stableId }
         let sourceIsDownloaded = book.mediaType == .audiobook && profileSession.localStorage.isAudiobookDownloaded(book)
+        #if os(iOS)
+        let exactCopies = book.mediaType == .ebook ? profileSession.engine.grimmoryUploads.connectedCopies(of: book) : []
+        #endif
         for sibling in siblings {
+            #if os(iOS)
+            if exactCopies.contains(sibling.uniqueId) { continue }
+            #endif
             guard profileSession.pendingSync.entries[book.stableId]?.downloadedBaseline == nil else { return }
             await applyAndPush(to: sibling, fraction: fraction, finished: isFinished, protectAudiobook: sourceIsDownloaded)
         }

@@ -14,6 +14,7 @@ struct SourcesQuickConnectScreen: View {
     @State private var detected: DetectedServer?
     @State private var didAddSource = false
     @State private var showingManual = false
+    @State private var showingFiles = false
     @State private var probeTask: Task<Void, Never>?
 
     var body: some View {
@@ -55,6 +56,24 @@ struct SourcesQuickConnectScreen: View {
                     if let errorMessage { SourcesErrorText(message: errorMessage) }
 
                     connectButton
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Overline("No server?")
+                        SourcesCard {
+                            Button {
+                                showingFiles = true
+                            } label: {
+                                SettingsLinkRow(
+                                    title: "Import a file",
+                                    subtitle: "Audiobooks and ebooks from Files or iCloud Drive",
+                                    systemImage: "folder"
+                                )
+                            }
+                            .buttonStyle(PressableStyle())
+                            .accessibilityIdentifier("sources-import-file")
+                            SampleBookRow { dismiss() }
+                        }
+                    }
 
                     VStack(spacing: 10) {
                         Text("Connect Google Drive, Dropbox, Plex, local files, and more.")
@@ -111,6 +130,18 @@ struct SourcesQuickConnectScreen: View {
                 AddSourceScreen { didAddSource = true }
             }
             .enveEnvironment()
+        }
+        .sheet(isPresented: $showingFiles, onDismiss: {
+            guard didAddSource else { return }
+            didAddSource = false
+            dismiss()
+        }) {
+            SourcesFilesScreen(onAdded: {
+                didAddSource = true
+                showingFiles = false
+            })
+            .enveEnvironment()
+            .hearthPresentationBackground()
         }
     }
 

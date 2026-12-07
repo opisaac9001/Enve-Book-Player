@@ -416,6 +416,9 @@ nonisolated final class DownloadFixtureServer: @unchecked Sendable {
     private let cover: Data?
     private let audio: Data?
     private let libraryItem: Data?
+    private let redirects: [String: String]
+    private var requestLog: [String] = []
+    var requests: [String] { lock.withLock { requestLog } }
     private var audioByteCount = 0
     var audioBytesServed: Int { lock.lock(); defer { lock.unlock() }; return audioByteCount }
     var heldCount: Int { lock.lock(); defer { lock.unlock() }; return held.count }
@@ -423,10 +426,11 @@ nonisolated final class DownloadFixtureServer: @unchecked Sendable {
     static let rangeSplit = 131_072
     private var rangeLog: [String] = []
     var rangeRequests: [String] { lock.lock(); defer { lock.unlock() }; return rangeLog }
-    init(cover: Data? = nil, audio: Data? = nil, libraryItem: Data? = nil) throws {
+    init(cover: Data? = nil, audio: Data? = nil, libraryItem: Data? = nil, redirects: [String: String] = [:]) throws {
         self.audio = audio
         self.cover = cover
         self.libraryItem = libraryItem
+        self.redirects = redirects
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -456,11 +460,15 @@ nonisolated final class DownloadFixtureServer: @unchecked Sendable {
             received[key, default: Data()].append(data)
             let request = String(decoding: received[key]!, as: UTF8.self)
             let ready = request.contains("\r\n\r\n")
-            if ready { received.removeValue(forKey: key) }
+            if ready { received.removeValue(forKey: key); requestLog.append(request) }
             lock.unlock()
             if !ready { if !complete { receive(connection) }; return }
             let line = request.split(separator: "\n").first ?? ""
-            if let libraryItem, line.split(separator: " ").dropFirst().first?.split(separator: "?").first == "/api/items/abs-files" {
+            let path = line.split(separator: " ").dropFirst().first?.split(separator: "?").first.map(String.init)
+            if let path, let location = redirects[path] {
+                let data = Data("HTTP/1.1 302 Found\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                connection.send(content: data, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+            } else if let libraryItem, path == "/api/items/abs-files" {
                 var data = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(libraryItem.count)\r\nConnection: close\r\n\r\n".utf8)
                 data.append(libraryItem)
                 connection.send(content: data, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })

@@ -53,8 +53,8 @@ struct AppRootView: View {
     }
     @State private var sharedPositionLink: SharedPositionLink?
     private struct ClubInvitation: Identifiable {
-        let code: String
-        var id: String { code }
+        let link: ClubInvitationLink
+        var id: String { link.url.absoluteString }
     }
 
     @State private var clubInvitation: ClubInvitation?
@@ -167,7 +167,7 @@ struct AppRootView: View {
             profileSession.clubs?.openQueuedBook(using: engine.playback)
         }) { invitation in
             if let clubs = profileSession.clubs {
-                ClubsHomeScreen(store: clubs, session: profileSession, initialCode: invitation.code)
+                ClubsHomeScreen(connections: clubs, session: profileSession, invitation: invitation.link)
                     .enveEnvironment(session: profileSession)
                     .hearthPresentationBackground()
             }
@@ -265,8 +265,9 @@ struct AppRootView: View {
             profileSession.opdsLogin.handleCallback(url)
             return
         }
-        if let code = ClubsAPI.inviteCode(from: url), profileSession.clubs != nil {
-            clubInvitation = ClubInvitation(code: code)
+        // Parsing never contacts the invitation's server; Book Clubs asks before connecting or signing in.
+        if let link = ClubInvitationLink(url: url), profileSession.clubs != nil {
+            clubInvitation = ClubInvitation(link: link)
             return
         }
         if let message = ListeningPositionLink.message(from: url) {
@@ -490,13 +491,14 @@ struct AppRootView: View {
             } else if route == "reader", let smokeBook = Self.makeReaderSmokeBook() {
                 engine.playback.presentReader(for: smokeBook)
             }
-        case "footnotefixture", "pdffixture", "comicfixture":
+        case "footnotefixture", "pdffixture", "comicfixture", "epubdetailfixture":
             let isPDF = route == "pdffixture"
             let isComic = route == "comicfixture"
             if let fixtureFilename,
                 let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             {
-                let directURL = documents.appendingPathComponent(fixtureFilename)
+                let fixtureRoot = route == "epubdetailfixture" ? profileSession.ebooks.localEbooksRoot : documents
+                let directURL = fixtureRoot.appendingPathComponent(fixtureFilename)
                 if let encoded = ProcessInfo.processInfo.environment["ENVE_READER_FIXTURE_BASE64"],
                     let data = Data(base64Encoded: encoded)
                 {
@@ -508,9 +510,15 @@ struct AppRootView: View {
                     .appendingPathComponent(fixtureFilename)
                 let fileURL = FileManager.default.fileExists(atPath: directURL.path) ? directURL : importedURL
                 if FileManager.default.fileExists(atPath: fileURL.path) {
+                    let title = switch route {
+                    case "epubdetailfixture": fileURL.deletingPathExtension().lastPathComponent
+                    case "pdffixture": "Enve PDF Fixture"
+                    case "comicfixture": "Enve Comic Fixture"
+                    default: "Enve Footnote Fixture"
+                    }
                     let book = Book(
                         id: "debug-\(fixtureFilename)",
-                        title: isPDF ? "Enve PDF Fixture" : (isComic ? "Enve Comic Fixture" : "Enve Footnote Fixture"),
+                        title: title,
                         author: "Test Fixture",
                         source: .local,
                         filePath: fileURL.path,
@@ -519,7 +527,11 @@ struct AppRootView: View {
                         ebookFileURL: fileURL,
                         libraryId: "debug"
                     )
-                    engine.playback.presentReader(for: book)
+                    if route == "epubdetailfixture" {
+                        debugDetailBook = book
+                    } else {
+                        engine.playback.presentReader(for: book)
+                    }
                 }
             }
         case "readaloudreader":
@@ -811,12 +823,15 @@ struct AppRootView: View {
 
         do {
             let delegate = engine.sources.makeLoginDelegate(for: type)
-            let authed = try await delegate.authenticate(
+            var authed = try await delegate.authenticate(
                 serverURL: url,
                 username: username,
                 password: password,
                 customHeaders: nil
             )
+            if let name = ProcessInfo.processInfo.environment["ENVE_FIXTURE_SOURCE_NAME"] {
+                authed.name = name
+            }
             _ = try engine.sources.completeAuthenticatedConnection(authed)
             try? await Task.sleep(for: .seconds(5))
         } catch {
@@ -1916,11 +1931,17 @@ struct AppRootView: View {
                 .environment(\.sharesShellBackdrop, spreadFold != nil)
 
                 if layout == .standard {
+                    let failedDownloads = engine.downloads.failedTasks.count
                     VStack(spacing: 8) {
-                        DownloadProgressPill(tasks: engine.downloads.activeTasks) { downloadsPresented = true }
+                        DownloadProgressPill(tasks: engine.downloads.activeTasks, failedCount: failedDownloads) {
+                            downloadsPresented = true
+                        }
                         MantelBar(tab: $tab, style: prefs.shellNavigationStyle, bottomSafeArea: shellBottomSafeArea, onSelect: selectTab)
                     }
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: engine.downloads.activeTasks.isEmpty)
+                    .animation(
+                        reduceMotion ? nil : .smooth(duration: 0.3),
+                        value: engine.downloads.activeTasks.isEmpty && failedDownloads == 0
+                    )
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { mantelBarHeight = $0 }
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -1954,6 +1975,14 @@ struct AppRootView: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: layout)
         .environment(\.mantelInset, mantelInset)
         .environment(\.shellNavigationStyle, prefs.shellNavigationStyle)
+        .environment(\.showDownloadedLibrary, showDownloadedLibrary)
+    }
+
+    private func showDownloadedLibrary() {
+        let library = profileSession.libraryModel
+        library.updateSearch("")
+        library.clearAdditionalDownloadFilters()
+        selectTab(.library)
     }
 
     private var duoLayout: DuoShellLayout {
@@ -2330,10 +2359,20 @@ private struct ProfileSessionEnvironmentKey: EnvironmentKey {
     static let defaultValue: ProfileSession? = nil
 }
 
+private struct ShowDownloadedLibraryKey: EnvironmentKey {
+    static let defaultValue: @MainActor () -> Void = {}
+}
+
 extension EnvironmentValues {
     var profileSession: ProfileSession? {
         get { self[ProfileSessionEnvironmentKey.self] }
         set { self[ProfileSessionEnvironmentKey.self] = newValue }
+    }
+
+    /// Switches the shell to Library with the Downloaded status and no other narrowing filters.
+    var showDownloadedLibrary: @MainActor () -> Void {
+        get { self[ShowDownloadedLibraryKey.self] }
+        set { self[ShowDownloadedLibraryKey.self] = newValue }
     }
 }
 

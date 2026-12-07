@@ -48,11 +48,13 @@ final class HTTP11FileDownloader: @unchecked Sendable {
                 tlsOptions.securityProtocolOptions,
                 "http/1.1"
             )
-            sec_protocol_options_set_verify_block(
-                tlsOptions.securityProtocolOptions,
-                { _, _, completionHandler in completionHandler(true) },
-                .global()
-            )
+            if NetworkHostUtils.isLocalNetworkHost(host) {
+                sec_protocol_options_set_verify_block(
+                    tlsOptions.securityProtocolOptions,
+                    { _, _, completionHandler in completionHandler(true) },
+                    .global()
+                )
+            }
             params = NWParameters(tls: tlsOptions)
         } else {
             params = NWParameters.tcp
@@ -77,7 +79,7 @@ final class HTTP11FileDownloader: @unchecked Sendable {
             switch state {
             case .ready:
                 self.sendRequest()
-            case .failed(let e):
+            case .waiting(let e), .failed(let e):
                 self.flagNWError(e)
             case .cancelled:
                 self.flagDone()

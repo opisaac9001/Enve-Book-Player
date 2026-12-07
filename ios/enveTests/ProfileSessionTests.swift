@@ -7,6 +7,36 @@ import Testing
 
 @MainActor
 struct ProfileSessionTests {
+    @Test func grimmoryUploadRequiresARetainedEPUBAndChecksConnectedCopies() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let session = try fixture.session(FamilyProfile(id: UUID().uuidString, name: "Uploads", role: .adult))
+        let uploads = session.engine.grimmoryUploads
+        let file = session.ebooks.localEbooksRoot.appendingPathComponent("Example.kepub")
+        let local = Book(id: "local", title: "Example", author: "Author", source: .local,
+                         mediaType: .ebook, ebookFileURL: file)
+        try Data("fixture".utf8).write(to: file)
+        #expect(await uploads.state(for: local) == .unavailable)
+        var connection = ServerConnection(name: "Grimmory", url: "https://example.invalid", type: .booklore)
+        connection.isConnected = true
+        session.providerConnections.connections = [connection]
+        #expect(await uploads.state(for: local) == .available)
+        let audio = Book(id: "audio", title: local.title, author: local.author, duration: 600,
+                         source: .booklore, providerId: connection.id)
+        await session.bookStore.upsertBooks([audio])
+        #expect(await uploads.state(for: local) == .available)
+        let remote = Book(id: "epub", title: local.title, author: local.author, source: .booklore,
+                          mediaType: .ebook, ebookFormat: "epub", providerId: connection.id)
+        await session.bookStore.upsertBooks([remote])
+        #expect(await uploads.state(for: local) == .unavailable)
+        connection.id = UUID()
+        session.providerConnections.connections = [connection]
+        #expect(await uploads.state(for: local) == .available)
+        try FileManager.default.removeItem(at: file)
+        #expect(await uploads.state(for: local) == .unavailable)
+        await session.retire()
+    }
+
     @Test func localScanCleanupKeepsProfileImportsAfterReopening() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

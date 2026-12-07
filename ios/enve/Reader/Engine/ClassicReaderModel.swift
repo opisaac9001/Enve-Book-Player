@@ -59,7 +59,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     @Published var state: State = .loading
     @Published var totalPages = 0
 
-    var sessionStartDate: Date = Date()
     var sessionStartProgress: Double = 0
     @Published private var sessionSnapshot = ReaderSessionSnapshot()
     var tocEntries: [ClassicTOCEntry] {
@@ -1300,6 +1299,22 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
             searchService.results = results
             searchService.isSearching = false
         }
+    }
+
+    func librarianReadingContext(selection: ReaderSelectionSnapshot?) async -> LibrarianReadingContext? {
+        guard !isRetired, profileSession.isOwner, !isFixedLayoutBook,
+            let publication = publicationSession.publication,
+            let adapter = readerEngineAdapter
+        else { return nil }
+
+        if let selection, let name = selection.librarianName {
+            return LibrarianReadingContext(publication: publication, locator: selection.locator, selectedName: name)
+        }
+
+        let generation = userNavigationGeneration
+        let locator = await adapter.ttsLocator(at: nil)
+        guard !isRetired, !Task.isCancelled, generation == userNavigationGeneration, let locator else { return nil }
+        return LibrarianReadingContext(publication: publication, locator: locator, selectedName: nil)
     }
 
     func navigateTo(locator: Locator) {

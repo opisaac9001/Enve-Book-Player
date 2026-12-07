@@ -4,6 +4,7 @@ import Foundation
 struct ClubsResponseError: LocalizedError {
     let status: Int
     let message: String
+    var code: String? = nil
     var errorDescription: String? { message }
 }
 
@@ -21,38 +22,13 @@ struct ClubsAPI {
         return url
     }
 
-    static func inviteURL(code: String) -> URL? {
-        var url = URLComponents()
-        if configuredURL?.scheme == "https" {
-            url.scheme = "https"
-            url.host = "envemedia.com"
-            url.path = "/books/clubs/join/"
-            url.fragment = "code=\(code)"
-            return url.url
-        }
-        url.scheme = EnveBookLink.scheme
-        url.host = "club"
-        url.path = "/join"
-        url.queryItems = [URLQueryItem(name: "code", value: code)]
-        return url.url
-    }
-
-    static func inviteCode(from url: URL) -> String? {
-        let isAppLink = url.scheme == EnveBookLink.scheme && url.host == "club" && url.path == "/join"
-        guard isAppLink,
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.user == nil, components.password == nil, components.port == nil, components.fragment == nil,
-              let items = components.queryItems, items.count == 1, items[0].name == "code",
-              let value = items[0].value, value.utf8.count == 10,
-              value.utf8.allSatisfy({ (65...90).contains($0) && $0 != 73 && $0 != 79 || (50...57).contains($0) })
-        else { return nil }
-        return value
-    }
-
     struct ID: Decodable { let id: String }
     struct OK: Decodable { let ok: Bool }
     struct Recovery: Decodable { let recoveryKey: String }
-    private struct Failure: Decodable { let error: String }
+    private struct Failure: Decodable {
+        let error: String
+        let code: String?
+    }
 
     let baseURL: URL
     private let session: URLSession
@@ -93,9 +69,29 @@ struct ClubsAPI {
         decoder.dateDecodingStrategy = .millisecondsSince1970
         guard (200...299).contains(response.statusCode) else {
             let failure = try? decoder.decode(Failure.self, from: data)
-            throw ClubsResponseError(status: response.statusCode, message: failure?.error ?? "Clubs is temporarily unavailable.")
+            throw ClubsResponseError(status: response.statusCode, message: failure?.error ?? "Clubs is temporarily unavailable.",
+                                     code: failure?.code)
         }
         return try decoder.decode(Value.self, from: data)
+    }
+
+    /// Sends no credentials; a redirect or a non-book-club response fails validation.
+    func discovery() async throws -> ClubInstanceDiscovery {
+        var request = makeRequest("discovery", method: "GET", token: nil)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code != .cancelled {
+            throw ClubsResponseError(status: 0, message: "Enve couldn’t reach this server. Check the address and your network.")
+        }
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200, data.count <= 65_536,
+              let discovery = try? ClubInstanceDiscovery.validated(data) else {
+            throw ClubsResponseError(status: 0, message: "This address isn’t a book club server. Check it with the server’s host.",
+                                     code: "not_book_club")
+        }
+        return discovery
     }
 
     func download(
