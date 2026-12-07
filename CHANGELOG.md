@@ -9,6 +9,7 @@
 - Upload a downloaded EPUB to a selected Grimmory library from book details. Enve links the indexed copy and carries reading progress across.
 - Browse Kavita reading shelves and download a series. On iOS, check library and sync status in Settings.
 - On Android, imported reader fonts appear in the font picker and Bionic Reading survives reopening a book. On iOS, the player adapts to a closed Duo in landscape, and Readium reapplies the spread layout as chapters load.
+- iOS requests smaller Emby catalog pages and keeps distinct server items that share a title or author. Thanks to Joshua Appleman (#70 and #71).
 - Book Clubs adds multiple server connections on iOS, a browser reader, community discussions and self-hosted account management.
 
 ### BookOrbit / Android 1.2 build 64
