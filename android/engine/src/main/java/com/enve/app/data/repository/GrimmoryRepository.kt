@@ -1624,7 +1624,7 @@ class GrimmoryRepository @Inject constructor(
             val body = detail.toProgressDto()
             val snapshot = grimmoryEbookProgressSnapshot(
                 body = body,
-                updatedAtMs = parseIsoToEpochMs(body.lastReadTime),
+                updatedAtMs = parseIsoToEpochMs(body.epubProgress?.updatedAt) ?: parseIsoToEpochMs(body.lastReadTime),
                 audioProgressPresent = body.audiobookProgress != null || detail.hasAudioFormat(),
             )
             val epubProgress = body.epubProgress

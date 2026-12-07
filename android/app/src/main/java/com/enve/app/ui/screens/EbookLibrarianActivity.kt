@@ -7,20 +7,28 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.core.os.BundleCompat
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.app.data.librarian.LibrarianBookRef
-import com.enve.app.ui.theme.AppTheme
+import com.enve.app.data.librarian.LibrarianReadingAnchor
+import com.enve.app.data.librarian.LibrarianReadingCitation
 import com.enve.app.viewmodel.EnveLibrarianViewModel
-import com.enve.app.viewmodel.ThemeViewModel
 import com.enve.core.data.model.BookSource
-import com.enve.engine.eink.EinkMode
-import com.enve.engine.eink.EinkState
 import com.enve.engine.theme.HearthPaletteStyle
 import com.enve.engine.theme.HearthThemeMode
+import com.enve.hearth.design.EmberAccent
+import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthEink
 import com.enve.hearth.design.HearthTheme
+import com.enve.hearth.design.parseHexColor
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.serialization.json.Json
 
 @AndroidEntryPoint
 class EbookLibrarianActivity : ComponentActivity() {
@@ -29,7 +37,6 @@ class EbookLibrarianActivity : ComponentActivity() {
     private lateinit var profileBinding: com.enve.app.profiles.ProfileActivityBinding
 
     private val librarianViewModel: EnveLibrarianViewModel by viewModels { profileBinding.factory }
-    private val themeViewModel: ThemeViewModel by viewModels { profileBinding.factory }
     private val hearthPreferences get() = profileBinding.runtime.component.preferencesFacade()
 
     companion object {
@@ -41,6 +48,9 @@ class EbookLibrarianActivity : ComponentActivity() {
         private const val EXTRA_BOOK_FORMAT = "bookFormat"
         private const val EXTRA_CURRENT_PROGRESS = "currentProgress"
 
+        private const val EXTRA_READING_ANCHOR = "librarianReadingAnchor"
+        const val EXTRA_SOURCE_LOCATOR = "librarianSourceLocator"
+
         fun createIntent(
             context: Context,
             bookId: String,
@@ -50,6 +60,7 @@ class EbookLibrarianActivity : ComponentActivity() {
             author: String?,
             bookFormat: String?,
             currentProgress: Double,
+            readingAnchor: LibrarianReadingAnchor? = null,
         ): Intent = Intent(context, EbookLibrarianActivity::class.java).apply {
             com.enve.app.profiles.ProfileActivityBinding.capture(context, this)
             putExtra(EXTRA_BOOK_ID, bookId)
@@ -59,6 +70,7 @@ class EbookLibrarianActivity : ComponentActivity() {
             if (!author.isNullOrBlank()) putExtra(EXTRA_AUTHOR, author)
             if (!bookFormat.isNullOrBlank()) putExtra(EXTRA_BOOK_FORMAT, bookFormat)
             putExtra(EXTRA_CURRENT_PROGRESS, currentProgress)
+            readingAnchor?.let { putExtra(EXTRA_READING_ANCHOR, Json.encodeToString(LibrarianReadingAnchor.serializer(), it)) }
         }
     }
 
@@ -84,74 +96,83 @@ class EbookLibrarianActivity : ComponentActivity() {
             title = intent.getStringExtra(EXTRA_TITLE).orEmpty(),
             author = intent.getStringExtra(EXTRA_AUTHOR),
             formatName = intent.getStringExtra(EXTRA_BOOK_FORMAT),
-            currentProgress = currentProgressExtra(),
+            currentProgress = intent.getDoubleExtra(EXTRA_CURRENT_PROGRESS, 0.0).coerceIn(0.0, 1.0),
         )
-        librarianViewModel.initialize(book)
+        val readingAnchor = intent.getStringExtra(EXTRA_READING_ANCHOR)?.let {
+            Json.decodeFromString(LibrarianReadingAnchor.serializer(), it)
+        }
+        librarianViewModel.initialize(book, readingAnchor)
 
         setContent {
-            val themeState = themeViewModel.themeState.collectAsStateWithLifecycle().value
-            val state = librarianViewModel.state.collectAsStateWithLifecycle().value
-            val uiTextScale = hearthPreferences.uiTextScale.collectAsStateWithLifecycle(initialValue = 1f).value
-            val paletteStyle = hearthPreferences.paletteStyle.collectAsStateWithLifecycle(initialValue = HearthPaletteStyle.PARCHMENT).value
-            val profile = themeState.einkProfile
+            val state by librarianViewModel.state.collectAsStateWithLifecycle()
+            val mode by hearthPreferences.themeMode.collectAsStateWithLifecycle(initialValue = HearthThemeMode.SYSTEM)
+            val oled by hearthPreferences.oledEnabled.collectAsStateWithLifecycle(initialValue = false)
+            val accent by hearthPreferences.accentHex.collectAsStateWithLifecycle(initialValue = "")
+            val scale by hearthPreferences.uiTextScale.collectAsStateWithLifecycle(initialValue = 1f)
+            val paletteStyle by hearthPreferences.paletteStyle.collectAsStateWithLifecycle(initialValue = HearthPaletteStyle.PARCHMENT)
+            val reduceMotion by hearthPreferences.reduceMotion.collectAsStateWithLifecycle(initialValue = false)
+            val eink by profileBinding.runtime.component.einkFacade().state.collectAsStateWithLifecycle()
             HearthTheme(
-                mode = when (themeState.effectiveAppTheme) {
-                    AppTheme.SYSTEM -> HearthThemeMode.SYSTEM
-                    AppTheme.LIGHT, AppTheme.PAPER_WHITE -> HearthThemeMode.PAPER
-                    else -> HearthThemeMode.INK
-                },
-                accent = themeState.themeColor,
-                oledEnabled = themeState.effectiveAppTheme == AppTheme.OLED,
+                mode = mode,
+                accent = parseHexColor(accent) ?: EmberAccent,
+                oledEnabled = oled,
                 paletteStyle = paletteStyle,
-                uiTextScale = uiTextScale,
-                eink = if (profile.active) {
-                    HearthEink(
-                        EinkState(
-                            active = true,
-                            monochrome = profile.monochrome,
-                            mode = EinkMode.valueOf(profile.displayMode.name),
-                            boldText = profile.boldText,
-                            refreshStrength = profile.refreshStrength,
-                        ),
-                    )
-                } else {
-                    HearthEink.Inactive
-                },
+                uiTextScale = scale,
+                reduceMotion = reduceMotion,
+                eink = HearthEink(eink),
             ) {
-                EnveLibrarianScreen(
-                    state = state,
-                    onBack = { finish() },
-                    onScopeChange = librarianViewModel::setScope,
-                    onPrepareContext = librarianViewModel::prepareContext,
-                    onRefreshContextStatus = librarianViewModel::refreshContextStatus,
-                    onRefreshEngineStatus = librarianViewModel::refreshEngineStatus,
-                    onEngineChange = librarianViewModel::setEngine,
-                    onDownloadGeminiNano = librarianViewModel::downloadGeminiNano,
-                    onDownloadRecommendedModel = librarianViewModel::downloadRecommendedModel,
-                    onCancelModelDownload = librarianViewModel::cancelRecommendedModelDownload,
-                    onImportLocalModel = librarianViewModel::importLiteRtModel,
-                    onRemoveLocalModel = librarianViewModel::removeLiteRtModel,
-                    onRemoteServerUrlChange = librarianViewModel::setRemoteServerUrl,
-                    onRemoteServerModelChange = librarianViewModel::setRemoteServerModel,
-                    onRemoteServerApiKeyChange = librarianViewModel::setRemoteServerApiKey,
-                    onTestRemoteServer = librarianViewModel::testRemoteServer,
-                    onSaveRemoteServerSettings = librarianViewModel::saveRemoteServerSettings,
-                    onSend = librarianViewModel::send,
-                    onCatchUp = librarianViewModel::sendCatchUp,
-                    onChoosePreviousBookSummary = librarianViewModel::choosePreviousBookSummary,
-                    onSelectPreviousBookSummary = librarianViewModel::summarizePreviousBook,
-                    onDismissPreviousBookChoices = librarianViewModel::dismissPreviousBookChoices,
-                    onClearConversation = librarianViewModel::clearConversation,
-                    onDismissAlert = librarianViewModel::dismissAlert,
-                )
+                val lightBars = !Hearth.palette.isInk
+                SideEffect {
+                    WindowInsetsControllerCompat(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = lightBars
+                        isAppearanceLightNavigationBars = lightBars
+                    }
+                }
+                val chat = rememberSaveableStateHolder()
+                var preview by remember { mutableStateOf<LibrarianReadingCitation?>(null) }
+                val citation = preview
+                if (citation == null || readingAnchor == null) chat.SaveableStateProvider("chat") {
+                    EnveLibrarianScreen(
+                        state = state,
+                        onBack = { finish() },
+                        onScopeChange = librarianViewModel::setScope,
+                        onPrepareContext = librarianViewModel::prepareContext,
+                        onRefreshContextStatus = librarianViewModel::refreshContextStatus,
+                        onRefreshEngineStatus = librarianViewModel::refreshEngineStatus,
+                        onEngineChange = librarianViewModel::setEngine,
+                        onDownloadGeminiNano = librarianViewModel::downloadGeminiNano,
+                        onDownloadRecommendedModel = librarianViewModel::downloadRecommendedModel,
+                        onCancelModelDownload = librarianViewModel::cancelRecommendedModelDownload,
+                        onImportLocalModel = librarianViewModel::importLiteRtModel,
+                        onRemoveLocalModel = librarianViewModel::removeLiteRtModel,
+                        onRemoteServerUrlChange = librarianViewModel::setRemoteServerUrl,
+                        onRemoteServerModelChange = librarianViewModel::setRemoteServerModel,
+                        onRemoteServerApiKeyChange = librarianViewModel::setRemoteServerApiKey,
+                        onTestRemoteServer = librarianViewModel::testRemoteServer,
+                        onSaveRemoteServerSettings = librarianViewModel::saveRemoteServerSettings,
+                        onSend = librarianViewModel::send,
+                        onCatchUp = librarianViewModel::sendCatchUp,
+                        onChoosePreviousBookSummary = librarianViewModel::choosePreviousBookSummary,
+                        onSelectPreviousBookSummary = librarianViewModel::summarizePreviousBook,
+                        onDismissPreviousBookChoices = librarianViewModel::dismissPreviousBookChoices,
+                        onClearConversation = librarianViewModel::clearConversation,
+                        onDismissAlert = librarianViewModel::dismissAlert,
+                        onPreviewCitation = { preview = it },
+                        onConfirmRemoteConsent = librarianViewModel::confirmRemoteConsent,
+                        onDismissRemoteConsent = librarianViewModel::dismissRemoteConsent,
+                    )
+                }
+                if (citation != null) {
+                    LibrarianPassageSheet(
+                        citation = citation,
+                        onDismiss = { preview = null },
+                        onOpenInBook = if (readingAnchor == null) null else ({
+                            setResult(RESULT_OK, Intent().putExtra(EXTRA_SOURCE_LOCATOR, citation.locatorJson))
+                            finish()
+                        }),
+                    )
+                }
             }
         }
     }
-
-    private fun currentProgressExtra(): Double =
-        intent.extras
-            ?.let { BundleCompat.getSerializable(it, EXTRA_CURRENT_PROGRESS, Number::class.java) }
-            ?.toDouble()
-            ?.coerceIn(0.0, 1.0)
-            ?: 0.0
 }

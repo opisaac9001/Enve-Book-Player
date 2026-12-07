@@ -124,6 +124,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import okhttp3.Request
+import androidx.activity.result.contract.ActivityResultContracts
+import com.enve.app.data.librarian.LibrarianReadingAnchor
 import org.json.JSONObject
 import org.readium.r2.navigator.HyperlinkNavigator
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
@@ -207,7 +209,15 @@ class EbookReaderActivity : FragmentActivity() {
     private var openProgressPlan: OpenProgressPlan? = null
     private var userDecisionStartedAtMs = 0L
     private var userDecisionTotalMs = 0L
+    private val librarian = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            result.data?.getStringExtra(EbookLibrarianActivity.EXTRA_SOURCE_LOCATOR)
+                ?.let { Locator.fromJSON(JSONObject(it)) }
+                ?.let(vm::seekToPassage)
+        }
+    }
     private var reflowableDocument = false
+    private var librarianPublication by mutableStateOf<Pair<File, String>?>(null)
     private var readiumPublication: Publication? = null
     private var foliateArchive: File? = null
     private var illustrationRequest = 0L
@@ -482,6 +492,43 @@ class EbookReaderActivity : FragmentActivity() {
         } ?: return null
         val bitmap = ReaderIllustrationLoader.decode(bytes) ?: return null
         return ReaderIllustration(bitmap, hit.alt, hit.caption)
+    }
+
+    private fun openLibrarian(selection: Locator? = null) {
+        lifecycleScope.launch {
+            val publication = librarianPublication
+            val anchor = if (publication != null) {
+                val foliate = foliateEngine
+                val visible = selection ?: if (foliate != null) foliate.readingAnchor() else vm.readiumReadingAnchor(requireVisibleText = true)
+                val locator = visible ?: foliate?.currentLocator ?: readiumNavigator?.currentLocator?.value
+                if (locator == null) {
+                    vm.postTransientMessage("Wait for the page to finish loading.")
+                    return@launch
+                }
+                LibrarianReadingAnchor(
+                    href = locator.href.toString(),
+                    highlight = visible?.text?.highlight.orEmpty(),
+                    before = visible?.text?.before.orEmpty(),
+                    after = visible?.text?.after.orEmpty(),
+                    selected = selection != null,
+                    publicationPath = publication.first.absolutePath,
+                    publicationSha256 = publication.second,
+                )
+            } else null
+            if (selection != null) vm.clearSelection()
+            vm.hideChrome()
+            librarian.launch(EbookLibrarianActivity.createIntent(
+                context = this@EbookReaderActivity,
+                bookId = bookId,
+                bookSource = bookSource,
+                connectionId = bookConnectionId,
+                title = bookTitle,
+                author = bookAuthor,
+                bookFormat = intent.getStringExtra(EXTRA_BOOK_FORMAT),
+                currentProgress = vm.currentReadingProgress(),
+                readingAnchor = anchor,
+            ))
+        }
     }
 
     private suspend fun readiumIllustrationBytes(src: String): ByteArray? {
@@ -913,20 +960,6 @@ class EbookReaderActivity : FragmentActivity() {
                 startActivity(readerIntentForBook(next))
                 finish()
             }
-            val onAskLibrarian: () -> Unit = {
-                startActivity(
-                    EbookLibrarianActivity.createIntent(
-                        context = this@EbookReaderActivity,
-                        bookId = bookId,
-                        bookSource = bookSource,
-                        connectionId = connectionId,
-                        title = bookTitle,
-                        author = bookAuthor,
-                        bookFormat = bookFormat,
-                        currentProgress = vm.currentReadingProgress(),
-                    ),
-                )
-            }
             val chromePalette = readerChromePalette(
                 readerState.prefs.theme,
                 themeState.einkProfile.active,
@@ -941,7 +974,8 @@ class EbookReaderActivity : FragmentActivity() {
                     accentColor = com.enve.hearth.design.EmberAccent,
                     paletteStyle = paletteStyle,
                     onBack = { finish() },
-                    onAskLibrarian = onAskLibrarian,
+                    onAskLibrarian = { openLibrarian() },
+                    onLookupSelection = if (librarianPublication != null) ::openLibrarian else null,
                     onMarkFinished = ::markBookFinished,
                     onVerticalMarginsChanged = { margin -> applyVerticalReadingPadding(margin) },
                     einkActive = themeState.einkProfile.active,
@@ -1016,6 +1050,7 @@ class EbookReaderActivity : FragmentActivity() {
             EbookSourceFormat.fromServerType(bookFormat)
         }
         reflowableDocument = false
+        librarianPublication = null
         readiumPublication = null
         foliateArchive = null
 
@@ -1142,6 +1177,7 @@ class EbookReaderActivity : FragmentActivity() {
         }
         val reflowable = directAzw3 || withContext(Dispatchers.IO) { isReflowableEpub(epubFile) }
         reflowableDocument = reflowable
+        librarianPublication = if (reflowable && !directAzw3) epubFile to publicationSha256 else null
         val hasMediaOverlay = !directAzw3 && withContext(Dispatchers.IO) {
             ZipFile(epubFile).use { zip ->
                 zip.entries().asSequence().any { !it.isDirectory && it.name.endsWith(".smil", ignoreCase = true) }

@@ -94,6 +94,8 @@ internal fun catalogIdentity(book: Book): String =
 class AggregatorRepository @Inject constructor(
     private val activeSourceAdapter: ActiveSourceProviderAdapter,
     private val bookCacheDao: com.enve.core.data.local.BookCacheDao,
+    private val uploadLinks: com.enve.app.data.sync.GrimmoryUploadLinks,
+    private val pendingEbook: com.enve.core.data.local.PendingProgressPushDao,
     private val audiobookProgressPush: com.enve.app.data.sync.AudiobookProgressPushService,
     private val progressReset: com.enve.app.data.sync.ProgressResetService,
 
@@ -784,6 +786,20 @@ class AggregatorRepository @Inject constructor(
         return withBookConnection(book) { it.getComicReadingDirection(book) }
     }
 
+    suspend fun stageGrimmoryReaderCheckpoint(book: Book, percentage: Float, locator: String?, observedAt: Long) {
+        if (!serverSync.accepts(observedAt)) return
+        if (book.source != BookSource.GRIMMORY) {
+            uploadLinks.stage(book, percentage, providerEbookLocator(locator), observedAt)
+            return
+        }
+        val connectionId = book.connectionId ?: return
+        bookCacheDao.updateUnifiedProgress(book.id, connectionId, percentage, -1L, locator, observedAt)
+        pendingEbook.upsertUnlessNewer(com.enve.core.data.local.PendingProgressPush(
+            bookId = book.id, source = book.source.name, connectionKey = connectionId,
+            mediaType = AppMediaType.EBOOK.name, percentage = percentage, isFinished = percentage >= 1f, createdAt = observedAt,
+        ))
+    }
+
     suspend fun syncEbookProgress(
         bookId: String,
         source: BookSource,
@@ -811,6 +827,14 @@ class AggregatorRepository @Inject constructor(
 
         if (!serverSync.isEnabled) return Result.success(Unit)
         val providerLocator = providerEbookLocator(locator)
+        val book = Book(bookId, "", source = source, connectionId = connectionId, mediaType = AppMediaType.EBOOK)
+        val mirrored = uploadLinks.record(book, percentage, providerLocator, observedAt)
+        val checkpoint = if (persistLocalProgress && source == BookSource.GRIMMORY && connection != null && serverSync.accepts(observedAt)) {
+            com.enve.core.data.local.PendingProgressPush(bookId = bookId, source = source.name, connectionKey = connection.id,
+                mediaType = AppMediaType.EBOOK.name, percentage = percentage, isFinished = percentage >= 1f, createdAt = observedAt)
+        } else null
+        if (checkpoint != null) pendingEbook.upsertUnlessNewer(checkpoint)
+
         val push: suspend () -> Result<Unit> = {
             getAdapterForSource(connection?.source ?: source).syncEbookProgressAt(
                 bookId = bookId,
@@ -821,11 +845,15 @@ class AggregatorRepository @Inject constructor(
                 observedAt = observedAt,
             )
         }
-        return when {
+        val result = when {
             connection != null -> withConnectionContext(connection, push)
             connectionId != null -> Result.failure(IllegalStateException("Requested provider connection is unavailable"))
             else -> push()
         }
+        if (result.isSuccess && checkpoint != null) {
+            pendingEbook.deleteIfUnchanged(bookId, source.name, checkpoint.connectionKey, observedAt, percentage, checkpoint.mediaType, checkpoint.isFinished)
+        }
+        return if (result.isSuccess && mirrored != null) mirrored else result
     }
 
     suspend fun getSeries(): Result<List<com.enve.core.data.remote.dto.SeriesSummaryDto>> {

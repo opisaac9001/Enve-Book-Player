@@ -10,22 +10,33 @@ import com.enve.core.data.local.HearthDismissedShelfStore
 import com.enve.core.data.local.LastOpenedBookStore
 import com.enve.core.data.local.PreferencesManager
 import com.enve.core.data.model.Book
+import com.enve.engine.library.KavitaReadingList
+import com.enve.engine.library.KavitaWantToReadSeries
 import com.enve.engine.library.LibraryFacade
+import com.enve.engine.library.LibrarySyncOutcome
 import com.enve.engine.prefs.HearthHomeSection
 import com.enve.engine.prefs.PreferencesFacade
+import com.enve.engine.sources.SourcesFacade
 import com.enve.hearth.MarkUnreadAction
 import com.enve.hearth.includesLibraryBook
+import com.enve.hearth.library.SourceAttention
+import com.enve.hearth.library.homeSourceAttention
 import com.enve.hearth.observeLastOpenedBook
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -38,7 +49,21 @@ class HearthHomeViewModel @Inject constructor(
     private val dismissedShelfStore: HearthDismissedShelfStore,
     private val markUnreadAction: MarkUnreadAction,
     @ApplicationContext context: Context,
+    sources: SourcesFacade,
 ) : ViewModel() {
+
+    internal val sourceAttention: StateFlow<List<SourceAttention>> =
+        combine(sources.connections, library.importIssues, library.refreshError) { connections, issues, error ->
+            homeSourceAttention(connections, issues, error)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val hasDismissableImportIssues: StateFlow<Boolean> =
+        library.importIssues.map { it.isNotEmpty() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val syncOutcome: StateFlow<LibrarySyncOutcome?> =
+        library.syncOutcome.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun dismissImportIssues() {
+        viewModelScope.launch { library.dismissImportIssues(library.importIssues.first()) }
+    }
 
     val networkAvailable: StateFlow<Boolean> = callbackFlow {
         val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -94,12 +119,95 @@ class HearthHomeViewModel @Inject constructor(
     val showTodayStack: StateFlow<Boolean> =
         preferences.showTodayStack.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    private val kavitaWantToReadPager = KavitaShelfPager<KavitaWantToReadSeries>(
+        scope = viewModelScope,
+        failure = "Couldn't load Want to Read. Please retry.",
+        key = { "${it.connectionId}:${it.seriesId}" },
+        load = library::kavitaWantToRead,
+    )
+    private val kavitaReadingListPager = KavitaShelfPager<KavitaReadingList>(
+        scope = viewModelScope,
+        failure = "Couldn't load reading lists. Please retry.",
+        key = { "${it.connectionId}:${it.id}" },
+        load = library::kavitaReadingLists,
+    )
+    internal val kavitaWantToRead: StateFlow<KavitaShelfState<KavitaWantToReadSeries>> = kavitaWantToReadPager.state
+    internal val kavitaReadingLists: StateFlow<KavitaShelfState<KavitaReadingList>> = kavitaReadingListPager.state
+
+    private val _kavitaDestinations = MutableStateFlow<List<KavitaDestination>>(emptyList())
+    internal val kavitaDestination: StateFlow<KavitaDestination?> =
+        _kavitaDestinations.map { it.lastOrNull() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val _kavitaEntries = MutableStateFlow(KavitaEntriesState())
+    internal val kavitaEntries: StateFlow<KavitaEntriesState> = _kavitaEntries.asStateFlow()
+    private var kavitaEntriesList: KavitaReadingList? = null
+    private var kavitaEntriesJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            library.kavitaShelfConnections.collect { connections ->
+                val ids = connections.map { it.id }
+                kavitaEntriesJob?.cancel()
+                kavitaEntriesList = null
+                _kavitaEntries.value = KavitaEntriesState()
+                _kavitaDestinations.value = emptyList()
+                kavitaWantToReadPager.submit(ids, reloadIfUnchanged = true)
+                kavitaReadingListPager.submit(ids, reloadIfUnchanged = true)
+            }
+        }
+    }
+
+    internal fun openKavita(destination: KavitaDestination) = _kavitaDestinations.update { it + destination }
+
+    fun closeKavita() = _kavitaDestinations.update { it.dropLast(1) }
+
+    fun loadMoreKavitaWantToRead() = kavitaWantToReadPager.loadMore()
+
+    fun retryKavitaWantToRead() = kavitaWantToReadPager.retry()
+
+    fun loadMoreKavitaReadingLists() = kavitaReadingListPager.loadMore()
+
+    fun retryKavitaReadingLists() = kavitaReadingListPager.retry()
+
+    fun openKavitaSeries(series: KavitaWantToReadSeries) {
+        kavitaEntriesJob?.cancel()
+        kavitaEntriesList = null
+        _kavitaEntries.value = KavitaEntriesState(entries = kavitaSeriesEntries(series))
+        openKavita(KavitaDestination.Entries(series.name))
+    }
+
+    fun openKavitaReadingList(list: KavitaReadingList) {
+        kavitaEntriesList = list
+        openKavita(KavitaDestination.Entries(list.title))
+        loadKavitaEntries()
+    }
+
+    fun retryKavitaEntries() = loadKavitaEntries()
+
+    private fun loadKavitaEntries() {
+        val list = kavitaEntriesList ?: return
+        kavitaEntriesJob?.cancel()
+        _kavitaEntries.value = KavitaEntriesState(loading = true)
+        kavitaEntriesJob = viewModelScope.launch {
+            _kavitaEntries.value = try {
+                KavitaEntriesState(entries = library.kavitaReadingListEntries(list))
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                KavitaEntriesState(error = "Couldn't load this reading list. Please retry.")
+            }
+        }
+    }
+
     suspend fun linkedAudiobook(book: Book): Book? = library.linkedAudiobook(book)
 
     suspend fun linkedEbook(book: Book): Book? = library.linkedEbook(book)
 
     fun refresh() {
-        viewModelScope.launch { library.refresh() }
+        viewModelScope.launch {
+            library.refresh()
+            kavitaWantToReadPager.reload()
+            kavitaReadingListPager.reload()
+        }
     }
 
     fun dismissFromShelf(book: Book) = dismissedShelfStore.dismiss(book.uniqueKey)

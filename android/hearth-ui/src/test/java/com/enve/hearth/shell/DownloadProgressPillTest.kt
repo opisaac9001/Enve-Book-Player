@@ -63,6 +63,36 @@ class DownloadProgressPillTest {
         assertEquals("1 item, 100 percent", summary.accessibilityValue)
     }
 
+    @Test
+    fun staysVisibleForRetryableFailuresWithoutActiveTransfers() {
+        val single = downloadPillSummary(emptyList(), retryableFailures = 1)!!
+        val several = downloadPillSummary(emptyList(), retryableFailures = 3)!!
+
+        assertTrue(single.failedOnly)
+        assertFalse(single.transferring)
+        assertNull(single.fraction)
+        assertEquals("Download failed", single.label)
+        assertEquals("1 failed download, retry available", single.accessibilityValue)
+        assertEquals("Open Downloads to retry", single.actionLabel)
+        assertEquals("3 downloads failed", several.label)
+        assertEquals("3 failed downloads, retry available", several.accessibilityValue)
+    }
+
+    @Test
+    fun reportsFailuresAlongsideActiveTransfers() {
+        val summary = downloadPillSummary(listOf(downloading(0.5f)), retryableFailures = 2)!!
+
+        assertFalse(summary.failedOnly)
+        assertEquals("Downloading", summary.label)
+        assertEquals("1 item, 50 percent, 2 failed downloads, retry available", summary.accessibilityValue)
+        assertEquals("Open Downloads to retry", summary.actionLabel)
+    }
+
+    @Test
+    fun keepsPlainActionWithoutFailures() {
+        assertEquals("Open Downloads", downloadPillSummary(listOf(queued()))!!.actionLabel)
+    }
+
     private fun queued() = DownloadTransfer(DownloadTransferStatus.QUEUED, 0f)
 
     private fun downloading(progress: Float, downloadedBytes: Long = 0, totalBytes: Long = 0) =

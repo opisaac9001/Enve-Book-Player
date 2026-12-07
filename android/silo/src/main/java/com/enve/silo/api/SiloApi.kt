@@ -3,6 +3,7 @@ package com.enve.silo.api
 import com.enve.silo.dto.SiloAdminServerStatusDto
 import com.enve.silo.dto.SiloAdminStatsDto
 import com.enve.silo.dto.SiloAdminUserDto
+import com.enve.silo.dto.SiloAudiobookGroupDto
 import com.enve.silo.dto.SiloCatalogFilterVocabulary
 import com.enve.silo.dto.SiloCatalogQueryRequest
 import com.enve.silo.dto.SiloCatalogSearchCapabilities
@@ -74,6 +75,15 @@ interface SiloApi {
     suspend fun libraries(@Header("X-Profile-Id") profileId: String): Response<SiloCollection<SiloLibraryDto>>
 
     @GET("api/v2/catalog")
+    suspend fun catalogCount(
+        @Header("X-Profile-Id") profileId: String,
+        @Query("library_id") libraryId: String,
+        @Query("type") type: String,
+        @Query("limit") limit: Int = 1,
+        @Query("skip_total") skipTotal: Boolean = false,
+    ): Response<com.enve.silo.dto.SiloCatalogCountDto>
+
+    @GET("api/v2/catalog")
     suspend fun catalog(
         @Header("X-Profile-Id") profileId: String,
         @Query("library_id") libraryId: String,
@@ -111,6 +121,18 @@ interface SiloApi {
         @Query("facet") facet: String,
         @Query("limit") limit: Int = 24,
     ): Response<SiloFacetValuesResponse>
+
+    @GET("api/v2/catalog/audiobook-groups")
+    suspend fun audiobookGroups(
+        @Header("X-Profile-Id") profileId: String,
+        @Query("library_id") libraryId: String,
+        @Query("group_by") groupBy: String,
+        @Query("q") search: String?,
+        @Query("cursor") cursor: String?,
+        @Query("limit") limit: Int,
+        @Query("sort") sort: String = "name",
+        @Query("skip_total") skipTotal: Boolean = true,
+    ): Response<SiloCollection<SiloAudiobookGroupDto>>
 
     @GET("api/v2/catalog/items/{id}")
     suspend fun itemDetail(

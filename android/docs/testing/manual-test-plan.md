@@ -108,7 +108,10 @@ Use a synthetic local fixture for destructive catalog scenarios, never a custome
 
 - [ ] An EPUB opens from Hearth into the reader
 - [ ] Tapping the center toggles chrome; chrome auto-hides after idle
-- [ ] Back closes; the Librarian action opens
+- [ ] In a reflowable EPUB, open Librarian from reader controls or select a short name and choose **Who is this?**. Check that **Catch me up** draws on recent pages and excludes unread text.
+- [ ] Tap a cited source. The passage opens over the current page. Close returns to the same conversation. **Open in book** moves the reader to the source.
+- [ ] Check Librarian in Paper, Ink, OLED and monochrome e-ink. Change the Hearth accent and verify chat, model setup and the source sheet follow it.
+- [ ] Select **API Server** on a device without on-device AI, enter an OpenAI-compatible endpoint and model, and cancel the excerpt-sharing prompt. Sending again and approving should use the selected endpoint.
 - [ ] The progress ribbon seeks and the page/percentage/chapter line updates on page turn
 - [ ] Appearance: theme cards change the page live; text size, line height, and margin steppers apply; typeface picker applies; paged and scrolled both work
 - [ ] Contents: TOC navigates, bookmarks add/jump/delete, highlights jump/delete

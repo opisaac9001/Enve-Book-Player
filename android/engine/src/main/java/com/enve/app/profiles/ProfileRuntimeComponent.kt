@@ -32,6 +32,7 @@ interface ProfileRuntimeComponent {
     fun resources(): ProfileResources
     fun clubs(): com.enve.app.clubs.ClubsStore
     fun listeningPosition(): com.enve.engine.listeningposition.ListeningPositionFacade
+    fun grimmoryUpload(): com.enve.engine.library.GrimmoryUploadFacade
     fun library(): com.enve.engine.library.LibraryFacade
     fun savedBooks(): com.enve.engine.library.SavedBooksFacade
     fun downloadActivity(): com.enve.engine.downloads.DownloadActivityFacade

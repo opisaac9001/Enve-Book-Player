@@ -87,10 +87,13 @@ data class ClubPoll(
 @Serializable
 data class ClubNextUp(val nominations: List<ClubNomination>, val polls: List<ClubPoll>)
 
+data class ClubCopyLink(val clubID: String, val readID: String, val bookKey: String)
+
 interface ClubsFacade {
     val available: Boolean
     val account: StateFlow<ClubAccount?>
     val copies: StateFlow<Map<String, String>>
+    val copyLinks: StateFlow<List<ClubCopyLink>>
     val reminders: StateFlow<Set<String>>
     fun inviteLink(code: String): String
     fun recoveryKey(): String?
@@ -98,6 +101,7 @@ interface ClubsFacade {
     suspend fun restoreProfile(key: String)
     suspend fun replaceRecoveryKey()
     suspend fun endSession(delete: Boolean)
+    suspend fun canHostClubs(): Boolean
     suspend fun clubs(): List<ClubSummary>
     suspend fun createClub(name: String, read: ClubReadDraft?): String
     suspend fun join(code: String): String

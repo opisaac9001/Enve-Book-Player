@@ -98,10 +98,22 @@ data class LibraryConnectionOption(val id: String, val name: String)
 
 data class AudiobookshelfHistoryCandidate(val book: Book, val accountName: String)
 
+data class LibrarySyncOutcome(
+    val attempted: Boolean,
+    val pulled: Int,
+    val pushed: Int,
+    val failedSources: List<String>,
+)
+
 interface LibraryFacade {
     val catalogLocalBooks: Flow<List<Book>> get() = allBooks
     suspend fun remoteCatalogPage(request: RemoteLibraryRequest, cursors: Map<String, String>? = null): RemoteLibraryPage = RemoteLibraryPage()
-    suspend fun remoteCatalogFacetValues(request: RemoteLibraryRequest, facet: com.enve.core.data.provider.RemoteCatalogFacet, search: String): RemoteLibraryFacetValues = RemoteLibraryFacetValues()
+    suspend fun remoteCatalogFacetValues(
+        request: RemoteLibraryRequest,
+        facet: com.enve.core.data.provider.RemoteCatalogFacet,
+        search: String,
+        cursors: Map<String, String>? = null,
+    ): RemoteLibraryFacetValues = RemoteLibraryFacetValues()
     suspend fun remoteCatalogFilterOptions(request: RemoteLibraryRequest, search: String): RemoteLibraryFilterOptions = RemoteLibraryFilterOptions()
 
     val locallyMatchedMetadataKeys: Flow<Set<String>>
@@ -146,6 +158,11 @@ interface LibraryFacade {
     suspend fun bookOrbitCollectionsForBook(book: Book): List<BookOrbitCollectionMembership>
     suspend fun bookOrbitCollectionConnections(): List<LibraryConnectionOption>
 
+    val kavitaShelfConnections: Flow<List<LibraryConnectionOption>>
+    suspend fun kavitaWantToRead(connectionId: String, page: Int = 1): KavitaShelfPage<KavitaWantToReadSeries>
+    suspend fun kavitaReadingLists(connectionId: String, page: Int = 1): KavitaShelfPage<KavitaReadingList>
+    suspend fun kavitaReadingListEntries(list: KavitaReadingList): List<KavitaReadingListEntry>
+
     suspend fun book(bookId: String): Book?
 
     suspend fun bookDetail(book: Book): Book?
@@ -179,6 +196,9 @@ interface LibraryFacade {
 
     val refreshError: StateFlow<String?>
 
+    val syncOutcome: Flow<LibrarySyncOutcome?>
+        get() = kotlinx.coroutines.flow.flowOf(null)
+
     suspend fun dismissImportIssues(issues: List<com.enve.core.data.provider.CatalogImportIssue>)
     suspend fun refresh()
 
@@ -189,6 +209,8 @@ interface LibraryFacade {
     suspend fun setHidden(bookId: String, hidden: Boolean)
 
     fun downloadState(book: Book): Flow<LibraryDownloadState>
+    fun downloadStates(books: List<Book>): Flow<Map<String, LibraryDownloadState>>
+    fun supportsDownload(book: Book): Boolean
     suspend fun download(book: Book)
     suspend fun removeDownload(book: Book)
     suspend fun resetProgress(book: Book)

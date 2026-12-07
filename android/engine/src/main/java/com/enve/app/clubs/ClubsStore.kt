@@ -65,6 +65,8 @@ class ClubsStore @Inject constructor(
     private var local = loadState()
     private val _copies = MutableStateFlow(local.copies.mapValues { it.value.bookKey })
     override val copies = _copies.asStateFlow()
+    private val _copyLinks = MutableStateFlow(copyLinks())
+    override val copyLinks = _copyLinks.asStateFlow()
     private val _reminders = MutableStateFlow(local.reminderClubs.toSet())
     override val reminders = _reminders.asStateFlow()
     private val scheduled = mutableMapOf<String, Map<String, Long>>()
@@ -125,6 +127,15 @@ class ClubsStore @Inject constructor(
         lastWrites.clear()
         refreshCopies()
         _reminders.value = emptySet()
+    }
+
+    override suspend fun canHostClubs(): Boolean {
+        val profile: HostingProfile = call("me")
+        return when (profile.role) {
+            "admin", "host" -> true
+            null -> profile.canHost
+            else -> false
+        }
     }
 
     override suspend fun clubs(): List<ClubSummary> = call("clubs")
@@ -372,7 +383,11 @@ class ClubsStore @Inject constructor(
         if (credentials != null) vault.put(stateKey, json.encodeToString(local))
         refreshCopies()
     }
-    private fun refreshCopies() { _copies.value = local.copies.mapValues { it.value.bookKey } }
+    private fun refreshCopies() {
+        _copies.value = local.copies.mapValues { it.value.bookKey }
+        _copyLinks.value = copyLinks()
+    }
+    private fun copyLinks() = local.copies.values.map { ClubCopyLink(it.clubID, it.readID, it.bookKey) }
     private fun readPath(club: String, read: String) = "clubs/$club/reads/$read"
     private fun objectOf(vararg values: Pair<String, String?>) = buildJsonObject { values.forEach { (key, value) -> if (value != null) put(key, value) } }
 
@@ -413,6 +428,7 @@ class ClubsStore @Inject constructor(
         })
     }
 
+    @Serializable private data class HostingProfile(val role: String? = null, val canHost: Boolean = false)
     @Serializable private data class Credentials(val account: ClubAccount, val token: String, val recoveryKey: String)
     @Serializable private data class Recovery(val recoveryKey: String)
     @Serializable private data class ID(val id: String)

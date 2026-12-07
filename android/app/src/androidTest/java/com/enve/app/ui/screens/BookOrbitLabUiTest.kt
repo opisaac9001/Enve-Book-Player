@@ -114,8 +114,8 @@ class BookOrbitLabUiTest {
                 if (compose.onAllNodesWithText("Maybe later").fetchSemanticsNodes().isNotEmpty()) {
                     compose.onNodeWithText("Maybe later").performClick()
                 }
-                compose.waitUntil(15_000) { compose.onAllNodesWithText("Add a source").fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithText("Add a source").performClick()
+                compose.waitUntil(15_000) { compose.onAllNodesWithText("Connect a server").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Connect a server").performClick()
                 stage = "manual setup"
                 compose.waitUntil(10_000) { compose.onAllNodesWithText("Set up manually").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Set up manually").performClick()

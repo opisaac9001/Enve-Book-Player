@@ -4,6 +4,9 @@ import android.util.Log
 import com.enve.app.data.history.AbsCrossProviderHistorySync
 import com.enve.core.data.sync.ProviderSyncStrategy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -29,13 +32,16 @@ class RecentlyPlayedSyncService @Inject constructor(
     private val crossProviderHistory: AbsCrossProviderHistorySync,
     private val serverSync: com.enve.core.data.local.ProfileServerSyncStore,
 ) {
+    private val _lastResult = MutableStateFlow<ServerStatusSyncResult?>(null)
+    val lastResult: StateFlow<ServerStatusSyncResult?> = _lastResult.asStateFlow()
 
     suspend fun syncOnLaunch(): ServerStatusSyncResult =
         sync(trigger = ServerStatusSyncTrigger.APP_LAUNCH)
 
     suspend fun sync(trigger: ServerStatusSyncTrigger): ServerStatusSyncResult {
-        if (!serverSync.isEnabled) return ServerStatusSyncResult(0, 0, 0, emptyList())
+        if (!serverSync.isEnabled) return ServerStatusSyncResult(0, 0, 0, emptyList()).also { _lastResult.value = it }
         val result = dispatchProviderSync(strategies, trigger)
+        _lastResult.value = result
         crossProviderHistory.syncAll()
         return result
     }

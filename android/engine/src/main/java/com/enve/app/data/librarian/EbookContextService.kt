@@ -14,13 +14,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.select.NodeTraversor
+import org.jsoup.select.NodeVisitor
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.publication.services.positionsByReadingOrder
+import org.readium.r2.shared.util.data.decodeString
+import org.readium.r2.shared.util.mediatype.MediaType
 import org.readium.r2.shared.util.getOrElse
 import java.io.File
 import java.io.FileOutputStream
@@ -48,41 +57,35 @@ class EbookContextService @Inject constructor(
     private val _statusByBook = MutableStateFlow<Map<String, String>>(emptyMap())
     val statusByBook: StateFlow<Map<String, String>> = _statusByBook.asStateFlow()
 
-    suspend fun contextFor(book: LibrarianBookRef): EbookContext {
-        store.load(book.stableId)?.takeIf { it.chunks.isNotEmpty() }?.let { return it }
-        return prepareContext(book)
+    private val preparationMutex = Mutex()
+
+    suspend fun prepareContext(book: LibrarianBookRef, readingAnchor: LibrarianReadingAnchor? = null): EbookContext {
+        val publication = readingAnchor?.publicationPath?.let(::File)
+        val cacheKey = if (publication == null) book.stableId else {
+            val digest = readingAnchor.publicationSha256 ?: withContext(Dispatchers.IO) { publication.sha256() }
+            "${book.stableId}:epub-paragraphs:$digest"
+        }
+        return preparationMutex.withLock {
+            store.load(cacheKey)?.takeIf { it.chunks.isNotEmpty() } ?: buildContext(book, cacheKey, publication)
+        }
     }
 
-    suspend fun prepareContext(book: LibrarianBookRef): EbookContext {
-        store.load(book.stableId)?.takeIf { it.chunks.isNotEmpty() }?.let { return it }
-        if (_buildingBookIds.value.contains(book.stableId)) {
-            return store.load(book.stableId) ?: EbookContext(
-                manifest = EbookContextManifest(
-                    bookStableId = book.stableId,
-                    status = BookContextStatus.GENERATING,
-                    createdAtEpochMs = System.currentTimeMillis(),
-                    updatedAtEpochMs = System.currentTimeMillis(),
-                    chunkCount = 0,
-                ),
-                chunks = emptyList(),
-            )
-        }
-
+    private suspend fun buildContext(book: LibrarianBookRef, cacheKey: String, publication: File?): EbookContext {
         _buildingBookIds.update { it + book.stableId }
         _progressByBook.update { it + (book.stableId to 0.0) }
         _statusByBook.update { it + (book.stableId to "Preparing ebook text") }
 
         return try {
-            store.markGenerating(book.stableId)
-            val file = resolveEpub(book)
-            val chunks = buildContext(book, file)
+            store.markGenerating(cacheKey)
+            val file = publication ?: resolveEpub(book)
+            val chunks = withContext(Dispatchers.IO) { buildContext(book, file) }
             if (chunks.isEmpty()) throw EbookContextException("Enve could not find readable text in this ebook.")
-            store.save(book.stableId, chunks)
+            store.save(cacheKey, chunks)
             _progressByBook.update { it + (book.stableId to 1.0) }
             _statusByBook.update { it - book.stableId }
-            store.load(book.stableId) ?: EbookContext(
+            store.load(cacheKey) ?: EbookContext(
                 manifest = EbookContextManifest(
-                    bookStableId = book.stableId,
+                    bookStableId = cacheKey,
                     status = BookContextStatus.READY,
                     createdAtEpochMs = System.currentTimeMillis(),
                     updatedAtEpochMs = System.currentTimeMillis(),
@@ -97,7 +100,7 @@ class EbookContextService @Inject constructor(
             val friendly = (error as? EbookContextException)?.message
                 ?: "The book's text couldn't be prepared."
             android.util.Log.w("EbookContextService", "prepareContext failed for ${book.title}", error)
-            runCatching { store.markFailed(book.stableId, friendly) }
+            runCatching { store.markFailed(cacheKey, friendly) }
             _statusByBook.update { it + (book.stableId to friendly) }
             throw if (error is EbookContextException) error else EbookContextException(friendly)
         } finally {
@@ -120,12 +123,12 @@ class EbookContextService @Inject constructor(
     }
 
     private suspend fun downloadSource(book: LibrarianBookRef): File = withContext(Dispatchers.IO) {
-        val downloadUrl = aggregatorRepository.getEbookDownloadUrl(book.bookId, book.source, book.connectionId)
-            ?: grimmoryRepository.getEbookDownloadUrl(book.bookId)
         val dir = File(locations.cacheDirectory, "librarian-ebook-sources").also { it.mkdirs() }
         val safeName = fileSafeName(book.stableId)
         val cached = File(dir, "$safeName.${book.sourceFormat.extension}")
         if (cached.exists() && cached.length() > 0L) return@withContext cached
+        val downloadUrl = aggregatorRepository.getEbookDownloadUrl(book.bookId, book.source, book.connectionId)
+            ?: grimmoryRepository.getEbookDownloadUrl(book.bookId)
 
         if (downloadUrl.startsWith("content://") || downloadUrl.startsWith("file://")) {
             val temp = File(dir, "$safeName.tmp")
@@ -210,8 +213,9 @@ class EbookContextService @Inject constructor(
             _progressByBook.update {
                 it + (book.stableId to (0.35 + (index.toDouble() / readingOrder.size.toDouble()) * 0.6).coerceIn(0.35, 0.95))
             }
+            if (!(link.mediaType ?: MediaType.XHTML).isHtml) return@forEachIndexed
             val text = readPlainText(publication, link)
-            if (text.length <= 20) return@forEachIndexed
+            if (text.isBlank()) return@forEachIndexed
 
             val positions = positionsByReadingOrder.getOrNull(index).orEmpty()
             val fallbackStart = index.toDouble() / readingOrder.size.toDouble()
@@ -240,8 +244,8 @@ class EbookContextService @Inject constructor(
         val resource = publication.get(link) ?: return ""
         return try {
             val bytes = resource.read().getOrElse { return "" }
-            val html = bytes.toString(Charsets.UTF_8)
-            Jsoup.parse(html).text().replace(Regex("\\s+"), " ").trim()
+            val html = bytes.decodeString().getOrElse { return "" }
+            readableBodyText(html)
         } finally {
             resource.close()
         }
@@ -276,4 +280,33 @@ class EbookContextService @Inject constructor(
             .digest(stableId.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
+}
+
+internal fun readableBodyText(html: String): String {
+    val body = Jsoup.parse(html).body()
+    body.select("script, style, template, noscript, [hidden], [aria-hidden=true], [role=doc-footnote], [role=doc-endnote]").remove()
+    body.getElementsByAttribute("epub:type").filter { element ->
+        element.attr("epub:type").split(' ').any { it == "footnote" || it == "endnote" }
+    }.forEach { it.remove() }
+    val paragraphs = mutableListOf<String>()
+    val current = StringBuilder()
+    fun finishParagraph() {
+        if (current.isEmpty()) return
+        val text = compactReadingText(current.toString())
+        if (text.isNotEmpty()) paragraphs += text
+        current.clear()
+    }
+    NodeTraversor.traverse(object : NodeVisitor {
+        override fun head(node: Node, depth: Int) {
+            when (node) {
+                is TextNode -> current.append(node.wholeText)
+                is Element -> if (node.isBlock || node.normalName() == "br") finishParagraph()
+            }
+        }
+
+        override fun tail(node: Node, depth: Int) {
+            if (node is Element && node.isBlock) finishParagraph()
+        }
+    }, body)
+    return paragraphs.joinToString("\n")
 }

@@ -1,5 +1,7 @@
 package com.enve.app.data.librarian
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.BreakIterator
 import java.util.Locale
 import javax.inject.Inject
@@ -19,13 +21,20 @@ class EnveLibrarianService @Inject constructor(
         book: LibrarianBookRef,
         scope: BookIntelligenceScope,
         currentProgress: Double,
+        readingAnchor: LibrarianReadingAnchor? = null,
+        requestRemoteConsent: suspend (String) -> Boolean = { false },
     ): LibrarianAnswer {
         val trimmed = question.trim()
         if (trimmed.isBlank()) throw EnveLibrarianException("Ask a question first.")
-        contextService.contextFor(book)
-        val context = contextRetriever.contextForWithFallback(book, scope, currentProgress, trimmed)
+        val ebook = contextService.prepareContext(book, readingAnchor)
+        val context = if (readingAnchor == null) {
+            contextRetriever.contextForWithFallback(book, scope, currentProgress, trimmed)
+        } else {
+            withContext(Dispatchers.Default) { readingContext(ebook.chunks, readingAnchor, scope, trimmed) }
+        }
+        if (readingAnchor != null && context.isEmpty) return LibrarianAnswer(INSUFFICIENT_READING_CONTEXT, "Enve Librarian")
         if (context.isEmpty) throw EnveLibrarianException("Prepare local book context before asking Enve Librarian.")
-        val answer = engineManager.answer(trimmed, book, context)
+        val answer = engineManager.answer(trimmed, book, context, requestRemoteConsent = requestRemoteConsent)
         return answer.copy(text = answer.text.sanitizeLibrarianAnswer())
     }
 }
@@ -45,6 +54,7 @@ class LocalExtractiveLibrarianEngine @Inject constructor() : LibrarianGeneration
         )
 
     override suspend fun answer(question: String, book: LibrarianBookRef, context: BookContextResult): LibrarianAnswer {
+        if (context.citations.isNotEmpty()) return context.extractiveReadingAnswer(question, title)
         val sentences = context.text.sentences()
         if (sentences.isEmpty()) return LibrarianAnswer("I don't see that in the local context just yet.", title)
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import com.enve.app.viewmodel.ChapterMark
 import com.enve.app.viewmodel.PageMark
 import androidx.compose.ui.text.style.TextOverflow
+import org.readium.r2.shared.publication.Locator
 import kotlin.math.roundToInt
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -130,7 +131,6 @@ import com.enve.hearth.design.HearthPalette
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.LocalHearth
 import com.enve.hearth.design.LocalHearthEink
-import com.enve.hearth.design.Overline
 import com.enve.hearth.design.parseHexColor
 
 @Composable
@@ -142,6 +142,7 @@ fun HearthReaderChrome(
     paletteStyle: HearthPaletteStyle,
     onBack: () -> Unit,
     onAskLibrarian: () -> Unit,
+    onLookupSelection: ((Locator) -> Unit)?,
     onMarkFinished: suspend () -> Boolean,
     onVerticalMarginsChanged: (Float) -> Unit,
     einkActive: Boolean,
@@ -259,6 +260,7 @@ fun HearthReaderChrome(
                                     onAddNote = { vm.addStandaloneNote() },
                                     onAnnotations = { vm.showAnnotationsSheet(true) },
                                     onLibrarian = onAskLibrarian,
+                                    readerLibrarian = onLookupSelection != null,
                                     showContents = state.readAlongActive,
                                     onContents = { vm.showToc(true) },
                                 )
@@ -283,6 +285,7 @@ fun HearthReaderChrome(
                                 onAddNote = { vm.addStandaloneNote() },
                                 onAnnotations = { vm.showAnnotationsSheet(true) },
                                 onLibrarian = onAskLibrarian,
+                                readerLibrarian = onLookupSelection != null,
                                 showContents = state.readAlongActive,
                                 onContents = { vm.showToc(true) },
                             )
@@ -430,6 +433,10 @@ fun HearthReaderChrome(
                                 vm.showAnnotationDialog(true)
                             },
                             onDictionary = vm::define,
+                            onLookup = onLookupSelection?.let { lookup ->
+                                state.pendingSelection?.takeIf { it.text.highlight.orEmpty().trim().length in 1..120 }
+                                    ?.let { locator -> { lookup(locator) } }
+                            },
                             onShare = {
                                 val quote = state.selectionText
                                 if (quote.isNotBlank()) {
@@ -619,6 +626,7 @@ private fun TopVeil(
     onAddNote: () -> Unit,
     onAnnotations: () -> Unit,
     onLibrarian: () -> Unit,
+    readerLibrarian: Boolean,
     showContents: Boolean,
     onContents: () -> Unit,
 ) {
@@ -636,7 +644,20 @@ private fun TopVeil(
         ) {
             GlyphBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Close", onBack, palette.text)
             Spacer(Modifier.width(Hearth.Spacing.S))
-            Overline(title, modifier = Modifier.weight(1f))
+            Text(title.uppercase(), modifier = Modifier.weight(1f), style = HearthText.Overline,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.textSecondary)
+            if (readerLibrarian && LocalConfiguration.current.screenWidthDp >= 360) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(if (eink.sharpCorners) 0.dp else Hearth.Radius.Inner))
+                        .clickable(role = Role.Button, onClick = onLibrarian)
+                        .height(48.dp).padding(horizontal = Hearth.Spacing.S),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS),
+                ) {
+                    Icon(Icons.Outlined.AutoStories, null, tint = palette.text, modifier = Modifier.size(18.dp))
+                    Text("Librarian", style = HearthText.Label, color = palette.text)
+                }
+            } else if (readerLibrarian) GlyphBtn(Icons.Outlined.AutoStories, "Librarian", onLibrarian, palette.text)
             GlyphBtn(Icons.Outlined.BookmarkAdd, "Bookmark this page", { haptics.confirm(); onBookmark() }, palette.textSecondary)
             Box {
                 GlyphBtn(Icons.Outlined.MoreHoriz, "More", { onMenuExpandedChange(true) }, palette.textSecondary)
@@ -660,9 +681,9 @@ private fun TopVeil(
                         )
                     }
                     if (showContents) item("Contents", Icons.AutoMirrored.Outlined.List, onContents)
+                    if (!readerLibrarian) item("Ask the Librarian", Icons.Outlined.AutoStories, onLibrarian)
                     item("New note", Icons.Outlined.Edit, onAddNote)
                     item("Notes & highlights", Icons.AutoMirrored.Outlined.StickyNote2, onAnnotations)
-                    item("Ask the Librarian", Icons.Outlined.AutoStories, onLibrarian)
                 }
             }
         }
@@ -928,6 +949,7 @@ private fun SelectionPalette(
     onCopy: () -> Unit,
     onNote: () -> Unit,
     onDictionary: () -> Unit,
+    onLookup: (() -> Unit)?,
     onShare: () -> Unit,
     onSpeak: () -> Unit,
     onListen: (() -> Unit)?,
@@ -957,6 +979,8 @@ private fun SelectionPalette(
         Box(Modifier.padding(horizontal = Hearth.Spacing.XS).width(1.dp).height(24.dp).background(palette.hairline))
         StyleGlyph(Icons.Outlined.Edit, "Note", onNote)
         StyleGlyph(Icons.Outlined.ContentCopy, "Copy") { haptics.confirm(); onCopy() }
+        val compact = LocalConfiguration.current.screenWidthDp < 440
+        if (!compact && onLookup != null) StyleGlyph(Icons.Outlined.AutoStories, "Who is this?", onLookup)
         StyleGlyph(Icons.AutoMirrored.Outlined.MenuBook, "Define", onDictionary)
         Box {
             StyleGlyph(Icons.Outlined.MoreHoriz, "More") { moreMenu = true }
@@ -978,6 +1002,7 @@ private fun SelectionPalette(
                         ),
                     )
                 }
+                if (compact && onLookup != null) item("Who is this?", Icons.Outlined.AutoStories, onLookup)
                 item("Underline", Icons.Outlined.FormatUnderlined) { haptics.confirm(); onApply(AnnotationStyle.UNDERLINE, ink) }
                 item("Strikethrough", Icons.Outlined.FormatStrikethrough) { haptics.confirm(); onApply(AnnotationStyle.STRIKETHROUGH, ink) }
                 item("Squiggle", Icons.Outlined.Gesture) { haptics.confirm(); onApply(AnnotationStyle.SQUIGGLY, ink) }

@@ -90,6 +90,24 @@ interface GrimmoryApi {
         @Body filter: KavitaSeriesFilterDto,
     ): Response<List<KavitaSeriesDto>>
 
+    @POST("api/want-to-read/v2")
+    suspend fun kavitaWantToRead(
+        @Query("pageNumber") pageNumber: Int,
+        @Query("pageSize") pageSize: Int,
+        @Body filter: KavitaSeriesFilterDto,
+    ): Response<List<KavitaSeriesDto>>
+
+    @POST("api/ReadingList/lists")
+    suspend fun kavitaReadingLists(
+        @Query("includePromoted") includePromoted: Boolean,
+        @Query("sortByLastModified") sortByLastModified: Boolean,
+        @Query("pageNumber") pageNumber: Int,
+        @Query("pageSize") pageSize: Int,
+    ): Response<List<KavitaReadingListDto>>
+
+    @GET("api/ReadingList/items")
+    suspend fun kavitaReadingListItems(@Query("readingListId") readingListId: Int): Response<List<KavitaReadingListItemDto>>
+
     @GET("api/Series/volumes")
     suspend fun kavitaVolumes(@Query("seriesId") seriesId: Int): Response<List<KavitaVolumeDto>>
 
@@ -139,6 +157,32 @@ interface GrimmoryApi {
         @Query("Limit") limit: Int = 100,
         @Query("StartIndex") startIndex: Int = 0,
     ): Response<MediaBrowserItemsDto>
+
+    @GET("api/v1/books/{bookId}")
+    fun getUploadMatchFiles(@Path("bookId") bookId: String): retrofit2.Call<LegacyBookloreBookDto>
+
+    @GET("api/v1/books/page")
+    fun getUploadCandidates(@Query("facet") facets: List<String>, @Query("page") page: Int,
+        @Query("sort") sort: String = "-addedOn", @Query("size") size: Int = GRIMMORY_MAX_PAGE_SIZE,
+    ): retrofit2.Call<GrimmoryBrowsePage<LegacyBookloreBookDto>>
+
+    @Streaming
+    @GET("api/v1/books/{bookId}/download")
+    fun downloadUploadedEpub(@Path("bookId") bookId: String): retrofit2.Call<ResponseBody>
+
+    @POST("api/v1/books/progress")
+    fun writeUploadProgress(@Body request: GrimmoryProgressRequest): retrofit2.Call<Unit>
+
+    @Multipart
+    @POST("api/v1/files/upload")
+    fun uploadEpub(
+        @Query("libraryId") libraryId: String,
+        @Query("pathId") pathId: String,
+        @Part file: okhttp3.MultipartBody.Part,
+    ): retrofit2.Call<Void>
+
+    @PUT("api/v1/libraries/{id}/refresh")
+    fun scanUploadLibrary(@Path("id") id: String): retrofit2.Call<Void>
 
     @GET("api/v1/libraries")
     suspend fun getLibraries(): Response<List<LibraryDto>>

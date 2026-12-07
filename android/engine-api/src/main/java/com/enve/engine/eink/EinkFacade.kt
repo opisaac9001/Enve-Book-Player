@@ -8,6 +8,8 @@ interface EinkFacade {
 
     fun requestFullRefresh(view: View)
 
+    fun requestPageTurnRefresh(view: View)
+
     suspend fun setMode(mode: EinkMode)
     suspend fun setRefreshStrength(strength: Int)
     suspend fun setBoldText(enabled: Boolean)

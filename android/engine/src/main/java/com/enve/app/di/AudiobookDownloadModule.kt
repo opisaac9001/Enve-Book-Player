@@ -11,6 +11,7 @@ import com.enve.app.data.offline.resolvers.PlexTrackResolver
 import com.enve.app.data.offline.resolvers.SiloTrackResolver
 import com.enve.app.data.offline.resolvers.StorytellerTrackResolver
 import com.enve.app.data.offline.resolvers.TorBoxTrackResolver
+import com.enve.app.data.offline.resolvers.WebDavTrackResolver
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -20,6 +21,16 @@ import dagger.multibindings.IntoMap
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class AudiobookDownloadModule {
+
+    @Binds
+    @IntoMap
+    @AudiobookTrackResolverKey(BookSource.WEBDAV)
+    abstract fun bindWebDavResolver(impl: WebDavTrackResolver): AudiobookTrackResolver
+
+    @Binds
+    @IntoMap
+    @AudiobookTrackResolverKey(BookSource.PREMIUMIZE)
+    abstract fun bindPremiumizeResolver(impl: WebDavTrackResolver): AudiobookTrackResolver
 
     @Binds
     @IntoMap

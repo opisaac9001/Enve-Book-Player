@@ -1,7 +1,6 @@
 package com.enve.app.viewmodel
 
 import android.net.Uri
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.enve.app.data.librarian.BookIntelligenceScope
@@ -13,6 +12,8 @@ import com.enve.app.data.librarian.LibrarianEnginePreference
 import com.enve.app.data.librarian.LibrarianEngineStatus
 import com.enve.app.data.librarian.LibrarianBookRef
 import com.enve.app.data.librarian.LibrarianConversationStore
+import com.enve.app.data.librarian.LibrarianReadingAnchor
+import com.enve.app.data.librarian.LibrarianRemoteConsentDeclined
 import com.enve.app.data.librarian.LibrarianRemoteServerSettings
 import com.enve.app.data.librarian.LibrarianMessage
 import com.enve.app.data.librarian.LibrarianMessageRole
@@ -25,7 +26,10 @@ import com.enve.core.data.local.toBook
 import com.enve.core.data.model.Book
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +49,8 @@ data class PreviousBookSummaryChoice(
 
 data class EnveLibrarianUiState(
     val book: LibrarianBookRef? = null,
+    val consentEndpoint: String? = null,
+    val selectedName: String? = null,
     val messages: List<LibrarianMessage> = emptyList(),
     val selectedScope: BookIntelligenceScope = BookIntelligenceScope.PREVIOUS_CHAPTER,
     val isPreparingContext: Boolean = false,
@@ -84,21 +90,16 @@ class EnveLibrarianViewModel @Inject constructor(
     val state: StateFlow<EnveLibrarianUiState> = _state.asStateFlow()
 
     private var prepareJob: Job? = null
-
+    private var initializeJob: Job? = null
+    private var sendJob: Job? = null
+    private var readingAnchor: LibrarianReadingAnchor? = null
+    private var approvedEndpoint: String? = null
+    private var consentDecision: CompletableDeferred<Boolean>? = null
+    private var pendingLookup: String? = null
     private var remoteApiKeyDirty = false
 
     init {
         viewModelScope.launch { observeModelDownload() }
-        viewModelScope.launch {
-            val settings = engineManager.remoteServerSettings()
-            _state.update {
-                it.copy(
-                    remoteServerUrl = settings.serverUrl,
-                    remoteServerModel = settings.model,
-                    remoteServerHasStoredKey = engineManager.hasRemoteApiKey(),
-                )
-            }
-        }
     }
 
     private suspend fun observeModelDownload() {
@@ -136,23 +137,73 @@ class EnveLibrarianViewModel @Inject constructor(
         }
     }
 
-    fun initialize(book: LibrarianBookRef) {
-        if (_state.value.book?.stableId == book.stableId) return
-        _state.value = EnveLibrarianUiState(book = book)
-        viewModelScope.launch {
+    fun initialize(book: LibrarianBookRef, readingAnchor: LibrarianReadingAnchor? = null) {
+        if (_state.value.book?.stableId == book.stableId && this.readingAnchor == readingAnchor) return
+        endReadingSession()
+        this.readingAnchor = readingAnchor
+        pendingLookup = readingAnchor?.takeIf { it.selected }?.highlight?.trim()?.takeIf(String::isNotEmpty)
+        _state.value = EnveLibrarianUiState(
+            book = book,
+            selectedName = readingAnchor?.takeIf { it.selected }?.highlight,
+            selectedScope = if (readingAnchor != null) BookIntelligenceScope.BOOK_SO_FAR else BookIntelligenceScope.PREVIOUS_CHAPTER,
+            isPreparingContext = true,
+        )
+        initializeJob = viewModelScope.launch {
             val selectedEngine = engineManager.selectedPreference()
+            val settings = engineManager.remoteServerSettings()
             val engineStatuses = engineManager.refreshStatuses()
-            val messages = conversationStore.load(book.stableId, fallbackStableId = book.legacyStableId)
+            val messages = if (readingAnchor == null) {
+                conversationStore.load(book.stableId, fallbackStableId = book.legacyStableId)
+            } else emptyList()
             _state.update {
                 it.copy(
                     messages = messages,
                     selectedEngine = selectedEngine,
                     engineStatuses = engineStatuses,
+                    remoteServerUrl = settings.serverUrl,
+                    remoteServerModel = settings.model,
+                    remoteServerHasStoredKey = engineManager.hasRemoteApiKey(settings),
                     recommendedModel = engineManager.recommendedModel,
                 )
             }
             prepareContext()
         }
+    }
+
+    fun endReadingSession() {
+        initializeJob?.cancel()
+        prepareJob?.cancel()
+        sendJob?.cancel()
+        consentDecision?.cancel()
+        consentDecision = null
+        approvedEndpoint = null
+        remoteApiKeyDirty = false
+        readingAnchor = null
+        pendingLookup = null
+        _state.value = EnveLibrarianUiState()
+    }
+
+    private suspend fun requestRemoteConsent(endpoint: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        if (approvedEndpoint == endpoint) return@withContext true
+        val decision = CompletableDeferred<Boolean>()
+        consentDecision = decision
+        _state.update { it.copy(consentEndpoint = endpoint) }
+        try {
+            decision.await().also { if (it) approvedEndpoint = endpoint }
+        } finally {
+            if (consentDecision === decision) {
+                consentDecision = null
+                _state.update { it.copy(consentEndpoint = null) }
+            }
+        }
+    }
+
+    fun confirmRemoteConsent() {
+        consentDecision?.complete(true)
+    }
+
+    fun dismissRemoteConsent() {
+        consentDecision?.complete(false)
     }
 
     fun setScope(scope: BookIntelligenceScope) {
@@ -172,13 +223,17 @@ class EnveLibrarianViewModel @Inject constructor(
                 )
             }
             try {
-                ebookContextService.prepareContext(book)
+                ebookContextService.prepareContext(book, readingAnchor)
                 _state.update {
                     it.copy(
                         isPreparingContext = false,
                         contextStatusText = null,
                         contextProgress = 1.0,
                     )
+                }
+                pendingLookup?.let { name ->
+                    pendingLookup = null
+                    send("Who or what is $name?")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -196,7 +251,8 @@ class EnveLibrarianViewModel @Inject constructor(
 
     fun refreshContextStatus() {
         val book = _state.value.book ?: return
-        val building = ebookContextService.buildingBookIds.value.contains(book.stableId)
+        val building = initializeJob?.isActive == true || prepareJob?.isActive == true ||
+            ebookContextService.buildingBookIds.value.contains(book.stableId)
         _state.update {
             it.copy(
                 isPreparingContext = building,
@@ -233,7 +289,21 @@ class EnveLibrarianViewModel @Inject constructor(
     }
 
     fun setRemoteServerUrl(value: String) {
-        _state.update { it.copy(remoteServerUrl = value) }
+        val settings = LibrarianRemoteServerSettings(value)
+        val previousEndpoint = LibrarianRemoteServerSettings(_state.value.remoteServerUrl).normalizedBaseUrl
+        if (settings.normalizedBaseUrl == previousEndpoint) {
+            _state.update { it.copy(remoteServerUrl = value) }
+            return
+        }
+        remoteApiKeyDirty = false
+        _state.update {
+            it.copy(
+                remoteServerUrl = value,
+                remoteServerApiKey = "",
+                remoteServerHasStoredKey = engineManager.hasRemoteApiKey(settings),
+                remoteServerModels = emptyList(),
+            )
+        }
     }
 
     fun setRemoteServerModel(value: String) {
@@ -246,7 +316,15 @@ class EnveLibrarianViewModel @Inject constructor(
     }
 
     fun saveRemoteServerSettings() {
-        viewModelScope.launch { persistRemoteServerSettings() }
+        viewModelScope.launch {
+            try {
+                persistRemoteServerSettings()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(alertMessage = e.message ?: "Could not save the API server.") }
+            }
+        }
     }
 
     fun testRemoteServer() {
@@ -254,8 +332,12 @@ class EnveLibrarianViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(isTestingRemoteServer = true, alertMessage = null) }
             try {
-                persistRemoteServerSettings()
-                val models = engineManager.testRemoteServer()
+                val settings = persistRemoteServerSettings()
+                val models = engineManager.testRemoteServer(settings)
+                if (LibrarianRemoteServerSettings(_state.value.remoteServerUrl).normalizedBaseUrl != settings.normalizedBaseUrl) {
+                    _state.update { it.copy(isTestingRemoteServer = false) }
+                    return@launch
+                }
                 val autoSelected = _state.value.remoteServerModel.ifBlank { models.firstOrNull().orEmpty() }
                 _state.update {
                     it.copy(
@@ -264,7 +346,7 @@ class EnveLibrarianViewModel @Inject constructor(
                         remoteServerModel = autoSelected,
                     )
                 }
-                if (autoSelected.isNotBlank()) persistRemoteServerSettings()
+                if (settings.model.isEmpty() && autoSelected.isNotBlank()) persistRemoteServerSettings()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -272,31 +354,29 @@ class EnveLibrarianViewModel @Inject constructor(
                     it.copy(
                         isTestingRemoteServer = false,
                         remoteServerModels = emptyList(),
-                        alertMessage = e.message ?: "Could not reach the local server.",
+                        alertMessage = e.message ?: "Could not reach the API server.",
                     )
                 }
             }
         }
     }
 
-    private suspend fun persistRemoteServerSettings() {
+    private suspend fun persistRemoteServerSettings(): LibrarianRemoteServerSettings {
         val current = _state.value
-        if (remoteApiKeyDirty) {
-            engineManager.saveRemoteApiKey(current.remoteServerApiKey)
+        val settings = LibrarianRemoteServerSettings(current.remoteServerUrl.trim(), current.remoteServerModel.trim())
+        val key = current.remoteServerApiKey.takeIf { remoteApiKeyDirty }
+        engineManager.saveRemoteServerSettings(settings, key)
+        if (_state.value.remoteServerUrl == current.remoteServerUrl && _state.value.remoteServerApiKey == current.remoteServerApiKey) {
             remoteApiKeyDirty = false
+            _state.update {
+                it.copy(
+                    engineStatuses = engineManager.statuses.value,
+                    remoteServerApiKey = "",
+                    remoteServerHasStoredKey = engineManager.hasRemoteApiKey(settings),
+                )
+            }
         }
-        engineManager.saveRemoteServerSettings(
-            LibrarianRemoteServerSettings(
-                serverUrl = current.remoteServerUrl.trim(),
-                model = current.remoteServerModel.trim(),
-            )
-        )
-        _state.update {
-            it.copy(
-                engineStatuses = engineManager.statuses.value,
-                remoteServerHasStoredKey = engineManager.hasRemoteApiKey(),
-            )
-        }
+        return settings
     }
 
     fun downloadGeminiNano() {
@@ -422,86 +502,74 @@ class EnveLibrarianViewModel @Inject constructor(
     }
 
     fun send(question: String) {
-        val trimmed = question.trim()
-        val current = _state.value
-        val book = current.book ?: return
-        if (trimmed.isBlank() || current.isSending) return
-
-        viewModelScope.launch {
-            Log.i(
-                TAG,
-                "send started bookId=${book.bookId} engine=${current.selectedEngine} scope=${current.selectedScope} questionChars=${trimmed.length}"
-            )
-            val user = LibrarianMessage(
-                role = LibrarianMessageRole.USER,
-                text = trimmed,
-                scope = current.selectedScope,
-            )
-            val withUser = _state.value.messages + user
-            _state.update {
-                it.copy(
-                    messages = withUser,
-                    isSending = true,
-                    sendStatusText = "Preparing context",
-                    alertMessage = null,
-                )
-            }
-            conversationStore.save(book.stableId, withUser)
-
-            if (ebookContextService.buildingBookIds.value.contains(book.stableId)) {
-                _state.update { it.copy(sendStatusText = "Reading the book's text") }
-                withTimeoutOrNull(60_000L) {
-                    ebookContextService.buildingBookIds.first { book.stableId !in it }
-                }
-            }
-
-            val freshProgress = bookCacheDao.getById(book.bookId)?.toBook()
-                ?.let { fresh -> maxOf(book.currentProgress, (fresh.epubProgress ?: fresh.readProgress).toDouble()) }
-                ?: book.currentProgress
-
-            val answer = try {
-                _state.update { it.copy(sendStatusText = thinkingStatusText()) }
-                val resolved = librarianService.answer(
-                    question = trimmed,
-                    book = book,
-                    scope = _state.value.selectedScope,
-                    currentProgress = freshProgress,
-                )
-                Log.i(
-                    TAG,
-                    "send received answer engine=${resolved.engineTitle} answerChars=${resolved.text.length}"
-                )
-                resolved
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "send failed: ${e.message}", e)
-                LibrarianAnswer(
-                    text = e.message ?: "Enve Librarian could not answer from the local context.",
-                    engineTitle = "Unavailable",
-                )
-            }
-
-            val finalMessages = _state.value.messages + LibrarianMessage(
-                role = LibrarianMessageRole.ASSISTANT,
-                text = answer.text,
-                scope = _state.value.selectedScope,
-                engineTitle = answer.engineTitle,
-            )
-            _state.update {
-                it.copy(
-                    messages = finalMessages,
-                    isSending = false,
-                    sendStatusText = null,
-                )
-            }
-            Log.i(TAG, "send finished messages=${finalMessages.size}")
-            conversationStore.save(book.stableId, finalMessages)
-        }
+        val book = _state.value.book ?: return
+        sendRequest(book, question.trim(), _state.value.selectedScope, readingAnchor)
     }
 
     fun sendCatchUp() {
-        send("Catch me up on the last part of the previous chapter.")
+        val book = _state.value.book ?: return
+        sendRequest(book, "Catch me up.", BookIntelligenceScope.RECENT_PAGES, readingAnchor)
+    }
+
+    private fun sendRequest(
+        source: LibrarianBookRef,
+        question: String,
+        scope: BookIntelligenceScope,
+        anchor: LibrarianReadingAnchor?,
+        displayQuestion: String = question,
+    ) {
+        val current = _state.value
+        val book = current.book ?: return
+        if (question.isBlank() || current.isSending || current.isPreparingContext) return
+        val user = LibrarianMessage(role = LibrarianMessageRole.USER, text = displayQuestion, scope = scope)
+        val withUser = current.messages + user
+        _state.update {
+            it.copy(
+                isSending = true,
+                sendStatusText = "Preparing context",
+                previousBookChoices = emptyList(),
+                alertMessage = null,
+            )
+        }
+        sendJob = viewModelScope.launch {
+            val answer = try {
+                if (ebookContextService.buildingBookIds.value.contains(source.stableId)) {
+                    _state.update { it.copy(sendStatusText = "Reading the book's text") }
+                    withTimeoutOrNull(60_000L) {
+                        ebookContextService.buildingBookIds.first { source.stableId !in it }
+                    }
+                }
+                val progress = if (anchor == null && source.stableId == book.stableId) {
+                    val cached = bookCacheDao.getByIdAndConnection(source.bookId, source.connectionId)?.toBook()
+                    maxOf(source.currentProgress, (cached?.epubProgress ?: cached?.readProgress ?: 0f).toDouble())
+                } else source.currentProgress
+                _state.update { it.copy(sendStatusText = thinkingStatusText()) }
+                librarianService.answer(
+                    question = question,
+                    book = source,
+                    scope = scope,
+                    currentProgress = progress,
+                    readingAnchor = anchor,
+                    requestRemoteConsent = ::requestRemoteConsent,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LibrarianRemoteConsentDeclined) {
+                _state.update { it.copy(isSending = false, sendStatusText = null) }
+                return@launch
+            } catch (e: Exception) {
+                LibrarianAnswer(e.message ?: "Enve Librarian could not answer from the local context.", "Unavailable")
+            }
+            val messages = withUser + LibrarianMessage(
+                role = LibrarianMessageRole.ASSISTANT,
+                text = answer.text,
+                scope = scope,
+                engineTitle = answer.engineTitle,
+                citations = answer.citations,
+            )
+            _state.update { it.copy(messages = messages, sendStatusText = null, isSending = false) }
+            if (readingAnchor == null) conversationStore.save(book.stableId, messages)
+        }
     }
 
     fun choosePreviousBookSummary() {
@@ -565,70 +633,20 @@ class EnveLibrarianViewModel @Inject constructor(
     }
 
     fun summarizePreviousBook(choice: PreviousBookSummaryChoice) {
-        val current = _state.value
-        val currentBook = current.book ?: return
-        if (current.isSending || current.isPreparingContext) return
-
-        viewModelScope.launch {
-            val prompt = "Summarize previous book: ${choice.title}"
-            val user = LibrarianMessage(
-                role = LibrarianMessageRole.USER,
-                text = prompt,
-                scope = BookIntelligenceScope.BOOK_SO_FAR,
-            )
-            val withUser = _state.value.messages + user
-            _state.update {
-                it.copy(
-                    messages = withUser,
-                    previousBookChoices = emptyList(),
-                    isLoadingPreviousBookChoices = false,
-                    isSending = true,
-                    sendStatusText = "Preparing ${choice.title}",
-                    alertMessage = null,
-                )
-            }
-            conversationStore.save(currentBook.stableId, withUser)
-
-            val answer = try {
-                _state.update { it.copy(sendStatusText = thinkingStatusText()) }
-                librarianService.answer(
-                    question = PREVIOUS_BOOK_SUMMARY_PROMPT,
-                    book = choice.book,
-                    scope = BookIntelligenceScope.BOOK_SO_FAR,
-                    currentProgress = 1.0,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                LibrarianAnswer(
-                    text = e.message ?: "Enve Librarian could not summarize that book from the local context.",
-                    engineTitle = "Unavailable",
-                )
-            }
-
-            val finalMessages = _state.value.messages + LibrarianMessage(
-                role = LibrarianMessageRole.ASSISTANT,
-                text = answer.text,
-                scope = BookIntelligenceScope.BOOK_SO_FAR,
-                engineTitle = answer.engineTitle,
-            )
-            _state.update {
-                it.copy(
-                    messages = finalMessages,
-                    isSending = false,
-                    sendStatusText = null,
-                )
-            }
-            conversationStore.save(currentBook.stableId, finalMessages)
-        }
+        sendRequest(
+            source = choice.book,
+            question = PREVIOUS_BOOK_SUMMARY_PROMPT,
+            scope = BookIntelligenceScope.BOOK_SO_FAR,
+            anchor = null,
+            displayQuestion = "Summarize previous book: ${choice.title}",
+        )
     }
 
     fun clearConversation() {
         val book = _state.value.book ?: return
-        viewModelScope.launch {
-            conversationStore.clear(book.stableId)
-            _state.update { it.copy(messages = emptyList()) }
-        }
+        if (_state.value.isSending) return
+        _state.update { it.copy(messages = emptyList()) }
+        if (readingAnchor == null) viewModelScope.launch { conversationStore.clear(book.stableId) }
     }
 
     fun dismissAlert() {
@@ -707,7 +725,6 @@ class EnveLibrarianViewModel @Inject constructor(
             ?.toDoubleOrNull()
 
     private companion object {
-        private const val TAG = "EnveLibrarianVm"
         const val PREVIOUS_BOOK_SUMMARY_PROMPT =
             "Summarize the entire book, including the important people, the major events, and where it leaves off for the next book in the series."
     }

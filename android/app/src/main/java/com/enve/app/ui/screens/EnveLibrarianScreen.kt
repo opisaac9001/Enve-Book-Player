@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -34,10 +33,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowCircleUp
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +63,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -73,10 +80,10 @@ import com.enve.app.data.librarian.LibrarianEnginePreference
 import com.enve.app.data.librarian.LibrarianEngineStatus
 import com.enve.app.data.librarian.LibrarianMessage
 import com.enve.app.data.librarian.LibrarianMessageRole
+import com.enve.app.data.librarian.LibrarianReadingCitation
 import com.enve.app.data.librarian.RecommendedLibrarianModel
 import com.enve.app.viewmodel.EnveLibrarianUiState
 import com.enve.app.viewmodel.PreviousBookSummaryChoice
-import com.enve.hearth.design.CoverTile
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.Overline
@@ -111,13 +118,18 @@ fun EnveLibrarianScreen(
     onDismissPreviousBookChoices: () -> Unit,
     onClearConversation: () -> Unit,
     onDismissAlert: () -> Unit,
+    onPreviewCitation: (LibrarianReadingCitation) -> Unit,
+    onConfirmRemoteConsent: () -> Unit,
+    onDismissRemoteConsent: () -> Unit,
 ) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val listState = rememberLazyListState()
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
+    var submittedDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastVisibleMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var showModelSettings by remember { mutableStateOf(false) }
+    var showModelSettings by rememberSaveable { mutableStateOf(false) }
     var showGeminiTerms by remember { mutableStateOf(false) }
     var showRecommendedModelTerms by remember { mutableStateOf(false) }
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -126,7 +138,7 @@ fun EnveLibrarianScreen(
 
     val canAsk = !state.isSending && !state.isPreparingContext && !state.isLoadingPreviousBookChoices
     val canSend = draft.isNotBlank() && !state.isSending && !state.isPreparingContext
-    val suppressAnimations = eink.suppressAnimations
+    val suppressAnimations = Hearth.reduceMotion || eink.suppressAnimations
 
     LaunchedEffect(Unit) { onRefreshEngineStatus() }
     LaunchedEffect(state.isPreparingContext) {
@@ -135,8 +147,14 @@ fun EnveLibrarianScreen(
             delay(500)
         }
     }
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isNotEmpty()) {
+    LaunchedEffect(state.messages.lastOrNull()?.id) {
+        val latest = state.messages.lastOrNull()
+        if (latest != null && latest.id != lastVisibleMessage) {
+            if (state.messages.lastOrNull { it.role == LibrarianMessageRole.USER }?.text == submittedDraft) {
+                if (draft.trim() == submittedDraft) draft = ""
+                submittedDraft = null
+            }
+            lastVisibleMessage = latest.id
             if (suppressAnimations) {
                 listState.scrollToItem(state.messages.lastIndex)
             } else {
@@ -176,7 +194,12 @@ fun EnveLibrarianScreen(
                     .padding(horizontal = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                BookIntelligenceScope.entries.forEach { scope ->
+                listOf(
+                    BookIntelligenceScope.BOOK_SO_FAR,
+                    BookIntelligenceScope.CURRENT_CHAPTER_SO_FAR,
+                    BookIntelligenceScope.RECENT_PAGES,
+                    BookIntelligenceScope.PREVIOUS_CHAPTER,
+                ).forEach { scope ->
                     LibrarianChip(
                         label = scope.title,
                         selected = state.selectedScope == scope,
@@ -200,6 +223,9 @@ fun EnveLibrarianScreen(
                 .padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            state.selectedName?.let { name ->
+                LibrarianChip("Who is $name?", selected = false, onClick = { onSend("Who is $name?") }, enabled = canAsk)
+            }
             LibrarianChip("Catch me up", selected = false, onClick = onCatchUp, enabled = canAsk)
             listOf("Who was involved?", "Important details", "Open threads").forEach { prompt ->
                 LibrarianChip(prompt, selected = false, onClick = { onSend(prompt) }, enabled = canAsk)
@@ -215,10 +241,10 @@ fun EnveLibrarianScreen(
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 16.dp),
         ) {
             if (state.messages.isEmpty()) {
-                item { LibrarianEmptyState() }
+                item { LibrarianEmptyState(onOpenModelSettings = { showModelSettings = true }) }
             }
             items(state.messages, key = { it.id }) { message ->
-                LibrarianMessageRow(message)
+                LibrarianMessageRow(message, onPreviewCitation)
             }
             if (state.isSending) {
                 item {
@@ -250,12 +276,39 @@ fun EnveLibrarianScreen(
             draft = draft,
             fieldEnabled = !state.isSending && !state.isPreparingContext,
             canSend = canSend,
-            onDraftChange = { draft = it },
-            onSend = {
-                val text = draft
-                draft = ""
-                onSend(text)
+            usesApiServer = state.selectedEngine == LibrarianEnginePreference.REMOTE_SERVER ||
+                (state.selectedEngine == LibrarianEnginePreference.AUTOMATIC &&
+                    state.engineStatuses.any { it.preference == LibrarianEnginePreference.REMOTE_SERVER && it.isUsable }),
+            onDraftChange = {
+                draft = it
+                submittedDraft = null
             },
+            onSend = {
+                submittedDraft = draft.trim()
+                onSend(draft.trim())
+            },
+        )
+    }
+
+    state.consentEndpoint?.let { endpoint ->
+        AlertDialog(
+            onDismissRequest = onDismissRemoteConsent,
+            title = { Text("Share passages with your AI server?", style = hearthDisplay(20.sp), color = palette.text) },
+            text = {
+                Text(
+                    "The Librarian will send your question and relevant book excerpts to $endpoint. " +
+                        "Allow this server for this conversation?",
+                    style = hearthUI(15.sp), color = palette.textSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirmRemoteConsent) { Text("Allow and send", color = palette.ember) }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissRemoteConsent) { Text("Cancel", color = palette.textSecondary) }
+            },
+            containerColor = palette.bgElevated,
+            shape = librarianDialogShape(),
         )
     }
 
@@ -422,17 +475,26 @@ private fun LibrarianHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        CoverTile(model = null, modifier = Modifier.width(46.dp))
+        val spineShape = if (eink.sharpCorners) RectangleShape else RoundedCornerShape(Hearth.Radius.Cover)
+        Box(
+            Modifier.size(width = 42.dp, height = 54.dp)
+                .background(if (eink.active) palette.bg else palette.ember, spineShape)
+                .border(1.dp, if (eink.active) palette.text else palette.outline, spineShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Default.AutoStories, contentDescription = null,
+                tint = if (eink.active) palette.text else palette.readableOnEmber)
+        }
         Column(
             Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Overline("The Librarian", color = palette.ember)
+            Overline("Enve Librarian", color = palette.ember)
             Text(
                 title,
                 style = hearthDisplay(17.sp, FontWeight.SemiBold),
                 color = palette.text,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -571,7 +633,7 @@ private fun LibrarianChip(
 ) {
     val palette = Hearth.palette
     val eink = Hearth.eink
-    val shape = if (eink.sharpCorners) RoundedCornerShape(4.dp) else RoundedCornerShape(50)
+    val shape = if (eink.sharpCorners) RectangleShape else RoundedCornerShape(50)
     val bg = if (selected && !eink.active) palette.ember else palette.bg
     val border = when {
         selected && eink.active -> BorderStroke(2.dp, palette.ember)
@@ -589,7 +651,7 @@ private fun LibrarianChip(
             .clip(shape)
             .background(bg)
             .then(if (border != null) Modifier.border(border, shape) else Modifier)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -598,7 +660,7 @@ private fun LibrarianChip(
 }
 
 @Composable
-private fun LibrarianEmptyState() {
+private fun LibrarianEmptyState(onOpenModelSettings: () -> Unit) {
     val palette = Hearth.palette
     Column(
         Modifier
@@ -620,16 +682,17 @@ private fun LibrarianEmptyState() {
             textAlign = TextAlign.Center,
         )
         Text(
-            "Answers come from this book's local text, kept short of anywhere you haven't read.",
+            "Try a recap, look up a name, or ask your own question.",
             style = hearthUI(12.sp),
             color = palette.textTertiary,
             textAlign = TextAlign.Center,
         )
+        QuietButton("Set up Librarian", onClick = onOpenModelSettings)
     }
 }
 
 @Composable
-private fun LibrarianMessageRow(message: LibrarianMessage) {
+private fun LibrarianMessageRow(message: LibrarianMessage, onPreviewCitation: (LibrarianReadingCitation) -> Unit) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val isUser = message.role == LibrarianMessageRole.USER
@@ -672,6 +735,45 @@ private fun LibrarianMessageRow(message: LibrarianMessage) {
                 },
                 lineHeight = if (isUser) 20.sp else 21.sp,
             )
+            if (message.citations.isNotEmpty()) {
+                var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                        .heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Default.AutoStories, contentDescription = null, tint = palette.ember, modifier = Modifier.size(18.dp))
+                    val count = message.citations.size
+                    Text(
+                        if (count == 1) "1 source passage" else "$count source passages",
+                        style = HearthText.Caption, color = palette.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        if (expanded) Icons.Default.ExpandMore else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null, tint = palette.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (expanded) {
+                    message.citations.forEachIndexed { index, citation ->
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clickable(role = Role.Button, onClickLabel = "Preview passage") { onPreviewCitation(citation) }
+                                .heightIn(min = 48.dp)
+                                .padding(vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Overline(listOfNotNull("Source ${index + 1}", citation.title).joinToString(" · "), color = palette.ember)
+                            Text(citation.excerpt, style = hearthDisplay(15.sp, FontWeight.Normal), color = palette.textSecondary,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -681,6 +783,7 @@ private fun LibrarianComposer(
     draft: String,
     fieldEnabled: Boolean,
     canSend: Boolean,
+    usesApiServer: Boolean,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
 ) {
@@ -737,7 +840,8 @@ private fun LibrarianComposer(
             }
         }
         Text(
-            "The book's text and this conversation stay on this device.",
+            if (usesApiServer) "Your AI server receives your question and selected passages."
+            else "Questions and answers stay on this device.",
             style = hearthUI(11.sp),
             color = palette.textTertiary,
             textAlign = TextAlign.Center,
@@ -773,10 +877,10 @@ private fun LibrarianEnginePanel(
     val palette = Hearth.palette
     val statusByPreference = statuses.associateBy { it.preference }
     val selectedStatus = statusByPreference[selected]
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("On-device engine", style = hearthUI(14.sp, FontWeight.SemiBold), color = palette.text)
+                Text("Answer with", style = hearthUI(14.sp, FontWeight.SemiBold), color = palette.text)
                 Text(
                     selectedStatus?.detail ?: "Checking availability",
                     style = hearthUI(12.sp),
@@ -798,7 +902,7 @@ private fun LibrarianEnginePanel(
             LibrarianEnginePreference.entries.forEach { preference ->
                 val status = statusByPreference[preference]
                 LibrarianChip(
-                    label = status?.title ?: preference.title,
+                    label = if (preference == LibrarianEnginePreference.REMOTE_SERVER) "API server" else status?.title ?: preference.title,
                     selected = selected == preference,
                     onClick = { onEngineChange(preference) },
                     enabled = !busy,
@@ -811,17 +915,20 @@ private fun LibrarianEnginePanel(
             LibrarianSettingsField(
                 value = remoteServerUrl,
                 onValueChange = onRemoteServerUrlChange,
-                placeholder = "Server URL, e.g. 192.168.1.10:11434",
+                label = "Server URL",
+                placeholder = "https://api.example.com/v1",
             )
             LibrarianSettingsField(
                 value = remoteServerModel,
                 onValueChange = onRemoteServerModelChange,
-                placeholder = "Model id (use Test connection to list)",
+                label = "Model ID",
+                placeholder = "Enter a model ID or test the connection",
             )
             LibrarianSettingsField(
                 value = remoteServerApiKey,
                 onValueChange = onRemoteServerApiKeyChange,
-                placeholder = if (remoteServerHasStoredKey) "API key saved. Type to replace" else "API key (optional)",
+                label = "API key",
+                placeholder = if (remoteServerHasStoredKey) "Key saved. Type to replace" else "Optional for self-hosted servers",
                 masked = true,
             )
             if (remoteServerModels.isNotEmpty()) {
@@ -845,7 +952,7 @@ private fun LibrarianEnginePanel(
                 onClick = onTestRemoteServer,
             )
             Text(
-                "Works with Ollama, LM Studio, llama.cpp, and any OpenAI-compatible server on your network.",
+                "Use an OpenAI-compatible hosted service with your own API key, or connect to a self-hosted server such as Ollama or LM Studio.",
                 style = hearthUI(11.sp),
                 color = palette.textSecondary,
             )
@@ -859,12 +966,10 @@ private fun LibrarianEnginePanel(
             )
             LibrarianDialogButton("Cancel download", enabled = true, onClick = onCancelModelDownload)
         }
-        if (geminiStatus?.availability == LibrarianEngineAvailability.DOWNLOADABLE) {
+        if (selected == LibrarianEnginePreference.GEMINI_NANO && geminiStatus?.availability == LibrarianEngineAvailability.DOWNLOADABLE) {
             LibrarianDialogButton("Download Gemini Nano", enabled = !busy, onClick = onDownloadGeminiNano)
         }
-        if (selected == LibrarianEnginePreference.LITERT_LM ||
-            liteRtStatus?.availability == LibrarianEngineAvailability.MODEL_MISSING
-        ) {
+        if (selected == LibrarianEnginePreference.LITERT_LM) {
             if (liteRtStatus?.availability == LibrarianEngineAvailability.MODEL_MISSING && recommendedModel != null) {
                 LibrarianDialogButton("Download ${recommendedModel.title}", enabled = !busy, onClick = onDownloadRecommendedModel)
                 Text(recommendedModel.detail, style = hearthUI(11.sp), color = palette.textSecondary)
@@ -885,23 +990,14 @@ private fun LibrarianEnginePanel(
 private fun LibrarianSettingsField(
     value: String,
     onValueChange: (String) -> Unit,
+    label: String,
     placeholder: String,
     masked: Boolean = false,
 ) {
     val palette = Hearth.palette
     val shape = if (Hearth.eink.sharpCorners) RectangleShape else RoundedCornerShape(Hearth.Radius.Inner)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.bg)
-            .border(1.dp, palette.hairline, shape)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        if (value.isEmpty()) {
-            Text(placeholder, style = hearthUI(13.sp), color = palette.textTertiary)
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = HearthText.Caption, color = palette.textSecondary)
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
@@ -909,7 +1005,18 @@ private fun LibrarianSettingsField(
             textStyle = hearthUI(13.sp).copy(color = palette.text),
             cursorBrush = SolidColor(palette.ember),
             visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth()
+                .semantics { contentDescription = label }
+                .clip(shape)
+                .background(palette.bg)
+                .border(1.dp, palette.hairline, shape)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            decorationBox = { field ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(placeholder, style = hearthUI(13.sp), color = palette.textSecondary)
+                    field()
+                }
+            },
         )
     }
 }

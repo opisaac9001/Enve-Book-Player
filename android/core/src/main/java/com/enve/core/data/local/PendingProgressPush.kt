@@ -42,6 +42,12 @@ interface PendingProgressPushDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: PendingProgressPush)
 
+    @androidx.room.Transaction
+    suspend fun upsertUnlessNewer(item: PendingProgressPush) {
+        val current = get(item.bookId, item.source, item.connectionKey)
+        if (current == null || current.createdAt <= item.createdAt) upsert(item)
+    }
+
     @Query("DELETE FROM pending_progress_push WHERE bookId = :bookId AND source = :source AND connectionKey = :connectionKey")
     suspend fun delete(bookId: String, source: String, connectionKey: String)
 

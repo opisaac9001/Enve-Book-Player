@@ -18,8 +18,8 @@ import com.enve.core.data.util.FINISHED_PROGRESS_THRESHOLD
 import com.enve.hearth.hasPlayableAudio
 import com.enve.hearth.includesLibraryBook
 import com.enve.engine.library.LibraryFacade
-import com.enve.engine.library.RemoteLibraryFacetValues
 import com.enve.engine.library.RemoteLibraryFilterOptions
+import com.enve.engine.library.RemoteLibraryRequest
 import com.enve.engine.library.SavedBookList
 import com.enve.engine.library.SavedBooksFacade
 import com.enve.engine.library.BookOrbitCollectionEdit
@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -391,11 +392,9 @@ class HearthLibraryViewModel @Inject constructor(
         failure = RemoteLibraryFilterOptions(error = "Couldn't load filter options. Please retry."),
         isTypeahead = { previous, next -> previous.request == next.request && previous.search != next.search },
     ) { library.remoteCatalogFilterOptions(it.request, it.search) }
-    private val remoteNameDirectory = RemoteLookupLoader<RemoteNameDirectoryRequest, RemoteLibraryFacetValues>(
-        scope = viewModelScope,
-        failure = RemoteLibraryFacetValues(error = "Couldn't load server names. Please retry."),
-        isTypeahead = { previous, next -> previous.search != next.search && previous.copy(search = next.search) == next },
-    ) { library.remoteCatalogFacetValues(it.request, it.facet, it.search) }
+    private val remoteNameDirectory = RemoteNameDirectoryPager(viewModelScope) { key, cursors ->
+        library.remoteCatalogFacetValues(key.request, key.facet, key.search, cursors)
+    }
 
     val catalogStatus: StateFlow<LibraryCatalogStatus> =
         combine(catalogPlan, remoteCatalog.state) { plan, remote ->
@@ -416,15 +415,48 @@ class HearthLibraryViewModel @Inject constructor(
         combine(catalogPlan, remoteNameDirectory.state, baseScopedBooks) { plan, remote, books ->
             val key = plan.directory ?: return@combine null
             val current = remote.takeIf { it.key == key }
-            val values = current?.result?.options
             val local = if (plan.directoryIncludesLocal) localDirectoryNames(books, key.facet) else emptyList()
             LibraryNameDirectoryState(
                 facet = key.facet,
-                names = mergeDirectoryNames(local, values?.values.orEmpty(), key.search),
-                hasMore = values?.hasMore == true,
+                names = mergeDirectoryNames(local, current?.names.orEmpty(), key.search),
+                hasMore = current?.truncated == true,
                 loading = current == null || current.loading,
-                error = current?.result?.error,
+                error = current?.error,
                 notice = plan.directoryNotice,
+                canLoadMore = current?.nextCursors?.isNotEmpty() == true,
+                loadingMore = current?.loadingMore == true,
+            )
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private data class GatheredSeries(val request: RemoteLibraryRequest, val books: List<Book>, val complete: Boolean)
+
+    private val gatheredSeries = MutableStateFlow<GatheredSeries?>(null)
+    private val seriesDownloadsInFlight = MutableStateFlow<Set<Pair<String, RemoteLibraryRequest?>>>(emptySet())
+
+    val filteredSeries: StateFlow<SeriesDownloadScope?> =
+        combine(
+            advancedFilters,
+            catalogPlan,
+            combine(baseScopedBooks, hiddenIds, ::Pair),
+            remoteCatalog.state,
+            gatheredSeries,
+        ) { advanced, plan, (scoped, hidden), remote, gathered ->
+            val name = advanced.seriesNames.singleOrNull() ?: return@combine null
+            val nameOnly = LibraryAdvancedFilters(seriesNames = setOf(name))
+            val request = plan.request?.let { seriesCatalogRequest(it, name) }
+            val displayed = remote.takeIf { request != null && it.request == plan.request }
+            val current = gathered?.takeIf { it.request == request }
+            val displayedComplete = displayed != null && plan.request == request && !displayed.hasMore &&
+                !displayed.loading && displayed.error == null && !displayed.offline
+            val local = scoped.filter { (request == null || it.source != BookSource.SILO) && LibraryAdvancedFilterPolicy.matches(it, nameOnly) }
+            val server = current?.books
+                ?: displayed?.books.orEmpty().filter { it.id !in hidden && LibraryAdvancedFilterPolicy.matches(it, nameOnly) }
+            SeriesDownloadScope(
+                title = name,
+                books = seriesPlaybackOrder((local + server).distinctBy(Book::uniqueKey)),
+                partial = request != null && current?.complete != true && !displayedComplete,
+                remote = request,
             )
         }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -575,7 +607,7 @@ class HearthLibraryViewModel @Inject constructor(
         viewModelScope.launch {
             siloConnections.collect {
                 remoteFilterOptions.retry()
-                remoteNameDirectory.retry()
+                remoteNameDirectory.reload()
             }
         }
         viewModelScope.launch {
@@ -604,6 +636,8 @@ class HearthLibraryViewModel @Inject constructor(
     fun retryFilterOptions() = remoteFilterOptions.retry()
 
     fun retryNameDirectory() = remoteNameDirectory.retry()
+
+    fun loadMoreNames() = remoteNameDirectory.loadMore()
 
     fun selectDirectoryName(name: String) {
         val directory = catalogPlan.value.directory ?: return
@@ -909,8 +943,9 @@ class HearthLibraryViewModel @Inject constructor(
 
     fun refresh() = viewModelScope.launch {
         library.refresh()
+        gatheredSeries.value = null
         remoteCatalog.reload()
-        remoteNameDirectory.retry()
+        remoteNameDirectory.reload()
         remoteFilterOptions.retry()
         savedBooksFacade.refresh()
         if (_shelves.value.isNotEmpty() || facet.value == LibraryFacet.SHELVES) {
@@ -1063,6 +1098,51 @@ class HearthLibraryViewModel @Inject constructor(
         }
     }
     fun removeDownload(book: Book) = viewModelScope.launch { library.removeDownload(book) }
+
+    fun seriesDownloadSummary(scope: SeriesDownloadScope): Flow<SeriesDownloadSummary> =
+        combine(library.downloadStates(scope.books), seriesDownloadsInFlight) { states, inFlight ->
+            seriesDownloadSummary(scope, states, scope.identity in inFlight, library::supportsDownload)
+        }
+
+    fun downloadSeries(scope: SeriesDownloadScope) {
+        val identity = scope.identity
+        if (identity in seriesDownloadsInFlight.value) return
+        seriesDownloadsInFlight.update { it + identity }
+        viewModelScope.launch {
+            try {
+                var books = scope.books
+                var complete = true
+                val request = scope.remote
+                if (request != null && scope.partial) {
+                    val gathered = collectRemoteSeries(request, load = library::remoteCatalogPage)
+                    val visible = gathered.books.filter { it.id !in hiddenIds.value && includesLibraryBook(it, readingEnabled.value) }
+                    gatheredSeries.value = GatheredSeries(request, visible, gathered.complete)
+                    complete = gathered.complete
+                    books = seriesPlaybackOrder((scope.books + visible).distinctBy(Book::uniqueKey))
+                }
+                val queue = seriesDownloadQueue(books, library.downloadStates(books).first(), library::supportsDownload)
+                var failed = 0
+                for (book in queue) {
+                    try {
+                        library.download(book)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        failed += 1
+                    }
+                }
+                notice.value = seriesDownloadNotice(
+                    title = scope.title,
+                    queued = queue.size - failed,
+                    failed = failed,
+                    unsupported = books.count { !library.supportsDownload(it) },
+                    complete = complete,
+                )
+            } finally {
+                seriesDownloadsInFlight.update { it - identity }
+            }
+        }
+    }
 
     fun playAllDrill(): Boolean {
         val current = _drill.value ?: return false

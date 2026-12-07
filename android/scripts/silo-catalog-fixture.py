@@ -10,6 +10,46 @@ user = {"id": "7", "username": "fixture", "email": "", "role": "user", "permissi
         "download_allowed": True, "password_change_required": False}
 
 
+def library_media(lib):
+    return "ebook" if state["mixed"] and lib == "4" else "audiobook"
+
+
+def library_items(lib):
+    media = library_media(lib)
+    label = "Updated Book" if state["mode"] == "cursor_expired" else "Book"
+    count = state["count"]
+    items = []
+    for i in range(count):
+        authors = ["Early Author" if i < 60 else "Beyond Preview Author",
+                   f"Fixture Author {i:03}", f"Fixture Author {i + count:03}"]
+        items.append({"content_id": f"{media}:{lib}-{i:03}", "type": media,
+                      "title": f"Silo Fixture {lib} {label} {i:03}", "genres": ["Fiction"], "keywords": [],
+                      "original_language": "en", "duration_seconds": 600, "status": "matched",
+                      "sort_metrics": {"author": ", ".join(authors), "narrator": "Fixture Narrator",
+                                       "series_name": "Fixture Series" if i < 60 else f"Fixture Series {i:03}",
+                                       "progress_ratio": 0.4 if 60 <= i < 90 else 0},
+                      "user_state": {"played": i >= 90}})
+    return items
+
+
+def item_names(item, field):
+    metrics = item["sort_metrics"]
+    if field == "author":
+        return metrics["author"].split(", ")
+    if field == "narrator":
+        return [metrics["narrator"]] if item["type"] == "audiobook" else []
+    return [metrics["series_name"]]
+
+
+def library_names(lib, media, field):
+    counts = {}
+    if lib in ["3", "4"] and media in [None, library_media(lib)]:
+        for item in library_items(lib):
+            for name in item_names(item, field):
+                counts[name] = counts.get(name, 0) + 1
+    return sorted(counts.items(), key=lambda entry: entry[0].lower())
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -56,17 +96,52 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/v2/catalog/search/capabilities":
             return self.reply({"facet_value_search": True})
         if url.path == "/api/v2/catalog/filters":
-            return self.reply({"authors": ["Early Author", "Beyond Preview Author"],
-                               "narrators": ["Fixture Narrator"], "series": ["Fixture Series"]})
+            libs = query.get("library_id", ["3", "4"])
+            media = query.get("type", [None])[0]
+            names = {field: sorted({name for lib in libs for name, _ in library_names(lib, media, field)},
+                                   key=str.lower)[:1000] for field in ["author", "narrator", "series"]}
+            return self.reply({"authors": names["author"], "narrators": names["narrator"], "series": names["series"]})
         if url.path == "/api/v2/catalog/filters/search":
-            values = {"author": ["Early Author", "Beyond Preview Author"], "narrator": ["Fixture Narrator"],
-                      "series": ["Fixture Series"], "genre": ["Fiction", "History"], "original_language": ["en"]}
+            facet = query.get("facet", [""])[0]
             search = query.get("q", [""])[0].lower()
-            if not search and query.get("facet", [""])[0] in ["author", "narrator", "series"]:
-                return self.reply({"values": [], "values_has_more": False})
-            return self.reply({"values": [{"value": value, "count": 60}
-                                         for value in values.get(query.get("facet", [""])[0], [])
-                                         if search in value.lower()], "values_has_more": False})
+            limit = int(query.get("limit", ["20"])[0])
+            if facet in ["author", "narrator", "series"]:
+                counts = {}
+                for lib in query.get("library_id", ["3", "4"]):
+                    for name, count in library_names(lib, query.get("type", [None])[0], facet):
+                        counts[name] = counts.get(name, 0) + count
+                found = [{"value": name, "count": count}
+                         for name, count in sorted(counts.items(), key=lambda entry: entry[0].lower())
+                         if search and name.lower().startswith(search)]
+            else:
+                found = [{"value": value, "count": 60}
+                         for value in {"genre": ["Fiction", "History"], "original_language": ["en"]}.get(facet, [])
+                         if search in value.lower()]
+            return self.reply({"values": found[:limit], "values_has_more": len(found) > limit})
+        if url.path == "/api/v2/catalog/audiobook-groups":
+            cursor = query.get("cursor", [None])[0]
+            lib = query.get("library_id", [""])[0]
+            field = query.get("group_by", [""])[0]
+            if lib not in ["3", "4"] or library_media(lib) != "audiobook" or field not in ["author", "narrator", "series"]:
+                return self.problem(400, "invalid_request")
+            if state["mode"] == "failure" or (state["mode"] == "page_failure" and cursor) or (state["mode"] == "partial_failure" and cursor and lib == "3"):
+                return self.problem(503)
+            if cursor and not cursor.startswith("group:"):
+                return self.problem(400, "invalid_cursor")
+            if state["mode"] == "cursor_expired" and cursor and "group:" + lib not in state["expired"]:
+                state["expired"].append("group:" + lib)
+                return self.problem(400, "invalid_cursor")
+            prefix = query.get("q", [""])[0].lower()
+            names = [entry for entry in library_names(lib, None, field) if entry[0].lower().startswith(prefix)]
+            start = int(cursor[len("group:"):]) if cursor else 0
+            end = min(start + min(int(query.get("limit", ["50"])[0]), 200), len(names))
+            page = {"has_more": end < len(names)}
+            if page["has_more"]:
+                page["next_cursor"] = f"group:{end}"
+            return self.reply({"items": [{"name": name, "item_count": count, "total_duration_seconds": count * 600,
+                                          "in_progress_count": 0, "finished_count": 0, "poster_urls": []}
+                                         for name, count in names[start:end]],
+                               "page": page, "total": len(names), "total_exact": False})
         if url.path in ["/api/v2/catalog", "/api/v2/catalog/query"]:
             cursor = query.get("cursor", [None])[0]
             if state["mode"] == "failure" or (state["mode"] == "page_failure" and cursor) or (state["mode"] == "partial_failure" and cursor and query.get("library_id", [""])[0] == "3"):
@@ -74,18 +149,12 @@ class Handler(BaseHTTPRequestHandler):
             if state["mode"] == "slow":
                 time.sleep(3)
             lib = query.get("library_id", ["3"])[0]
+            if cursor and not cursor.isdigit():
+                return self.problem(400, "invalid_cursor")
             if state["mode"] == "cursor_expired" and cursor and lib not in state["expired"]:
                 state["expired"].append(lib)
                 return self.problem(400, "invalid_cursor")
-            media = "ebook" if state["mixed"] and lib == "4" else "audiobook"
-            label = "Updated Book" if state["mode"] == "cursor_expired" else "Book"
-            items = [{"content_id": f"{media}:{lib}-{i:03}", "type": media,
-                      "title": f"Silo Fixture {lib} {label} {i:03}", "genres": ["Fiction"], "keywords": [],
-                      "original_language": "en", "duration_seconds": 600, "status": "matched",
-                      "sort_metrics": {"author": "Early Author" if i < 60 else "Beyond Preview Author",
-                                       "narrator": "Fixture Narrator", "series_name": "Fixture Series",
-                                       "progress_ratio": 0.4 if 60 <= i < 90 else 0},
-                      "user_state": {"played": i >= 90}} for i in range(state["count"])]
+            items = library_items(lib)
             def matches(rule, item):
                 field, value = rule["field"], rule["value"]
                 if field == "genre":
@@ -96,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
                     return value == item["user_state"]["played"]
                 if field == "in_progress":
                     return value == (item["sort_metrics"]["progress_ratio"] > 0)
-                return value == item["sort_metrics"].get("series_name" if field == "series" else field)
+                return value in item_names(item, field)
             search = query.get("q", [""])[0].lower()
             media_filter = query.get("type", [None])[0]
             items = [x for x in items if search in x["title"].lower()

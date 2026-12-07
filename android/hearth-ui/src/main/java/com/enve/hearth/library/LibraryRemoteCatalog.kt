@@ -7,6 +7,7 @@ import com.enve.core.data.provider.RemoteCatalogFacet
 import com.enve.core.data.provider.RemoteCatalogRequest
 import com.enve.core.data.provider.RemoteCatalogSort
 import com.enve.core.data.provider.RemoteCatalogStatus
+import com.enve.engine.library.RemoteLibraryFacetValues
 import com.enve.engine.library.RemoteLibraryPage
 import com.enve.engine.library.RemoteLibraryRequest
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +23,7 @@ internal const val REMOTE_FILTER_OPTION_CAP = 24
 internal const val REMOTE_LANE_RESTART_LIMIT = 2
 private const val REMOTE_LOAD_FAILED = "Couldn't load server results. Please retry."
 private const val REMOTE_REFRESH_REQUIRED = "Couldn't load more server results. Refresh to continue."
+private const val REMOTE_NAMES_FAILED = "Couldn't load server names. Please retry."
 
 data class RemoteNameDirectoryRequest(
     val request: RemoteLibraryRequest,
@@ -69,6 +71,8 @@ data class LibraryNameDirectoryState(
     val loading: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
+    val canLoadMore: Boolean = false,
+    val loadingMore: Boolean = false,
 )
 
 internal val RemoteCatalogFacet.label: String
@@ -464,6 +468,110 @@ internal class RemoteCatalogPager(
 
     private fun merged(request: RemoteLibraryRequest, base: List<Book>, incoming: List<Book>): List<Book> =
         (base + incoming).distinctBy(Book::uniqueKey).sortedWith(remoteCatalogComparator(request.catalog.sort))
+}
+
+internal data class RemoteNameDirectoryState(
+    val key: RemoteNameDirectoryRequest? = null,
+    val names: List<String> = emptyList(),
+    val nextCursors: Map<String, String> = emptyMap(),
+    val failedLibraryIds: Set<String> = emptySet(),
+    val truncated: Boolean = false,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val error: String? = null,
+)
+
+internal class RemoteNameDirectoryPager(
+    private val scope: CoroutineScope,
+    private val load: suspend (RemoteNameDirectoryRequest, Map<String, String>?) -> RemoteLibraryFacetValues,
+) {
+    private val _state = MutableStateFlow(RemoteNameDirectoryState())
+    val state: StateFlow<RemoteNameDirectoryState> = _state.asStateFlow()
+    private val seenCursors = mutableMapOf<String, MutableSet<String>>()
+    private var job: Job? = null
+    private var generation = 0L
+
+    fun submit(key: RemoteNameDirectoryRequest?) {
+        val previous = _state.value.key
+        if (key == previous) return
+        val typeahead = previous != null && key != null && previous.search != key.search && previous.copy(search = key.search) == key
+        start(key, if (typeahead) REMOTE_SEARCH_DEBOUNCE_MS else 0L)
+    }
+
+    fun reload() = start(_state.value.key, 0L)
+
+    fun loadMore() {
+        val current = _state.value
+        val key = current.key ?: return
+        if (current.loading || current.loadingMore || current.nextCursors.isEmpty()) return
+        fetch(key, current.nextCursors, 0L)
+    }
+
+    fun retry() {
+        val current = _state.value
+        val key = current.key ?: return
+        if (current.loadingMore) return
+        val failed = current.nextCursors.filterKeys { it in current.failedLibraryIds }
+        if (failed.size < current.failedLibraryIds.size || failed.isEmpty()) start(key, 0L) else fetch(key, failed, 0L)
+    }
+
+    private fun start(key: RemoteNameDirectoryRequest?, debounceMs: Long) {
+        job?.cancel()
+        generation += 1
+        seenCursors.clear()
+        _state.value = RemoteNameDirectoryState(key = key, loading = key != null)
+        if (key != null) fetch(key, null, debounceMs)
+    }
+
+    private fun fetch(key: RemoteNameDirectoryRequest, cursors: Map<String, String>?, debounceMs: Long) {
+        job?.cancel()
+        val token = ++generation
+        if (cursors != null) _state.value = _state.value.copy(loadingMore = true)
+        job = scope.launch {
+            if (debounceMs > 0) delay(debounceMs)
+            val page = try {
+                load(key, cursors)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                RemoteLibraryFacetValues(error = REMOTE_NAMES_FAILED, nextCursors = cursors.orEmpty(), failedLibraryIds = cursors?.keys.orEmpty())
+            }
+            if (token != generation) return@launch
+            _state.value = if (cursors == null) firstPage(key, page) else nextPage(_state.value, page, cursors)
+        }
+    }
+
+    private fun firstPage(key: RemoteNameDirectoryRequest, page: RemoteLibraryFacetValues): RemoteNameDirectoryState {
+        page.nextCursors.forEach { (libraryId, cursor) -> seenCursors[libraryId] = mutableSetOf(cursor) }
+        return RemoteNameDirectoryState(
+            key = key,
+            names = mergeDirectoryNames(emptyList(), page.options.values, ""),
+            nextCursors = page.nextCursors,
+            failedLibraryIds = page.failedLibraryIds,
+            truncated = page.options.hasMore,
+            error = page.error,
+        )
+    }
+
+    private fun nextPage(
+        current: RemoteNameDirectoryState,
+        page: RemoteLibraryFacetValues,
+        cursors: Map<String, String>,
+    ): RemoteNameDirectoryState {
+        val failed = page.failedLibraryIds
+        val repeated = page.nextCursors.filter { (libraryId, cursor) ->
+            libraryId !in failed && !seenCursors.getOrPut(libraryId) { mutableSetOf() }.add(cursor)
+        }.keys
+        val stillFailed = current.failedLibraryIds - cursors.keys + failed
+        return current.copy(
+            names = mergeDirectoryNames(emptyList(), current.names + page.options.values, ""),
+            nextCursors = current.nextCursors - cursors.keys + page.nextCursors - repeated,
+            failedLibraryIds = stillFailed,
+            truncated = current.truncated || page.options.hasMore || repeated.isNotEmpty(),
+            loadingMore = false,
+            error = page.error ?: current.error.takeIf { stillFailed.isNotEmpty() },
+        )
+    }
 }
 
 internal fun filterOptionsScope(request: RemoteLibraryRequest): RemoteLibraryRequest =

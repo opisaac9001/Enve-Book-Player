@@ -8,7 +8,11 @@ enum class RemoteCatalogSort { TITLE, RECENTLY_ADDED }
 enum class RemoteCatalogStatus { ALL, IN_PROGRESS, UNREAD, LISTENING, READING, FINISHED }
 enum class RemoteCatalogFacet(val wireName: String) { AUTHOR("author"), NARRATOR("narrator"), SERIES("series") }
 
-data class RemoteCatalogFacetValues(val values: List<String> = emptyList(), val hasMore: Boolean = false)
+data class RemoteCatalogFacetValues(
+    val values: List<String> = emptyList(),
+    val hasMore: Boolean = false,
+    val nextCursor: String? = null,
+)
 
 data class RemoteCatalogRequest(
     val search: String = "",
@@ -32,8 +36,14 @@ data class RemoteCatalogFilterOptions(
 
 interface RemoteCatalogBrowsingProvider {
     val source: BookSource
-    suspend fun fetchRemoteCatalogFacetValues(libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String): RemoteCatalogFacetValues =
-        throw UnsupportedOperationException("Server name filters are unavailable")
+    suspend fun fetchRemoteCatalogBookCount(): Int = throw UnsupportedOperationException("Server book totals are unavailable")
+    suspend fun fetchRemoteCatalogFacetValues(
+        libraryId: String,
+        mediaType: AppMediaType?,
+        facet: RemoteCatalogFacet,
+        search: String,
+        cursor: String? = null,
+    ): RemoteCatalogFacetValues = throw UnsupportedOperationException("Server name filters are unavailable")
     suspend fun fetchRemoteCatalogDetail(book: Book): Book
     suspend fun fetchRemoteCatalogPage(libraryId: String, request: RemoteCatalogRequest, cursor: String?, limit: Int = 50): RemoteCatalogPage
     suspend fun fetchRemoteCatalogFilterOptions(libraryId: String, mediaType: AppMediaType?, search: String): RemoteCatalogFilterOptions

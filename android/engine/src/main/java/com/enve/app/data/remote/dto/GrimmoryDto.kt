@@ -84,7 +84,15 @@ data class LibraryDto(
     @Serializable(with = FlexibleIdSerializer::class) val id: String,
     val name: String,
     val bookCount: Int? = null,
+    val watch: Boolean? = null,
     val allowedFormats: List<String>? = null,
+    val paths: List<GrimmoryLibraryPathDto>? = null,
+)
+
+@Serializable
+data class GrimmoryLibraryPathDto(
+    @Serializable(with = FlexibleIdSerializer::class) val id: String,
+    val path: String,
 )
 
 @Serializable
@@ -218,7 +226,11 @@ data class PageProgressDto(
 )
 
 @Serializable
+data class GrimmoryBookLibraryPathDto(@Serializable(with = FlexibleIdSerializer::class) val id: String)
+
+@Serializable
 data class LegacyBookloreBookDto(
+    val libraryPath: GrimmoryBookLibraryPathDto? = null,
     @Serializable(with = FlexibleIdSerializer::class) val id: String,
     @Serializable(with = FlexibleIdSerializer::class) val libraryId: String? = null,
     val name: String? = null,

@@ -543,7 +543,7 @@ class ProfileSwitchCoordinator @Inject constructor(
         val PERSONAL_PREFERENCES = listOf(
             "hearth_dismissed_shelves", "podcast_subscriptions", "duplicate_groups", "abs_local_listening",
             "abs_cross_provider_history", "bookorbit_history_session_receipts", "grimmory_pending_sessions",
-            "komga_progression", "saved_books", "matching_review", "enve_device", "profile_server_sync",
+            "komga_progression", "saved_books", "matching_review", "enve_device", "profile_server_sync", "grimmory_uploads",
         )
     }
 }

@@ -61,6 +61,7 @@ import com.enve.hearth.bookorbit.BookOrbitHighlightsScreen
 import com.enve.hearth.bookorbit.BookOrbitInsightsScreen
 import com.enve.hearth.bookorbit.BookOrbitSmartScopesScreen
 import com.enve.hearth.bookorbit.BookOrbitTool
+import com.enve.hearth.clubs.ClubThreadTarget
 import com.enve.hearth.design.parseHexColor
 import com.enve.hearth.detail.BookDetailScreen
 import com.enve.hearth.hasPlayableAudio
@@ -106,10 +107,13 @@ fun HearthRoot(
     onOpenAnnotation: (Book, ReaderAnnotation) -> Unit = { book, _ -> onOpenEbook(book) },
     onAskLibrarian: (Book) -> Unit = {},
     onManageSources: () -> Unit = {},
+    onImportFile: (() -> Unit)? = null,
+    onTrySampleBook: (() -> Unit)? = null,
     onOpenSettingsDestination: (HearthSettingsDestination) -> Unit = {},
     onOpdsAuthorize: (connectionId: String, methodType: String, authorizeUrl: String) -> Unit = { _, _, _ -> },
     playerTopAction: @Composable () -> Unit = {},
     playerOverlay: @Composable () -> Unit = {},
+    pageKeys: HearthPageKeys? = null,
 ) {
     val vm: HearthShellViewModel = profileViewModel()
     val mode by vm.themeMode.collectAsStateWithLifecycle()
@@ -126,6 +130,7 @@ fun HearthRoot(
     val preferredStartTab by vm.preferredStartTab.collectAsStateWithLifecycle()
     val showDockBookShortcut by vm.showDockBookShortcut.collectAsStateWithLifecycle()
     val activeDownloads by vm.activeDownloads.collectAsStateWithLifecycle()
+    val retryableDownloadFailures by vm.retryableDownloadFailures.collectAsStateWithLifecycle()
     val readingEnabled by vm.readingEnabled.collectAsStateWithLifecycle()
 
     HearthTheme(
@@ -142,9 +147,13 @@ fun HearthRoot(
         val mantelInset = if (mantelBarHeightPx > 0) {
             with(LocalDensity.current) { mantelBarHeightPx.toDp() }
         } else 96.dp
+        val pageTurnView = androidx.compose.ui.platform.LocalView.current
+        val pageTurnRefresh = remember(vm, pageTurnView) { { vm.requestEinkPageTurnRefresh(pageTurnView) } }
         CompositionLocalProvider(
             LocalHearthImageLoader provides imageLoader,
             LocalMantelInset provides mantelInset,
+            LocalHearthPageKeys provides pageKeys,
+            LocalEinkPageTurnRefresh provides pageTurnRefresh,
         ) {
             val palette = Hearth.palette
             var tab by rememberSaveable { mutableStateOf(HearthTab.HEARTH) }
@@ -153,10 +162,12 @@ fun HearthRoot(
             var showClubs by rememberSaveable { mutableStateOf(false) }
             var clubCode by rememberSaveable { mutableStateOf<String?>(null) }
             var clubBook by remember { mutableStateOf<Book?>(null) }
+            var clubThread by remember { mutableStateOf<ClubThreadTarget?>(null) }
             LaunchedEffect(clubInviteRequest, clubs?.available) {
                 if (clubInviteRequest != null && clubs?.available == true) {
                     clubCode = clubInviteRequest
                     clubBook = null
+                    clubThread = null
                     showClubs = true
                     onClubInviteConsumed()
                 }
@@ -165,8 +176,21 @@ fun HearthRoot(
                 showClubs = false
                 clubCode = null
                 clubBook = null
+                clubThread = null
             }
             var showSettings by rememberSaveable { mutableStateOf(initialShowSettings) }
+            var settingsStartInSources by rememberSaveable { mutableStateOf(false) }
+            var settingsStartConnectionId by rememberSaveable { mutableStateOf<String?>(null) }
+            val openSettings = {
+                settingsStartInSources = false
+                settingsStartConnectionId = null
+                showSettings = true
+            }
+            val openSourceSettings: (String?) -> Unit = { connectionId ->
+                settingsStartInSources = true
+                settingsStartConnectionId = connectionId
+                showSettings = true
+            }
             var showCompletionCenter by rememberSaveable { mutableStateOf(false) }
             var showInsights by rememberSaveable { mutableStateOf(false) }
             var showRecaps by rememberSaveable { mutableStateOf(false) }
@@ -380,9 +404,16 @@ fun HearthRoot(
                         onAskLibrarian = onAskLibrarian,
                         onOpenAnnotation = jumpToAnnotation,
                         onStartClub = if (clubs?.available == true) ({ book ->
+                            clubThread = null
                             clubBook = book
                             showClubs = true
                         }) else null,
+                        clubs = clubs?.takeIf { it.available },
+                        onOpenClubThread = { target ->
+                            clubBook = null
+                            clubThread = target
+                            showClubs = true
+                        },
                     )
                 }
             }
@@ -419,10 +450,14 @@ fun HearthRoot(
                         onPlayBook = playBook,
                         onListenBook = listenBook,
                         onReadBook = onOpenEbook,
-                        onOpenSettings = { showSettings = true },
+                        onOpenSettings = openSettings,
                         onAddSource = onManageSources,
                         onOpenPodcasts = { tab = HearthTab.PODCASTS },
                         onOpenHardcover = { onOpenSettingsDestination(HearthSettingsDestination.Hardcover) },
+                        onOpenDownloads = { onOpenSettingsDestination(HearthSettingsDestination.Downloads) },
+                        onOpenSource = openSourceSettings,
+                        onImportFile = onImportFile,
+                        onTrySampleBook = onTrySampleBook,
                     )
                     HearthTab.LIBRARY -> HearthListDetail(
                         listWidth = listPaneWidth,
@@ -430,12 +465,15 @@ fun HearthRoot(
                     ) {
                         HearthLibraryScreen(
                             covered = overlayVisible,
+                            listVisible = (detailBook == null || detailInPane) && episodeBook == null &&
+                                !(showClubs || showPlayer || showSettings || showCompletionCenter || showInsights || showRecaps ||
+                                    showStatsHub || showSleepInsights || bookOrbitOverlayVisible),
                             onSelectBook = selectBook,
                             onPlayBook = playBook,
                             onListenBook = listenBook,
                             onPlaybackStarted = { showPlayer = true },
                             onAddSource = onManageSources,
-                            onOpenSettings = { showSettings = true },
+                            onOpenSettings = openSettings,
                             onOpenBookOrbitTool = { tool -> openBookOrbitTool(tool, null) },
                             onOpenClubs = if (clubs?.available == true) ({ showClubs = true }) else null,
                         )
@@ -452,7 +490,7 @@ fun HearthRoot(
                         onOpenRecaps = { showRecaps = true },
                         onOpenStatsHub = { showStatsHub = true },
                         onOpenSleep = { showSleepInsights = true },
-                        onOpenSettings = { showSettings = true },
+                        onOpenSettings = openSettings,
                     )
                 }
                 Column(
@@ -463,6 +501,7 @@ fun HearthRoot(
                 ) {
                     DownloadProgressPill(
                         transfers = activeDownloads,
+                        retryableFailures = retryableDownloadFailures,
                         onOpen = { onOpenSettingsDestination(HearthSettingsDestination.Downloads) },
                         modifier = Modifier.padding(horizontal = Hearth.Spacing.L),
                     )
@@ -621,6 +660,8 @@ fun HearthRoot(
                         onOpenDestination = onOpenSettingsDestination,
                         onOpdsAuthorize = onOpdsAuthorize,
                         onOpenBookOrbitTool = openBookOrbitTool,
+                        startInSources = settingsStartInSources,
+                        startConnectionId = settingsStartConnectionId,
                     )
                 }
 
@@ -641,6 +682,7 @@ fun HearthRoot(
                 if (showClubs && clubs?.available == true && clubBooks != null) {
                     com.enve.hearth.clubs.BookClubsScreen(
                         clubs = clubs, inventory = clubBooks, invitation = clubCode, firstBook = clubBook,
+                        thread = clubThread,
                         onClose = closeClubs,
                         onFindPassage = { book, query ->
                             closeClubs()

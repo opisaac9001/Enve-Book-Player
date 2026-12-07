@@ -171,6 +171,17 @@ class ComicOfflineService @Inject constructor(
         for (book in books) startDownload(book)
     }
 
+    fun canRetryDownload(key: String): Boolean = storage.hasPendingRequest(key)
+
+    fun retryDownload(key: String): Boolean = synchronized(admissionLock) {
+        if (!acceptingDownloads || _progressByDownloadKey.value[key]?.status != ComicDownloadStatus.FAILED) {
+            return@synchronized false
+        }
+        val book = storage.getPendingRequest(key) ?: return@synchronized false
+        startDownload(book)
+        true
+    }
+
     fun cancelDownload(key: String) = synchronized(admissionLock) {
         cancelSignals.remove(key)?.set(true)
         jobs.remove(key)?.cancel()

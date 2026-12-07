@@ -604,13 +604,20 @@ class SiloRepository @Inject constructor(
         installations.clear()
     }
 
+    suspend fun fetchRemoteCatalogBookCount(): Int = api.remoteCatalogBookCount(ensureProfile())
+
     suspend fun fetchRemoteCatalogPage(libraryId: String, request: RemoteCatalogRequest, cursor: String?, limit: Int): RemoteCatalogPage {
         val page = api.remoteCatalogPage(ensureProfile(), libraryId, request, cursor, limit)
         return RemoteCatalogPage(page.items.mapNotNull { bookFromCatalogItem(it, libraryId) }, page.page?.nextCursor, page.startsOver)
     }
 
-    suspend fun fetchRemoteCatalogFacetValues(libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String): RemoteCatalogFacetValues =
-        api.remoteCatalogFacetValues(ensureProfile(), libraryId, mediaType, facet, search)
+    suspend fun fetchRemoteCatalogFacetValues(
+        libraryId: String,
+        mediaType: AppMediaType?,
+        facet: RemoteCatalogFacet,
+        search: String,
+        cursor: String?,
+    ): RemoteCatalogFacetValues = api.remoteCatalogFacetValues(ensureProfile(), libraryId, mediaType, facet, search, cursor)
 
     suspend fun fetchRemoteCatalogFilterOptions(libraryId: String, mediaType: AppMediaType?, search: String): RemoteCatalogFilterOptions =
         api.remoteCatalogFilterOptions(ensureProfile(), libraryId, mediaType, search)

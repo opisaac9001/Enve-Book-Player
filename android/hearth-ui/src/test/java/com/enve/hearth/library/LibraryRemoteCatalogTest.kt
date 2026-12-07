@@ -4,9 +4,11 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.provider.RemoteCatalogFacet
+import com.enve.core.data.provider.RemoteCatalogFacetValues
 import com.enve.core.data.provider.RemoteCatalogRequest
 import com.enve.core.data.provider.RemoteCatalogSort
 import com.enve.core.data.provider.RemoteCatalogStatus
+import com.enve.engine.library.RemoteLibraryFacetValues
 import com.enve.engine.library.RemoteLibraryPage
 import com.enve.engine.library.RemoteLibraryRequest
 import kotlinx.coroutines.CompletableDeferred
@@ -628,6 +630,207 @@ class LibraryRemoteCatalogTest {
         loader.submit(null)
         assertNull(loader.state.value.result)
     }
+
+    @Test
+    fun namesLoadPastThePreviewSizeOnePageAtATimeForEachLibrary() = runBlocking {
+        val calls = mutableListOf<NameCall>()
+        val pager = RemoteNameDirectoryPager(this) { key, cursors -> NameCall(key, cursors).also(calls::add).page.await() }
+        pager.submit(nameKey())
+        yield()
+        assertTrue(pager.state.value.loading)
+        calls[0].page.complete(namePage((1..30).map { "Author %02d".format(it) }, mapOf("audio-one" to "a1", "audio-two" to "b1")))
+        yield()
+        assertEquals(1, calls.size)
+        assertNull(calls[0].cursors)
+        assertEquals(30, pager.state.value.names.size)
+        assertFalse(pager.state.value.loading)
+        assertFalse(pager.state.value.truncated)
+
+        pager.loadMore()
+        pager.loadMore()
+        yield()
+        assertEquals(2, calls.size)
+        assertEquals(mapOf("audio-one" to "a1", "audio-two" to "b1"), calls[1].cursors)
+        assertTrue(pager.state.value.loadingMore)
+        assertEquals(30, pager.state.value.names.size)
+        calls[1].page.complete(namePage(listOf("author 30", "Author 31", "Author 00"), mapOf("audio-two" to "b2")))
+        yield()
+        assertEquals(listOf("Author 00", "Author 01"), pager.state.value.names.take(2))
+        assertEquals(listOf("Author 30", "Author 31"), pager.state.value.names.takeLast(2))
+        assertEquals(32, pager.state.value.names.size)
+        assertEquals(mapOf("audio-two" to "b2"), pager.state.value.nextCursors)
+        assertFalse(pager.state.value.loadingMore)
+
+        pager.loadMore()
+        yield()
+        assertEquals(mapOf("audio-two" to "b2"), calls[2].cursors)
+        calls[2].page.complete(namePage(listOf("Author 32")))
+        yield()
+        assertEquals(33, pager.state.value.names.size)
+        assertTrue(pager.state.value.nextCursors.isEmpty())
+        pager.loadMore()
+        yield()
+        assertEquals(3, calls.size)
+    }
+
+    @Test
+    fun aFailedNamePageKeepsTheNamesAndRetriesOnlyThatLibraryWithItsCursor() = runBlocking {
+        val calls = mutableListOf<NameCall>()
+        val pager = RemoteNameDirectoryPager(this) { key, cursors -> NameCall(key, cursors).also(calls::add).page.await() }
+        pager.submit(nameKey())
+        yield()
+        calls[0].page.complete(namePage(listOf("A"), mapOf("one" to "o1", "two" to "t1")))
+        yield()
+
+        pager.loadMore()
+        yield()
+        calls[1].page.complete(
+            RemoteLibraryFacetValues(
+                options = RemoteCatalogFacetValues(listOf("B")),
+                error = "Couldn't load more names.",
+                nextCursors = mapOf("one" to "o1", "two" to "t2"),
+                failedLibraryIds = setOf("one"),
+            ),
+        )
+        yield()
+        assertEquals(listOf("A", "B"), pager.state.value.names)
+        assertEquals(mapOf("one" to "o1", "two" to "t2"), pager.state.value.nextCursors)
+        assertEquals("Couldn't load more names.", pager.state.value.error)
+        assertFalse(pager.state.value.loadingMore)
+
+        pager.retry()
+        yield()
+        assertEquals(mapOf("one" to "o1"), calls[2].cursors)
+        calls[2].page.completeExceptionally(IllegalStateException("HTTP 503"))
+        yield()
+        assertEquals(listOf("A", "B"), pager.state.value.names)
+        assertEquals(mapOf("one" to "o1", "two" to "t2"), pager.state.value.nextCursors)
+        assertEquals(setOf("one"), pager.state.value.failedLibraryIds)
+        assertTrue(pager.state.value.error.orEmpty().startsWith("Couldn't load server names"))
+
+        pager.retry()
+        yield()
+        assertEquals(mapOf("one" to "o1"), calls[3].cursors)
+        calls[3].page.complete(namePage(listOf("C"), mapOf("one" to "o2")))
+        yield()
+        assertEquals(listOf("A", "B", "C"), pager.state.value.names)
+        assertEquals(mapOf("one" to "o2", "two" to "t2"), pager.state.value.nextCursors)
+        assertTrue(pager.state.value.failedLibraryIds.isEmpty())
+        assertNull(pager.state.value.error)
+    }
+
+    @Test
+    fun aFailedFirstNamePageReloadsEveryLibraryOnRetry() = runBlocking {
+        val calls = mutableListOf<NameCall>()
+        val pager = RemoteNameDirectoryPager(this) { key, cursors -> NameCall(key, cursors).also(calls::add).page.await() }
+        pager.submit(nameKey())
+        yield()
+        calls[0].page.complete(
+            RemoteLibraryFacetValues(
+                options = RemoteCatalogFacetValues(listOf("Downloaded Author")),
+                error = "Couldn't load server names. Please retry.",
+                nextCursors = mapOf("good" to "g1"),
+                failedLibraryIds = setOf("bad"),
+            ),
+        )
+        yield()
+        assertEquals(listOf("Downloaded Author"), pager.state.value.names)
+        assertEquals("Couldn't load server names. Please retry.", pager.state.value.error)
+
+        pager.retry()
+        yield()
+        assertNull(calls[1].cursors)
+        assertTrue(pager.state.value.loading)
+        calls[1].page.complete(namePage(listOf("A", "B"), mapOf("good" to "g1", "bad" to "b1")))
+        yield()
+        assertEquals(listOf("A", "B"), pager.state.value.names)
+        assertNull(pager.state.value.error)
+        assertTrue(pager.state.value.failedLibraryIds.isEmpty())
+    }
+
+    @Test
+    fun aRepeatedNameCursorStopsThatLibraryAsTruncatedInsteadOfLooping() = runBlocking {
+        val calls = mutableListOf<NameCall>()
+        val pager = RemoteNameDirectoryPager(this) { key, cursors -> NameCall(key, cursors).also(calls::add).page.await() }
+        pager.submit(nameKey())
+        yield()
+        calls[0].page.complete(namePage(listOf("A"), mapOf("lib" to "c1", "other" to "x1")))
+        yield()
+        pager.loadMore()
+        yield()
+        calls[1].page.complete(namePage(listOf("B"), mapOf("lib" to "c2", "other" to "x2")))
+        yield()
+        assertFalse(pager.state.value.truncated)
+        pager.loadMore()
+        yield()
+        calls[2].page.complete(namePage(listOf("C"), mapOf("lib" to "c1", "other" to "x3")))
+        yield()
+        assertEquals(listOf("A", "B", "C"), pager.state.value.names)
+        assertEquals(mapOf("other" to "x3"), pager.state.value.nextCursors)
+        assertTrue(pager.state.value.truncated)
+        pager.loadMore()
+        yield()
+        assertEquals(mapOf("other" to "x3"), calls[3].cursors)
+        pager.submit(null)
+    }
+
+    @Test
+    fun nameSearchAndScopeChangesClearPagingAndIgnoreStalePages() = runBlocking {
+        val calls = mutableListOf<NameCall>()
+        val pager = RemoteNameDirectoryPager(this) { key, cursors -> NameCall(key, cursors).also(calls::add).page.await() }
+        pager.submit(nameKey())
+        yield()
+        calls[0].page.complete(namePage(listOf("Old"), mapOf("lib" to "c1"), truncated = true))
+        yield()
+        pager.loadMore()
+        yield()
+        assertEquals(mapOf("lib" to "c1"), calls[1].cursors)
+
+        val search = nameKey(search = "st")
+        pager.submit(search)
+        assertEquals(RemoteNameDirectoryState(key = search, loading = true), pager.state.value)
+        delay(REMOTE_SEARCH_DEBOUNCE_MS + 100)
+        assertEquals(3, calls.size)
+        assertEquals(search, calls[2].key)
+        assertNull(calls[2].cursors)
+        calls[1].page.complete(namePage(listOf("Stale"), mapOf("lib" to "c2")))
+        calls[2].page.complete(namePage(listOf("Stephen"), mapOf("lib" to "s1")))
+        yield()
+        assertEquals(listOf("Stephen"), pager.state.value.names)
+        assertEquals(mapOf("lib" to "s1"), pager.state.value.nextCursors)
+        assertFalse(pager.state.value.truncated)
+
+        val ebooks = search.copy(request = RemoteLibraryRequest(RemoteCatalogRequest(mediaType = AppMediaType.EBOOK), BookSource.SILO))
+        pager.submit(ebooks)
+        yield()
+        assertEquals(4, calls.size)
+        assertEquals(RemoteNameDirectoryState(key = ebooks, loading = true), pager.state.value)
+        calls[3].page.complete(namePage(listOf("Ebook Author"), mapOf("lib" to "e1")))
+        yield()
+        pager.loadMore()
+        yield()
+        pager.reload()
+        yield()
+        assertEquals(listOf(mapOf("lib" to "e1"), null), calls.takeLast(2).map { it.cursors })
+        assertEquals(RemoteNameDirectoryState(key = ebooks, loading = true), pager.state.value)
+        calls[4].page.complete(namePage(listOf("Stale"), mapOf("lib" to "e2")))
+        calls[5].page.complete(namePage(listOf("Fresh")))
+        yield()
+        assertEquals(listOf("Fresh"), pager.state.value.names)
+        assertTrue(pager.state.value.nextCursors.isEmpty())
+        pager.submit(null)
+        assertEquals(RemoteNameDirectoryState(), pager.state.value)
+    }
+
+    private class NameCall(val key: RemoteNameDirectoryRequest, val cursors: Map<String, String>?) {
+        val page = CompletableDeferred<RemoteLibraryFacetValues>()
+    }
+
+    private fun nameKey(search: String = "") =
+        RemoteNameDirectoryRequest(RemoteLibraryRequest(source = BookSource.SILO), RemoteCatalogFacet.AUTHOR, search)
+
+    private fun namePage(names: List<String>, cursors: Map<String, String> = emptyMap(), truncated: Boolean = false) =
+        RemoteLibraryFacetValues(RemoteCatalogFacetValues(names, truncated), nextCursors = cursors)
 
     private fun twoLibraryFirstPage() = RemoteLibraryPage(
         books = listOf(book("a1", library = "one"), book("b1", library = "two")),

@@ -13,6 +13,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,7 +31,10 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ReaderAnnotation
+import com.enve.engine.clubs.ClubsFacade
 import com.enve.engine.library.AudiobookshelfHistoryCandidate
+import com.enve.hearth.clubs.ClubBookSection
+import com.enve.hearth.clubs.ClubThreadTarget
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthDismissStyle
 import com.enve.hearth.design.HearthText
@@ -52,6 +57,8 @@ fun BookDetailScreen(
     onAskLibrarian: (Book) -> Unit = {},
     onOpenAnnotation: (Book, ReaderAnnotation) -> Unit = { _, _ -> },
     onStartClub: ((Book) -> Unit)? = null,
+    clubs: ClubsFacade? = null,
+    onOpenClubThread: (ClubThreadTarget) -> Unit = {},
 ) {
     val vm: HearthDetailViewModel = profileViewModel()
     LaunchedEffect(initial.uniqueKey) { vm.load(initial) }
@@ -94,6 +101,23 @@ fun BookDetailScreen(
     val canJumpTo: (ReaderAnnotation) -> Boolean = { readingEnabled || it.opensInPlayer }
     val palette = Hearth.palette
     val b = book ?: initial
+    val uploadServers = key(b.uniqueKey) {
+        remember(b, vm) { vm.grimmoryUpload.servers(b) }.collectAsStateWithLifecycle(emptyList()).value
+    }
+    val transfer by vm.grimmoryTransfer.collectAsStateWithLifecycle()
+    var uploadShown by rememberSaveable(b.uniqueKey) { mutableStateOf(false) }
+    if (uploadShown && b.uniqueKey == initial.uniqueKey) {
+        key(b.uniqueKey) {
+            GrimmoryUploadSheet(
+                book = b,
+                servers = uploadServers,
+                facade = vm.grimmoryUpload,
+                transfer = transfer?.takeIf { it.bookKey == b.uniqueKey },
+                onUpload = { server, library, path -> vm.uploadToGrimmory(b, server, library, path) },
+                onDismiss = { uploadShown = false },
+            )
+        }
+    }
     val favorite = remember(saved, b) { vm.isSaved(b, SavedBookList.FAVORITES) }
     val forLater = remember(saved, b) { vm.isSaved(b, SavedBookList.LATER) }
     var sharePositionShown by remember { mutableStateOf(false) }
@@ -120,7 +144,14 @@ fun BookDetailScreen(
             item { DetailHeader(b, ambientColor, onBack) }
             item { DetailActions(b, chapters, linkedAudiobook, linkedEbook, readingEnabled, onListen, onRead) }
             if (onStartClub != null && b.mediaType in setOf(AppMediaType.AUDIOBOOK, AppMediaType.EBOOK)) {
-                item { androidx.compose.material3.TextButton(onClick = { onStartClub(b.copy(chapters = chapters)) }) { Text("Start a Club") } }
+                item {
+                    ClubBookSection(
+                        clubs = clubs,
+                        book = b,
+                        onStartClub = { onStartClub(b.copy(chapters = chapters)) },
+                        onOpenThread = onOpenClubThread,
+                    )
+                }
             }
             item {
                 DetailSecondaryActions(
@@ -155,6 +186,9 @@ fun BookDetailScreen(
                     isForLater = forLater,
                     onToggleFavorite = { vm.toggleSaved(b, SavedBookList.FAVORITES) },
                     onToggleForLater = { vm.toggleSaved(b, SavedBookList.LATER) },
+                    onGrimmoryUpload = if (uploadServers.isNotEmpty() && transfer?.active != true && b.uniqueKey == initial.uniqueKey) {
+                        { vm.clearGrimmoryResult(); uploadShown = true }
+                    } else null,
                     onDelete = { showDeleteConfirm = true },
                     onSharePosition = { sharePositionShown = true },
                 )

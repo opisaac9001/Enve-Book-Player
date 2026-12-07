@@ -13,4 +13,5 @@ data class DownloadTransfer(
 
 interface DownloadActivityFacade {
     val activeTransfers: Flow<List<DownloadTransfer>>
+    val retryableFailureCount: Flow<Int>
 }

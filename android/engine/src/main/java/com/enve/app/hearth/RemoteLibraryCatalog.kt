@@ -136,27 +136,44 @@ class RemoteLibraryCatalog @Inject constructor(
         )
     }
 
-    suspend fun facetValues(request: RemoteLibraryRequest, facet: RemoteCatalogFacet, search: String): RemoteLibraryFacetValues = withCatalogRuntime(runtimeScope) {
+    suspend fun facetValues(
+        request: RemoteLibraryRequest,
+        facet: RemoteCatalogFacet,
+        search: String,
+        cursors: Map<String, String>?,
+    ): RemoteLibraryFacetValues = withCatalogRuntime(runtimeScope) {
         val scope = request.copy(catalog = RemoteCatalogRequest(mediaType = request.catalog.mediaType))
         val selected = try {
             lanes(scope)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            return@withCatalogRuntime RemoteLibraryFacetValues(error = "Couldn't load server names. Please retry.")
+            return@withCatalogRuntime RemoteLibraryFacetValues(
+                error = if (cursors == null) "Couldn't load server names. Please retry." else REMOTE_NAMES_PAGE_FAILED,
+                nextCursors = cursors.orEmpty(),
+                failedLibraryIds = cursors?.keys.orEmpty(),
+            )
         }
         val results = coroutineScope {
-            selected.map { lane -> async {
+            selected.filter { cursors == null || it.library.id in cursors }.map { lane -> async {
+                val cursor = cursors?.get(lane.library.id)
                 try {
                     lane.discoveryFailure?.let { throw it }
                     val values = interactive(lane.connection) {
-                        lane.provider.fetchRemoteCatalogFacetValues(lane.library.id.substringAfter("::"), scope.catalog.mediaType, facet, search)
+                        lane.provider.fetchRemoteCatalogFacetValues(lane.library.id.substringAfter("::"), scope.catalog.mediaType, facet, search, cursor)
                     }
                     if (!isCurrent(lane.connection)) throw CancellationException("Library connection changed")
-                    RemoteLibraryFacetValues(values)
+                    RemoteLibraryFacetValues(values, nextCursors = values.nextCursor?.let { mapOf(lane.library.id to it) }.orEmpty())
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    if (cursor != null) {
+                        return@async RemoteLibraryFacetValues(
+                            error = REMOTE_NAMES_PAGE_FAILED,
+                            nextCursors = mapOf(lane.library.id to cursor),
+                            failedLibraryIds = setOf(lane.library.id),
+                        )
+                    }
                     val values = if (remoteCatalogUnavailable(error)) {
                         offlineBooks(lane.scoped(scope)).flatMap { book ->
                             when (facet) {
@@ -166,16 +183,16 @@ class RemoteLibraryCatalog @Inject constructor(
                             }
                         }.filter { remoteFold(it).contains(remoteFold(search)) }
                     } else emptyList()
-                    RemoteLibraryFacetValues(RemoteCatalogFacetValues(remoteUniqueValues(values)),
+                    RemoteLibraryFacetValues(
+                        RemoteCatalogFacetValues(remoteDirectoryNames(values)),
                         if (error is UnsupportedOperationException) "Update Silo to search server names."
-                        else "Couldn't load server names. Please retry.")
+                        else "Couldn't load server names. Please retry.",
+                        failedLibraryIds = setOf(lane.library.id),
+                    )
                 }
             } }.awaitAll()
         }
-        RemoteLibraryFacetValues(
-            RemoteCatalogFacetValues(remoteUniqueValues(results.flatMap { it.options.values }), results.any { it.options.hasMore }),
-            results.firstNotNullOfOrNull { it.error },
-        )
+        mergeRemoteFacetLanes(results)
     }
 
     suspend fun filterOptions(request: RemoteLibraryRequest, search: String): RemoteLibraryFilterOptions = withCatalogRuntime(runtimeScope) {
@@ -308,6 +325,8 @@ class RemoteLibraryCatalog @Inject constructor(
         }
 }
 
+private const val REMOTE_NAMES_PAGE_FAILED = "Couldn't load more names. Names already loaded are still shown."
+
 internal fun overlayRemoteSummary(summary: Book, stored: Book?): Book = if (stored == null) summary else summary.copy(
     author = summary.author ?: stored.author,
     narrator = summary.narrator ?: stored.narrator,
@@ -366,6 +385,13 @@ internal fun remoteCatalogMatches(book: Book, request: RemoteCatalogRequest): Bo
     return remoteFold(request.search).split(Regex("\\s+")).all(haystack::contains)
 }
 
+internal fun mergeRemoteFacetLanes(lanes: List<RemoteLibraryFacetValues>): RemoteLibraryFacetValues = RemoteLibraryFacetValues(
+    RemoteCatalogFacetValues(remoteDirectoryNames(lanes.flatMap { it.options.values }), lanes.any { it.options.hasMore }),
+    lanes.firstNotNullOfOrNull { it.error },
+    nextCursors = lanes.flatMap { it.nextCursors.entries }.associate { it.toPair() },
+    failedLibraryIds = lanes.flatMap { it.failedLibraryIds }.toSet(),
+)
+
 internal fun remoteCatalogUnavailable(error: Throwable): Boolean =
     error is UnknownHostException || error is ConnectException || error is NoRouteToHostException ||
         error is SocketTimeoutException || error is SocketException
@@ -377,6 +403,9 @@ private fun remoteFilterOptions(books: List<Book>, search: String): RemoteCatalo
         languages = remoteUniqueValues(books.mapNotNull(Book::language)).filter { remoteFold(it).contains(needle) },
     )
 }
+
+private fun remoteDirectoryNames(values: List<String>): List<String> =
+    values.map(String::trim).filter(String::isNotEmpty).distinctBy(String::lowercase).sortedWith(String.CASE_INSENSITIVE_ORDER)
 
 private fun remoteUniqueValues(values: List<String>): List<String> =
     values.map(String::trim).filter(String::isNotEmpty).distinctBy(::remoteFold).sortedWith(String.CASE_INSENSITIVE_ORDER)

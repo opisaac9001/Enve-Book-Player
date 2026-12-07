@@ -3,6 +3,8 @@ package com.enve.hearth.library
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as listItems
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,8 +50,11 @@ internal fun BrowseLayout(groups: List<BrowseGroup>, columns: Int, onOpen: (Brow
 @Composable
 private fun BrowseGrid(groups: List<BrowseGroup>, columns: Int, onOpen: (BrowseGroup) -> Unit) {
     val palette = Hearth.palette
+    val gridState = rememberLazyGridState()
+    EinkPaged(gridState)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns.coerceIn(2, 4)),
+        state = gridState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = Hearth.Spacing.XL,
             end = Hearth.Spacing.XL,
@@ -86,7 +92,10 @@ private fun BrowseGrid(groups: List<BrowseGroup>, columns: Int, onOpen: (BrowseG
 @Composable
 private fun BrowseList(groups: List<BrowseGroup>, onOpen: (BrowseGroup) -> Unit) {
     val palette = Hearth.palette
+    val listState = rememberLazyListState()
+    EinkPaged(listState)
     LazyColumn(
+        state = listState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = Hearth.Spacing.XL, end = Hearth.Spacing.XL, bottom = LocalMantelInset.current + Hearth.Spacing.L,
         ),
@@ -191,15 +200,23 @@ internal fun LibraryCatalogNotices(status: LibraryCatalogStatus, onRetry: () -> 
 }
 
 @Composable
-internal fun NameDirectoryList(state: LibraryNameDirectoryState, onOpen: (String) -> Unit, onRetry: () -> Unit) {
+internal fun NameDirectoryList(
+    state: LibraryNameDirectoryState,
+    onOpen: (String) -> Unit,
+    onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
+) {
     val palette = Hearth.palette
+    val listState = rememberLazyListState()
+    EinkPaged(listState)
     LazyColumn(
+        state = listState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = Hearth.Spacing.XL,
             end = Hearth.Spacing.XL,
             bottom = LocalMantelInset.current + Hearth.Spacing.L,
         ),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("library-names"),
     ) {
         state.notice?.let { notice ->
             item(key = "status:notice") { Text(notice, style = HearthText.Caption, color = palette.textSecondary) }
@@ -208,7 +225,11 @@ internal fun NameDirectoryList(state: LibraryNameDirectoryState, onOpen: (String
             item(key = "status:error") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(error, style = HearthText.Caption, color = palette.statusError, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onRetry, enabled = !state.loading, modifier = Modifier.heightIn(min = 48.dp)) {
+                    TextButton(
+                        onClick = onRetry,
+                        enabled = !state.loading && !state.loadingMore,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text("Retry", style = HearthText.Label, color = palette.ember)
                     }
                 }
@@ -218,9 +239,19 @@ internal fun NameDirectoryList(state: LibraryNameDirectoryState, onOpen: (String
             item(key = "status:loading") {
                 Text("Loading ${state.facet.plural}…", style = HearthText.Caption, color = palette.textSecondary)
             }
-        } else if (state.names.isEmpty() && state.error == null) {
+        } else if (state.names.isEmpty() && state.error == null && !state.canLoadMore) {
             item(key = "status:empty") {
                 Text("No ${state.facet.plural} found.", style = HearthText.Caption, color = palette.textSecondary)
+            }
+        }
+        if (state.hasMore) {
+            item(key = "status:more") {
+                Text(
+                    "Silo limits this list. Search from the start of a name to find more.",
+                    style = HearthText.Caption,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(vertical = Hearth.Spacing.S),
+                )
             }
         }
         listItems(state.names, key = { "name:$it" }) { name ->
@@ -237,14 +268,20 @@ internal fun NameDirectoryList(state: LibraryNameDirectoryState, onOpen: (String
                 )
             }
         }
-        if (state.hasMore) {
-            item(key = "status:more") {
-                Text(
-                    "Showing the first server matches. Search to find more ${state.facet.plural}.",
-                    style = HearthText.Caption,
-                    color = palette.textTertiary,
-                    modifier = Modifier.padding(vertical = Hearth.Spacing.S),
-                )
+        if (state.canLoadMore) {
+            item(key = "status:load-more") {
+                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                    if (state.loadingMore) {
+                        CircularProgressIndicator(color = palette.ember, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                    } else {
+                        TextButton(
+                            onClick = onLoadMore,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("library-names-load-more"),
+                        ) {
+                            Text("Load more", style = HearthText.Label, color = palette.ember)
+                        }
+                    }
+                }
             }
         }
     }

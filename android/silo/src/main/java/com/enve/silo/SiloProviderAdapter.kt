@@ -30,11 +30,18 @@ class SiloProviderAdapter @Inject constructor(
     override val source: BookSource = BookSource.SILO
     override val syncCapability: SyncCapability = SyncCapability.FULL
 
+    override suspend fun fetchRemoteCatalogBookCount(): Int = repository.fetchRemoteCatalogBookCount()
+
     override suspend fun fetchRemoteCatalogPage(libraryId: String, request: RemoteCatalogRequest, cursor: String?, limit: Int): RemoteCatalogPage =
         repository.fetchRemoteCatalogPage(libraryId, request, cursor, limit)
 
-    override suspend fun fetchRemoteCatalogFacetValues(libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String): RemoteCatalogFacetValues =
-        repository.fetchRemoteCatalogFacetValues(libraryId, mediaType, facet, search)
+    override suspend fun fetchRemoteCatalogFacetValues(
+        libraryId: String,
+        mediaType: AppMediaType?,
+        facet: RemoteCatalogFacet,
+        search: String,
+        cursor: String?,
+    ): RemoteCatalogFacetValues = repository.fetchRemoteCatalogFacetValues(libraryId, mediaType, facet, search, cursor)
 
     override suspend fun fetchRemoteCatalogFilterOptions(libraryId: String, mediaType: AppMediaType?, search: String): RemoteCatalogFilterOptions =
         repository.fetchRemoteCatalogFilterOptions(libraryId, mediaType, search)

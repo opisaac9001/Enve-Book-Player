@@ -568,6 +568,8 @@ fun EnveApp(
                     onCancelDownload = { bookId -> downloadsHubViewModel.cancelActiveDownload(bookId) },
                     onCancelComicDownload = { bookId -> downloadsHubViewModel.cancelComicDownload(bookId) },
                     onRetryDownload = { bookId -> downloadsHubViewModel.retryDownload(bookId) },
+                    onRetryComicDownload = { downloadsHubViewModel.retryComicDownload(it) },
+                    onRemoveFailedComicDownload = { downloadsHubViewModel.removeFailedComicDownload(it) },
                     autoDeleteFinishedBooks = downloadsHubState.autoDeleteFinishedBooks,
                     autoDeleteFailedDownloads = downloadsHubState.autoDeleteFailedDownloads,
                     seriesPreDownloadCount = downloadsHubState.seriesPreDownloadCount,
