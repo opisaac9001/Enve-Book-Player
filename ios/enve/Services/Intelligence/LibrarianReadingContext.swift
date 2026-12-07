@@ -1,3 +1,4 @@
+#if os(iOS)
 import Foundation
 @preconcurrency import ReadiumShared
 
@@ -31,12 +32,6 @@ enum LibrarianReadingRequest: Equatable {
             "In at most three sentences, tell the reader who is present, what is happening, and where the action leaves off."
         }
     }
-}
-
-struct LibrarianReadingCitation: Identifiable, Codable, Equatable, Sendable {
-    let id: Int
-    let excerpt: String
-    let locatorJSON: String
 }
 
 struct LibrarianReadingContext: Identifiable {
@@ -167,3 +162,4 @@ struct LibrarianReadingContext: Identifiable {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ").precomposedStringWithCanonicalMapping
     }
 }
+#endif

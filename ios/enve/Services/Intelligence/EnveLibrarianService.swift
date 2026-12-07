@@ -1,6 +1,8 @@
 import Foundation
+#if os(iOS)
 import NaturalLanguage
 @preconcurrency import ReadiumShared
+#endif
 
 enum EnveLibrarianError: LocalizedError {
     case noTranscript
@@ -104,6 +106,7 @@ final class EnveLibrarianService {
         }
     }
 
+    #if os(iOS)
     func answerReading(
         _ request: LibrarianReadingRequest,
         context: LibrarianReadingContext,
@@ -252,6 +255,7 @@ final class EnveLibrarianService {
     }
 
     private static let insufficientReadingContext = "The passages available up to this point don’t show enough to answer."
+    #endif
 
     func availabilityMessage() -> String? {
         BookIntelligenceSettingsStore.shared.activeBackend.availabilityMessage()

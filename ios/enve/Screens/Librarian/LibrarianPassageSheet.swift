@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 struct LibrarianPassageSheet: View {
@@ -45,3 +46,4 @@ struct LibrarianPassageSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
+#endif

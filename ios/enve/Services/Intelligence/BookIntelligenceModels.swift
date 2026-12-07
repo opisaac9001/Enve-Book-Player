@@ -161,6 +161,12 @@ struct BookContextResult: Sendable {
     }
 }
 
+struct LibrarianReadingCitation: Identifiable, Codable, Equatable, Sendable {
+    let id: Int
+    let excerpt: String
+    let locatorJSON: String
+}
+
 struct LibrarianMessage: Identifiable, Codable, Equatable, Sendable {
     enum Role: String, Codable, Sendable {
         case user
