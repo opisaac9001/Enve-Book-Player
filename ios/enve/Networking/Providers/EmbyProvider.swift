@@ -4,6 +4,11 @@ import Logging
 class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, AudiobookProgressProvider,
     EbookDownloadProvider, @unchecked Sendable
 {
+    // A recursive Items query with the catalog Fields can take ~20 s per 500 items on a modest server.
+    // Six of those in parallel outlast the 60-second timeout of common reverse proxies, which answer 504
+    // and stall the import after its first page. 100-item pages finish in seconds under the same load.
+    private static let catalogPageSize = 100
+
     var connection: ServerConnection
     private let isolatesCredentials: Bool
     private let certificateTransport: InsecureURLSession
@@ -185,7 +190,7 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
         guard let userId = connection.userId else { throw ProviderError.unauthorized }
         let base = MediaBrowserClient.normalizeServerURL(connection.url)
 
-        let pageSize = 500
+        let pageSize = Self.catalogPageSize
         var startIndex = 0
         var totalRecordCount: Int? = nil
         var allItems: [EmbyItem] = []
@@ -342,7 +347,7 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
         let firstPage = try await fetchIncrementalCatalogPage(libraryId: libraryId, page: 0)
         return LibraryCatalogBatchSource.paged(
             firstPage: firstPage,
-            pageSize: 500,
+            pageSize: Self.catalogPageSize,
             pageConcurrency: 6,
             resumeAfter: resumeAfter,
             expectedSnapshotIdentifier: expectedSnapshotIdentifier,
@@ -353,7 +358,7 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
     private func fetchIncrementalCatalogPage(libraryId: String, page: Int) async throws -> LibraryCatalogPage {
         guard let userId = connection.userId else { throw ProviderError.unauthorized }
         let base = MediaBrowserClient.normalizeServerURL(connection.url)
-        let pageSize = 500
+        let pageSize = Self.catalogPageSize
         let startIndex = page * pageSize
         guard var components = URLComponents(string: "\(base)/Users/\(userId)/Items") else {
             throw ProviderError.invalidURL
@@ -376,6 +381,9 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
         addAuthHeaders(&request)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            AppLogger.network.error(
+                "[Emby] catalog page \(page) failed with status: \((response as? HTTPURLResponse)?.statusCode ?? -1)"
+            )
             throw ProviderError.invalidResponse
         }
         let result = try JSONDecoder().decode(EmbyItemsResponse.self, from: data)

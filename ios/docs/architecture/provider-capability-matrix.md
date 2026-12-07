@@ -22,7 +22,7 @@ The app **supports libraries up to hundreds of thousands of books per provider**
   | Komga          | 5,000 page iterations  | 500,000 books (also tightened to server-reported `totalPages` after first page) |
   | Kavita         | 5,000 page iterations  | 500,000 books |
   | Jellyfin       | 5,000 page iterations  | 2,500,000 items (also tightened to server-reported `TotalRecordCount`) |
-  | Emby           | 5,000 page iterations  | 2,500,000 items |
+  | Emby           | 5,000 page iterations  | 500,000 items (100-item pages; also tightened to server-reported `TotalRecordCount`) |
   | Plex (albums)  | 2,000 page iterations  | 1,000,000 albums |
   | Plex (track fallback) | 10,000 page iterations | 2,000,000 tracks (~200k books at 10 tracks each) |
   | Audiobookshelf | 2,000 page iterations  | 1,000,000 books (`fetchBookBatches` bypasses this path) |
