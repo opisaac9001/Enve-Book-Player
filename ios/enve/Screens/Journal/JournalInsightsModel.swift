@@ -315,7 +315,7 @@ enum JournalInsightsPolicy {
         recordedSessions(sessions, now: now).map(\.endTime).min()
     }
 
-    private static func recordedSessions(_ sessions: [HistorySession], now: Date) -> [HistorySession] {
+    static func recordedSessions(_ sessions: [HistorySession], now: Date) -> [HistorySession] {
         var seen = Set<String>()
         return sessions.filter { $0.durationSeconds > 0 && $0.endTime <= now && seen.insert($0.id).inserted }
     }
@@ -583,6 +583,10 @@ final class JournalRecapModel {
 
     func shareText() -> String {
         recap.shareText(now: .now, calendar: calendar)
+    }
+
+    func collageBooks(from start: Date, through end: Date) -> [JournalCollageBook] {
+        JournalCollageBook.group(sessions: sessions, books: booksByAlias, from: start, through: end, calendar: calendar)
     }
 
     func refresh() async {

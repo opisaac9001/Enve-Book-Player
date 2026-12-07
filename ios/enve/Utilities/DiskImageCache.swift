@@ -325,66 +325,83 @@ struct CachedAsyncCoverImage: View {
         }
         .task(id: reloadKey) {
             image = nil
+            isLoading = url != nil && DiskImageCache.shared.memoryImage(for: url) == nil
+            let loaded = await Self.loadImage(url: url, book: book, headers: headers)
+            guard !Task.isCancelled else { return }
+            image = loaded
             isLoading = false
-
-            if let url {
-                await loadImage(from: url)
-            } else if let book {
-                await loadFromPersistentStorage(book: book)
-            }
         }
     }
 
-    private func loadFromPersistentStorage(book: Book) async {
-        let coverPath = LocalStorageManager.shared.coverOverridePath(for: book.downloadKey)
-        let prepared: UIImage? = await Task.detached(priority: .userInitiated) {
+    static func artwork(for book: Book, profile: ProfileSession) async -> UIImage? {
+        guard !profile.isRetired else { return nil }
+        var url = book.coverURL
+        if !profile.isOwner, let candidate = url, candidate.isFileURL,
+           book.thumb != candidate.path, book.thumb != candidate.absoluteString {
+            url = nil
+        }
+        let headers = url.map { artworkHeaders(for: $0, book: book, profile: profile) } ?? [:]
+        return await loadImage(url: url, book: book, headers: headers, profile: profile)
+    }
+
+    private static func artworkHeaders(for url: URL, book: Book, profile: ProfileSession) -> [String: String] {
+        guard let connection = profile.providerConnections.connections.first(where: { $0.id == book.providerId }),
+              let server = URL(string: connection.url),
+              server.scheme?.lowercased() == url.scheme?.lowercased(),
+              server.host?.lowercased() == url.host?.lowercased(),
+              resolvedPort(for: server) == resolvedPort(for: url) else { return [:] }
+        return authHeaders(for: connection, keychain: profile.keychain)
+    }
+
+    private static func persistentImage(for book: Book, storage: LocalStorageManager) async -> UIImage? {
+        let coverPath = storage.coverOverridePath(for: book.downloadKey)
+        return await Task.detached(priority: .userInitiated) {
             guard let data = try? Data(contentsOf: coverPath) else { return nil }
             return DiskImageCache.decodeDownsampled(data)
         }.value
-        if let img = prepared {
-            self.image = img
-        }
     }
 
-    private func loadImage(from url: URL) async {
-        if let book {
-            let coverPath = LocalStorageManager.shared.coverOverridePath(for: book.downloadKey)
+    private static func loadImage(url: URL?, book identityBook: Book?, headers: [String: String], profile: ProfileSession? = nil) async -> UIImage? {
+        let storage = profile?.localStorage ?? LocalStorageManager.shared
+        guard let url else {
+            guard let identityBook else { return nil }
+            return await persistentImage(for: identityBook, storage: storage)
+        }
+        if let book = identityBook {
+            let coverPath = storage.coverOverridePath(for: book.downloadKey)
             let manual: UIImage? = await Task.detached(priority: .userInitiated) {
                 guard LocalStorageManager.CoverOverride(at: coverPath).isManual,
                     let data = try? Data(contentsOf: coverPath) else { return nil }
                 return DiskImageCache.decodeDownsampled(data)
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return nil }
             if let manual {
-                self.image = manual
-                return
+                return manual
             }
         }
-        if let cached = DiskImageCache.shared.memoryImage(for: url) {
-            self.image = cached
-            return
+        let cache = profile?.imageCache ?? DiskImageCache.shared
+        if let cached = cache.memoryImage(for: url) {
+            return cached
         }
 
-        if let cached = await DiskImageCache.shared.image(for: url) {
-            self.image = cached
-            return
+        if let cached = await cache.image(for: url) {
+            return cached
         }
 
-        let identityBook = book
+        let assets = profile?.appCache ?? AppCache.shared
         if let identityBook {
-            let coverPath = LocalStorageManager.shared.coverOverridePath(for: identityBook.downloadKey)
+            let coverPath = storage.coverOverridePath(for: identityBook.downloadKey)
             let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
                 guard Self.coverOverrideIsCurrent(at: coverPath, for: url) else { return nil }
                 guard let data = try? Data(contentsOf: coverPath) else { return nil }
                 return DiskImageCache.decodeDownsampled(data)
             }.value
             if let img = decoded {
-                DiskImageCache.shared.save(img, for: url)
+                cache.save(img, for: url)
                 if let data = img.jpegData(compressionQuality: 0.9) {
-                    await AppCache.shared.setCoverData(data, for: identityBook)
+                    await assets.setCoverData(data, for: identityBook)
                 }
-                self.image = img
-                return
+                return img
             }
         }
 
@@ -396,170 +413,149 @@ struct CachedAsyncCoverImage: View {
                 return DiskImageCache.decodeDownsampled(data)
             }.value
             if let img = decoded {
-                DiskImageCache.shared.save(img, for: url)
+                cache.save(img, for: url)
                 if let bookRef = identityBook, let data = img.jpegData(compressionQuality: 0.9) {
-                    await AppCache.shared.setCoverData(data, for: bookRef)
+                    await assets.setCoverData(data, for: bookRef)
                 }
-                self.image = img
+                return img
             }
-            return
+            return nil
         }
 
-        isLoading = true
-
+        let state = profile?.appState ?? AppState.shared
         if let identityBook, identityBook.source == .storyteller {
-            let provider = await MainActor.run { AppState.shared.getProvider(identityBook.providerId) as? StorytellerProvider }
+            let provider = state.getProvider(identityBook.providerId) as? StorytellerProvider
             if let provider {
                 do {
                     if let data = try await provider.fetchCoverImage(for: identityBook),
                         let img = await Self.decodeOffMain(data)
                     {
-                        DiskImageCache.shared.save(img, for: url)
-                        DiskImageCache.shared.clearRemoteFetchFailure(for: url)
-                        await AppCache.shared.setCoverData(data, for: identityBook)
-                        guard !Task.isCancelled else { return }
-                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: identityBook.downloadKey, imageData: data, sourceURL: url)
-                        await MainActor.run {
-                            self.image = img
-                            self.isLoading = false
-                        }
+                        cache.save(img, for: url)
+                        cache.clearRemoteFetchFailure(for: url)
+                        await assets.setCoverData(data, for: identityBook)
+                        guard !Task.isCancelled else { return nil }
+                        _ = try? storage.saveCoverOverride(for: identityBook.downloadKey, imageData: data, sourceURL: url)
+                        return img
                     } else {
-                        DiskImageCache.shared.markRemoteFetchFailure(for: url)
-                        await MainActor.run { isLoading = false }
+                        cache.markRemoteFetchFailure(for: url)
                     }
                 } catch {
                     if Self.isCancellationError(error) {
-                        await MainActor.run { isLoading = false }
-                        return
+                        return nil
                     }
                     AppLogger.library.error(
                         "[CoverImage] Storyteller cover fetch failed for \(identityBook.id): \(error.localizedDescription)"
                     )
-                    DiskImageCache.shared.markRemoteFetchFailure(for: url)
-                    await MainActor.run { isLoading = false }
+                    cache.markRemoteFetchFailure(for: url)
                 }
-                return
+                return nil
             }
         }
 
         if let identityBook, identityBook.source == .kavita {
-            let provider = await MainActor.run { AppState.shared.getProvider(identityBook.providerId) as? KavitaProvider }
+            let provider = state.getProvider(identityBook.providerId) as? KavitaProvider
             if let provider {
                 do {
                     let data = try await provider.fetchCoverImage(url: url)
                     if let img = await Self.decodeOffMain(data) {
-                        DiskImageCache.shared.save(img, for: url)
-                        DiskImageCache.shared.clearRemoteFetchFailure(for: url)
-                        await AppCache.shared.setCoverData(data, for: identityBook)
-                        guard !Task.isCancelled else { return }
-                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: identityBook.downloadKey, imageData: data, sourceURL: url)
-                        await MainActor.run {
-                            self.image = img
-                            self.isLoading = false
-                        }
+                        cache.save(img, for: url)
+                        cache.clearRemoteFetchFailure(for: url)
+                        await assets.setCoverData(data, for: identityBook)
+                        guard !Task.isCancelled else { return nil }
+                        _ = try? storage.saveCoverOverride(for: identityBook.downloadKey, imageData: data, sourceURL: url)
+                        return img
                     } else {
-                        DiskImageCache.shared.markRemoteFetchFailure(for: url)
-                        await MainActor.run { isLoading = false }
+                        cache.markRemoteFetchFailure(for: url)
                     }
                 } catch {
                     if Self.isCancellationError(error) {
-                        await MainActor.run { isLoading = false }
-                        return
+                        return nil
                     }
                     AppLogger.library.error("[CoverImage] Kavita cover fetch failed for \(identityBook.id): \(error.localizedDescription)")
-                    DiskImageCache.shared.markRemoteFetchFailure(for: url)
-                    await MainActor.run { isLoading = false }
-                    await loadFromPersistentStorage(book: identityBook)
+                    cache.markRemoteFetchFailure(for: url)
+                    return await persistentImage(for: identityBook, storage: storage)
                 }
-                return
+                return nil
             }
         }
 
-        if DiskImageCache.shared.shouldSkipRemoteFetch(for: url) {
-            await MainActor.run { isLoading = false }
-            return
+        if cache.shouldSkipRemoteFetch(for: url) {
+            return nil
         }
 
-        let bookloreProvider = await MainActor.run {
-            AppState.shared.providerConnections.bookloreProvider(for: url)
-        }
+        let bookloreProvider = state.providerConnections.bookloreProvider(for: url)
         if let provider = bookloreProvider {
             do {
                 let (data, httpStatus) = try await provider.fetchImageData(url: url)
                 if let img = await Self.decodeOffMain(data) {
-                    DiskImageCache.shared.save(img, for: url)
-                    if let bookRef = book {
-                        await AppCache.shared.setCoverData(data, for: bookRef)
-                        guard !Task.isCancelled else { return }
-                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
+                    cache.save(img, for: url)
+                    if let bookRef = identityBook {
+                        await assets.setCoverData(data, for: bookRef)
+                        guard !Task.isCancelled else { return nil }
+                        _ = try? storage.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
                     }
-                    await MainActor.run {
-                        self.image = img; self.isLoading = false
-                    }
+                    return img
                 } else {
                     AppLogger.library.info("[CoverImage] Booklore non-image (HTTP \(httpStatus), \(data.count) bytes) for \(url.redacted)")
-                    await MainActor.run { isLoading = false }
                 }
             } catch {
                 if Self.isCancellationError(error) {
-                    await MainActor.run { isLoading = false }
-                    return
+                    return nil
                 }
                 AppLogger.library.error("[CoverImage] Booklore fetch failed for \(url.redacted): \(error.localizedDescription)")
-                await MainActor.run { isLoading = false }
             }
-            return
+            return nil
         }
 
-        let opdsConnection = await MainActor.run { AppState.shared.opdsConnection(for: url) }
+        let opdsConnection = state.opdsConnection(for: url)
         if let conn = opdsConnection {
-            let provider = OPDSProvider(connection: conn)
+            let provider = OPDSProvider(connection: conn, profileSession: profile)
             do {
                 let data = try await provider.fetchCoverImage(url: url)
                 if let img = await Self.decodeOffMain(data) {
-                    DiskImageCache.shared.save(img, for: url)
-                    if let bookRef = book {
-                        await AppCache.shared.setCoverData(data, for: bookRef)
-                        guard !Task.isCancelled else { return }
-                        _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
+                    cache.save(img, for: url)
+                    if let bookRef = identityBook {
+                        await assets.setCoverData(data, for: bookRef)
+                        guard !Task.isCancelled else { return nil }
+                        _ = try? storage.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
                     }
-                    await MainActor.run {
-                        self.image = img; self.isLoading = false
-                    }
-                } else {
-                    await MainActor.run { isLoading = false }
+                    return img
                 }
             } catch {
                 if Self.isCancellationError(error) {
-                    await MainActor.run { isLoading = false }
-                    return
+                    return nil
                 }
                 AppLogger.library.error("[CoverImage] OPDS fetch failed for \(url.redacted): \(error.localizedDescription)")
-                await MainActor.run { isLoading = false }
             }
-            return
+            return nil
         }
 
-        let candidateURLs = Self.remoteCandidateURLs(for: url)
+        let network = profile?.networkSession ?? Self.remoteSession
+        let candidateURLs = Self.remoteCandidateURLs(for: url, connections: state.providerConnections.connections)
         for attempt in 0..<2 {
+            guard !Task.isCancelled else { return nil }
             if attempt == 1 {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
             let currentHeaders: [String: String]
             if attempt == 0 {
                 currentHeaders = headers
+            } else if let profile, let identityBook {
+                guard !profile.isRetired else { return nil }
+                currentHeaders = artworkHeaders(for: url, book: identityBook, profile: profile)
             } else {
-                currentHeaders = await MainActor.run { Self.freshHeaders(for: url, fallback: headers) }
+                currentHeaders = Self.freshHeaders(for: url, fallback: headers)
             }
 
             for candidateURL in candidateURLs {
                 do {
                     var request = URLRequest(url: candidateURL)
+                    if profile != nil { request.timeoutInterval = 10 }
                     for (key, value) in currentHeaders {
                         request.setValue(value, forHTTPHeaderField: key)
                     }
 
-                    let (data, response) = try await Self.remoteSession.data(for: request)
+                    let (data, response) = try await network.data(for: request)
                     let httpStatus = (response as? HTTPURLResponse)?.statusCode ?? 0
 
                     if httpStatus == 401 && attempt == 0 {
@@ -571,22 +567,18 @@ struct CachedAsyncCoverImage: View {
                     }
 
                     if let downloadedImage = await Self.decodeOffMain(data) {
-                        DiskImageCache.shared.save(downloadedImage, for: url)
+                        cache.save(downloadedImage, for: url)
                         if candidateURL != url {
-                            DiskImageCache.shared.save(downloadedImage, for: candidateURL)
+                            cache.save(downloadedImage, for: candidateURL)
                         }
-                        DiskImageCache.shared.clearRemoteFetchFailure(for: url)
-                        DiskImageCache.shared.clearRemoteFetchFailure(for: candidateURL)
-                        if let bookRef = book {
-                            await AppCache.shared.setCoverData(data, for: bookRef)
-                            guard !Task.isCancelled else { return }
-                            _ = try? LocalStorageManager.shared.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
+                        cache.clearRemoteFetchFailure(for: url)
+                        cache.clearRemoteFetchFailure(for: candidateURL)
+                        if let bookRef = identityBook {
+                            await assets.setCoverData(data, for: bookRef)
+                            guard !Task.isCancelled else { return nil }
+                            _ = try? storage.saveCoverOverride(for: bookRef.downloadKey, imageData: data, sourceURL: url)
                         }
-                        await MainActor.run {
-                            self.image = downloadedImage
-                            self.isLoading = false
-                        }
-                        return
+                        return downloadedImage
                     }
 
                     if candidateURL != candidateURLs.last {
@@ -596,28 +588,25 @@ struct CachedAsyncCoverImage: View {
                     AppLogger.library.info(
                         "[CoverImage] Non-image response (HTTP \(httpStatus), \(data.count) bytes) for \(candidateURL.redacted)"
                     )
-                    DiskImageCache.shared.markRemoteFetchFailure(for: url)
-                    DiskImageCache.shared.markRemoteFetchFailure(for: candidateURL)
-                    await MainActor.run { isLoading = false }
-                    return
+                    cache.markRemoteFetchFailure(for: url)
+                    cache.markRemoteFetchFailure(for: candidateURL)
+                    return nil
                 } catch {
                     if Self.isCancellationError(error) {
-                        await MainActor.run { isLoading = false }
-                        return
+                        return nil
                     }
                     if candidateURL != candidateURLs.last {
                         continue
                     }
                     AppLogger.library.error("[CoverImage] Download failed for \(candidateURL.redacted): \(error.localizedDescription)")
-                    DiskImageCache.shared.markRemoteFetchFailure(for: url)
-                    DiskImageCache.shared.markRemoteFetchFailure(for: candidateURL)
-                    await MainActor.run { isLoading = false }
-                    return
+                    cache.markRemoteFetchFailure(for: url)
+                    cache.markRemoteFetchFailure(for: candidateURL)
+                    return nil
                 }
             }
         }
-        DiskImageCache.shared.markRemoteFetchFailure(for: url)
-        await MainActor.run { isLoading = false }
+        cache.markRemoteFetchFailure(for: url)
+        return nil
     }
 
     nonisolated static func coverOverrideIsCurrent(at fileURL: URL, for sourceURL: URL) -> Bool {
@@ -625,17 +614,17 @@ struct CachedAsyncCoverImage: View {
     }
 
     @MainActor
-    private static func remoteCandidateURLs(for url: URL) -> [URL] {
-        guard let fallback = storytellerAudioFallbackURL(from: url), fallback != url else {
+    private static func remoteCandidateURLs(for url: URL, connections: [ServerConnection]) -> [URL] {
+        guard let fallback = storytellerAudioFallbackURL(from: url, connections: connections), fallback != url else {
             return [url]
         }
         return [url, fallback]
     }
 
     @MainActor
-    private static func storytellerAudioFallbackURL(from url: URL) -> URL? {
+    private static func storytellerAudioFallbackURL(from url: URL, connections: [ServerConnection]) -> URL? {
         guard let host = url.host?.lowercased(),
-            AppState.shared.providerConnections.connections.contains(where: {
+            connections.contains(where: {
                 $0.type == .storyteller && URL(string: $0.url)?.host?.lowercased() == host
             }),
             var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -669,7 +658,7 @@ struct CachedAsyncCoverImage: View {
     }
 
     @MainActor
-    static func authHeaders(for connection: ServerConnection) -> [String: String] {
+    static func authHeaders(for connection: ServerConnection, keychain: SharedKeychainStore = .shared) -> [String: String] {
         var headers: [String: String] = [:]
 
         if let custom = connection.customHeaders {
@@ -680,7 +669,7 @@ struct CachedAsyncCoverImage: View {
 
         let token =
             connection.token
-            ?? (connection.type == .silo ? SharedKeychainStore.shared.token(forConnectionId: connection.id.uuidString) : nil)
+            ?? (connection.type == .silo ? keychain.token(forConnectionId: connection.id.uuidString) : nil)
 
         if connection.type == .jellyfin, let token, !token.isEmpty {
             return jellyfinCoverHeaders(token: token, customHeaders: headers)

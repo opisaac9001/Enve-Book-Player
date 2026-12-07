@@ -217,6 +217,47 @@ struct JournalRecapTests {
         #expect(requested == [[ownerSession.bookId]])
     }
 
+    @Test func collageUsesInclusiveLocalDaysAndCombinesAliases() {
+        let first = makeBook("one")
+        let other = makeBook("two")
+        let later = session("next", book: first, end: "2026-11-02T08:00:00Z", seconds: 70)
+        let listen = session("listen", book: first, end: "2026-11-01T07:00:00Z", seconds: 120)
+        let read = session("read", book: other, end: "2026-11-02T07:59:59Z", seconds: 60, mediaType: .ebook)
+        let podcast = session("podcast", book: first, end: "2026-11-01T12:00:00Z", seconds: 600, mediaType: .podcast)
+        let day = date("2026-11-01T12:00:00Z")
+        let entries = JournalCollageBook.group(
+            sessions: [listen, listen, later, read, podcast], books: [first.stableId: first, other.stableId: first],
+            from: day, through: day, calendar: pacific, now: date("2026-11-05T12:00:00Z")
+        )
+        #expect(entries.map(\.id) == [first.stableId])
+        #expect(entries.first?.listening == 120)
+        #expect(entries.first?.reading == 60)
+        #expect(entries.first?.daily == [pacific.startOfDay(for: day): 180])
+    }
+
+    @Test func collageStatisticsOnlyIncludeSelectedBooks() {
+        var first = makeBook("first")
+        first.genres = ["Sci-Fi", "Sci-Fi"]
+        var hidden = makeBook("hidden")
+        hidden.genres = ["Private genre"]
+        let sessions = [
+            session("one", book: first, end: "2026-05-01T12:00:00Z", seconds: 45),
+            session("two", book: hidden, end: "2026-05-02T12:00:00Z", seconds: 120, mediaType: .ebook)
+        ]
+        let entries = JournalCollageBook.group(
+            sessions: sessions, books: [first.stableId: first, hidden.stableId: hidden],
+            from: date("2026-05-01T00:00:00Z"), through: date("2026-05-31T00:00:00Z"),
+            calendar: utc, now: date("2026-06-01T00:00:00Z")
+        )
+        #expect(entries.map(\.id) == [hidden.stableId, first.stableId])
+        let totals = JournalCollageTotals(books: entries.filter { $0.id != hidden.stableId })
+        #expect(totals.listening == 45)
+        #expect(totals.reading == 0)
+        #expect(totals.daily.count == 1)
+        #expect(totals.genres.map(\.name) == ["Sci-Fi"])
+        #expect(totals.genres.map(\.books) == [1])
+    }
+
     private func recap(
         _ sessions: [HistorySession],
         books: [Book],

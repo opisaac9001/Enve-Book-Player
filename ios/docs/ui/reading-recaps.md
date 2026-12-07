@@ -8,6 +8,10 @@ Recaps leave out finished-book counts. `FinishedBookSummary.lastUpdate` records 
 
 `JournalRecapModel` captures the `ProfileSession` history store, book store, and progress cache when it is created. Overlapping refreshes keep only the newest result.
 
-Sharing uses `ShareLink`. Users can share the plain-text summary shown in the Share card, or a fixed-size image of the same totals. The image is rendered locally with `ImageRenderer` from `JournalRecapCard`. Each share preview names the period and says whether it holds text or an image. Book titles and creator names are included. Covers are not loaded or embedded. Nothing is sent until the user chooses a destination in the system share sheet.
+Sharing uses `ShareLink`. Users can share the plain-text summary shown in the Share card, or a fixed-size image of the same totals. The image is rendered locally with `ImageRenderer` from `JournalRecapCard`. Each share preview names the period and says whether it holds text or an image. Book titles and creator names are included. The totals card uses text only. Nothing is sent until the user chooses a destination in the system share sheet.
+
+**Share cover collage** opens a poster for the selected month or year, including from an empty recap. A custom range includes both selected calendar dates. The editor groups recorded ebook and audiobook sessions by book, includes titles available in the active profile, and ranks them by time. A book with unavailable artwork gets a title tile. Choosing books changes the grid and every optional statistic on the poster.
+
+Full cover preserves the original aspect ratio; Square crop fills each tile. The number of columns determines how many covers fit on a page. Share poster exports every page to the system share sheet as a separate PNG. Layout and appearance preferences persist for the profile. Dates and title selections belong to the current edit.
 
 Apple references: [Calendar.dateInterval(of:for:)](https://developer.apple.com/documentation/foundation/calendar/dateinterval(of:for:)), [ShareLink](https://developer.apple.com/documentation/swiftui/sharelink), [SharePreview](https://developer.apple.com/documentation/swiftui/sharepreview), and [ImageRenderer](https://developer.apple.com/documentation/swiftui/imagerenderer).
