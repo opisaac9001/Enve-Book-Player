@@ -25,7 +25,7 @@ The shared source list is in the [main README](../../README.md#connect-your-libr
 
 **Backup and transfer.** Recent source snapshots support moving settings and connections between iOS and Android with a QR code, a six-digit code, or an encrypted file. Both devices need a build containing the feature. See [Backup and transfer](backup-and-transfer.md).
 
-**Book Clubs.** The repository includes native clients and an optional [self-hosted server and browser app](../../ios/BookClubsServer/README.md). A native build must have a Clubs service URL configured; an unset URL hides the feature. Clubs profiles and shared discussion data live on that chosen service. They are separate from using Enve for ordinary local reading or listening.
+**Book Clubs.** The repository includes native clients and an optional [self-hosted server and browser app](../../ios/BookClubsServer/README.md). On iOS, adult profiles can connect one or more servers in Settings → Book Clubs. Android enables Clubs when the build has a configured service URL. Clubs profiles and shared discussion data live on that chosen service. They are separate from using Enve for ordinary local reading or listening.
 
 ## Companion targets
 
