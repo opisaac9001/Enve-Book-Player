@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const service = process.env.ENVE_CLUBS_TEST_URL ?? "http://127.0.0.1:8794";
 if (!/^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/u.test(service)) throw new Error("Use the local Clubs worker.");
+// The seeded local administrator (scripts/seed-worker.mjs) promotes the hosts these tests need; production never auto-promotes.
+const seed = JSON.parse(readFileSync(process.env.ENVE_CLUBS_ADMIN_SEED ?? new URL("../.wrangler/seed/admin.json", import.meta.url), "utf8"));
 
 async function request(path, { method = "GET", body, token, status = 200 } = {}) {
   const response = await fetch(`${service}/v1/${path}`, {
@@ -17,6 +20,14 @@ async function request(path, { method = "GET", body, token, status = 200 } = {})
 
 function createAccount(name) { return request("accounts", { method: "POST", body: { name }, status: 201 }); }
 
+let administrator;
+async function createHost(name) {
+  const account = await createAccount(name);
+  administrator ??= request("sessions", { method: "POST", body: { recoveryKey: seed.recoveryKey }, status: 201 });
+  await request(`admin/accounts/${account.account.id}`, { method: "PATCH", token: (await administrator).token, body: { role: "host" } });
+  return account;
+}
+
 function client(token) {
   return (path, method = "GET", body, status = 200) => request(path, { token, method, body, status });
 }
@@ -27,7 +38,7 @@ function reading(title, author = null) {
 }
 
 test("members can read, discuss, vote, and start another book privately", async (t) => {
-  const [alice, ben, clara] = await Promise.all([createAccount("Alice"), createAccount("Ben"), createAccount("Clara")]);
+  const [alice, ben, clara] = await Promise.all([createHost("Alice"), createHost("Ben"), createAccount("Clara")]);
   const a = client(alice.token), b = client(ben.token), outside = client(clara.token);
   t.after(async () => { await Promise.allSettled([a("me", "DELETE"), b("me", "DELETE"), outside("me", "DELETE")]); });
   const { id: clubID } = await a("clubs", "POST", { name: "Evening readers", read: reading("Hyperion", "Dan Simmons") }, 201);

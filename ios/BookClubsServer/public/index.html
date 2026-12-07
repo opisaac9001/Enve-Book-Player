@@ -9,13 +9,20 @@
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
+  <a class="skip-link" id="skip" href="#app">Skip to content</a>
   <header class="masthead">
     <a class="brand" href="/" aria-label="book club by Enve home">book club:<span>by Enve</span></a>
     <div id="account"></div>
   </header>
-  <main id="app" aria-busy="true">
+  <main id="app" tabindex="-1" aria-busy="true">
     <p>Opening Book Club…</p>
   </main>
+  <footer class="colophon">
+    <a id="source" href="https://github.com/opisaac9001/Enve-Book-Player-iOS/tree/main/BookClubsServer" rel="noopener">Source code</a>
+    <a href="/openapi.json">API description</a>
+    <span>Free software under the GNU AGPL v3.</span>
+  </footer>
   <p id="status" class="status" role="status" hidden></p>
+  <p id="announcer" class="sr-only" aria-live="polite"></p>
 </body>
 </html>

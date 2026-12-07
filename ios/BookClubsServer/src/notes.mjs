@@ -1,6 +1,5 @@
 import { HTTPError, passFilter, response, text } from "./http.mjs";
-
-const activeMember = "EXISTS (SELECT 1 FROM memberships WHERE club_id = ? AND account_id = ? AND state = 'active')";
+import { activeMember, clubAccess } from "./permissions.mjs";
 const matchingCheckpoint = "(? IS NULL OR EXISTS (SELECT 1 FROM checkpoints WHERE id = ? AND read_id = ?))";
 const fields = `notes.id, notes.account_id AS authorID, COALESCE(memberships.display_name, accounts.name) AS authorName,
   notes.read_id AS readID, reads.club_id AS clubID, notes.book_title AS bookTitle, notes.checkpoint_id AS checkpointID,
@@ -42,16 +41,16 @@ export async function noteRoutes(c) {
     return null;
   }
   if (root !== "clubs" || !club || section !== "reads" || !read || resource !== "notes" || c.path.length > 6) return null;
-  await c.requireMembership(club);
+  await c.requireMembership(club, c.method === "GET" ? false : "member");
   await c.requireRead(club, read);
   if (!id && c.method === "GET") {
-    return list(c, `notes.read_id = ? AND ${activeMember}
+    return list(c, `notes.read_id = ? AND ${clubAccess}
       AND (notes.account_id = ? OR (notes.visibility = 'club'
         AND (notes.checkpoint_id IS NULL OR ? OR EXISTS
           (SELECT 1 FROM completions WHERE checkpoint_id = notes.checkpoint_id AND account_id = ?))
         AND NOT EXISTS (SELECT 1 FROM blocks WHERE (account_id = ? AND blocked_id = notes.account_id)
           OR (account_id = notes.account_id AND blocked_id = ?))))`,
-    read, club, c.user, c.user, Number(c.url.searchParams.get("revealSpoilers") === "true"), c.user, c.user, c.user);
+    read, club, c.user, c.user, c.user, Number(c.url.searchParams.get("revealSpoilers") === "true"), c.user, c.user, c.user);
   }
   if (!id && c.method === "POST") {
     const { body, visibility, checkpoint } = await draft(c);

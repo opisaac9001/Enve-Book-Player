@@ -1,13 +1,28 @@
-import { code, hash, HTTPError, json, normalizeCode, passFilter, response, text } from "./http.mjs";
+import { code, hash, HTTPError, json, response, sameSecret } from "./http.mjs";
+import { accountRoutes, defaultSourceURL, registrationPolicy, sessionLifetime } from "./accounts.mjs";
+import { adminRoutes } from "./admin.mjs";
 import { clubRoutes } from "./clubs.mjs";
 import { discussionRoutes } from "./discussion.mjs";
 import { pollRoutes } from "./polls.mjs";
 import { noteRoutes } from "./notes.mjs";
 import { catalogRoutes } from "./catalog.mjs";
 import { hostedCopyRoutes } from "./hosted-copies.mjs";
+import { readerFeature, readerRoutes } from "./reader.mjs";
 import { feedRoutes } from "./feed.mjs";
+import { reportRoutes } from "./reports.mjs";
+import { socialRoutes } from "./social.mjs";
+import { notificationRoutes } from "./notifications.mjs";
+import { communityRoutes } from "./community.mjs";
+import { togetherRoutes } from "./together.mjs";
+import { meetingRoutes } from "./meetings.mjs";
+import { planRoutes } from "./plans.mjs";
+import { journalRoutes } from "./journal.mjs";
+import { diagnosticsRoutes } from "./diagnostics.mjs";
+import { scheduledReminders } from "./reminders.mjs";
+import { activeMember, clubAccess } from "./permissions.mjs";
 
-const day = 86_400_000;
+// A session opened with a recovery key may change credentials without further proof only briefly.
+const recoveryProofWindow = 300_000;
 
 class ClubRequest {
   constructor(request, env, url, path) {
@@ -34,25 +49,54 @@ class ClubRequest {
     if (row.count > allowed) throw new HTTPError(429, "Too many requests. Try again later.");
   }
 
+  // A token is only honored in the presentation it was issued for: Authorization header or session cookie.
   async authenticate() {
-    const authorization = this.request.headers.get("Authorization") ?? "";
-    const match = /^Bearer ([A-HJ-NP-Z2-9]{52})$/u.exec(authorization);
-    if (!match) throw new HTTPError(401, "Sign in to Clubs.");
-    this.tokenHash = await hash(match[1]);
-    const account = await this.first(`SELECT accounts.id, accounts.name FROM sessions
-      JOIN accounts ON accounts.id = sessions.account_id WHERE token_hash = ? AND expires_at > ?`, this.tokenHash, this.now);
-    if (!account) throw new HTTPError(401, "Your Clubs session ended. Use your recovery key to sign back in.");
-    this.account = account;
+    const authorization = this.request.headers.get("Authorization");
+    let token;
+    let kind = "bearer";
+    if (authorization != null) {
+      const match = /^Bearer ([A-HJ-NP-Z2-9]{52})$/u.exec(authorization);
+      if (!match) throw new HTTPError(401, "Sign in to Clubs.");
+      token = match[1];
+    } else {
+      token = this.env.BROWSER?.read(this.request);
+      if (!token) throw new HTTPError(401, "Sign in to Clubs.");
+      kind = "browser";
+    }
+    this.tokenHash = await hash(token);
+    const account = await this.first(`SELECT accounts.id, accounts.name, accounts.username, accounts.role, accounts.can_host AS canHost,
+      accounts.disabled_at AS disabledAt, accounts.password_hash IS NOT NULL AS hasPassword, sessions.recovered, sessions.created_at AS startedAt FROM sessions
+      JOIN accounts ON accounts.id = sessions.account_id WHERE token_hash = ? AND kind = ? AND expires_at > ?`, this.tokenHash, kind, this.now);
+    if (!account) {
+      throw new HTTPError(401, kind === "browser" ? "Your session ended. Sign in again." : "Your Clubs session ended. Use your recovery key to sign back in.");
+    }
+    if (account.disabledAt != null) throw new HTTPError(401, "This account has been disabled.", "account_disabled");
+    if (kind === "browser") {
+      this.browser = true;
+      this.csrfToken = await this.env.BROWSER.csrfToken(token);
+      if (!["GET", "HEAD"].includes(this.method)) {
+        this.env.BROWSER.requireOrigin(this.request);
+        if (!sameSecret(this.request.headers.get("X-CSRF-Token") ?? "", this.csrfToken)) {
+          throw new HTTPError(403, "Refresh the page and try again.", "csrf_required");
+        }
+      }
+    }
+    this.account = { id: account.id, name: account.name, username: account.username, role: account.role, canHost: Boolean(account.canHost) };
+    this.hasPassword = Boolean(account.hasPassword);
+    this.recovered = Boolean(account.recovered) && this.now - account.startedAt < recoveryProofWindow;
     this.user = account.id;
   }
 
-  async requireMembership(club, ownerOnly = false) {
-    const membership = await this.first(`SELECT clubs.owner_id AS ownerID, clubs.name FROM memberships
-      JOIN clubs ON clubs.id = memberships.club_id
-      WHERE club_id = ? AND account_id = ? AND state = 'active'`, club, this.user);
-    if (!membership) throw new HTTPError(404, "This club is unavailable.");
-    if (ownerOnly && membership.ownerID !== this.user) throw new HTTPError(403, "Only the host can do that.");
-    return membership;
+  // mode: false reads as a member or administrator, "member" needs active membership, true needs the club's host or an administrator.
+  async requireMembership(club, mode = false) {
+    const record = await this.first(`SELECT owner_id AS ownerID, name, ${activeMember} AS member FROM clubs WHERE id = ? AND ${clubAccess}`,
+      club, this.user, club, club, this.user, this.user);
+    if (!record) throw new HTTPError(404, "This club is unavailable.");
+    const admin = this.account.role === "admin";
+    const manager = admin || (record.ownerID === this.user && this.account.role === "host");
+    if (mode === true && !manager) throw new HTTPError(403, "Only the host can do that.", "host_required");
+    if (mode === "member" && !record.member) throw new HTTPError(403, "Join this club to take part.", "membership_required");
+    return { ownerID: record.ownerID, name: record.name, manager, member: Boolean(record.member) };
   }
 
   async requireRead(club, read, active = false) {
@@ -67,63 +111,26 @@ class ClubRequest {
       crypto.randomUUID(), club, this.user, kind, label, this.now);
   }
 
-  async newSession(accountID) {
+  async newSession(accountID, kind = "bearer", recovered = false) {
     const token = code(52);
-    return { token, statement: this.sql("INSERT INTO sessions VALUES (?, ?, ?)", await hash(token), accountID, this.now + 180 * day) };
+    const tokenHash = await hash(token);
+    const expiresAt = this.now + sessionLifetime[kind];
+    return { token, tokenHash, accountID, kind, recovered, expiresAt, statement: this.sql(`INSERT INTO sessions (token_hash, account_id, expires_at, kind, created_at, recovered)
+      SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?)`, tokenHash, accountID, expiresAt, kind, this.now, Number(recovered), accountID) };
   }
 }
 
-async function accounts(c) {
-  if (c.method === "POST" && ["accounts", "sessions"].includes(c.path[0]) && c.path.length === 1) {
-    const ip = c.request.headers.get("CF-Connecting-IP") ?? "local";
-    await c.rateLimit(c.path[0], await hash(ip), 40, 3_600_000);
-    const input = await c.body();
-    if (c.path[0] === "accounts") {
-      const name = text(input.name, 36);
-      passFilter(c.env, name);
-      const id = crypto.randomUUID();
-      const recoveryKey = code(32);
-      const session = await c.newSession(id);
-      await c.batch([
-        c.sql("INSERT INTO accounts VALUES (?, ?, ?)", id, name, await hash(recoveryKey)),
-        session.statement,
-      ]);
-      return response({ account: { id, name }, token: session.token, recoveryKey }, 201);
-    }
-    const account = await c.first("SELECT id, name FROM accounts WHERE recovery_hash = ?", await hash(normalizeCode(input.recoveryKey, 32)));
-    if (!account) throw new HTTPError(401, "That recovery key wasn’t found.");
-    const session = await c.newSession(account.id);
-    await session.statement.run();
-    return response({ account, token: session.token, recoveryKey: normalizeCode(input.recoveryKey, 32) }, 201);
-  }
-  await c.authenticate();
-  if (c.path.join("/") === "me" && c.method === "GET") return response(c.account);
-  if (c.path.join("/") === "me" && c.method === "DELETE") {
-    await c.batch([
-      c.sql(`UPDATE clubs SET owner_id = (SELECT account_id FROM memberships
-        WHERE club_id = clubs.id AND state = 'active' AND account_id <> ? ORDER BY joined_at, account_id LIMIT 1)
-        WHERE owner_id = ? AND EXISTS (SELECT 1 FROM memberships WHERE club_id = clubs.id AND state = 'active' AND account_id <> ?)`,
-      c.user, c.user, c.user),
-      c.sql("DELETE FROM clubs WHERE owner_id = ?", c.user),
-      c.sql("DELETE FROM activity WHERE account_id = ?", c.user),
-      c.sql("DELETE FROM nominations WHERE account_id = ? AND id NOT IN (SELECT nomination_id FROM poll_options)", c.user),
-      c.sql("DELETE FROM accounts WHERE id = ?", c.user),
-    ]);
-    return response({ ok: true });
-  }
-  if (c.path.join("/") === "me/session" && c.method === "DELETE") {
-    await c.run("DELETE FROM sessions WHERE token_hash = ?", c.tokenHash);
-    return response({ ok: true });
-  }
-  if (c.path.join("/") === "me/recovery" && c.method === "POST") {
-    const key = code(32);
-    await c.batch([
-      c.sql("UPDATE accounts SET recovery_hash = ? WHERE id = ?", await hash(key), c.user),
-      c.sql("DELETE FROM sessions WHERE account_id = ? AND token_hash <> ?", c.user, c.tokenHash),
-    ]);
-    return response({ recoveryKey: key });
-  }
-  return null;
+async function discovery(c, env) {
+  return response({ name: "book club: by Enve", protocol: "book-club", version: "1.0-draft", api: "/v1",
+    registration: await registrationPolicy(c), source: env.BOOK_CLUB_SOURCE_URL ?? defaultSourceURL,
+    features: ["clubs", "club-feed", "reading-plans", "progress", "discussions", "discussion-prompts", "post-spoilers", "votes", "notes",
+      "registration-policy", "signup-invitations", "instance-admin", "roles", "post-editing", "club-reports",
+      "social-profiles", "follows", "books", "shelves", "social-feed", "notifications",
+      "club-home", "reading-moments", "club-scrapbook", "reading-sessions", "edition-mapping",
+      "welcome-invitations", "meeting-polls", "plan-templates", "reminders", "journal", "reading-goals", "year-review", "instance-diagnostics",
+      "reading-map", "quiet-rooms", "read-queue", "nomination-reasons",
+      ...(env.PASSWORDS ? ["password-accounts"] : []), ...(env.BROWSER ? ["browser-sessions"] : []),
+      ...(env.CATALOGS?.size ? ["catalogs"] : []), ...(env.CLUB_MEDIA ? ["hosted-copies", readerFeature, "passage-moments"] : [])] });
 }
 
 async function moderation(c) {
@@ -155,20 +162,16 @@ export default {
     const c = new ClubRequest(request, env, url, parts);
     try {
       if (c.method === "GET" && parts.join("/") === "health") return response({ ok: true });
-      if (c.method === "GET" && parts.join("/") === "discovery") {
-        return response({ name: "book club: by Enve", protocol: "book-club", version: "1.0-draft",
-          api: "/v1", features: ["clubs", "club-feed", "reading-plans", "progress", "discussions", "discussion-prompts", "post-spoilers", "votes", "notes",
-            ...(env.CATALOGS?.size ? ["catalogs"] : []), ...(env.CLUB_MEDIA ? ["hosted-copies"] : [])] });
-      }
+      if (c.method === "GET" && parts.join("/") === "discovery") return await discovery(c, env);
       if (parts[0] === "moderation") return await moderation(c);
-      const accountResponse = await accounts(c);
+      const accountResponse = await accountRoutes(c);
       if (accountResponse) return accountResponse;
       if (!["GET", "HEAD"].includes(c.method)) await c.rateLimit("write", c.user, 240, 60_000);
-      return await feedRoutes(c) ?? await hostedCopyRoutes(c) ?? await catalogRoutes(c) ?? await noteRoutes(c) ??
-        await clubRoutes(c) ?? await discussionRoutes(c) ??
+      return await diagnosticsRoutes(c) ?? await adminRoutes(c) ?? await journalRoutes(c) ?? await planRoutes(c) ?? await meetingRoutes(c) ?? await feedRoutes(c) ?? await reportRoutes(c) ?? await hostedCopyRoutes(c) ?? await readerRoutes(c) ?? await catalogRoutes(c) ?? await noteRoutes(c) ??
+        await socialRoutes(c) ?? await notificationRoutes(c) ?? await togetherRoutes(c) ?? await communityRoutes(c) ?? await clubRoutes(c) ?? await discussionRoutes(c) ??
         await pollRoutes(c) ?? response({ error: "Not found." }, 404);
     } catch (error) {
-      if (error instanceof HTTPError) return response({ error: error.message }, error.status);
+      if (error instanceof HTTPError) return response({ error: error.message, ...(error.code ? { code: error.code } : {}) }, error.status);
       console.error("Club request failed", c.method, parts[0] ?? "unknown", error.name);
       return response({ error: "Clubs is temporarily unavailable. Try again." }, 500);
     }
@@ -179,6 +182,8 @@ export default {
       env.DB.prepare("DELETE FROM request_limits WHERE expires_at <= ?").bind(event.scheduledTime),
       env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(event.scheduledTime),
       env.DB.prepare("DELETE FROM invites WHERE expires_at <= ?").bind(event.scheduledTime),
+      env.DB.prepare("DELETE FROM signup_invitations WHERE expires_at <= ?").bind(event.scheduledTime),
+      ...scheduledReminders(env.DB, event.scheduledTime),
     ]);
   },
 };

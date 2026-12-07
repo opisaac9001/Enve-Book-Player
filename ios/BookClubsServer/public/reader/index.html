@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" data-theme="paper">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#29271f">
+  <title>Reader · book club: by Enve</title>
+  <link rel="stylesheet" href="/reader/reader.css">
+  <script type="module" src="/reader/reader.mjs"></script>
+</head>
+<body>
+  <header class="bar">
+    <a id="back" class="back" href="/">← Book club</a>
+    <div class="heading">
+      <h1 id="title" tabindex="-1">Reader</h1>
+      <p id="subtitle"></p>
+    </div>
+    <nav id="tools" class="tools" aria-label="Reader tools"></nav>
+  </header>
+  <div id="banner" class="banner" role="alert" hidden></div>
+  <main id="stage" class="stage" aria-busy="true">
+    <p class="notice">Opening your book…</p>
+  </main>
+  <div id="selection" class="selection" role="group" aria-label="Selected passage" hidden>
+    <button type="button" class="primary">Discuss selected passage</button>
+    <p>This selection can’t be linked to a conversation. Select text inside one chapter.</p>
+  </div>
+  <p id="selection-note" class="sr-only" role="status"></p>
+  <aside id="panel" class="panel" aria-labelledby="panel-title" hidden></aside>
+  <footer id="foot" class="foot" hidden></footer>
+  <p id="status" class="status" role="status" hidden></p>
+</body>
+</html>

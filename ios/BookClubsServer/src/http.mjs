@@ -1,7 +1,8 @@
 export class HTTPError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -10,6 +11,9 @@ export function response(value, status = 200) {
 }
 
 export async function json(request) {
+  if ((request.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase() !== "application/json") {
+    throw new HTTPError(415, "Send JSON with a Content-Type of application/json.");
+  }
   let reader;
   try {
     reader = request.body.getReader();
@@ -45,6 +49,25 @@ export function text(value, max, required = true) {
   return trimmed;
 }
 
+export function username(value) {
+  const normalized = typeof value === "string" ? value.normalize("NFKC").trim().toLowerCase() : "";
+  if (!/^[a-z0-9][a-z0-9._-]{2,31}$/u.test(normalized)) {
+    throw new HTTPError(400, "Choose a username of 3 to 32 letters, digits, periods, underscores or hyphens.", "invalid_username");
+  }
+  return normalized;
+}
+
+export const passwordLength = { min: 15, max: 512 };
+
+export function password(value) {
+  const normalized = typeof value === "string" ? value.normalize("NFKC") : "";
+  const length = [...normalized].length;
+  if (length < passwordLength.min || length > passwordLength.max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(normalized)) {
+    throw new HTTPError(400, `Use a password or passphrase of ${passwordLength.min} to ${passwordLength.max} characters.`, "invalid_password");
+  }
+  return normalized;
+}
+
 export function date(value) {
   if (value == null) return null;
   if (Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000) return value;
@@ -59,6 +82,13 @@ export function fraction(value) {
 export async function hash(value) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function sameSecret(supplied, expected) {
+  if (typeof supplied !== "string" || typeof expected !== "string" || supplied.length !== expected.length) return false;
+  let difference = 0;
+  for (let index = 0; index < expected.length; index++) difference |= supplied.charCodeAt(index) ^ expected.charCodeAt(index);
+  return difference === 0;
 }
 
 export function code(length) {

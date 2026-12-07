@@ -1,4 +1,5 @@
 import { HTTPError, response, text } from "./http.mjs";
+import { grantedCatalogs } from "./catalog.mjs";
 
 export async function hostedManifest(c, read) {
   if (!c.env.CLUB_MEDIA) return null;
@@ -16,17 +17,20 @@ export async function hostedCopyRoutes(c) {
     const status = media.status(read);
     return response({
       copy: await hostedManifest(c, read), importing: status.importing,
-      error: member.ownerID === c.user ? status.error : null,
+      error: member.manager ? status.error : null,
     });
   }
   if (!copyID && c.method === "POST") {
+    if (!c.account.canHost && c.account.role !== "admin") throw new HTTPError(403, "An instance administrator must allow you to host shared copies.", "hosting_not_allowed");
     const input = await c.body();
-    const source = c.env.CATALOGS?.get(text(input.sourceID, 48));
+    const sourceID = text(input.sourceID, 48);
+    const source = (await grantedCatalogs(c)).find((entry) => entry.id === sourceID);
     const publicationID = text(input.publicationID, 64);
     if (!["ebook", "audiobook"].includes(input.format)) throw new HTTPError(400, "Choose an ebook or audiobook.");
-    if (!source?.acquire) throw new HTTPError(404, "This catalog does not host copies.");
+    if (!source) throw new HTTPError(404, "This catalog is unavailable.");
+    if (!source.acquire) throw new HTTPError(404, "This catalog does not host copies.");
     const selection = source.acquire(publicationID, input.format);
-    media.start(read, club, c.user, selection);
+    media.start(read, club, c.user, selection, sourceID);
     return response({ importing: true }, 202);
   }
   if (!copyID && c.method === "DELETE") {

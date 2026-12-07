@@ -8,6 +8,7 @@ const formats = new Set(["ebook", "audiobook", "unknown"]);
 const sourcePattern = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 const mediaAccept = "application/opds+json, application/atom+xml, application/opensearchdescription+xml, application/json";
 const pageSize = 50;
+const maxTrackSeconds = 4_000_000;
 const fileTypes = {
   epub: ["ebook", "application/epub+zip"], pdf: ["ebook", "application/pdf"],
   mp3: ["audiobook", "audio/mpeg"], m4a: ["audiobook", "audio/mp4"], m4b: ["audiobook", "audio/mp4"],
@@ -239,6 +240,33 @@ async function external(source, query, state, authorization) {
   };
 }
 
+// Audiobookshelf's own timeline (Book.getTracklist): non-excluded audio files in stored order, each starting where the previous ends.
+// Timing is withheld unless Enve imports exactly those files in that order, so seconds stay interchangeable with Audiobookshelf.
+function absTiming(media, imported) {
+  const included = media.audioFiles.filter((entry) => !entry.exclude);
+  if (included.length !== imported.length || included.some((entry, index) => entry !== imported[index])) return null;
+  const tracks = [];
+  let start = 0;
+  for (const [index, { duration }] of imported.entries()) {
+    if (!Number.isFinite(duration) || duration <= 0 || duration > maxTrackSeconds) return null;
+    tracks.push({ index, start, duration });
+    start += duration;
+  }
+  return { source: "audiobookshelf", duration: start, tracks, chapters: absChapters(media.chapters, start) };
+}
+
+function absChapters(chapters, duration) {
+  if (!Array.isArray(chapters) || chapters.length > 2000) return [];
+  const result = [];
+  for (const chapter of chapters) {
+    const { start, end, title } = chapter ?? {};
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > duration + 1 ||
+      start < (result.at(-1)?.start ?? 0)) return [];
+    result.push({ start, end, title: string(title, 200) });
+  }
+  return result;
+}
+
 async function absFiles(source, rawID, format, authorization) {
   const path = "api/items/" + encodeURIComponent(rawID);
   const detail = baseEndpoint(source.url, path);
@@ -256,7 +284,7 @@ async function absFiles(source, rawID, format, authorization) {
     }
     return { extension, url: baseEndpoint(source.url, path + "/file/" + encodeURIComponent(inode) + "/download") };
   });
-  return files;
+  return { files, timing: format === "audiobook" && entries.length ? absTiming(item.media, entries) : undefined };
 }
 
 function downloadSource({ url, extension }, authorization) {
@@ -319,9 +347,9 @@ export function loadCatalogs(file, env = process.env) {
         return {
           title: choice.title, format,
           async files() {
-            const files = type === "audiobookshelf" ? await absFiles(source, choice.rawID, format, authorization) :
-              choice.files.filter(({ extension }) => fileTypes[extension][0] === format).slice(0, 1);
-            return files.map((file) => downloadSource(file, authorization));
+            const { files, timing = null } = type === "audiobookshelf" ? await absFiles(source, choice.rawID, format, authorization) :
+              { files: choice.files.filter(({ extension }) => fileTypes[extension][0] === format).slice(0, 1) };
+            return { sources: files.map((file) => downloadSource(file, authorization)), timing };
           },
         };
       } } : {}),

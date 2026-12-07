@@ -5,7 +5,20 @@ const migrations = new URL("../../migrations/", import.meta.url);
 
 export function openDatabase(path) {
   const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });
-  database.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
+  database.exec("PRAGMA busy_timeout = 5000");
+  // Switching a brand-new file to WAL ignores the busy timeout, so two first openers (server plus setup CLI) need a retry.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      database.exec("PRAGMA journal_mode = WAL");
+      break;
+    } catch (error) {
+      if (error.errcode !== 5 || attempt >= 100) {
+        database.close();
+        throw error;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
   const transaction = (operation) => {
     database.exec("BEGIN IMMEDIATE");
     try {

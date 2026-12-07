@@ -1,0 +1,7 @@
+# HTTPS in front of the Compose service with Caddy on the same host. Caddy obtains a certificate for a public name;
+# for a LAN-only name use `tls internal` and install Caddy's root certificate on members' devices.
+# Then set BOOK_CLUB_PUBLIC_ORIGIN=https://club.example.net and BOOK_CLUB_TRUSTED_PROXIES to the Compose gateway address.
+
+club.example.net {
+	reverse_proxy 127.0.0.1:8794
+}
