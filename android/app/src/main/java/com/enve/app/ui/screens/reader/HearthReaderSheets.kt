@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -708,6 +710,7 @@ private fun clipTime(ms: Long): String {
     return "%d:%02d".format(totalSec / 60, totalSec % 60)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppearanceSheet(
     vm: ReaderViewModel,
@@ -746,6 +749,20 @@ private fun AppearanceSheet(
         Stepper("Line spacing", trimmedNumber(prefs.lineHeight, 2),
             { update(prefs.copy(lineHeight = (prefs.lineHeight - 0.05f).coerceIn(1.0f, 2.5f))) },
             { update(prefs.copy(lineHeight = (prefs.lineHeight + 0.05f).coerceIn(1.0f, 2.5f))) })
+        if (customFonts.isNotEmpty()) {
+            Overline("Custom fonts")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+                verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+            ) {
+                customFonts.forEach { font ->
+                    TypefaceCard(font.displayName, null, selected = prefs.customFontName == font.displayName) {
+                        update(prefs.copy(customFontName = font.displayName))
+                    }
+                }
+            }
+            Overline("Built-in fonts")
+        }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
             ReaderFont.entries.forEach { font ->
                 TypefaceCard(
@@ -753,11 +770,6 @@ private fun AppearanceSheet(
                     readerFontFamily(font),
                     selected = font == prefs.font && prefs.customFontName == null,
                 ) { update(prefs.copy(font = font, customFontName = null)) }
-            }
-            customFonts.forEach { font ->
-                TypefaceCard(font.displayName, null, selected = prefs.customFontName == font.displayName) {
-                    update(prefs.copy(customFontName = font.displayName))
-                }
             }
         }
 

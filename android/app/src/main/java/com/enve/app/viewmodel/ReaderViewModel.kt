@@ -1237,7 +1237,6 @@ class ReaderViewModel @Inject constructor(
             }
         }
         readiumLocatorJob = viewModelScope.launch {
-            var lastBionicHref: String? = null
             nav.currentLocator.collect { locator ->
                 if (readiumLayoutInProgress && !_state.value.readAlongActive) return@collect
                 lastLocator = locator
@@ -1255,13 +1254,6 @@ class ReaderViewModel @Inject constructor(
 
                 if (_state.value.liveReadAlongActive && readiumUserInteractionPending && !audioIsNavigating) {
                     _state.update { it.copy(liveReadAlongFollowing = false) }
-                }
-                val href = locator.href.toString()
-                if (href != lastBionicHref) {
-                    lastBionicHref = href
-                    if (_state.value.prefs.bionicReading) {
-                        applyBionicReading(nav, enabled = true)
-                    }
                 }
                 val totalProg = locator.locations.totalProgression ?: 0.0
                 val pct = (totalProg * 100).toInt()
@@ -1621,9 +1613,6 @@ class ReaderViewModel @Inject constructor(
             narratorSpeaker.invalidate()
             ttsPlayback.restart()
         }
-        if (newPrefs.bionicReading != oldPrefs.bionicReading) {
-            navigator?.let { applyBionicReading(it, enabled = newPrefs.bionicReading) }
-        }
     }
 
     fun flushPreferences() {
@@ -1675,16 +1664,6 @@ class ReaderViewModel @Inject constructor(
             edgeBrightnessSwipe = readerPrefs.edgeBrightnessSwipe,
             bionicReading = readerPrefs.bionicReading,
         )
-    }
-
-    private fun applyBionicReading(nav: org.readium.r2.navigator.epub.EpubNavigatorFragment, enabled: Boolean) {
-        viewModelScope.launch {
-            try {
-                nav.evaluateJavascript(com.enve.app.data.reader.ReaderBionicScript.makeScript(enabled))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {  }
-        }
     }
 
     fun toggleChrome() {

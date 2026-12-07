@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.net.Uri
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -24,6 +26,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.enve.app.MainActivity
 import com.enve.app.R
+import com.enve.app.data.repository.CustomFontRepository.Variant
 import com.enve.app.data.reader.ReaderPreferences
 import com.enve.app.profiles.ProfileActivityBinding
 import com.enve.app.viewmodel.ReaderViewModel
@@ -198,6 +201,150 @@ class ReaderRenderingQualityTest {
                     if (previousLastOpened == null) lastOpened.forget(current)
                     else lastOpened.record(previousLastOpened.substringAfter(':'), BookSource.LOCAL,
                         previousLastOpened.substringBefore(':'))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun importedFontCanBeSelectedInBothReaders() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val profiles = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
+        ActivityScenario.launch(MainActivity::class.java).use { await("profile ready") { profiles.activeRuntime.value != null } }
+        val component = checkNotNull(profiles.activeRuntime.value).component
+        val fonts = component.customFontRepository()
+        val id = UUID.randomUUID().toString()
+        val family = "Imported " + id.take(8)
+        val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
+        check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
+        writeEPUB(file)
+        val source = File.createTempFile("reader-font", ".ttf", context.cacheDir)
+        val lastOpened = component.lastOpenedBookStore()
+        val previous = lastOpened.lastOpenedBookKey.first()
+        var fontId: String? = null
+        try {
+            for ((variant, asset) in listOf(Variant.REGULAR to "Literata.ttf", Variant.ITALIC to "Literata-Italic.ttf")) {
+                context.assets.open("reader-fonts/$asset").use { input -> source.outputStream().use { input.copyTo(it) } }
+                fontId = fonts.addVariant(fontId, family, variant, Uri.fromFile(source)).getOrThrow().id
+            }
+            for (engine in ReaderEngineKind.entries) {
+                val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL, title = "Font selection",
+                    author = "Enve tests", bookFormat = "EPUB", epubLocator = null, epubProgress = 0f, readerEngine = engine)
+                ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
+                    lateinit var reader: ReaderViewModel
+                    scenario.onActivity { reader = ViewModelProvider(it)[ReaderViewModel::class.java] }
+                    await("$engine ready") { reader.state.value.isReady && reader.state.value.totalPages > 0 }
+                    val original = reader.state.value.prefs
+                    try {
+                        scenario.onActivity { reader.showAppearance(true) }
+                        compose.onNodeWithText(family).performScrollTo().assertIsDisplayed().performClick()
+                        scenario.onActivity { reader.showAppearance(false) }
+                        await("$engine loads the selected font on the page") {
+                            val result = dom(scenario, """
+                                (() => {
+                                    const view = document.querySelector('foliate-view');
+                                    const docs = view?.renderer?.getContents?.().map(x => x.doc) ?? [document];
+                                    for (const doc of docs) {
+                                        const cell = doc.querySelector('#small-table td');
+                                        if (!cell) continue;
+                                        const selected = doc.defaultView.getComputedStyle(cell).fontFamily.includes('$family');
+                                        const loaded = Array.from(doc.fonts).some(f => f.family.includes('$family') && f.status === 'loaded');
+                                        return { applied: selected && loaded };
+                                    }
+                                    return null;
+                                })()
+                            """.trimIndent())
+                            result?.second?.getBoolean("applied") == true
+                        }
+                    } finally {
+                        scenario.onActivity { reader.updatePreferences(original) }
+                        await("restored font preference") { component.preferences().readerCustomFontName.first() == original.customFontName.orEmpty() }
+                    }
+                }
+            }
+        } finally {
+            fontId?.let { fonts.deleteFamily(it).getOrThrow() }
+            source.delete()
+            file.delete()
+            component.database().openHelper.writableDatabase.delete("epub_bridge_checkpoints", "bookKey LIKE ?", arrayOf("%|$id|%"))
+            if (lastOpened.lastOpenedBookKey.first()?.substringAfter(':') == id) {
+                if (previous == null) lastOpened.lastOpenedBookKey.first()?.let { lastOpened.forget(it) }
+                else lastOpened.record(previous.substringAfter(':'), BookSource.LOCAL, previous.substringBefore(':'))
+            }
+        }
+    }
+
+    @Test
+    fun readiumRestoresBionicReadingOnReopen() = verifyBionicReopen(ReaderEngineKind.READIUM)
+
+    @Test
+    fun foliateRestoresBionicReadingOnReopen() = verifyBionicReopen(ReaderEngineKind.FOLIATE)
+
+    private fun verifyBionicReopen(engine: ReaderEngineKind) = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val profiles = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            await("profile runtime ready") { profiles.activeRuntime.value != null }
+        }
+        val component = checkNotNull(profiles.activeRuntime.value).component
+        val lastOpened = component.lastOpenedBookStore()
+        val previousLastOpened = lastOpened.lastOpenedBookKey.first()
+        val original = component.preferences().readerBionicReading.first()
+        val id = "bionic-reopen-${UUID.randomUUID()}"
+        val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
+        check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
+        writeEPUB(file)
+        val book = Book(id = id, title = "Bionic reading fixture", source = BookSource.LOCAL, mediaType = AppMediaType.EBOOK, primaryFileType = "EPUB")
+        component.bookCacheDao().upsert(listOf(book.toCachedBook()))
+        val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL, title = book.title, author = "Enve tests",
+            bookFormat = "EPUB", epubLocator = null, epubProgress = 0f, readerEngine = engine)
+        fun open() = ActivityScenario.launch<EbookReaderActivity>(intent)
+        suspend fun assertRendered(scenario: ActivityScenario<EbookReaderActivity>, enabled: Boolean) {
+            await("$engine Bionic Reading rendered=$enabled") {
+                val result = dom(scenario, """
+                    (() => {
+                        const view = document.querySelector('foliate-view');
+                        const docs = view?.renderer?.getContents?.().map(x => x.doc) ?? [document];
+                        for (const doc of docs) {
+                            if (!doc.getElementById('small-table')) continue;
+                            const prefix = doc.querySelector('#small-table .br-bionic-focus');
+                            const bold = prefix && Number(doc.defaultView.getComputedStyle(prefix).fontWeight) >= 700;
+                            const ranges = doc.defaultView.CSS?.highlights?.get('enve-bionic')?.size ?? 0;
+                            return { active: Boolean(bold || ranges > 0) };
+                        }
+                        return null;
+                    })()
+                """.trimIndent())?.second
+                result != null && result.getBoolean("active") == enabled
+            }
+        }
+        var scenario = open()
+        fun toggle(enabled: Boolean) = scenario.onActivity {
+            val reader = ViewModelProvider(it)[ReaderViewModel::class.java]
+            reader.updatePreferences(reader.state.value.prefs.copy(bionicReading = enabled))
+        }
+        try {
+            assertRendered(scenario, original)
+            toggle(true)
+            assertRendered(scenario, true)
+            await("saved Bionic Reading") { component.preferences().readerBionicReading.first() }
+            scenario.close()
+            scenario = open()
+            assertRendered(scenario, true)
+            toggle(false)
+            assertRendered(scenario, false)
+        } finally {
+            try {
+                toggle(original)
+                await("original preference restored") { component.preferences().readerBionicReading.first() == original }
+            } finally {
+                scenario.close()
+                component.bookCacheDao().deleteByCacheKeys(listOf(book.uniqueKey))
+                component.database().openHelper.writableDatabase.delete("epub_bridge_checkpoints", "bookKey LIKE ?", arrayOf("%|$id|%"))
+                file.delete()
+                if (lastOpened.lastOpenedBookKey.first() == book.uniqueKey) {
+                    if (previousLastOpened == null) lastOpened.forget(book.uniqueKey)
+                    else lastOpened.record(previousLastOpened.substringAfter(':'), BookSource.LOCAL, previousLastOpened.substringBefore(':'))
                 }
             }
         }

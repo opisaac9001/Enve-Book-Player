@@ -16,7 +16,6 @@ object ReaderBionicScript {
             }
 
             function ensureStyle() {
-                if (document.getElementById(STYLE_ID)) return;
                 var s = document.createElement('style');
                 s.id = STYLE_ID;
                 s.textContent = '.' + FOCUS_CLASS + ' { font-weight: 700; }';
@@ -88,7 +87,7 @@ object ReaderBionicScript {
             }
 
             function apply() {
-                ensureStyle();
+                if (!document.body || document.getElementById(STYLE_ID)) return;
                 var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
                     acceptNode: function(node) {
                         return shouldSkip(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
@@ -103,6 +102,7 @@ object ReaderBionicScript {
                     appendBionic(document, frag, node.nodeValue);
                     node.parentNode.replaceChild(frag, node);
                 }
+                ensureStyle();
             }
 
             try {
