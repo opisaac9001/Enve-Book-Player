@@ -21,10 +21,14 @@ final class AmbientColorStore {
         if image == nil {
             image = await imageCache.image(for: url)
         }
-        guard let image, let extracted = Self.dominantColor(of: image) else { return Hearth.accent }
-        let color = Self.warmed(extracted)
+        guard let image else { return Hearth.accent }
+        let color = Self.color(from: image)
         cache[book.stableId] = color
         return color
+    }
+
+    static func color(from image: UIImage) -> Color {
+        dominantColor(of: image).map(warmed) ?? Hearth.accent
     }
 
     private nonisolated static func dominantColor(of image: UIImage) -> UIColor? {

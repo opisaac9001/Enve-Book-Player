@@ -7,12 +7,14 @@ struct JournalRecapScreen: View {
     @Environment(\.mantelInset) private var mantelInset
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private let profileSession: ProfileSession
     @State private var model: JournalRecapModel
     @State private var shareImage: UIImage?
     @State private var shareImageText: String?
     @Environment(\.scenePhase) private var scenePhase
 
     init(profileSession: ProfileSession) {
+        self.profileSession = profileSession
         _model = State(initialValue: JournalRecapModel(profileSession: profileSession))
     }
 
@@ -45,6 +47,17 @@ struct JournalRecapScreen: View {
                 }
 
                 if model.isLoaded {
+                    NavigationLink {
+                        JournalCollageEditor(model: model, session: profileSession)
+                    } label: {
+                        Label("Share cover collage", systemImage: "square.grid.3x3.fill")
+                            .font(.hearthUI(16, weight: .semibold))
+                            .foregroundStyle(hearth.text)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(HearthChromeBackground(shape: .capsule, fill: hearth.bgElevated, stroke: hearth.hairline, tint: hearth.bgElevated))
+                    }
+                    .accessibilityIdentifier("journal.collage.open")
+
                     Text("Based on this profile’s saved sessions, grouped by the day they ended. Listening includes podcasts. Older history may be incomplete. Completion counts aren’t available because finish dates weren’t recorded.")
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.textTertiary)
