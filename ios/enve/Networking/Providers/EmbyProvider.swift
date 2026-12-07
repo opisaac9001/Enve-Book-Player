@@ -290,14 +290,11 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
 
         let deduped = deduplicatedCatalogItems(filteredItems)
         if deduped.count < filteredItems.count {
-            AppLogger.network.info("Title and author dedup removed \(filteredItems.count - deduped.count) duplicate(s)")
+            AppLogger.network.info("Emby ID dedup removed \(filteredItems.count - deduped.count) duplicate(s)")
         }
 
         let books = deduped.map { item in
-            AppLogger.network.info(
-                "Book item: \(item.Name) (Type=\(item.itemType ?? "nil"), MediaSources=\(item.MediaSources?.count ?? 0))"
-            )
-            return mapEmbyItemToBook(item, libraryId: libraryId, base: base, children: [])
+            mapEmbyItemToBook(item, libraryId: libraryId, base: base, children: [])
         }
 
         AppLogger.network.info("fetchBooks returning \(books.count) books")
@@ -850,26 +847,9 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
             || item.MediaType?.caseInsensitiveCompare("Book") == .orderedSame
     }
 
-    // Different books can share a title, so only a matching media type, title, and author collapses.
-    // An item without an author is taken as an untagged copy of a same-title item that has one.
     private func deduplicatedCatalogItems(_ items: [EmbyItem]) -> [EmbyItem] {
-        func titleKey(_ item: EmbyItem) -> String {
-            "\(isEbook(item) ? "ebook" : "audiobook")|\(item.Name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
-        }
-        func authorKey(_ item: EmbyItem) -> String? {
-            [item.AlbumArtist, item.AlbumArtists?.first?.Name, item.ArtistItems?.first?.Name, item.Artists?.first]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .first(where: { !$0.isEmpty })
-        }
-
-        let titlesWithAuthor = Set(items.filter { authorKey($0) != nil }.map { titleKey($0) })
-        var seen = Set<String>()
-        return items.filter { item in
-            let title = titleKey(item)
-            let author = authorKey(item)
-            if author == nil, titlesWithAuthor.contains(title) { return false }
-            return seen.insert("\(title)|\(author ?? "")").inserted
-        }
+        var seenIDs = Set<String>()
+        return items.filter { seenIDs.insert($0.Id).inserted }
     }
 
     private func ebookDownloadFilename(for book: Book, response: HTTPURLResponse) -> String {
