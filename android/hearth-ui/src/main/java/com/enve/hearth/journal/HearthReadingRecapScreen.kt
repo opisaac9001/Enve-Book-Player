@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +89,13 @@ fun HearthReadingRecapScreen(
     val recap by vm.recap.collectAsStateWithLifecycle()
     val palette = Hearth.palette
     val locale = Locale.getDefault()
+
+    var showCollage by rememberSaveable { mutableStateOf(false) }
+    val period = recap?.period
+    if (showCollage && period != null) {
+        CoverCollageScreen(period, vm, onBack = { showCollage = false })
+        return
+    }
 
     Column(Modifier.fillMaxSize().background(palette.bg)) {
         Row(
@@ -143,6 +151,9 @@ fun HearthReadingRecapScreen(
                         onPrevious = vm::previous,
                         onNext = vm::next,
                     )
+                }
+                item {
+                    QuietButton("Share cover collage", { showCollage = true }, Modifier.fillMaxWidth())
                 }
                 if (current.isEmpty) {
                     item { EmptyRecap(current, locale) }
@@ -425,7 +436,7 @@ private object ReadingRecapShare {
         val application = context.applicationContext
         val uri = withContext(Dispatchers.IO) {
             val directory = File(application.cacheDir, DIRECTORY).apply { mkdirs() }
-            directory.listFiles()?.sortedByDescending { it.lastModified() }?.drop(RETAINED_IMAGES - 1)?.forEach { it.delete() }
+            directory.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.drop(RETAINED_IMAGES - 1)?.forEach { it.delete() }
             val file = File(directory, "${UUID.randomUUID()}.png")
             file.outputStream().use { if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IOException("PNG encoding failed") }
             FileProvider.getUriForFile(application, "${application.packageName}.fileprovider", file)
