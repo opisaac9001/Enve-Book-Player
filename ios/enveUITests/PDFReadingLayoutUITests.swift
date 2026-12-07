@@ -91,7 +91,7 @@ final class PDFReadingLayoutUITests: XCTestCase {
     @MainActor
     func testPageAdjustIsRememberedPerBookAndACroppedPagePansInsteadOfTurning() throws {
         let fixtureName = "pdf-adjust-\(UUID().uuidString).pdf"
-        let pdf = Self.makeSixPagePDF()
+        let pdf = Self.makeSixPagePDF(pageSize: CGSize(width: 1000, height: 600))
         XCUIDevice.shared.orientation = .portrait
 
         var app = try launchPDFReader(fixtureName, pdf: pdf)
@@ -113,7 +113,7 @@ final class PDFReadingLayoutUITests: XCTestCase {
         dismissAppearance(app)
         attachScreenshot(app, name: "pdf-crop")
 
-        // A portrait page cropped to a portrait screen is wider than it, so a swipe pans the page.
+        // The landscape page overflows a portrait phone or tablet at the crop scale.
         turnPage(app, forward: true)
         XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
         tapEdge(app, trailing: true)
@@ -269,9 +269,9 @@ final class PDFReadingLayoutUITests: XCTestCase {
         add(attachment)
     }
 
-    // Six portrait pages with alternating backgrounds and a large page number, so spreads read at a glance.
-    private static func makeSixPagePDF() -> Data {
-        let bounds = CGRect(x: 0, y: 0, width: 612, height: 792)
+    // Alternating backgrounds and page numbers make spreads easy to distinguish.
+    private static func makeSixPagePDF(pageSize: CGSize = CGSize(width: 612, height: 792)) -> Data {
+        let bounds = CGRect(origin: .zero, size: pageSize)
         return UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
             for page in 0..<6 {
                 context.beginPage()
