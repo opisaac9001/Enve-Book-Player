@@ -109,6 +109,9 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -1310,6 +1313,7 @@ class EbookReaderActivity : FragmentActivity() {
         )
         this.selectionCallback = selectionCallback
 
+        val loadedPages = MutableStateFlow(0)
         val factory = EpubNavigatorFactory(publication)
             .createFragmentFactory(
                 initialLocator = initialLocator,
@@ -1342,6 +1346,11 @@ class EbookReaderActivity : FragmentActivity() {
                         runCatching {
                             startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url.toString())))
                         }
+                    }
+                },
+                paginationListener = object : EpubNavigatorFragment.PaginationListener {
+                    override fun onPageLoaded() {
+                        loadedPages.value++
                     }
                 },
                 configuration  = EpubNavigatorFragment.Configuration {
@@ -1438,6 +1447,19 @@ class EbookReaderActivity : FragmentActivity() {
         readiumPublication = publication
         readiumFootnoteReturnLocator = nav.currentLocator.value
         vm.attachNavigator(nav, publication, epubFile = epubFile)
+        nav.viewLifecycleOwner.lifecycleScope.launch {
+            var hasEnabledBionicReading = false
+            combine(
+                vm.state.map { it.prefs.bionicReading }.distinctUntilChanged(),
+                nav.currentLocator.map { it.href }.distinctUntilChanged(),
+                loadedPages,
+            ) { enabled, _, _ -> enabled }.collectLatest { enabled ->
+                if (enabled) hasEnabledBionicReading = true
+                if (hasEnabledBionicReading) {
+                    nav.evaluateQuietly(ReaderBionicScript.makeScript(enabled))
+                }
+            }
+        }
         startReadiumReflowFit(nav)
         epubContainer.post { prepareReadiumWebViews(epubContainer) }
         lifecycleScope.launch {
