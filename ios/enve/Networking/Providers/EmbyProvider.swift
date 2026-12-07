@@ -285,42 +285,9 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
             AppLogger.network.info("Dedup removed \(beforeDedup - filteredItems.count) nested child item(s)")
         }
 
-        var titleIndex: [String: Int] = [:]
-        var deduped: [EmbyItem] = []
-        for item in filteredItems {
-            let normalizedTitle = item.Name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            let mediaType = isEbook(item) ? "ebook" : "audiobook"
-            let deduplicationKey = "\(mediaType):\(normalizedTitle)"
-            if let existingIdx = titleIndex[deduplicationKey] {
-                let existingItem = deduped[existingIdx]
-                let existingHasAuthor =
-                    (existingItem.AlbumArtist?.isEmpty == false)
-                    || existingItem.AlbumArtists?.first?.Name != nil
-                    || existingItem.ArtistItems?.first?.Name != nil
-                    || existingItem.Artists?.first != nil
-                let newHasAuthor =
-                    (item.AlbumArtist?.isEmpty == false)
-                    || item.AlbumArtists?.first?.Name != nil
-                    || item.ArtistItems?.first?.Name != nil
-                    || item.Artists?.first != nil
-
-                if !existingHasAuthor && newHasAuthor {
-                    AppLogger.network.info(
-                        "Replacing duplicate '\(existingItem.Name)' (no author, Id=\(existingItem.Id)) with '\(item.Name)' (has author, Id=\(item.Id))"
-                    )
-                    deduped[existingIdx] = item
-                } else {
-                    AppLogger.network.warning(
-                        "Skipping duplicate item '\(item.Name)' (Id=\(item.Id)) - already have '\(existingItem.Name)' (Id=\(existingItem.Id))"
-                    )
-                }
-            } else {
-                titleIndex[deduplicationKey] = deduped.count
-                deduped.append(item)
-            }
-        }
+        let deduped = deduplicatedCatalogItems(filteredItems)
         if deduped.count < filteredItems.count {
-            AppLogger.network.info("Title dedup removed \(filteredItems.count - deduped.count) duplicate(s)")
+            AppLogger.network.info("Title and author dedup removed \(filteredItems.count - deduped.count) duplicate(s)")
         }
 
         let books = deduped.map { item in
@@ -396,12 +363,8 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
             }
             return true
         }
-        var seenTitles = Set<String>()
-        let books = items.compactMap { item -> Book? in
-            let mediaType = isEbook(item) ? "ebook" : "audiobook"
-            let key = "\(mediaType):\(item.Name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
-            guard seenTitles.insert(key).inserted else { return nil }
-            return mapEmbyItemToBook(item, libraryId: libraryId, base: base, children: [])
+        let books = deduplicatedCatalogItems(items).map { item in
+            mapEmbyItemToBook(item, libraryId: libraryId, base: base, children: [])
         }
         return LibraryCatalogPage(
             books: books,
@@ -879,6 +842,28 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
     private func isEbook(_ item: EmbyItem) -> Bool {
         item.itemType?.caseInsensitiveCompare("Book") == .orderedSame
             || item.MediaType?.caseInsensitiveCompare("Book") == .orderedSame
+    }
+
+    // Different books can share a title, so only a matching media type, title, and author collapses.
+    // An item without an author is taken as an untagged copy of a same-title item that has one.
+    private func deduplicatedCatalogItems(_ items: [EmbyItem]) -> [EmbyItem] {
+        func titleKey(_ item: EmbyItem) -> String {
+            "\(isEbook(item) ? "ebook" : "audiobook")|\(item.Name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        }
+        func authorKey(_ item: EmbyItem) -> String? {
+            [item.AlbumArtist, item.AlbumArtists?.first?.Name, item.ArtistItems?.first?.Name, item.Artists?.first]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .first(where: { !$0.isEmpty })
+        }
+
+        let titlesWithAuthor = Set(items.filter { authorKey($0) != nil }.map { titleKey($0) })
+        var seen = Set<String>()
+        return items.filter { item in
+            let title = titleKey(item)
+            let author = authorKey(item)
+            if author == nil, titlesWithAuthor.contains(title) { return false }
+            return seen.insert("\(title)|\(author ?? "")").inserted
+        }
     }
 
     private func ebookDownloadFilename(for book: Book, response: HTTPURLResponse) -> String {
