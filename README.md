@@ -36,7 +36,7 @@ This is the public source repository for both native apps: [Swift and SwiftUI on
 | Android phones, tablets, and e-readers | [Google Play](https://play.google.com/store/apps/details?id=com.enve.app) | Android 8.0 or later |
 | Android, direct installation | [Latest GitHub release](https://github.com/opisaac9001/Enve-Book-Player/releases/latest) | Signed APK, corresponding source, and SHA-256 checksums |
 
-Store rollouts, GitHub APKs, and source snapshots can differ. Check the release notes for the version you install. The latest published GitHub APK at this documentation update is [1.2 build 63](https://github.com/opisaac9001/Enve-Book-Player/releases/tag/v1.2.63), which fixes incomplete Silo catalogs, filters, and older-server compatibility.
+Store rollouts, GitHub APKs, and source snapshots can differ. Check the release notes for the version you install.
 
 ## Screenshots
 
@@ -85,7 +85,7 @@ Real app captures from the [Enve website](https://envemedia.com/books/). Themes 
 
 The apps have different release schedules and platform integrations. iOS includes CarPlay, AirPlay, and an Apple Watch companion; Android includes a dedicated e-ink mode. See [platforms and availability](docs/guides/platforms.md) before choosing a device for a particular feature.
 
-The source also includes [Book Clubs and a self-hosted server](ios/BookClubsServer/README.md) for reading plans, discussions, and polls. Native Clubs requires a configured service URL and is hidden in builds without one; its presence in this repository does not mean it is enabled in every store build.
+The source also includes [Book Clubs and a self-hosted server](ios/BookClubsServer/README.md) for reading plans, discussions, and polls. Adult profiles on iOS can connect a server from Settings → Book Clubs. Android builds use the Clubs service URL configured at build time.
 
 ## Connect your library
 
