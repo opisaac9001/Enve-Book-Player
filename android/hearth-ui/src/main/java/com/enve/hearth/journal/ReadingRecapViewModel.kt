@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import javax.inject.Inject
@@ -58,6 +59,15 @@ class ReadingRecapViewModel @Inject constructor(
         val period = recap.value?.period as? ReadingRecapPeriod.Month ?: return
         requested.value = ReadingRecapPeriod.Year(period.month.year)
     }
+
+    internal fun collageBooks(from: LocalDate, through: LocalDate) =
+        library.historySessions.mapLatest { sessions ->
+            val grouped = CoverCollagePolicy.sessions(sessions, from, through, System.currentTimeMillis(), zone)
+            CoverCollagePolicy.books(grouped, books(grouped.keys.toList()))
+        }.flowOn(Dispatchers.Default)
+
+    internal fun selectCollage(books: List<CollageBook>, hidden: Set<String>) =
+        CoverCollagePolicy.select(books, hidden, zone)
 
     private suspend fun books(keys: List<String>): Map<String, Book> = buildMap {
         keys.forEach { key -> library.bookByKeyFlow(key).first()?.let { put(key, it) } }

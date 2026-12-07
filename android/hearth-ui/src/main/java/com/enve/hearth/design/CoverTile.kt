@@ -162,7 +162,7 @@ fun rememberCoverImageModel(model: Any?): Any? {
     }
 }
 
-private fun stableCoverCacheKey(url: String): String {
+internal fun stableCoverCacheKey(url: String): String {
     val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return "cover:$url"
     val scheme = parsed.scheme
     val host = parsed.host
