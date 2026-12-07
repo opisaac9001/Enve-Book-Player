@@ -2,12 +2,18 @@
   "name": "enve-book-clubs",
   "private": true,
   "type": "module",
+  "license": "AGPL-3.0-only",
   "scripts": {
     "start": "node src/homelab/server.mjs",
+    "setup": "node src/homelab/setup.mjs",
+    "backup": "node src/homelab/maintenance.mjs backup",
+    "restore": "node src/homelab/maintenance.mjs restore",
+    "check": "node src/homelab/maintenance.mjs check",
     "dev": "wrangler dev --ip 127.0.0.1 --port 8794",
     "migrate": "wrangler d1 migrations apply DB --local",
+    "seed:worker": "node scripts/seed-worker.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:homelab": "node --test test/homelab.test.mjs"
+    "test:homelab": "node --test test/homelab.test.mjs test/accounts.test.mjs test/roles.test.mjs test/social.test.mjs test/community.test.mjs test/experience.test.mjs test/reader.test.mjs test/together.test.mjs test/reader-social.test.mjs"
   },
   "devDependencies": {"wrangler": "^4.0.0"}
 }

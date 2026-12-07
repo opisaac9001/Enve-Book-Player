@@ -1,6 +1,11 @@
 FROM node:24-bookworm-slim
+ARG SOURCE_URL=https://github.com/opisaac9001/Enve-Book-Player-iOS/tree/main/BookClubsServer
+LABEL org.opencontainers.image.title="book club: by Enve" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.source="${SOURCE_URL}"
 WORKDIR /app
 RUN mkdir /data && chown node:node /data
+COPY --chown=node:node LICENSE package.json ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node migrations ./migrations
 COPY --chown=node:node public ./public

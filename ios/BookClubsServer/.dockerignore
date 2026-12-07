@@ -1,4 +1,6 @@
 **
+!LICENSE
+!package.json
 !src
 !src/**
 !migrations

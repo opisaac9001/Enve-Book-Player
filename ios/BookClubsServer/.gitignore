@@ -6,3 +6,4 @@ wrangler.production.jsonc
 /config/catalogs.json
 /config/catalog.env
 /data/
+/backups/

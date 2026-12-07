@@ -6,8 +6,12 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { HTTPError } from "../http.mjs";
 
-const hostRead = `EXISTS (SELECT 1 FROM reads JOIN clubs ON reads.club_id = clubs.id
-  WHERE reads.id = ? AND clubs.id = ? AND clubs.owner_id = ?`;
+// (actor, read, club): the actor still manages the club. Publication additionally needs the sharing permission and the library grant.
+const hostRead = `EXISTS (SELECT 1 FROM reads JOIN clubs ON reads.club_id = clubs.id JOIN accounts ON accounts.id = ?
+  WHERE reads.id = ? AND clubs.id = ? AND accounts.disabled_at IS NULL
+  AND (accounts.role = 'admin' OR (clubs.owner_id = accounts.id AND accounts.role = 'host'))`;
+const publishable = `EXISTS (SELECT 1 FROM accounts WHERE id = ? AND disabled_at IS NULL AND (role = 'admin' OR (can_host = 1
+  AND EXISTS (SELECT 1 FROM catalog_grants WHERE account_id = accounts.id AND catalog_id = ?))))`;
 const copyDirectory = /^copy-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u;
 
 function fileName(value, extension, index, count) {
@@ -49,12 +53,12 @@ export function createMediaStore(DB, root, maxBytes) {
     finally { sweep = undefined; }
   }
 
-  async function capture(current, club, owner, selection) {
+  async function capture(current, club, owner, selection, catalog) {
     const directory = directoryFor(current.id);
     let saved = false;
     try {
       const signal = AbortSignal.any([current.controller.signal, AbortSignal.timeout(3_600_000)]);
-      const sources = await selection.files(signal);
+      const { sources, timing } = await selection.files(signal);
       if (!sources.length || sources.length > 250) throw new HTTPError(422, "This edition has no supported files, or has more than 250 tracks.");
       const space = await statfs(root);
       const available = Math.min(maxBytes, space.bavail * space.bsize - 67_108_864);
@@ -82,13 +86,14 @@ export function createMediaStore(DB, root, maxBytes) {
         files.push({ index, name: fileName(source.name || selection.title, source.extension, index, sources.length),
           bytes, contentType: source.contentType });
       }
-      const manifest = { id: current.id, title: selection.title, format: selection.format, files };
+      const manifest = { id: current.id, title: selection.title, format: selection.format, files,
+        ...(selection.format === "audiobook" ? { timing } : {}) };
       const result = run(`INSERT INTO hosted_copies (read_id, id, manifest)
-        SELECT ?, ?, ? WHERE ${hostRead} AND reads.closed_at IS NULL)
+        SELECT ?, ?, ? WHERE ${hostRead} AND reads.closed_at IS NULL) AND ${publishable}
         ON CONFLICT(read_id) DO UPDATE SET id = excluded.id, manifest = excluded.manifest`,
-      current.read, current.id, JSON.stringify(manifest), current.read, club, owner).run();
+      current.read, current.id, JSON.stringify(manifest), owner, current.read, club, owner, catalog).run();
       saved = result.meta.changes > 0;
-      if (!saved) throw new HTTPError(409, "This reading or its host changed during import.");
+      if (!saved) throw new HTTPError(409, "This reading, its host or the library permission changed during import.");
     } catch (error) {
       if (!current.controller.signal.aborted) {
         while (errors.size >= 128) errors.delete(errors.keys().next().value);
@@ -104,18 +109,18 @@ export function createMediaStore(DB, root, maxBytes) {
   return {
     collect,
     status: (read) => ({ importing: job?.read === read, error: errors.get(read) ?? null }),
-    start(read, club, owner, selection) {
+    start(read, club, owner, selection, catalog) {
       if (job) throw new HTTPError(409, "A club copy is already importing. Try again when it finishes.");
       errors.delete(read);
       job = { read, id: randomUUID(), controller: new AbortController() };
-      job.finished = capture(job, club, owner, selection);
+      job.finished = capture(job, club, owner, selection, catalog);
     },
     async remove(read, club, owner) {
-      const allowed = run("SELECT 1 WHERE " + hostRead + ")", read, club, owner).first();
+      const allowed = run("SELECT 1 WHERE " + hostRead + ")", owner, read, club).first();
       if (!allowed) throw new HTTPError(403, "Only the host can do that.");
       if (job?.read === read) job.controller.abort();
       errors.delete(read);
-      run("DELETE FROM hosted_copies WHERE read_id = ? AND " + hostRead + ")", read, read, club, owner).run();
+      run("DELETE FROM hosted_copies WHERE read_id = ? AND " + hostRead + ")", read, owner, read, club).run();
       await collect().catch(() => {});
     },
     async close() {

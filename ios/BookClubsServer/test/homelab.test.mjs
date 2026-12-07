@@ -7,6 +7,41 @@ import test from "node:test";
 import { startServer } from "../src/homelab/server.mjs";
 import { loadCatalogs } from "../src/homelab/catalogs.mjs";
 import { atomFeed } from "../src/homelab/atom.mjs";
+import { createPasswordService } from "../src/homelab/passwords.mjs";
+import { bootstrapAdministrator } from "../src/homelab/setup.mjs";
+import { openDatabase } from "../src/homelab/sqlite.mjs";
+
+// These suites cover club behavior, so they opt into open registration explicitly and grant host roles through the admin API.
+// The production defaults (invitation-only, new profiles are members) stay untouched.
+const passwords = createPasswordService({ cost: 12 });
+const operator = { name: "Operator", username: "operator", password: "an operator passphrase" };
+
+async function lab(t, options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "book-club-lab-"));
+  const database = join(directory, "club.sqlite");
+  const setup = openDatabase(database);
+  await bootstrapAdministrator(setup, passwords, operator);
+  setup.close();
+  const site = { database, directory };
+  site.start = async (extra = {}) => {
+    site.server = await startServer({ port: 0, database, passwords, registration: "open", ...options, ...extra });
+    site.admin = client(site.server, (await client(site.server)("sessions", "POST", operator, 201)).token);
+    return site.server;
+  };
+  await site.start();
+  t.after(async () => {
+    if (site.server.listening) await close(site.server);
+    await rm(directory, { recursive: true, force: true });
+  });
+  return site;
+}
+
+async function hostAccount(site, name, catalogs = []) {
+  const account = await signUp(site.server, name);
+  await site.admin("admin/accounts/" + account.account.id, "PATCH", { role: "host", canHost: catalogs.length > 0 });
+  for (const catalog of catalogs) await site.admin("admin/catalogs/" + catalog + "/grants/" + account.account.id, "PUT");
+  return account;
+}
 
 const origin = (server) => "http://127.0.0.1:" + server.address().port;
 const close = (server) => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -42,13 +77,8 @@ async function clubWithRead(host, title) {
 }
 
 test("homelab serves a discoverable protocol, ships web assets, and preserves private notes", async (t) => {
-  const data = await mkdtemp(join(tmpdir(), "book-club-home-"));
-  const database = join(data, "book-club.sqlite");
-  let server = await startServer({ port: 0, database, webOrigins: ["https://reader.example.net"] });
-  t.after(async () => {
-    if (server.listening) await close(server);
-    await rm(data, { recursive: true, force: true });
-  });
+  const site = await lab(t, { webOrigins: ["https://reader.example.net"] });
+  let { server } = site;
   const discovery = await client(server)("discovery");
   assert.equal(discovery.protocol, "book-club");
   assert.ok(discovery.features.includes("notes"));
@@ -67,9 +97,8 @@ test("homelab serves a discoverable protocol, ships web assets, and preserves pr
   const unrelatedOrigin = await fetch(origin(server) + "/v1/discovery", { headers: { Origin: "https://unrelated.example.net" } });
   assert.equal(unrelatedOrigin.headers.get("Access-Control-Allow-Origin"), null);
 
-  const [host, guest, outsider] = await Promise.all([
-    signUp(server, "Host"), signUp(server, "Guest"), signUp(server, "Outsider"),
-  ]);
+  const host = await hostAccount(site, "Host");
+  const [guest, outsider] = await Promise.all([signUp(server, "Guest"), signUp(server, "Outsider")]);
   const { club, read, checkpoint } = await clubWithRead(host.request, "Persuasion");
   const { code } = await host.request(club + "/invite", "POST");
   await guest.request("clubs/join", "POST", { code, name: "Bookish Guest" });
@@ -94,7 +123,7 @@ test("homelab serves a discoverable protocol, ships web assets, and preserves pr
   await host.request("blocks/" + guest.account.id, "DELETE");
 
   await close(server);
-  server = await startServer({ port: 0, database });
+  server = await site.start();
   const restored = await client(server)("sessions", "POST", { recoveryKey: guest.recoveryKey }, 201);
   const guestAgain = client(server, restored.token);
   assert.equal((await guestAgain("me/notes")).notes.length, 2);
@@ -119,11 +148,10 @@ test("Atom parser handles namespace prefixes and character references, and rejec
 });
 
 test("prompts, individual spoiler reveals and the cross-club feed honor membership and privacy", async (t) => {
-  const server = await startServer({ port: 0, database: ":memory:" });
-  t.after(() => close(server));
-  const [host, guest, other] = await Promise.all([
-    signUp(server, "Host"), signUp(server, "Guest"), signUp(server, "Other"),
-  ]);
+  const site = await lab(t);
+  const { server } = site;
+  const [host, other] = await Promise.all([hostAccount(site, "Host"), hostAccount(site, "Other")]);
+  const guest = await signUp(server, "Guest");
   const { club, read, checkpoint } = await clubWithRead(host.request, "Persuasion");
   const secretClub = await clubWithRead(other.request, "Another book");
   const { code } = await host.request(club + "/invite", "POST");
@@ -198,11 +226,10 @@ test("prompts, individual spoiler reveals and the cross-club feed honor membersh
 });
 
 test("club summaries and discussion links follow the viewer's reading plan and privacy settings", async (t) => {
-  const server = await startServer({ port: 0, database: ":memory:" });
-  t.after(() => close(server));
-  const [host, guest, outsider] = await Promise.all([
-    signUp(server, "Club Host"), signUp(server, "Reader"), signUp(server, "Outsider"),
-  ]);
+  const site = await lab(t);
+  const { server } = site;
+  const host = await hostAccount(site, "Club Host");
+  const [guest, outsider] = await Promise.all([signUp(server, "Reader"), signUp(server, "Outsider")]);
   const { club, read, checkpoint } = await clubWithRead(host.request, "Emma");
   const { code } = await host.request(club + "/invite", "POST");
   await guest.request("clubs/join", "POST", { code });
@@ -289,12 +316,13 @@ test("catalog plugins browse OPDS 1 and 2, Grimmory, Audiobookshelf and an exter
     { id: "external", name: "Another service", type: "book-club", url: url + "/external" },
   ]));
   const catalogs = loadCatalogs(config, { GRIM_USER: "catalog-reader", GRIM_PASS: "fixture", ABS_TOKEN: "fake-provider-token" });
-  const server = await startServer({ port: 0, database: ":memory:", catalogs });
+  const site = await lab(t, { catalogs });
+  const { server } = site;
   t.after(async () => {
-    await Promise.all([close(server), close(upstream)]);
+    await close(upstream);
     await rm(data, { recursive: true, force: true });
   });
-  const host = await signUp(server, "Catalog host");
+  const host = await hostAccount(site, "Catalog host", ["opds", "opds2", "grimmory", "abs", "external"]);
   const outsider = await signUp(server, "Outside reader");
   const { club } = await clubWithRead(host.request, "Emma");
   const prefix = club + "/catalog";
@@ -328,7 +356,6 @@ test("catalog plugins browse OPDS 1 and 2, Grimmory, Audiobookshelf and an exter
 
 test("hosted editions survive restart, with ordered files, member access and safe replacement", async (t) => {
   const temp = await mkdtemp(join(tmpdir(), "club-hosted-book-"));
-  const database = join(temp, "books.sqlite");
   const data = Buffer.from("An ebook file for the club.");
   let rejected = false;
   const upstream = createServer((request, response) => {
@@ -375,16 +402,18 @@ test("hosted editions survive restart, with ordered files, member access and saf
     { id: "abs", name: "Audiobookshelf", type: "audiobookshelf", url: url + "/abs", shareFiles: true, libraryId: "demo", tokenEnv: "FIXTURE_TOKEN" },
   ]));
   const catalogs = loadCatalogs(config, { FIXTURE_USER: "test", FIXTURE_PASSWORD: "fixture", FIXTURE_TOKEN: "fixture-secret" });
-  let server = await startServer({ port: 0, database, catalogs });
+  const site = await lab(t, { catalogs });
+  let { server } = site;
   t.after(async () => {
-    if (server.listening) await close(server);
     if (upstream.listening) await close(upstream);
     await rm(temp, { recursive: true, force: true });
   });
-  const host = await signUp(server, "Host");
+  const host = await hostAccount(site, "Host", ["opds", "readonly", "grimmory", "abs"]);
+  await site.admin("admin/accounts/" + host.account.id, "PATCH", { canHost: false });
   const friend = await signUp(server, "Member");
   const outsider = await signUp(server, "Outsider");
   const { club, read } = await clubWithRead(host.request, "Persuasion");
+  const admin = site.admin;
   const { code } = await host.request(club + "/invite", "POST");
   await friend.request("clubs/join", "POST", { code });
 
@@ -405,6 +434,8 @@ test("hosted editions survive restart, with ordered files, member access and saf
 
   const copyPath = read + "/copy";
   const opds = await selected("opds");
+  assert.equal((await host.request(copyPath, "POST", opds, 403)).code, "hosting_not_allowed");
+  assert.equal((await admin("admin/accounts/" + host.account.id, "PATCH", { canHost: true })).canHost, true);
   await host.request(copyPath, "POST", await selected("readonly"), 404);
   await friend.request(copyPath, "POST", opds, 403);
   await host.request(copyPath, "POST", opds, 202);
@@ -423,9 +454,18 @@ test("hosted editions survive restart, with ordered files, member access and saf
   assert.deepEqual(Buffer.from(await ranged.arrayBuffer()), data.subarray(3, 7));
   assert.equal((await fetch(fileURL, { headers: { ...authorized, Range: "bytes=1000-" } })).status, 416);
   assert.equal((await fetch(fileURL, { headers: authorized, method: "HEAD" })).headers.get("Content-Length"), String(data.length));
-  const form = await fetch(fileURL, { method: "POST", body: new URLSearchParams({ session: friend.token }) });
-  assert.equal(form.status, 200);
-  assert.deepEqual(Buffer.from(await form.arrayBuffer()), data);
+  assert.equal((await fetch(fileURL, { method: "POST", body: new URLSearchParams({ session: friend.token }) })).status, 401);
+  const webMember = await signUp(server, "Web Member");
+  await webMember.request("clubs/join", "POST", { code });
+  const browser = await fetch(origin(server) + "/v1/browser/sessions", { method: "POST",
+    headers: { "Content-Type": "application/json", Origin: origin(server) }, body: JSON.stringify({ recoveryKey: webMember.recoveryKey }) });
+  assert.equal(browser.status, 201);
+  assert.equal((await browser.json()).token, undefined);
+  const cookie = browser.headers.getSetCookie()[0].split(";")[0];
+  const viaCookie = await fetch(fileURL, { headers: { Cookie: cookie } });
+  assert.equal(viaCookie.status, 200);
+  assert.deepEqual(Buffer.from(await viaCookie.arrayBuffer()), data);
+  assert.equal((await fetch(fileURL, { headers: { Cookie: cookie, Range: "bytes=0-1" } })).status, 206);
   await friend.request(copyPath, "DELETE", undefined, 403);
 
   rejected = true;
@@ -445,11 +485,99 @@ test("hosted editions survive restart, with ordered files, member access and saf
   const tracks = audio.files.map(({ index }) => "/v1/" + copyPath + "/" + audio.id + "/files/" + index);
   await close(server);
   await close(upstream);
-  server = await startServer({ port: 0, database });
+  server = await site.start({ catalogs: new Map() });
   const cachedOrigin = origin(server);
   assert.equal(await (await fetch(cachedOrigin + tracks[0], { headers: authorized })).text(), "first track");
   assert.equal(await (await fetch(cachedOrigin + tracks[1], { headers: authorized })).text(), "second track");
   await client(server, host.token)(copyPath, "DELETE");
   assert.equal((await fetch(cachedOrigin + tracks[0], { headers: authorized })).status, 404);
   assert.equal((await client(server, friend.token)(read)).hostedCopy, null);
+});
+
+test("audiobook copies keep Audiobookshelf's exact timeline and mark other timing unknown", async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), "club-audio-timing-"));
+  const file = (index, ino, duration, extra = {}) => ({ index, ino, ...(duration === undefined ? {} : { duration }),
+    metadata: { filename: "Track " + ino + ".mp3" }, ...extra });
+  const included = [file(1, "11", 1234.567), file(2, "12", 50, { exclude: true }), file(3, "13", 0.433), file(4, "14", 2000.1)];
+  const total = 1234.567 + 0.433 + 2000.1;
+  const items = {
+    timed: { audioFiles: included, chapters: [
+      { id: 0, start: 0, end: 1000.25, title: "Opening\u0007" },
+      { id: 1, start: 1000.25, end: total + 0.5, title: "Rest of the book", secret: "ignored" },
+    ] },
+    untimed: { audioFiles: [file(1, "31", 600), file(2, "32")] },
+    reordered: { audioFiles: [file(2, "42", 300), file(1, "41", 200)] },
+    unchaptered: { audioFiles: [file(1, "51", 90)], chapters: [{ id: 0, start: 10, end: 5, title: "Backwards" }] },
+    printed: { ebookFile: { ino: "61", ebookFormat: "epub", metadata: { filename: "Printed.epub" } }, audioFiles: [] },
+  };
+  const upstream = createServer((request, response) => {
+    const url = new URL(request.url, "http://provider.invalid");
+    const send = (type, contents) => response.writeHead(200, { "Content-Type": type }).end(contents);
+    const download = /^\/abs\/api\/items\/([a-z]+)\/file\/(\d+)\/download$/u.exec(url.pathname);
+    if (download) return send(download[2] === "61" ? "application/epub+zip" : "audio/mpeg", "file " + download[2]);
+    const detail = /^\/abs\/api\/items\/([a-z]+)$/u.exec(url.pathname);
+    if (detail && items[detail[1]]) {
+      return send("application/json", JSON.stringify({ id: detail[1], mediaType: "book", libraryId: "demo", media: items[detail[1]] }));
+    }
+    switch (url.pathname) {
+      case "/abs/api/libraries/demo/items":
+        return send("application/json", JSON.stringify({ total: 5, results: Object.entries(items).map(([id, media]) => ({
+          id, mediaType: "book", media: { numTracks: media.audioFiles.length, ebookFile: media.ebookFile, metadata: { title: id } } })) }));
+      case "/grim/api/v1/opds/catalog":
+        return send("application/atom+xml", feed('<entry><id>heard</id><title>heard</title>' +
+          '<link rel="http://opds-spec.org/acquisition" type="audio/mpeg" href="/grim/heard.mp3"/></entry>'));
+      case "/grim/heard.mp3":
+        return send("audio/mpeg", "a whole audiobook in one file");
+      default: return response.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const config = join(temp, "catalogs.json");
+  await writeFile(config, JSON.stringify([
+    { id: "abs", name: "Audiobookshelf", type: "audiobookshelf", url: origin(upstream) + "/abs", shareFiles: true, libraryId: "demo", tokenEnv: "FIXTURE_TOKEN" },
+    { id: "grimmory", name: "Grimmory", type: "grimmory", url: origin(upstream) + "/grim", shareFiles: true, usernameEnv: "FIXTURE_USER", passwordEnv: "FIXTURE_PASSWORD" },
+  ]));
+  const site = await lab(t, { catalogs: loadCatalogs(config, { FIXTURE_USER: "test", FIXTURE_PASSWORD: "fixture", FIXTURE_TOKEN: "fixture-secret" }) });
+  t.after(async () => {
+    await close(upstream);
+    await rm(temp, { recursive: true, force: true });
+  });
+  const host = await hostAccount(site, "Host", ["abs", "grimmory"]);
+  const { club, read } = await clubWithRead(host.request, "Timed");
+  const copyPath = read + "/copy";
+  const imported = async (sourceID, title, format = "audiobook") => {
+    const { publications } = await host.request(club + "/catalog/" + sourceID);
+    const publication = publications.find((item) => item.title === title);
+    await host.request(copyPath, "POST", { sourceID, publicationID: publication.id, format }, 202);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const status = await host.request(copyPath);
+      if (!status.importing) {
+        assert.equal(status.error, null);
+        assert.doesNotMatch(JSON.stringify(status.copy), /fixture-secret|127\.0\.0\.1|download|"ino"|secret/u);
+        return status.copy;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail("The import did not finish.");
+  };
+
+  const timed = await imported("abs", "timed");
+  assert.equal(timed.files.length, 3);
+  assert.deepEqual(timed.timing, {
+    source: "audiobookshelf", duration: total,
+    tracks: [{ index: 0, start: 0, duration: 1234.567 }, { index: 1, start: 1234.567, duration: 0.433 },
+      { index: 2, start: 1234.567 + 0.433, duration: 2000.1 }],
+    chapters: [{ start: 0, end: 1000.25, title: "Opening" }, { start: 1000.25, end: total + 0.5, title: "Rest of the book" }],
+  });
+  assert.deepEqual((await host.request(read)).hostedCopy.timing, timed.timing);
+  assert.equal((await imported("abs", "untimed")).timing, null);
+  const reordered = await imported("abs", "reordered");
+  assert.equal(reordered.files.length, 2);
+  assert.equal(reordered.timing, null);
+  assert.deepEqual((await imported("abs", "unchaptered")).timing,
+    { source: "audiobookshelf", duration: 90, tracks: [{ index: 0, start: 0, duration: 90 }], chapters: [] });
+  assert.equal(Object.hasOwn(await imported("abs", "printed", "ebook"), "timing"), false);
+  const heard = await imported("grimmory", "heard");
+  assert.equal(heard.files.length, 1);
+  assert.equal(heard.timing, null);
 });
