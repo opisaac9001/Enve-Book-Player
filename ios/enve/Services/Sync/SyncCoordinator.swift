@@ -259,8 +259,12 @@ final class SyncCoordinator {
 
     func flushPendingSyncs() async {
         guard allowsServerSync else { return }
+        #if os(iOS)
+        profileSession.engine.grimmoryUploads.resumeLinking()
+        #endif
         await pendingSyncFlusher.flush()
         await profileSession.bookEdits.flush()
+        await profileSession.grimmoryReadingSessions.flush()
     }
 
     func markSynced(deviceName: String) {
@@ -435,6 +439,17 @@ final class SyncCoordinator {
             !excludingProvider || $0.id != ProviderSyncSink.identifier
         }
         var snapshots: [SyncSnapshot] = []
+        #if os(iOS)
+        if !excludingProvider, domain.usesEbookProgress, profileSession.progress.syncProgressToServer,
+           let target = await profileSession.engine.grimmoryUploads.linkedBook(for: book) {
+            guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook" else { return }
+            if let sink = profileSession.registry.sinks(applicableTo: target, domain: domain)
+                .first(where: { $0.id == ProviderSyncSink.identifier }),
+               let snapshot = try? await sink.pull(book: target, domain: domain) {
+                snapshots.append(snapshot)
+            }
+        }
+        #endif
         for sink in sinks {
             guard allowsServerSync else { return }
             do {
@@ -775,8 +790,13 @@ final class SyncCoordinator {
         to book: Book,
         usesEbookProgress: Bool
     ) async {
-        guard !isRetired, profileSession.appState.indexInMemory(stableId: book.stableId) != nil else { return }
+        guard !isRetired, profileSession.appState.bookInMemory(stableId: book.stableId) != nil else { return }
         if usesEbookProgress {
+            #if os(iOS)
+            let clearsMissingLocator = book.source == .booklore || !profileSession.engine.grimmoryUploads.connectedCopies(of: book).isEmpty
+            #else
+            let clearsMissingLocator = book.source == .booklore
+            #endif
             var resolvedLocator: String? = nil
             if let loc = snapshot.locator, !loc.isEmpty {
                 if loc.hasPrefix("/body/DocFragment") {
@@ -805,7 +825,7 @@ final class SyncCoordinator {
                 updated.serverReadStatus = updated.isFinished ? "READ" : nil
                 if let loc = resolvedLocator {
                     updated.epubLocator = loc
-                } else if snapshot.progress <= 0.001 || book.source == .booklore {
+                } else if snapshot.progress <= 0.001 || clearsMissingLocator {
                     updated.epubLocator = nil
                 }
                 updated.lastUpdate = snapshot.lastUpdate
@@ -832,6 +852,9 @@ final class SyncCoordinator {
                         serverReadStatus: updatedBook.serverReadStatus
                     )
                 ])
+                #if os(iOS)
+                await profileSession.engine.grimmoryUploads.mirrorPosition(of: updatedBook)
+                #endif
                 await profileSession.linkedProgress.recordEbookProgress(
                     book: updatedBook,
                     progression: snapshot.progress,
@@ -901,6 +924,21 @@ final class SyncCoordinator {
         } else {
             pushBook = book
         }
+        #if os(iOS)
+        if domain.usesEbookProgress, profileSession.progress.syncProgressToServer,
+           !profileSession.ebookConflicts.contains(stableId: pushBook.stableId) {
+            let uploads = profileSession.engine.grimmoryUploads
+            await uploads.mirrorPosition(of: pushBook)
+            if var target = await uploads.linkedBook(for: pushBook) {
+                target.ebookProgress = pushBook.canonicalEbookProgress
+                target.epubLocator = pushBook.epubLocator
+                target.lastUpdate = pushBook.lastUpdate
+                target.isFinished = isFinished || pushBook.isFinished
+                await performPush(update: buildProgressUpdate(book: target, isFinished: target.isFinished,
+                                                              sourceEngine: sourceEngine, domain: .ebook), providerOnly: true)
+            }
+        }
+        #endif
         await performPush(
             update: buildProgressUpdate(
                 book: pushBook,
@@ -911,7 +949,7 @@ final class SyncCoordinator {
         )
     }
 
-    private func performPush(update: ProgressUpdate) async {
+    private func performPush(update: ProgressUpdate, providerOnly: Bool = false) async {
         guard allowsServerSync else { return }
         let book = update.book
         let bookId = book.stableId
@@ -919,6 +957,7 @@ final class SyncCoordinator {
         if update.domain.usesEbookProgress, profileSession.ebookConflicts.contains(stableId: bookId) { return }
 
         let sinks = profileSession.registry.sinks(applicableTo: book, domain: update.domain)
+            .filter { !providerOnly || $0.id == ProviderSyncSink.identifier }
         let providerSink = sinks.first { $0.id == ProviderSyncSink.identifier }
         let hasProviderSync = providerSink != nil
         let pendingSync = profileSession.pendingSync

@@ -8,7 +8,12 @@ struct HearthScreen: View {
     init(isActive: Bool = true, profileSession: ProfileSession) {
         self.isActive = isActive
         self.profileSession = profileSession
-        _sectionOrder = State(initialValue: profileSession.preferences.loadPreferences().visibleHomeSections)
+        let preferences = profileSession.preferences.loadPreferences()
+        _sectionOrder = State(initialValue: preferences.visibleHomeSections)
+        #if os(iOS)
+        _kavita = State(initialValue: HearthKavitaModel(session: profileSession))
+        _kavitaHiddenLibraries = State(initialValue: preferences.excludedLibraryIds)
+        #endif
     }
 
     @Environment(EnveEngine.self) private var engine
@@ -18,6 +23,7 @@ struct HearthScreen: View {
     @Environment(\.mantelInset) private var mantelInset
     @Environment(\.facingPageBookId) private var facingPageBookId
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.showDownloadedLibrary) private var showDownloadedLibrary
 
     @State private var reading: [Book] = []
     @State private var listening: [Book] = []
@@ -31,12 +37,24 @@ struct HearthScreen: View {
     @State private var seeAll: HearthSeeAll?
     @State private var lastOpenedBook: Book?
     @State private var pendingUnread: Book?
+    @State private var showFilesImport = false
+    @State private var showProfiles = false
     @State private var sectionOrder: [UserPreferences.HomeSection]
 
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     @State private var clubDestination: HearthClubDestination?
+    @State private var kavita: HearthKavitaModel
+    @State private var kavitaDestination: HearthKavitaDestination?
+    @State private var kavitaHiddenLibraries: Set<String>
     #endif
+
+    private var profilesIcon: some View {
+        Image(systemName: profileSession.profile.role == .child ? "figure.child.circle" : "person.crop.circle")
+            .font(.hearthUI(22, weight: .medium))
+            .foregroundStyle(hearth.ember)
+            .frame(width: 44, height: 44)
+    }
 
     private var lastOpened: LastOpenedBookStore { profileSession.lastOpened }
 
@@ -80,8 +98,9 @@ struct HearthScreen: View {
 
                     #if os(iOS)
                     if let clubs = profileSession.clubs {
-                        HearthClubBooks(store: clubs, session: profileSession) { clubDestination = $0 }
+                        HearthClubBooks(connections: clubs, session: profileSession) { clubDestination = $0 }
                     }
+                    HearthKavitaShelves(model: kavita, shelf: { shelf(books: $0) }) { kavitaDestination = $0 }
                     #endif
 
                     ForEach(sectionOrder) { section in
@@ -99,19 +118,26 @@ struct HearthScreen: View {
                 rediscoverRefreshDate = nil
                 await load()
                 #if os(iOS)
-                if let clubs = profileSession.clubs, clubs.account != nil {
-                    try? await clubs.refreshClubs()
-                }
+                await profileSession.clubs?.refreshSignedInClubs()
+                await kavita.refresh()
                 #endif
             }
         }
         #if os(iOS)
-        .task(id: activeClubAccount) {
-            if activeClubAccount != nil { try? await profileSession.clubs?.refreshClubs() }
+        .task(id: activeClubAccounts) {
+            if activeClubAccounts != nil { await profileSession.clubs?.refreshSignedInClubs() }
+        }
+        // Shelves load once per set of visible connections; returning to Hearth reuses them and pull-to-refresh renews them.
+        .task(id: kavitaScope) {
+            guard isActive else { return }
+            await kavita.sync(connections: kavitaConnections, hiddenLibraryKeys: kavitaHiddenLibraries)
+        }
+        .navigationDestination(item: $kavitaDestination) { destination in
+            HearthKavitaScreen(destination: destination, model: kavita)
         }
         .sheet(item: $clubDestination, onDismiss: finishClubVisit) { destination in
-            if let store = profileSession.clubs {
-                clubScreen(destination, store: store)
+            if let clubs = profileSession.clubs {
+                HearthClubSheet(destination: destination, connections: clubs, session: profileSession) { clubDestination = nil }
                     .enveEnvironment(session: profileSession)
                     .hearthPresentationBackground()
             }
@@ -120,6 +146,16 @@ struct HearthScreen: View {
         .accessibilityIdentifier("hearth-screen")
         .navigationDestination(item: $seeAll) { destination in
             HearthSeeAllScreen(destination: destination)
+        }
+        .fullScreenCover(isPresented: $showProfiles) {
+            NavigationStack { ProfilesScreen() }
+                .enveEnvironment(session: profileSession)
+        }
+        // Presented from the screen, not the empty state, so the sheet outlives the first imported book.
+        .sheet(isPresented: $showFilesImport) {
+            SourcesFilesScreen(onAdded: { showFilesImport = false })
+                .enveEnvironment(session: profileSession)
+                .hearthPresentationBackground()
         }
         .background(HearthBackground())
         .task(id: "\(isActive):\(lastOpened.openedAt?.timeIntervalSince1970 ?? 0)") {
@@ -148,10 +184,11 @@ struct HearthScreen: View {
         }
         .task {
             for await _ in NotificationCenter.default.notifications(named: .preferencesDidChange) {
-                sectionOrder =
-                    profileSession.preferences
-                    .loadPreferences()
-                    .visibleHomeSections
+                let preferences = profileSession.preferences.loadPreferences()
+                sectionOrder = preferences.visibleHomeSections
+                #if os(iOS)
+                kavitaHiddenLibraries = preferences.excludedLibraryIds
+                #endif
                 rediscoverRefreshDate = nil
                 await load()
             }
@@ -174,40 +211,29 @@ struct HearthScreen: View {
     }
 
     #if os(iOS)
-    private var activeClubAccount: String? {
-        isActive && scenePhase == .active ? profileSession.clubs?.account?.id : nil
-    }
-
-    @ViewBuilder
-    private func clubScreen(_ destination: HearthClubDestination, store: ClubsStore) -> some View {
-        switch destination {
-        case .all:
-            ClubsHomeScreen(store: store, session: profileSession)
-        case .club(let id):
-            NavigationStack {
-                if let account = store.account {
-                    ClubDashboard(store: store, session: profileSession, account: account, clubID: id) {
-                        clubDestination = nil
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { clubDestination = nil }
-                        }
-                    }
-                } else {
-                    Button("Done") { clubDestination = nil }
-                }
-            }
-            .tint(Hearth.accent)
-        }
+    private var activeClubAccounts: String? {
+        guard isActive, scenePhase == .active, let clubs = profileSession.clubs, clubs.hasSignedInInstance else { return nil }
+        return clubs.signedInStores.map { $0.origin.id + "|" + ($0.account?.id ?? "") }.joined(separator: ",")
     }
 
     private func finishClubVisit() {
-        guard let store = profileSession.clubs else { return }
-        store.openQueuedBook(using: engine.playback)
-        if store.account != nil {
-            Task { try? await store.refreshClubs() }
+        guard let clubs = profileSession.clubs else { return }
+        clubs.openQueuedBook(using: engine.playback)
+        Task { await clubs.refreshSignedInClubs() }
+    }
+
+    private var kavitaConnections: [ServerConnection] {
+        profileSession.preferences.readingEnabled ? engine.sources.activeConnections(type: .kavita) : []
+    }
+
+    private var kavitaScope: String {
+        let connections = kavitaConnections.map { connection in
+            [
+                connection.id.uuidString, connection.name, connection.url, connection.username ?? "",
+                (connection.selectedLibraryIds ?? []).sorted().joined(separator: ","),
+            ].joined(separator: "|")
         }
+        return ([String(isActive)] + connections + kavitaHiddenLibraries.sorted()).joined(separator: "\n")
     }
     #endif
 
@@ -254,7 +280,7 @@ struct HearthScreen: View {
         case .downloaded:
             if !downloaded.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
-                    ShelfHeader(title: "On this device")
+                    ShelfHeader(title: "On this device", actionTitle: "See all") { showDownloadedLibrary() }
                     shelf(books: downloaded)
                 }
             }
@@ -268,25 +294,39 @@ struct HearthScreen: View {
     private var header: some View {
         TabHeader(overline: HearthFormat.greeting(), title: "Hearth") {
             if let synced = engine.sync.lastSyncDate {
-                Text("Progress synced \(synced.formatted(.relative(presentation: .named)))")
+                Text("Last progress check \(synced.formatted(.relative(presentation: .named)))")
                     .font(.hearthUI(11))
                     .foregroundStyle(hearth.textTertiary)
             }
             if engine.sources.recentCatalogRefreshFailed {
-                Text("Couldn't check for new books. Pull to retry.")
+                NavigationLink {
+                    LibraryHealthScreen(profileSession: profileSession)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(catalogFailureMessage)
+                            .multilineTextAlignment(.leading)
+                        Image(systemName: "chevron.right")
+                            .font(.hearthUI(9, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
                     .font(.hearthUI(11))
                     .foregroundStyle(hearth.textSecondary)
-                    .accessibilityIdentifier("hearth-catalog-refresh-failure")
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityHint("Opens Library Health")
+                .accessibilityIdentifier("hearth-catalog-refresh-failure")
             }
         } trailing: {
             if profiles.isEnabled {
-                NavigationLink {
-                    ProfilesScreen()
-                } label: {
-                    Image(systemName: profileSession.profile.role == .child ? "figure.child.circle" : "person.crop.circle")
-                        .font(.hearthUI(22, weight: .medium))
-                        .foregroundStyle(hearth.ember)
-                        .frame(width: 44, height: 44)
+                Group {
+                    if #available(iOS 18, *) {
+                        NavigationLink { ProfilesScreen() } label: { profilesIcon }
+                    } else {
+                        // Pushing Profiles from Hearth can stall SwiftUI on iOS 17.
+                        Button { showProfiles = true } label: { profilesIcon }
+                    }
                 }
                 .accessibilityLabel("Profiles, \(profiles.activeProfile.name)")
                 .accessibilityIdentifier("home-profiles")
@@ -305,6 +345,19 @@ struct HearthScreen: View {
                     }
             }
             .accessibilityLabel("Settings")
+        }
+    }
+
+    private var catalogFailureMessage: String {
+        let failed = profileSession.catalog.recentCatalogFailures
+        let names = engine.sources.librarySourceSnapshot.connections
+            .filter { failed.contains($0.id) }
+            .map(\.name)
+            .filter { !$0.isEmpty }
+        switch names.count {
+        case 0: return "Couldn't check for new books."
+        case 1: return "Couldn't check \(names[0]) for new books."
+        default: return "Couldn't check \(names.count) sources for new books."
         }
     }
 
@@ -496,22 +549,37 @@ struct HearthScreen: View {
     }
 
     private var offlineBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wifi.slash")
-                .font(.hearthUI(13, weight: .medium))
-                .foregroundStyle(hearth.statusWarn)
-            Text("Offline. Your downloads are still here.")
-                .font(.hearthUI(13, weight: .medium))
-                .foregroundStyle(hearth.textSecondary)
+        Button {
+            showDownloadedLibrary()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "wifi.slash")
+                    .font(.hearthUI(13, weight: .medium))
+                    .foregroundStyle(hearth.statusWarn)
+                    .accessibilityHidden(true)
+                Text("Offline. Your downloads are still here.")
+                    .font(.hearthUI(13, weight: .medium))
+                    .foregroundStyle(hearth.textSecondary)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.hearthUI(11, weight: .semibold))
+                    .foregroundStyle(hearth.textTertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background {
+                Capsule()
+                    .fill(hearth.bgElevated)
+                    .hearthOutlined(Capsule())
+            }
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            Capsule()
-                .fill(hearth.bgElevated)
-                .hearthOutlined(Capsule())
-        }
+        .buttonStyle(PressableStyle())
+        .accessibilityHint("Shows downloaded books in Library")
+        .accessibilityIdentifier("hearth-offline-banner")
     }
 
     private func dismissFromShelf(_ book: Book) {
@@ -588,9 +656,9 @@ struct HearthScreen: View {
                 SourcesQuickConnectScreen()
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "plus")
+                    Image(systemName: "server.rack")
                         .font(.hearthUI(15, weight: .semibold))
-                    Text("Add a source")
+                    Text("Connect a server")
                         .font(.hearthUI(16, weight: .semibold))
                 }
                 .foregroundStyle(hearth.readableOnEmber)
@@ -601,6 +669,23 @@ struct HearthScreen: View {
                 }
             }
             .buttonStyle(PressableStyle())
+            .accessibilityHint("Also offers every other source and restoring from a backup")
+            .accessibilityIdentifier("hearth-empty-connect-server")
+
+            SourcesCard {
+                Button {
+                    showFilesImport = true
+                } label: {
+                    SettingsLinkRow(
+                        title: "Import a file",
+                        subtitle: "Audiobooks and ebooks from Files or iCloud Drive",
+                        systemImage: "folder"
+                    )
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityIdentifier("hearth-empty-import-file")
+                SampleBookRow()
+            }
         }
         .padding(.vertical, 12)
     }

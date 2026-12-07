@@ -85,6 +85,14 @@ struct RemoteCatalogCursor: Hashable, Sendable {
     fileprivate(set) var restartedLanes: Set<CatalogLane> = []
 }
 
+/// Where each library's name directory continues. Only lanes whose server offered another page appear.
+struct RemoteCatalogFacetCursor: Equatable, Sendable {
+    fileprivate(set) var lanes: [CatalogLane: String] = [:]
+    fileprivate(set) var seenTokens: [CatalogLane: Set<String>] = [:]
+    /// Lanes whose last page failed; they are retried alone before any other lane advances.
+    fileprivate(set) var failedLanes: Set<CatalogLane> = []
+}
+
 struct CatalogEntry: Sendable {
     let book: Book
     let isSummary: Bool
@@ -120,6 +128,46 @@ struct RemoteCatalogResult {
     let issues: [CatalogLaneIssue]
     let reachedSource: Bool
     var replacedLanes: Set<CatalogLane> = []
+}
+
+/// Follows one library's exact-series query past its first page.
+enum RemoteSeriesWalk {
+    static let pageLimit = 200
+
+    /// `isComplete` is false when the server repeated a cursor, restarted twice, or outran `pageLimit`.
+    static func books(
+        fetch: (_ cursor: String?) async throws -> RemoteCatalogPage
+    ) async throws -> (books: [Book], isComplete: Bool) {
+        var books: [Book] = []
+        var cursor: String?
+        var seen = Set<String>()
+        var hasRestarted = false
+        for _ in 0..<pageLimit {
+            try Task.checkCancellation()
+            let page = try await fetch(cursor)
+            if page.startsOver {
+                guard !hasRestarted else { return (books, false) }
+                // The server replaced its snapshot, so rows gathered from the old one are dropped.
+                hasRestarted = true
+                books = []
+                seen = []
+            }
+            books += page.books
+            guard let next = page.nextCursor else { return (books, true) }
+            guard seen.insert(next).inserted else { return (books, false) }
+            cursor = next
+        }
+        return (books, false)
+    }
+
+    /// Series position first; books sharing a position, or lacking one, keep the order they arrived in.
+    static func readingOrdered(_ books: [Book]) -> [Book] {
+        books.enumerated().sorted { lhs, rhs in
+            let left = BookSortKeys.seriesNumber(lhs.element.seriesSequence)
+            let right = BookSortKeys.seriesNumber(rhs.element.seriesSequence)
+            return left != right ? left < right : lhs.offset < rhs.offset
+        }.map(\.element)
+    }
 }
 
 struct RemoteCatalogScope: Equatable {
@@ -987,19 +1035,22 @@ final class LibraryEngine {
 
     func remoteCatalogFacetValues(
         sourceFilter: LibrarySourceFilter, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
-    ) async -> (options: RemoteCatalogFacetValues, issues: [CatalogLaneIssue]) {
+    ) async -> (options: RemoteCatalogFacetValues, issues: [CatalogLaneIssue], next: RemoteCatalogFacetCursor?) {
         let request = RemoteCatalogRequest(search: nil, mediaType: mediaType, sort: .title)
         var result = RemoteCatalogFacetValues()
         var issues: [CatalogLaneIssue] = []
+        var next = RemoteCatalogFacetCursor()
         let ids = sourceFilter.providerId.map { [$0] } ?? remoteCatalogProviderIds
         if NetworkPolicyService.shared.isConnected {
-            let outcomes: [(RemoteCatalogFacetValues, [CatalogLaneIssue])]
+            let outcomes: [(RemoteCatalogFacetValues, [CatalogLaneIssue], [(CatalogLane, String)])]
             if let id = sourceFilter.providerId {
                 outcomes = [await remoteCatalogFacetValues(
                     providerId: id, sourceFilter: sourceFilter, mediaType: mediaType, facet: facet, search: search
                 )]
             } else {
-                outcomes = await withTaskGroup(of: (RemoteCatalogFacetValues, [CatalogLaneIssue]).self) { group in
+                outcomes = await withTaskGroup(
+                    of: (RemoteCatalogFacetValues, [CatalogLaneIssue], [(CatalogLane, String)]).self
+                ) { group in
                     for id in ids {
                         group.addTask {
                             await self.remoteCatalogFacetValues(
@@ -1007,19 +1058,25 @@ final class LibraryEngine {
                             )
                         }
                     }
-                    var values: [(RemoteCatalogFacetValues, [CatalogLaneIssue])] = []
+                    var values: [(RemoteCatalogFacetValues, [CatalogLaneIssue], [(CatalogLane, String)])] = []
                     for await outcome in group { values.append(outcome) }
                     return values
                 }
             }
-            for (values, failures) in outcomes {
+            for (values, failures, open) in outcomes {
                 result.values.append(contentsOf: values.values)
                 result.hasMore = result.hasMore || values.hasMore
                 issues.append(contentsOf: failures)
+                for (lane, token) in open {
+                    next.lanes[lane] = token
+                    next.seenTokens[lane] = [token]
+                }
             }
         } else {
             let entries = await onDeviceCatalogEntries(providerIds: nil, sourceFilter: sourceFilter, request: request)
-            result.values = entries.flatMap { facet.values(in: $0.book) }
+            result.values = entries.flatMap { facet.values(in: $0.book) }.filter {
+                search.isEmpty || $0.localizedStandardContains(search)
+            }
             issues = ids.map { catalogIssue($0, message: "Offline. Showing filters for downloads on this device.") }
         }
         if sourceFilter == .all, NetworkPolicyService.shared.isConnected {
@@ -1032,33 +1089,104 @@ final class LibraryEngine {
                 )
                 result.values.append(contentsOf: rows.filter {
                     !excluded.contains("\($0.providerId.uuidString)_\($0.libraryId)")
-                }.flatMap { facet.values(in: $0) })
+                }.flatMap { facet.values(in: $0) }.filter {
+                    search.isEmpty || $0.localizedStandardContains(search)
+                })
                 if rows.count < 1200 { break }
                 offset += rows.count
             }
         }
-        result.values = LibraryAdvancedFilterPolicy.uniqueSorted(result.values.filter {
-            search.isEmpty || $0.localizedStandardContains(search)
-        })
-        return (result, issues)
+        result.values = facet.sortedDirectoryValues(result.values)
+        return (result, issues, next.lanes.isEmpty ? nil : next)
+    }
+
+    /// Loads one more page from each open directory lane. A failed lane keeps its cursor and is retried alone next time.
+    func remoteCatalogFacetValues(
+        mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String, after cursor: RemoteCatalogFacetCursor
+    ) async -> (options: RemoteCatalogFacetValues, issues: [CatalogLaneIssue], next: RemoteCatalogFacetCursor?) {
+        let attempted = cursor.failedLanes.isEmpty
+            ? cursor.lanes : cursor.lanes.filter { cursor.failedLanes.contains($0.key) }
+        let outcomes = await withTaskGroup(of: (CatalogLane, Result<RemoteCatalogFacetValues, any Error>?).self) { group in
+            for (lane, token) in attempted {
+                group.addTask {
+                    (lane, await self.fetchFacetLane(lane, at: token, mediaType: mediaType, facet: facet, search: search))
+                }
+            }
+            var outcomes: [(CatalogLane, Result<RemoteCatalogFacetValues, any Error>?)] = []
+            for await outcome in group { outcomes.append(outcome) }
+            return outcomes
+        }
+        var result = RemoteCatalogFacetValues()
+        var issues: [CatalogLaneIssue] = []
+        var next = cursor
+        next.failedLanes = []
+        for (lane, outcome) in outcomes.sorted(by: { $0.0.order < $1.0.order }) {
+            switch outcome {
+            case nil:
+                next.lanes[lane] = nil
+                next.seenTokens[lane] = nil
+            case .success(let page)?:
+                result.values.append(contentsOf: page.values)
+                result.hasMore = result.hasMore || page.hasMore
+                if let token = page.nextCursor, next.seenTokens[lane, default: []].insert(token).inserted {
+                    next.lanes[lane] = token
+                } else {
+                    // A cursor this lane already followed would loop; the rest stays reachable through search.
+                    result.hasMore = result.hasMore || page.nextCursor != nil
+                    next.lanes[lane] = nil
+                    next.seenTokens[lane] = nil
+                }
+            case .failure(let error)?:
+                guard !Self.isCancellation(error) else { continue }
+                next.failedLanes.insert(lane)
+                if let providerId = lane.providerId {
+                    issues.append(catalogIssue(
+                        providerId,
+                        message: "Couldn't load more names. Names already loaded are still shown. " + error.localizedDescription
+                    ))
+                }
+            }
+        }
+        result.values = facet.sortedDirectoryValues(result.values)
+        return (result, issues, next.lanes.isEmpty ? nil : next)
+    }
+
+    // Nil when the lane's library left the browsable scope since its cursor was issued.
+    private func fetchFacetLane(
+        _ lane: CatalogLane, at token: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
+    ) async -> Result<RemoteCatalogFacetValues, any Error>? {
+        guard case .remote(let providerId, let libraryId) = lane, let provider = remoteCatalogProvider(providerId),
+            (try? await remoteCatalogLibraryIds(.library(providerId: providerId, libraryId: libraryId), provider: provider)) == [libraryId]
+        else { return nil }
+        do {
+            return .success(try await provider.fetchRemoteCatalogFacetValues(
+                libraryId: libraryId, mediaType: mediaType, facet: facet, search: search, cursor: token
+            ))
+        } catch {
+            return .failure(error)
+        }
     }
 
     private func remoteCatalogFacetValues(
         providerId: UUID, sourceFilter: LibrarySourceFilter, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
-    ) async -> (RemoteCatalogFacetValues, [CatalogLaneIssue]) {
-        guard let provider = remoteCatalogProvider(providerId) else { return (.init(), []) }
+    ) async -> (RemoteCatalogFacetValues, [CatalogLaneIssue], [(CatalogLane, String)]) {
+        guard let provider = remoteCatalogProvider(providerId) else { return (.init(), [], []) }
         var result = RemoteCatalogFacetValues()
         var issues: [CatalogLaneIssue] = []
+        var open: [(CatalogLane, String)] = []
         do {
             let scope: LibrarySourceFilter = sourceFilter == .all ? .connection(providerId) : sourceFilter
             for libraryId in try await remoteCatalogLibraryIds(scope, provider: provider) {
                 try Task.checkCancellation()
                 do {
                     let values = try await provider.fetchRemoteCatalogFacetValues(
-                        libraryId: libraryId, mediaType: mediaType, facet: facet, search: search
+                        libraryId: libraryId, mediaType: mediaType, facet: facet, search: search, cursor: nil
                     )
                     result.values.append(contentsOf: values.values)
                     result.hasMore = result.hasMore || values.hasMore
+                    if let token = values.nextCursor {
+                        open.append((.remote(providerId: providerId, libraryId: libraryId), token))
+                    }
                 } catch {
                     if Self.isCancellation(error) { throw error }
                     issues.append(catalogIssue(providerId, message: error.localizedDescription))
@@ -1067,7 +1195,7 @@ final class LibraryEngine {
         } catch {
             if !Self.isCancellation(error) { issues.append(catalogIssue(providerId, message: error.localizedDescription)) }
         }
-        return (result, issues)
+        return (result, issues, open)
     }
 
     // Each open lane advances once per round, so local rows and every server progress independently and one failure hides nothing else.
@@ -2643,6 +2771,50 @@ final class LibraryEngine {
             if page.count < 200 { break }
         }
         return books
+    }
+
+    /// The whole series in its displayed source, library, and media scope, in reading order. A remote-catalog library
+    /// stores only the pages browsed so far, so each is asked for the exact series and followed to its last page.
+    /// Comics are fully stored and come back in store order; their section and volume order is the caller's to apply.
+    func seriesDownloadListing(for aggregate: BrowseSeriesAggregate, mediaScope: [String]) async -> SeriesDownloadListing {
+        let stored = await books(forSeries: aggregate, mediaScope: mediaScope)
+        guard !aggregate.isComic, NetworkPolicyService.shared.isConnected else { return SeriesDownloadListing(books: stored) }
+        let mediaType = mediaScope.count == 1 ? AppMediaType(rawValue: mediaScope[0]) : nil
+        var entries: [CatalogEntry] = []
+        var unreached: [String] = []
+        for providerId in aggregate.providerId.map({ [$0] }) ?? remoteCatalogProviderIds {
+            guard let provider = remoteCatalogProvider(providerId) else { continue }
+            var isComplete = true
+            do {
+                let scope: LibrarySourceFilter = aggregate.libraryId.map { .library(providerId: providerId, libraryId: $0) }
+                    ?? .connection(providerId)
+                for libraryId in try await remoteCatalogLibraryIds(scope, provider: provider) {
+                    for name in aggregate.matchingNames {
+                        let request = RemoteCatalogRequest(search: nil, mediaType: mediaType, sort: .title, seriesNames: [name])
+                        let walk = try await RemoteSeriesWalk.books { cursor in
+                            try await provider.fetchRemoteCatalogPage(
+                                libraryId: libraryId, request: request, cursor: cursor, limit: Self.remoteCatalogPageSize
+                            )
+                        }
+                        entries += walk.books.map { CatalogEntry(book: $0, isSummary: true) }
+                        isComplete = isComplete && walk.isComplete
+                    }
+                }
+            } catch {
+                guard !Self.isCancellation(error) else { return SeriesDownloadListing(books: stored) }
+                isComplete = false
+            }
+            if !isComplete { unreached.append(catalogIssue(providerId, message: nil).sourceName) }
+        }
+        var seen = Set(stored.map(\.uniqueId))
+        let additions = await presentableBooks(for: entries).filter {
+            (mediaScope.isEmpty || mediaScope.contains($0.mediaType.rawValue)) && seen.insert($0.uniqueId).inserted
+        }
+        // Stored rows already arrive in the order the series screen shows; only a merged listing needs placing.
+        return SeriesDownloadListing(
+            books: additions.isEmpty ? stored : RemoteSeriesWalk.readingOrdered(stored + additions),
+            unreachedSources: unreached
+        )
     }
 
     func books(forGenre aggregate: BrowseGenreAggregate, mediaScope: [String]) async -> [Book] {

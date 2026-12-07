@@ -913,12 +913,34 @@ final class ReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testLibrarianSetupIsReachableFromReaderControls() throws {
+        let app = try launchReader(startNarration: false, arguments: [
+            "-bookIntelligence.librarianBackend", "server",
+            "-bookIntelligence.librarianServerURL", "invalid://unconfigured"
+        ])
+        waitForInitialChromeToHide(app)
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+
+        let librarian = app.buttons["Reader.Librarian"].firstMatch
+        XCTAssertTrue(librarian.waitForExistence(timeout: 5))
+        librarian.tap()
+        let setup = app.buttons["Set up Librarian"].firstMatch
+        XCTAssertTrue(setup.waitForExistence(timeout: 5))
+        setup.tap()
+        XCTAssertTrue(app.staticTexts["Librarian setup"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Server URL")).firstMatch.exists)
+    }
+
+    @MainActor
     func testAnnotationToolbarControlsMeetMinimumTouchTarget() throws {
         let app = try launchReader(startNarration: false)
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).press(forDuration: 1)
         let toolbar = app.descendants(matching: .any)["reader-annotation-toolbar"].firstMatch
         XCTAssertTrue(toolbar.waitForExistence(timeout: 5))
-        let labels = ["Yellow highlight", "Highlight colors", "Note", "Copy", "Define", "More annotation styles"]
+        var labels = ["Yellow highlight", "Highlight colors", "Note", "Copy", "Define", "More annotation styles"]
+        if app.windows.firstMatch.frame.width >= 370 {
+            labels.append("Who is this?")
+        }
         var frames: [CGRect] = []
         for label in labels {
             let control = toolbar.descendants(matching: .any)[label].firstMatch

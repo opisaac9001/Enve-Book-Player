@@ -31,6 +31,20 @@ nonisolated final class ProviderURLSession: Sendable {
         }
     }
 
+    func upload(for request: URLRequest, fromFile file: URL) async throws -> (Data, URLResponse) {
+        try await perform { completion in
+            session.uploadTask(with: request, fromFile: file) { data, response, error in
+                if let error {
+                    completion(.failure(error))
+                } else if let response {
+                    completion(.success((data ?? Data(), response)))
+                } else {
+                    completion(.failure(URLError(.badServerResponse)))
+                }
+            }
+        }
+    }
+
     func download(for request: URLRequest) async throws -> (URL, URLResponse) {
         try await perform { completion in
             session.downloadTask(with: request) { location, response, error in

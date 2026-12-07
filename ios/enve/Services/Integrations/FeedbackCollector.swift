@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import Logging
 import Pulse
@@ -8,7 +9,11 @@ import UIKit
 
 final class FeedbackCollector {
     static let shared = FeedbackCollector()
-    private init() {}
+    private let store: LoggerStore
+
+    init(store: LoggerStore = .shared) {
+        self.store = store
+    }
 
     func getDeviceInfo() -> [String: String] {
         var info: [String: String] = [:]
@@ -45,26 +50,12 @@ final class FeedbackCollector {
     func getConsoleLogFileURL() -> URL? {
         let tempDir = FileManager.default.temporaryDirectory
         let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let logFile = tempDir.appendingPathComponent("enve-logs-\(timestamp).txt")
+        let logFile = tempDir.appendingPathComponent("enve-logs-\(timestamp)-\(UUID().uuidString).txt")
 
         do {
-            let store = LoggerStore.shared
-            let sortDescriptors = [SortDescriptor(\LoggerMessageEntity.createdAt, order: .reverse)]
-            let allMessages = try store.messages(sortDescriptors: sortDescriptors)
-
-            let recentMessages = allMessages.prefix(200)
             var logText = "=== Enve Sanitized Logs ===\n"
             logText += "Exported: \(Date())\n"
-            logText += "Entry count: \(recentMessages.count)\n\n"
-
-            for message in recentMessages {
-                let timestamp = ISO8601DateFormatter().string(from: message.createdAt)
-                let level = levelName(message.level)
-                let label = message.label
-                let text = sanitizeLogText(message.text)
-                logText += "[\(timestamp)] [\(level)] [\(label)] \(text)\n"
-            }
-
+            logText += try recentLogs(limit: 200)
             logText += "\n=== End Logs ===\n"
             try logText.write(to: logFile, atomically: true, encoding: .utf8)
             return logFile
@@ -93,16 +84,7 @@ final class FeedbackCollector {
 
         report += "\n=== Recent Logs (sanitized) ===\n"
         do {
-            let store = LoggerStore.shared
-            let sortDescriptors = [SortDescriptor(\LoggerMessageEntity.createdAt, order: .reverse)]
-            let allMessages = try store.messages(sortDescriptors: sortDescriptors)
-            let recentMessages = allMessages.prefix(50)
-            for message in recentMessages {
-                let timestamp = ISO8601DateFormatter().string(from: message.createdAt)
-                let level = levelName(message.level)
-                let text = sanitizeLogText(message.text)
-                report += "[\(timestamp)] [\(level)] \(text)\n"
-            }
+            report += try recentLogs(limit: 200)
         } catch {
             report += "(Unable to load logs)\n"
         }
@@ -111,21 +93,25 @@ final class FeedbackCollector {
         return report
     }
 
-    private func levelName(_ level: Int16) -> String {
-        switch level {
-        case 0: return "TRACE"
-        case 1: return "DEBUG"
-        case 2: return "INFO"
-        case 3: return "NOTICE"
-        case 4: return "WARNING"
-        case 5: return "ERROR"
-        case 6: return "CRITICAL"
-        default: return "UNKNOWN"
+    private func recentLogs(limit: Int) throws -> String {
+        // Read on the writer's queue so an immediate export includes pending log entries.
+        let context = store.backgroundContext
+        return try context.performAndWait {
+            let request = NSFetchRequest<LoggerMessageEntity>(entityName: "LoggerMessageEntity")
+            request.sortDescriptors = [NSSortDescriptor(key: "createdAt", ascending: false)]
+            request.fetchLimit = limit
+            let messages = try context.fetch(request)
+            var text = "Entry count: \(messages.count)\n\n"
+            if messages.isEmpty {
+                return text + "No logs have been recorded yet. Reproduce the issue, then export again.\n"
+            }
+            let formatter = ISO8601DateFormatter()
+            for message in messages.reversed() {
+                let level = LoggerStore.Level(rawValue: message.level)?.name.uppercased() ?? "UNKNOWN"
+                text += "[\(formatter.string(from: message.createdAt))] [\(level)] [\(DiagnosticLogSanitizer.sanitize(message.label))] \(DiagnosticLogSanitizer.sanitize(message.text))\n"
+            }
+            return text
         }
-    }
-
-    private func sanitizeLogText(_ text: String) -> String {
-        DiagnosticLogSanitizer.sanitize(text)
     }
 
     private func deviceModelIdentifier() -> String {

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 
@@ -78,5 +79,24 @@ struct EbookTTSServiceRateTests {
         let tts = EbookTTSService(userDefaults: defaults)
 
         #expect(tts.rate == expected)
+    }
+
+    @Test func onlyEffectiveRateChangesArePublished() throws {
+        let (defaults, suiteName) = try Self.makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let tts = EbookTTSService(userDefaults: defaults)
+        var publications = 0
+        let subscription = tts.objectWillChange.sink { publications += 1 }
+        defer { subscription.cancel() }
+
+        tts.rate = 9
+        #expect(publications == 1)
+        #expect(tts.rate == EbookTTSService.rateRange.upperBound)
+
+        for value in [Float(9), .nan, .infinity, -.infinity, EbookTTSService.rateRange.upperBound] {
+            tts.rate = value
+        }
+        #expect(publications == 1)
+        #expect(tts.rate == EbookTTSService.rateRange.upperBound)
     }
 }

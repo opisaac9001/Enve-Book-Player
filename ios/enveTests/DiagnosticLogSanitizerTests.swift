@@ -24,6 +24,34 @@ struct DiagnosticLogSanitizerTests {
         #expect(result == "<server-url> Bearer <redacted>")
     }
 
+    @Test func removesQuotedCredentialsAndRefreshTokens() {
+        let input = #"{"accessToken":"access-fixture","refresh_token":"refresh-fixture","password":"two word fixture"}"#
+
+        let result = DiagnosticLogSanitizer.sanitize(input)
+
+        #expect(!result.contains("fixture"))
+        #expect(result.contains("<redacted>"))
+    }
+
+    @Test(arguments: [
+        "Authorization: Basic dXNlcjpwYXNz",
+        "Authorization: MediaBrowser Client=Enve, Token=fixture-secret",
+        "Cookie: session=fixture-session; refresh=fixture-refresh",
+        "Set-Cookie: session=fixture-session; Path=/; HttpOnly",
+        "Username: fixture user",
+        "Password: two word fixture",
+        #"{"password":"fixture\"escaped","username":"fixture-user"}"#,
+        "X-Emby-Token=fixture-token",
+        "Host: fixture.internal",
+    ])
+    func removesLoginDetails(_ input: String) {
+        let result = DiagnosticLogSanitizer.sanitize(input)
+
+        #expect(!result.contains("fixture"))
+        #expect(!result.contains("dXNlcjpwYXNz"))
+        #expect(result.contains("<redacted>"))
+    }
+
     @Test func removesPrivateLibraryMetadataSuppliedByCaller() {
         let result = DiagnosticLogSanitizer.sanitize(
             "Playing The Secret Garden by Frances Hodgson Burnett",

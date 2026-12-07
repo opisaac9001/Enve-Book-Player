@@ -350,7 +350,7 @@ struct CachedAsyncCoverImage: View {
               server.scheme?.lowercased() == url.scheme?.lowercased(),
               server.host?.lowercased() == url.host?.lowercased(),
               resolvedPort(for: server) == resolvedPort(for: url) else { return [:] }
-        return authHeaders(for: connection, keychain: profile.keychain)
+        return authHeaders(for: connection, coverURL: url, keychain: profile.keychain)
     }
 
     private static func persistentImage(for book: Book, storage: LocalStorageManager) async -> UIImage? {
@@ -654,11 +654,18 @@ struct CachedAsyncCoverImage: View {
         guard let connection = AppState.shared.providerConnections.connections.first(where: { $0.id == book.providerId }) else {
             return [:]
         }
-        return authHeaders(for: connection)
+        return authHeaders(for: connection, coverURL: book.coverURL)
     }
 
     @MainActor
-    static func authHeaders(for connection: ServerConnection, keychain: SharedKeychainStore = .shared) -> [String: String] {
+    static func authHeaders(for connection: ServerConnection, coverURL: URL? = nil, keychain: SharedKeychainStore = .shared) -> [String: String] {
+        if connection.type == .silo, let coverURL {
+            guard let serverURL = URL(string: connection.url),
+                coverURL.scheme?.lowercased() == serverURL.scheme?.lowercased(),
+                coverURL.host?.lowercased() == serverURL.host?.lowercased(),
+                resolvedPort(for: coverURL) == resolvedPort(for: serverURL)
+            else { return [:] }
+        }
         var headers: [String: String] = [:]
 
         if let custom = connection.customHeaders {
@@ -716,6 +723,10 @@ struct CachedAsyncCoverImage: View {
                 return connectionURL.host?.lowercased() == host && resolvedPort(for: connectionURL) == port
             })
         else { return fallback }
+
+        if connection.type == .silo {
+            return authHeaders(for: connection, coverURL: url)
+        }
 
         var headers: [String: String] = [:]
         if let custom = connection.customHeaders {

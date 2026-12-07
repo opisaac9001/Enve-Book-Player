@@ -110,6 +110,52 @@ final class SiloCatalogLoadingUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthorDirectoryLoadsMoreNamesOnDemandAndRetriesAFailedPage() async throws {
+        guard let endpoint = ProcessInfo.processInfo.environment["ENVE_SILO_CATALOG_FIXTURE_URL"] else {
+            throw XCTSkip("Requires the local Silo catalog fixture")
+        }
+        continueAfterFailure = false
+        try await setMode("names_page_failure", endpoint: endpoint, mixed: true)
+        let app = fixtureApp(endpoint: endpoint, facet: "authors")
+        app.launch()
+        XCTAssertTrue(app.buttons["Beyond Preview Author"].firstMatch.waitForExistence(timeout: 40))
+        XCTAssertTrue(app.buttons["Ebook Author 000"].firstMatch.waitForExistence(timeout: 10))
+
+        // The ebook library lists all 232 names at once; the audiobook library stops at its first 200.
+        let loadMore = app.buttons["library-remote-facet-load-more"]
+        let lastOfFirstPage = app.buttons["Fixture Author 197"].firstMatch
+        let lastName = app.buttons["Fixture Author 229"].firstMatch
+        for _ in 0..<90 {
+            if loadMore.exists && loadMore.isHittable { break }
+            app.scrollViews["library-screen"].firstMatch.swipeUp(velocity: .fast)
+        }
+        XCTAssertTrue(loadMore.waitForExistence(timeout: 10))
+        XCTAssertTrue(lastOfFirstPage.exists)
+        XCTAssertFalse(lastName.exists)
+
+        loadMore.tap()
+        let retry = app.buttons["Try again"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 15))
+        XCTAssertTrue(lastOfFirstPage.exists)
+        XCTAssertFalse(lastName.exists)
+
+        try await setMode("ready", endpoint: endpoint, mixed: true)
+        retry.tap()
+        for _ in 0..<10 {
+            if lastName.exists && lastName.isHittable { break }
+            app.scrollViews["library-screen"].firstMatch.swipeUp(velocity: .fast)
+        }
+        XCTAssertTrue(lastName.waitForExistence(timeout: 10))
+        XCTAssertFalse(loadMore.exists)
+        XCTAssertFalse(retry.exists)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Silo author directory after loading its second page"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        app.terminate()
+    }
+
+    @MainActor
     func testFailedNextPageRetainsVisibleResultsAndCanRetry() async throws {
         guard let endpoint = ProcessInfo.processInfo.environment["ENVE_SILO_CATALOG_FIXTURE_URL"] else {
             throw XCTSkip("Requires the local Silo catalog fixture")

@@ -1,10 +1,28 @@
 import Foundation
 import Logging
 
+/// A finished ebook session captured when it ended, so a delayed upload keeps the original window.
+struct GrimmoryEbookReadingSession: Codable, Equatable, Sendable {
+    let bookId: Int
+    let bookType: String
+    let startTime: Date
+    let endTime: Date
+    let durationSeconds: Int
+    let startProgress: Double
+    let endProgress: Double
+    let locator: String?
+}
+
 @MainActor
 final class BookloreReadingSessionClient {
     typealias RequestBuilder = (String) throws -> URLRequest
     typealias AuthorizedRequest = (URLRequest) async throws -> (Data, HTTPURLResponse)
+
+    struct HTTPStatusError: Error, Equatable {
+        let statusCode: Int
+    }
+
+    private static let minimumEbookSessionSeconds = 5
 
     private struct EbookSessionRequest: Encodable {
         let bookId: Int
@@ -35,6 +53,7 @@ final class BookloreReadingSessionClient {
 
     private struct SessionPage: Decodable {
         let content: [GrimmoryReadingSessionEntry]
+        let totalPages: Int?
     }
 
     private let makeRequest: RequestBuilder
@@ -51,23 +70,34 @@ final class BookloreReadingSessionClient {
         self.now = now
     }
 
-    func uploadEbookSession(
+    static func ebookSession(
         for book: Book,
         bookId: Int,
-        startDate: Date,
+        startTime: Date,
+        endTime: Date,
         activeSeconds: Int,
         startProgress: Double,
         endProgress: Double,
         locator: String?
-    ) async throws {
-        let endDate = now()
-        let durationSeconds = activeSeconds
-        guard durationSeconds >= 5 else { return }
+    ) -> GrimmoryEbookReadingSession? {
+        guard activeSeconds >= minimumEbookSessionSeconds else { return nil }
+        return GrimmoryEbookReadingSession(
+            bookId: bookId,
+            bookType: ebookType(for: book),
+            startTime: startTime,
+            endTime: max(endTime, startTime),
+            durationSeconds: activeSeconds,
+            startProgress: startProgress,
+            endProgress: endProgress,
+            locator: locator
+        )
+    }
 
-        let startPercent = min(max(startProgress, 0), 1) * 100
-        let endPercent = min(max(endProgress, 0), 1) * 100
+    func uploadEbookSession(_ session: GrimmoryEbookReadingSession) async throws {
+        let startPercent = min(max(session.startProgress, 0), 1) * 100
+        let endPercent = min(max(session.endProgress, 0), 1) * 100
         let progressDelta = endPercent - startPercent
-        let endLocation = Self.locationValue(from: locator)
+        let endLocation = Self.locationValue(from: session.locator)
         let startLocation: Int? = {
             guard let endLocation else { return nil }
             if endPercent > 0 {
@@ -79,11 +109,11 @@ final class BookloreReadingSessionClient {
             return max(1, estimated)
         }()
         let body = EbookSessionRequest(
-            bookId: bookId,
-            bookType: Self.ebookType(for: book),
-            startTime: Self.sessionFormatter.string(from: startDate),
-            endTime: Self.sessionFormatter.string(from: endDate),
-            durationSeconds: durationSeconds,
+            bookId: session.bookId,
+            bookType: session.bookType,
+            startTime: Self.sessionFormatter.string(from: session.startTime),
+            endTime: Self.sessionFormatter.string(from: session.endTime),
+            durationSeconds: session.durationSeconds,
             startProgress: Self.roundedPercentage(startPercent),
             endProgress: Self.roundedPercentage(endPercent),
             progressDelta: Self.roundedPercentage(progressDelta),
@@ -97,16 +127,54 @@ final class BookloreReadingSessionClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let (_, response) = try await performAuthorizedRequest(request)
-        let diagnosticID = DiagnosticLogSanitizer.identifier(for: book.stableId)
-        if (200...202).contains(response.statusCode) {
-            AppLogger.network.debug(
-                "[Booklore] Uploaded ebook reading session bookDiagnosticID=\(diagnosticID) durationSeconds=\(durationSeconds)"
-            )
-        } else {
-            AppLogger.network.error(
-                "[Booklore] Ebook reading session upload failed bookDiagnosticID=\(diagnosticID) status=\(response.statusCode)"
-            )
+        guard (200..<300).contains(response.statusCode) else {
+            throw HTTPStatusError(statusCode: response.statusCode)
         }
+    }
+
+    /// Grimmory stores every POST as a new row with no client key, so a retry after a lost response checks history first.
+    func containsEbookSession(_ session: GrimmoryEbookReadingSession) async throws -> Bool {
+        let pageSize = 100
+        let startSecond = session.startTime.timeIntervalSince1970.rounded(.down)
+        let endSecond = session.endTime.timeIntervalSince1970.rounded(.down)
+        var number = 0
+        var previousLast: TimeInterval?
+
+        while !Task.isCancelled {
+            var request = try makeRequest("/api/v1/reading-sessions/book/\(session.bookId)")
+            guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                throw ProviderError.invalidURL
+            }
+            components.queryItems = (components.queryItems ?? []) + [
+                URLQueryItem(name: "page", value: String(number)),
+                URLQueryItem(name: "size", value: String(pageSize)),
+            ]
+            request.url = components.url
+            let (data, response) = try await performAuthorizedRequest(request)
+            guard response.statusCode == 200 else { throw HTTPStatusError(statusCode: response.statusCode) }
+            let page = try JSONDecoder().decode(SessionPage.self, from: data)
+            if page.content.contains(where: { entry in
+                guard let start = ISO8601Timestamp.parse(entry.startTime),
+                    let end = entry.endTime.flatMap(ISO8601Timestamp.parse)
+                else { return false }
+                return entry.bookId == session.bookId
+                    && (entry.bookType == nil || entry.bookType == session.bookType)
+                    && start.timeIntervalSince1970.rounded(.down) == startSecond
+                    && end.timeIntervalSince1970.rounded(.down) == endSecond
+                    && entry.durationSeconds == session.durationSeconds
+            }) {
+                return true
+            }
+            guard let last = page.content.last,
+                let lastSecond = ISO8601Timestamp.parse(last.startTime)?.timeIntervalSince1970.rounded(.down),
+                lastSecond >= startSecond,
+                page.totalPages.map({ number + 1 < $0 }) ?? (page.content.count == pageSize)
+            else { return false }
+            guard lastSecond != previousLast else { throw ProviderError.invalidResponse }
+            previousLast = lastSecond
+            number += 1
+        }
+        throw CancellationError()
     }
 
     func uploadAudiobookSession(

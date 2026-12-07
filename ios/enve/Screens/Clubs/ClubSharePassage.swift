@@ -2,12 +2,12 @@
 import SwiftUI
 
 struct ClubSharePassage: View {
-    let store: ClubsStore
+    let connections: ClubConnectionStore
     let book: Book
     let annotation: ReaderAnnotation
     @Environment(\.dismiss) private var dismiss
-    @State private var clubs: [ClubSummary] = []
-    @State private var selectedClub = ""
+    @State private var targets: [Target] = []
+    @State private var selectedTarget = ""
     @State private var selectedThread = "general"
     @State private var read: ClubReadDetails?
     @State private var comment = ""
@@ -15,6 +15,15 @@ struct ClubSharePassage: View {
     @State private var busy = false
     @State private var loaded = false
     @State private var error: String?
+
+    private struct Target: Identifiable {
+        let store: ClubsStore
+        let club: ClubSummary
+        var id: String { store.origin.id + "|" + club.id }
+    }
+
+    private var target: Target? { targets.first { $0.id == selectedTarget } }
+    private var spansServers: Bool { Set(targets.map { $0.store.origin }).count > 1 }
 
     var body: some View {
         NavigationStack {
@@ -25,9 +34,12 @@ struct ClubSharePassage: View {
                     Text("The excerpt and your comment will be visible to club members.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if !clubs.isEmpty {
-                    Picker("Club", selection: $selectedClub) {
-                        ForEach(clubs) { club in Text(club.name).tag(club.id) }
+                if !targets.isEmpty {
+                    Picker("Club", selection: $selectedTarget) {
+                        ForEach(targets) { target in
+                            Text(spansServers ? "\(target.club.name) · \(target.store.origin.displayHost)" : target.club.name)
+                                .tag(target.id)
+                        }
                     }
                     if let read {
                         Picker("Discussion", selection: $selectedThread) {
@@ -56,29 +68,43 @@ struct ClubSharePassage: View {
             }
             .task {
                 excerpt = String(annotation.text.prefix(600))
-                do {
-                    let linked = Set(store.linkedCopies(for: book).map(\.clubID))
-                    let all: [ClubSummary] = try await store.request("clubs")
-                    clubs = all.filter { linked.contains($0.id) && $0.currentTitle != nil }
-                    selectedClub = clubs.first?.id ?? ""
-                    loaded = true
-                } catch is CancellationError {
-                } catch { self.error = error.localizedDescription }
+                await loadTargets()
             }
-            .task(id: selectedClub) { await readPlan() }
+            .task(id: selectedTarget) { await readPlan() }
         }
     }
 
+    private func loadTargets() async {
+        let linked = connections.linkedCopies(for: book)
+        var found: [Target] = []
+        for store in connections.signedInStores {
+            let clubIDs = Set(linked.filter { $0.store === store }.map { $0.copy.clubID })
+            guard !clubIDs.isEmpty else { continue }
+            do {
+                let all: [ClubSummary] = try await store.request("clubs")
+                found += all.filter { clubIDs.contains($0.id) && $0.currentTitle != nil }.map { Target(store: store, club: $0) }
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = "\(store.origin.displayHost): \(error.localizedDescription)"
+            }
+        }
+        targets = found
+        selectedTarget = found.first?.id ?? ""
+        loaded = true
+    }
+
     private func readPlan() async {
-        let clubID = selectedClub
         read = nil
         selectedThread = "general"
-        guard !clubID.isEmpty else { return }
+        guard let target else { return }
+        let store = target.store
+        let clubID = target.club.id
         do {
             let club: ClubDetails = try await store.request("clubs/\(clubID)")
             guard let current = club.currentRead, store.copy(for: current.id)?.bookID == book.uniqueId else { return }
             let detail: ClubReadDetails = try await store.request("clubs/\(clubID)/reads/\(current.id)")
-            guard clubID == selectedClub else { return }
+            guard target.id == selectedTarget else { return }
             read = detail
             if let chapter = annotation.chapterTitle {
                 let key = ClubsStore.chapterKey(chapter)
@@ -89,13 +115,13 @@ struct ClubSharePassage: View {
     }
 
     private func share() {
-        guard let read else { return }
+        guard let read, let target else { return }
         busy = true
-        let path = "clubs/\(selectedClub)/reads/\(read.read.id)/threads/\(selectedThread)"
+        let path = "clubs/\(target.club.id)/reads/\(read.read.id)/threads/\(selectedThread)"
         Task {
             defer { busy = false }
             do {
-                let _: ClubsAPI.ID = try await store.request(path, method: "POST", body: [
+                let _: ClubsAPI.ID = try await target.store.request(path, method: "POST", body: [
                     "body": comment.clubOptional, "passage": excerpt.clubOptional, "passageChapter": annotation.chapterTitle,
                 ])
                 dismiss()

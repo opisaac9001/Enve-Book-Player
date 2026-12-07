@@ -149,7 +149,7 @@ struct LibraryScreen: View {
         }) {
             let session = profileSession ?? .owner
             if let clubs = session.clubs {
-                ClubsHomeScreen(store: clubs, session: session)
+                ClubsHomeScreen(connections: clubs, session: session)
                     .enveEnvironment(session: session)
                     .hearthPresentationBackground()
             }
@@ -1006,6 +1006,18 @@ struct LibraryScreen: View {
             loadingStacks
         case .loaded(let hasMore):
             remoteIssuesNotice
+            let filters = model.nameFilters
+            if filters.count == 1, let series = filters.first, series.facet == .series,
+                !model.isSearchActive, model.media != .comics {
+                SeriesDownloadButton(
+                    aggregate: BrowseSeriesAggregate(
+                        name: series.value, bookCount: 0, representativeThumb: nil,
+                        providerId: model.sourceFilter.providerId, libraryId: model.sourceFilter.libraryId
+                    ),
+                    mediaScope: model.mediaScope
+                )
+                .padding(.horizontal, 24)
+            }
             if model.displayBooks.isEmpty {
                 if !hasMore {
                     if model.isNarrowed && !model.isSearchActive {
@@ -1049,10 +1061,19 @@ struct LibraryScreen: View {
                 Task { await model.refreshRemoteFacet() }
             }
         }
+        if model.remoteFacetHasMore {
+            Text(model.remoteFacetSearch.isEmpty || facet == .genre ? facet.moreNote : facet.narrowNote)
+                .font(.hearthCaption)
+                .foregroundStyle(hearth.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.top, 4)
+                .accessibilityIdentifier("library-remote-facet-more-note")
+        }
         if model.isLoadingRemoteFacet {
             loadingStacks
         } else if model.remoteFacetValues.isEmpty {
-            if model.remoteFacetError == nil {
+            if model.remoteFacetError == nil, !model.canLoadMoreRemoteFacet {
                 quietNote(model.remoteFacetSearch.isEmpty ? facet.emptyNote : "Nothing answers to that name.")
             }
         } else {
@@ -1084,14 +1105,44 @@ struct LibraryScreen: View {
             }
             .padding(.horizontal, 24)
             .accessibilityIdentifier("library-remote-facet-list")
-            if model.remoteFacetHasMore {
-                Text(facet.moreNote)
-                    .font(.hearthCaption)
+        }
+        if !model.isLoadingRemoteFacet {
+            remoteFacetFooter
+        }
+    }
+
+    @ViewBuilder
+    private var remoteFacetFooter: some View {
+        if model.isLoadingMoreRemoteFacet {
+            ProgressView()
+                .tint(hearth.ember)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .accessibilityLabel("Loading more names")
+                .accessibilityIdentifier("library-remote-facet-loading-more")
+        } else if let error = model.remoteFacetPageError {
+            VStack(spacing: 10) {
+                Text(error)
+                    .font(.hearthUI(14))
                     .foregroundStyle(hearth.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 4)
+                    .multilineTextAlignment(.center)
+                if model.canLoadMoreRemoteFacet {
+                    Button("Try again") { model.loadMoreRemoteFacet() }
+                        .buttonStyle(.bordered)
+                        .tint(hearth.ember)
+                }
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .padding(.horizontal, 24)
+            .accessibilityIdentifier("library-remote-facet-page-error")
+        } else if model.canLoadMoreRemoteFacet {
+            Button("Load more") { model.loadMoreRemoteFacet() }
+                .buttonStyle(.bordered)
+                .tint(hearth.ember)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .accessibilityIdentifier("library-remote-facet-load-more")
         }
     }
 
@@ -1448,11 +1499,17 @@ private extension RemoteCatalogFacet {
     }
 
     var moreNote: String {
+        self == .genre
+            ? "Search to find more genres."
+            : "Silo limits this list. Search from the start of a name to find more."
+    }
+
+    var narrowNote: String {
         switch self {
-        case .author: "Search to find more authors."
-        case .narrator: "Search to find more narrators."
-        case .series: "Search to find more series."
-        case .genre: "Search to find more genres."
+        case .author: "More authors match. Keep typing to narrow the list."
+        case .narrator: "More narrators match. Keep typing to narrow the list."
+        case .series: "More series match. Keep typing to narrow the list."
+        case .genre: "More genres match. Keep typing to narrow the list."
         }
     }
 }

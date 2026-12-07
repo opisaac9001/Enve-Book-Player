@@ -2,9 +2,9 @@ import Foundation
 
 @MainActor
 @Observable
-final class LibrarianChatModel {
+final class LibrarianChatModel: Identifiable {
     let book: Book
-    let initialEbookProgress: Double?
+    let readingContext: LibrarianReadingContext?
     var messages: [LibrarianMessage]
     var transcriptSegments: [TranscriptSegment] = []
     var ebookChunks: [EbookContextChunk] = []
@@ -12,6 +12,11 @@ final class LibrarianChatModel {
     var isSending = false
     var sendStatusText: String?
     var alertMessage: String?
+    var selectedScope: BookIntelligenceScope
+    var draftQuestion = ""
+    var approvedReadingServer: URL?
+    var expandedSourceMessages = Set<UUID>()
+    var sourceMessageToRestore: UUID?
 
     @ObservationIgnored private lazy var transcriptStore = BookTranscriptStore.shared
     @ObservationIgnored private lazy var ebookContextStore = EbookContextStore.shared
@@ -24,12 +29,15 @@ final class LibrarianChatModel {
     @ObservationIgnored private let profileSession: ProfileSession
     private var isAvailable: Bool { profileSession.isOwner && !profileSession.isRetired }
 
-    init(book: Book, initialEbookProgress: Double? = nil, profileSession: ProfileSession = .owner) {
+    init(
+        book: Book, readingContext: LibrarianReadingContext? = nil, profileSession: ProfileSession = .owner
+    ) {
         self.profileSession = profileSession
         self.book = book
-        self.initialEbookProgress = initialEbookProgress
+        self.readingContext = readingContext
+        self.selectedScope = readingContext == nil ? .previousChapter : .bookSoFar
         self.messages = []
-        guard isAvailable else { return }
+        guard isAvailable, readingContext == nil else { return }
         self.messages = conversationStore.loadMessages(bookStableId: book.stableId)
         reloadTranscript()
         reloadEbookContext()
@@ -66,7 +74,9 @@ final class LibrarianChatModel {
     func clearConversation() {
         guard isAvailable else { return }
         messages = []
-        conversationStore.clear(bookStableId: book.stableId)
+        expandedSourceMessages.removeAll()
+        sourceMessageToRestore = nil
+        if readingContext == nil { conversationStore.clear(bookStableId: book.stableId) }
     }
 
     func send(
@@ -76,7 +86,7 @@ final class LibrarianChatModel {
         contextRange: ClosedRange<TimeInterval>? = nil
     ) async {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isAvailable, !trimmed.isEmpty, !isSending else { return }
+        guard isAvailable, readingContext == nil, !trimmed.isEmpty, !isSending else { return }
 
         isSending = true
         sendStatusText = "Preparing context"
@@ -112,6 +122,33 @@ final class LibrarianChatModel {
             conversationStore.saveMessages(messages, bookStableId: book.stableId)
         } catch {
 
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func sendReading(_ request: LibrarianReadingRequest, approvedServer: URL?) async {
+        guard isAvailable, let readingContext, !isSending else { return }
+
+        isSending = true
+        sendStatusText = "Finding passages"
+        defer {
+            isSending = false
+            sendStatusText = nil
+        }
+        messages.append(LibrarianMessage(role: .user, text: request.question, scope: request.scope))
+        do {
+            let answer = try await librarianService.answerReading(
+                request, context: readingContext, approvedServer: approvedServer
+            )
+            guard isAvailable, !Task.isCancelled else { return }
+            messages.append(LibrarianMessage(
+                role: .assistant,
+                text: answer.text,
+                scope: request.scope,
+                readingCitations: answer.citations
+            ))
+        } catch {
+            guard isAvailable, !Task.isCancelled else { return }
             alertMessage = error.localizedDescription
         }
     }

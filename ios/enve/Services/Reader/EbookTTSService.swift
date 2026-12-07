@@ -29,11 +29,12 @@ final class EbookTTSService: NSObject, ObservableObject {
     @Published var isPlaying = false
     @Published var isPaused = false
     @Published var currentUtteranceText: String = ""
-    @Published var rate: Float {
-        didSet {
-            let validated = Self.validatedRate(rate) ?? oldValue
-            if validated != rate { rate = validated }
-            guard validated != oldValue else { return }
+    @Published private var storedRate: Float
+    var rate: Float {
+        get { storedRate }
+        set {
+            guard let validated = Self.validatedRate(newValue), validated != storedRate else { return }
+            storedRate = validated
             scheduleRateCommit()
         }
     }
@@ -140,7 +141,7 @@ final class EbookTTSService: NSObject, ObservableObject {
         self.userDefaults = userDefaults
         self.models = models
         let savedRate = (userDefaults.object(forKey: Self.rateDefaultsKey) as? Double).map(Float.init)
-        _rate = Published(initialValue: savedRate.flatMap(Self.validatedRate) ?? 1.0)
+        _storedRate = Published(initialValue: savedRate.flatMap(Self.validatedRate) ?? 1.0)
         super.init()
 
         voicesChangeObserver = NotificationCenter.default

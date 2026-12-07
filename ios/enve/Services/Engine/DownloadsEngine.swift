@@ -1,5 +1,9 @@
 import Combine
 import Foundation
+import Logging
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum DownloadedStorageKind: String, Sendable {
     case audiobook
@@ -28,6 +32,100 @@ struct DownloadBulkOutcome: Equatable, Sendable {
     let blockedReason: String?
 }
 
+enum SeriesDownloadState: Equatable, Sendable {
+    case downloaded
+    case active
+    case failed
+    case unsupported
+    case available
+}
+
+struct SeriesDownloadStatus: Equatable, Sendable {
+    /// Books the series can keep offline; unsupported works are counted apart.
+    var total = 0
+    var downloaded = 0
+    var active = 0
+    var failed = 0
+    var unsupported = 0
+    /// Completion across `total`, counting a finished book as one and a running transfer by its fraction.
+    var progress = 0.0
+
+    var remaining: Int { total - downloaded - active }
+    var isComplete: Bool { total > 0 && downloaded == total }
+}
+
+struct SeriesDownloadListing: Sendable {
+    /// The series in reading order.
+    var books: [Book]
+    /// Sources whose complete series could not be listed, so `books` may miss some of theirs.
+    var unreachedSources: [String] = []
+}
+
+enum SeriesDownloadPolicy {
+    /// Books a series download starts, in the listing's order. Finished, queued, and unsupported books are left alone.
+    static func targets(in books: [Book], state: (Book) -> SeriesDownloadState) -> [Book] {
+        var seen = Set<String>()
+        return books.filter { book in
+            guard seen.insert(book.downloadKey).inserted else { return false }
+            switch state(book) {
+            case .available, .failed: return true
+            case .downloaded, .active, .unsupported: return false
+            }
+        }
+    }
+
+    static func status(
+        of books: [Book], state: (Book) -> SeriesDownloadState, transferProgress: (Book) -> Double
+    ) -> SeriesDownloadStatus {
+        var status = SeriesDownloadStatus()
+        var seen = Set<String>()
+        var completion = 0.0
+        for book in books where seen.insert(book.downloadKey).inserted {
+            switch state(book) {
+            case .unsupported:
+                status.unsupported += 1
+                continue
+            case .downloaded:
+                status.downloaded += 1
+                completion += 1
+            case .active:
+                status.active += 1
+                completion += min(max(transferProgress(book), 0), 1)
+            case .failed:
+                status.failed += 1
+            case .available:
+                break
+            }
+            status.total += 1
+        }
+        status.progress = status.total == 0 ? 0 : completion / Double(status.total)
+        return status
+    }
+
+    /// Hand-offs allowed for one book whose outcome was never seen, as when the app ends mid-transfer.
+    static let maxAdmissions = 2
+
+    /// What a batch does with its next book. Outcomes seen while running are final, so only a hand-off cut short
+    /// by relaunch is followed or retried, and that at most once, rather than retrying a broken book forever.
+    static func step(
+        admissions: Int, isDownloaded: Bool, isSupported: Bool, taskStatus: BookDownloadTask.DownloadStatus?
+    ) -> SeriesDownloadStep {
+        if isDownloaded || !isSupported { return .skip }
+        switch taskStatus {
+        case .queued, .downloading: return admissions > 0 ? .awaitTransfer : .skip
+        case .cancelled where admissions > 0: return .skip
+        default: return admissions >= maxAdmissions ? .fail : .download
+        }
+    }
+}
+
+enum SeriesDownloadStep: Equatable, Sendable {
+    case skip
+    case download
+    case awaitTransfer
+    case fail
+}
+
 @MainActor
 @Observable
 final class DownloadsEngine {
@@ -40,8 +138,38 @@ final class DownloadsEngine {
     private(set) var bulkActionInProgress: DownloadBulkAction?
     private(set) var lastBulkOutcome: DownloadBulkOutcome?
 
+    private struct SeriesRun {
+        let token: UUID
+        let overrideCellular: Bool
+        var isListing = true
+        /// The listing this session made; a batch restored after relaunch has none.
+        var listed: [Book]?
+        /// Listed books by unique ID, so this session hands the service the records it listed.
+        var books: [String: Book] = [:]
+        var record: SeriesDownloadRecord?
+        var task: Task<Void, Never>?
+        var deferralNotice: String?
+        var unavailable = 0
+    }
+
+    private enum SeriesRunEnd {
+        case finished
+        case deferred
+        case abandoned
+    }
+
+    private enum SeriesBookResolution {
+        case book(Book)
+        case missing
+        case unreachable
+    }
+
+    private var seriesRuns: [String: SeriesRun] = [:]
+    private var seriesNotices: [String: String] = [:]
+
     private unowned let profileSession: ProfileSession?
     private var importer: LocalEbookImporter { profileSession?.ebooks ?? .shared }
+    private var seriesQueue: SeriesDownloadQueueStore? { profileSession?.seriesDownloadQueue }
 
     init(profileSession: ProfileSession? = nil,
         service: UnifiedDownloadService = .shared,
@@ -55,6 +183,21 @@ final class DownloadsEngine {
                 self?.revision &+= 1
             }
             .store(in: &cancellables)
+        // Published values arrive before the property changes, so the check runs once the update has landed.
+        service.$isNetworkAvailable.dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.resumeDeferredSeriesRuns() }
+            .store(in: &cancellables)
+        service.$isOnCellular.dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.resumeDeferredSeriesRuns() }
+            .store(in: &cancellables)
+        #if canImport(UIKit)
+        NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.resumeDeferredSeriesRuns() }
+            .store(in: &cancellables)
+        #endif
     }
 
     var tasks: [BookDownloadTask] {
@@ -375,6 +518,376 @@ final class DownloadsEngine {
 
     func downloadFileCopy(bookId: String, title: String, sourceURL: URL) async {
         await service.downloadFileCopy(bookId: bookId, title: title, sourceURL: sourceURL)
+    }
+
+    func canDownload(_ book: Book) -> Bool {
+        guard book.source != .local, (try? DownloadPlanRegistry.shared.plan(for: book)) != nil else { return false }
+        return appState.getProvider(book.providerId)?.capabilities.contains(.downloads) ?? true
+    }
+
+    /// Unique IDs of the listed books whose files are kept on this device.
+    func downloadedBookIDs(in books: [Book]) async -> Set<String> {
+        let readerBooks = books.filter(usesReaderDownload)
+        var ids = Set<String>()
+        if !readerBooks.isEmpty {
+            ids = Set(await importer.offlineAvailability().existingBooks(in: readerBooks).map(\.uniqueId))
+        }
+        let storage = profileSession?.localStorage ?? LocalStorageManager.shared
+        let audioKeys = Set(storage.downloadedAudiobookIds())
+        for book in books where !usesReaderDownload(book) {
+            if storage.isAudiobookDownloaded(book, downloadedIds: audioKeys), storage.isAudiobookDownloaded(book) {
+                ids.insert(book.uniqueId)
+            }
+        }
+        return ids
+    }
+
+    func isSeriesDownloadRunning(_ id: String) -> Bool {
+        seriesRuns[id] != nil
+    }
+
+    func isListingSeries(_ id: String) -> Bool {
+        seriesRuns[id]?.isListing == true
+    }
+
+    /// The running series download's full listing, which can hold server books the library has not stored yet.
+    func listedSeriesBooks(_ id: String) -> [Book]? {
+        guard let run = seriesRuns[id], !run.isListing else { return nil }
+        return run.listed
+    }
+
+    /// Why the run for this series is waiting, stopped early, or could not cover every source.
+    func seriesDownloadNotice(_ id: String) -> String? {
+        seriesRuns[id]?.deferralNotice ?? seriesNotices[id]
+    }
+
+    func seriesDownloadStatus(for books: [Book], downloadedIDs: Set<String>) -> SeriesDownloadStatus {
+        let tasks = relevantTasksByBookKey()
+        let waiting = waitingSeriesKeys
+        return SeriesDownloadPolicy.status(
+            of: books,
+            state: { seriesState(of: $0, isDownloaded: downloadedIDs.contains($0.uniqueId), tasks: tasks, waiting: waiting) },
+            transferProgress: { tasks[$0.downloadKey]?.progress ?? 0 }
+        )
+    }
+
+    /// Lists the series, saves its missing books as this profile's batch, then hands them to the per-book download one
+    /// at a time, in reading order. The run belongs to the engine, so it continues after the screen that started it is
+    /// gone, and the saved batch continues on the next launch. A cellular override lasts only for this session.
+    func downloadSeries(
+        id: String,
+        overrideCellular: Bool = false,
+        listing: @escaping @MainActor () async -> SeriesDownloadListing
+    ) {
+        guard seriesRuns[id] == nil, !service.isRetired else { return }
+        let token = UUID()
+        seriesNotices[id] = nil
+        seriesRuns[id] = SeriesRun(token: token, overrideCellular: overrideCellular)
+        seriesRuns[id]?.task = Task { [weak self] in
+            guard let self else { return }
+            let end = await runSeries(id: id, token: token, listing: listing)
+            conclude(id: id, token: token, end)
+        }
+    }
+
+    /// Continues the batches this profile saved before it was last closed.
+    func restoreSeriesDownloads() {
+        guard let seriesQueue, !service.isRetired else { return }
+        let records: [SeriesDownloadRecord]
+        do {
+            records = try seriesQueue.pendingBatches()
+        } catch {
+            AppLogger.network.error("Series download queue unreadable: \(error.localizedDescription)")
+            return
+        }
+        for record in records where seriesRuns[record.id] == nil {
+            let token = UUID()
+            var run = SeriesRun(token: token, overrideCellular: false)
+            run.isListing = false
+            run.record = record
+            seriesRuns[record.id] = run
+            startDrain(id: record.id, token: token)
+        }
+    }
+
+    /// Books still waiting are dropped; a transfer already handed to the service finishes or is cancelled on its own.
+    func stopSeriesDownload(id: String) {
+        seriesRuns[id]?.task?.cancel()
+        seriesRuns[id] = nil
+        do {
+            try seriesQueue?.remove(id: id)
+        } catch {
+            AppLogger.network.error("Series download queue not cleared: \(error.localizedDescription)")
+            seriesNotices[id] = Self.seriesQueueSaveFailure
+        }
+    }
+
+    private func runSeries(
+        id: String, token: UUID, listing: @MainActor () async -> SeriesDownloadListing
+    ) async -> SeriesRunEnd {
+        let listed = await listing()
+        guard !service.isRetired, seriesRuns[id]?.token == token else { return .abandoned }
+        if !listed.unreachedSources.isEmpty {
+            seriesNotices[id] = "Couldn't list every book from \(listed.unreachedSources.formatted(.list(type: .and))). Try again to pick up the rest."
+        }
+        let targets = SeriesDownloadPolicy.targets(in: listed.books) { liveSeriesState(of: $0) }
+        seriesRuns[id]?.listed = listed.books
+        guard !targets.isEmpty else { return .finished }
+        // Rows decide how a relaunch finds each book again: a stored book must still be in the library.
+        let stored = await appState.bookStore.booksByUniqueIds(Set(targets.map(\.uniqueId)))
+        guard !service.isRetired, seriesRuns[id]?.token == token else { return .abandoned }
+        let record = SeriesDownloadRecord(
+            id: id,
+            entries: targets.map {
+                SeriesDownloadEntry(
+                    book: $0,
+                    isStored: stored[$0.uniqueId] != nil,
+                    sourceFingerprint: seriesSourceFingerprint(for: $0.providerId)
+                )
+            }
+        )
+        guard persist(record, token: token) else { return .abandoned }
+        seriesRuns[id]?.books = Dictionary(
+            zip(record.entries.map(\.uniqueId), targets), uniquingKeysWith: { first, _ in first }
+        )
+        seriesRuns[id]?.isListing = false
+        return await drainSeries(id: id, token: token)
+    }
+
+    private func startDrain(id: String, token: UUID) {
+        seriesRuns[id]?.task = Task { [weak self] in
+            guard let self else { return }
+            let end = await drainSeries(id: id, token: token)
+            conclude(id: id, token: token, end)
+        }
+    }
+
+    private func conclude(id: String, token: UUID, _ end: SeriesRunEnd) {
+        guard seriesRuns[id]?.token == token else { return }
+        switch end {
+        case .finished:
+            if let unavailable = seriesRuns[id]?.unavailable, unavailable > 0, seriesNotices[id] == nil {
+                seriesNotices[id] = unavailable == 1
+                    ? "1 book is no longer available from its source."
+                    : "\(unavailable.formatted()) books are no longer available from their source."
+            }
+            seriesRuns[id] = nil
+            do {
+                try seriesQueue?.remove(id: id)
+            } catch {
+                AppLogger.network.error("Series download queue not cleared: \(error.localizedDescription)")
+                seriesNotices[id] = Self.seriesQueueSaveFailure
+            }
+        case .deferred:
+            seriesRuns[id]?.task = nil
+        case .abandoned:
+            break
+        }
+    }
+
+    /// Hands the batch's books to the service in order, saving each change before it is acted on.
+    private func drainSeries(id: String, token: UUID) async -> SeriesRunEnd {
+        while true {
+            guard !service.isRetired, let run = seriesRuns[id], run.token == token, var record = run.record else {
+                return .abandoned
+            }
+            guard let entry = record.entries.first else { return .finished }
+            if let reason = seriesBlockedReason(overrideCellular: run.overrideCellular) {
+                seriesRuns[id]?.deferralNotice = reason
+                return .deferred
+            }
+            var resolution: SeriesBookResolution
+            if entry.sourceFingerprint != seriesSourceFingerprint(for: entry.providerId) {
+                resolution = .missing
+            } else if let listed = run.books[entry.uniqueId] {
+                resolution = .book(listed)
+            } else {
+                resolution = await resolveSeriesBook(entry)
+                guard !service.isRetired, seriesRuns[id]?.token == token else { return .abandoned }
+                if entry.sourceFingerprint != seriesSourceFingerprint(for: entry.providerId) { resolution = .missing }
+            }
+
+            var attempted = false
+            var failed = false
+            switch resolution {
+            case .unreachable:
+                seriesRuns[id]?.deferralNotice = "Couldn't reach the server. The series continues when it's back."
+                return .deferred
+            case .missing:
+                seriesRuns[id]?.unavailable += 1
+            case .book(let book):
+                // The book may have been saved or queued on its own while earlier ones transferred.
+                let existing = relevantTasksByBookKey()[book.downloadKey]
+                switch SeriesDownloadPolicy.step(
+                    admissions: entry.admissions, isDownloaded: isDownloaded(book), isSupported: canDownload(book),
+                    taskStatus: existing?.status
+                ) {
+                case .skip:
+                    break
+                case .fail:
+                    attempted = true
+                    failed = true
+                case .awaitTransfer:
+                    await awaitTransfer(of: book.downloadKey)
+                    guard !service.isRetired, seriesRuns[id]?.token == token else { return .abandoned }
+                    attempted = true
+                    failed = !isDownloaded(book) && relevantTasksByBookKey()[book.downloadKey]?.status == .failed
+                case .download:
+                    record.entries[0].admissions += 1
+                    guard persist(record, token: token) else { return .abandoned }
+                    // The per-book download replaces a failed entry, which is how a single book is retried.
+                    await service.download(book: book, overrideCellular: run.overrideCellular)
+                    guard !service.isRetired, seriesRuns[id]?.token == token else { return .abandoned }
+                    let outcome = service.tasks.last { $0.bookId == book.downloadKey }
+                    let downloaded = isDownloaded(book)
+                    let resumeBlocked = existing?.status == .paused && outcome?.status == .paused
+                        && service.downloadBlockedReason != nil
+                    // No queue entry means the network check turned the book away, and a paused transfer resumes only
+                    // under the Settings cellular rule; either way the book was never admitted and waits with the rest.
+                    if !downloaded, outcome == nil || resumeBlocked {
+                        record.entries[0].admissions -= 1
+                        guard persist(record, token: token) else { return .abandoned }
+                        seriesRuns[id]?.deferralNotice =
+                            seriesBlockedReason(overrideCellular: !resumeBlocked && run.overrideCellular)
+                            ?? Self.seriesWaitingForNetwork
+                        return .deferred
+                    }
+                    attempted = true
+                    failed = outcome?.status == .failed
+                }
+            }
+
+            record.entries.removeFirst()
+            if attempted { record.consecutiveFailures = failed ? record.consecutiveFailures + 1 : 0 }
+            // Every failure raises its own alert, so a source that keeps failing is not asked for the whole series.
+            if record.consecutiveFailures >= Self.seriesFailureLimit {
+                seriesNotices[id] = "Stopped after \(Self.seriesFailureLimit) downloads failed in a row. Try again to continue."
+                return .finished
+            }
+            guard record.entries.isEmpty || persist(record, token: token) else { return .abandoned }
+            seriesRuns[id]?.record = record
+        }
+    }
+
+    /// A batch saved without its book row looks the book up from its own connection; nothing else may stand in for it.
+    private func resolveSeriesBook(_ entry: SeriesDownloadEntry) async -> SeriesBookResolution {
+        let deleted = (profileSession?.deletedBooks ?? DeletedBooksTombstoneStore.shared).allDeleted
+        if entry.usesFingerprints {
+            var cursor: Book?
+            while !Task.isCancelled {
+                let page: [Book]
+                if entry.libraryId.isEmpty {
+                    page = await appState.bookStore.pagedBooks(providerId: entry.providerId, after: cursor, limit: 200, mediaType: nil)
+                } else {
+                    page = await appState.bookStore.pagedBooks(
+                        libraryId: entry.libraryId, providerId: entry.providerId, after: cursor, limit: 200
+                    )
+                }
+                if let book = page.first(where: entry.identifies) {
+                    return deleted.contains(book.downloadKey) ? .missing : .book(book)
+                }
+                guard page.count == 200, let last = page.last, last.uniqueId != cursor?.uniqueId else { break }
+                cursor = last
+            }
+            return .missing
+        }
+        guard !deleted.contains(entry.downloadKey) else { return .missing }
+        var stored = appState.bookInMemory(uniqueId: entry.uniqueId)
+        if stored == nil { stored = await appState.bookStore.book(uniqueId: entry.uniqueId) }
+        if let stored { return entry.identifies(stored) ? .book(stored) : .missing }
+        guard !entry.isStored, let provider = appState.getProvider(entry.providerId) else { return .missing }
+        do {
+            let book = try await provider.fetchFullBookDetails(bookId: entry.bookId, libraryId: entry.libraryId)
+            return entry.identifies(book) ? .book(book) : .missing
+        } catch {
+            switch error as? ProviderError {
+            case .unauthorized, .rateLimited: return .unreachable
+            default: break
+            }
+            return RemoteCatalogConnectivity.isUnavailable(error) ? .unreachable : .missing
+        }
+    }
+
+    private func seriesSourceFingerprint(for id: UUID) -> String? {
+        guard let connection = appState.providerConnections.connections.first(where: { $0.id == id && !$0.isArchived })
+        else { return nil }
+        return SeriesDownloadEntry.fingerprint(for: connection)
+    }
+
+    private func awaitTransfer(of key: String) async {
+        while !Task.isCancelled, !service.isRetired, service.tasks.contains(where: { $0.bookId == key && $0.isActive }) {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    private func resumeDeferredSeriesRuns() {
+        guard !service.isRetired else { return }
+        for (id, run) in seriesRuns where !run.isListing && run.task == nil
+            && seriesBlockedReason(overrideCellular: run.overrideCellular) == nil {
+            seriesRuns[id]?.deferralNotice = nil
+            startDrain(id: id, token: run.token)
+        }
+    }
+
+    private func seriesBlockedReason(overrideCellular: Bool) -> String? {
+        if !service.isNetworkAvailable { return Self.seriesWaitingForNetwork }
+        if service.isCellularWithDownloadsDisabled && !overrideCellular {
+            return "Waiting for Wi-Fi. Cellular downloads are off in Settings."
+        }
+        return nil
+    }
+
+    /// Saves the batch before anything acts on it. A batch that can't be saved stops, so a relaunch never repeats work
+    /// the saved copy no longer describes beyond the last book it named.
+    private func persist(_ record: SeriesDownloadRecord, token: UUID) -> Bool {
+        guard seriesRuns[record.id]?.token == token else { return false }
+        if let seriesQueue {
+            do {
+                try seriesQueue.save(record)
+            } catch {
+                AppLogger.network.error("Series download queue not saved: \(error.localizedDescription)")
+                seriesNotices[record.id] = Self.seriesQueueSaveFailure
+                seriesRuns[record.id] = nil
+                return false
+            }
+        }
+        seriesRuns[record.id]?.record = record
+        return true
+    }
+
+    private static let seriesFailureLimit = 3
+    private static let seriesWaitingForNetwork = "Waiting for a network connection."
+    private static let seriesQueueSaveFailure = "Couldn't save the series download queue. Try again to continue."
+
+    private var waitingSeriesKeys: Set<String> {
+        Set(seriesRuns.values.flatMap { $0.record?.entries.map(\.downloadKey) ?? [] })
+    }
+
+    private func relevantTasksByBookKey() -> [String: BookDownloadTask] {
+        tasks.reduce(into: [:]) { result, task in
+            if let current = result[task.bookId],
+                current.isActive != task.isActive ? current.isActive : current.updatedAt >= task.updatedAt {
+                return
+            }
+            result[task.bookId] = task
+        }
+    }
+
+    private func liveSeriesState(of book: Book) -> SeriesDownloadState {
+        seriesState(of: book, isDownloaded: isDownloaded(book), tasks: relevantTasksByBookKey(), waiting: waitingSeriesKeys)
+    }
+
+    private func seriesState(
+        of book: Book, isDownloaded: Bool, tasks: [String: BookDownloadTask], waiting: Set<String>
+    ) -> SeriesDownloadState {
+        if isDownloaded { return .downloaded }
+        guard canDownload(book) else { return .unsupported }
+        if waiting.contains(SeriesDownloadEntry.queueKey(for: book)) { return .active }
+        switch tasks[book.downloadKey]?.status {
+        case .queued, .downloading: return .active
+        case .failed: return .failed
+        case .paused, .cancelled, .completed, nil: return .available
+        }
     }
 
     @discardableResult

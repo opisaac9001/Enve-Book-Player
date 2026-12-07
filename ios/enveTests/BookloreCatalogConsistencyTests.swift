@@ -54,14 +54,22 @@ nonisolated private final class CatalogConsistencyServer: @unchecked Sendable {
     private func receive(_ connection: NWConnection) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, complete, error in
             guard let data, error == nil else { return }
-            let request = lock.withLock {
+            let request: String? = lock.withLock {
                 let key = ObjectIdentifier(connection)
                 received[key, default: Data()].append(data)
-                let value = String(decoding: received[key]!, as: UTF8.self)
-                if value.contains("\r\n\r\n") { received.removeValue(forKey: key) }
-                return value
+                guard let buffer = received[key],
+                      let split = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+                let header = String(decoding: buffer[..<split.lowerBound], as: UTF8.self)
+                if header.hasPrefix("POST /api/v1/files/upload") {
+                    let length = header.components(separatedBy: "\r\n").first {
+                        $0.lowercased().hasPrefix("content-length:")
+                    }.flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+                    guard buffer.count - split.upperBound >= length else { return nil }
+                }
+                received.removeValue(forKey: key)
+                return String(decoding: buffer, as: UTF8.self)
             }
-            guard request.contains("\r\n\r\n") else {
+            guard let request else {
                 if !complete { receive(connection) }
                 return
             }
@@ -92,6 +100,11 @@ nonisolated private final class CatalogConsistencyServer: @unchecked Sendable {
         let payload: String
         if url.path == "/api/v1/books/page" {
             switch mode {
+            case "uploaded-index":
+                func uploaded(_ id: Int, path: Int) -> String {
+                    #"{"id":\#(id),"libraryId":1,"libraryPath":{"id":\#(path)},"addedOn":"2026-11-01T12:00:01Z","metadata":{"title":"Same title"},"primaryFile":{"id":\#(id),"bookType":"EPUB","fileSizeKb":0,"fileName":"renamed.epub"}}"#
+                }
+                payload = browsePage([uploaded(40, path: 3), uploaded(41, path: 2), record(42, title: "Same title")], size: 32, total: 3, pages: 1)
             case "recent":
                 payload = browsePage([record(page == "0" ? 42 : 43, title: "Recent")], size: 50, total: 51, pages: 2)
             case "recent-unsupported", "unsupported-empty":
@@ -112,9 +125,22 @@ nonisolated private final class CatalogConsistencyServer: @unchecked Sendable {
             default:
                 payload = browsePage([record(page == "0" ? 42 : 43)], size: 1, total: 2, pages: 2)
             }
+        } else if mode == "uploaded-index", url.path == "/api/v1/libraries" {
+            payload = #"[{"id":1,"name":"Books","paths":[{"id":2,"path":"/books"}]}]"#
+        } else if mode == "uploaded-index", url.path == "/api/v1/books/42" {
+            payload = #"{"id":42,"libraryId":1,"metadata":{"title":"Same title"},"primaryFile":{"id":42,"bookType":"EPUB","fileSizeKb":0,"fileName":"renamed.epub"}}"#
+        } else if mode == "uploaded-index", url.path.hasSuffix("/download") {
+            payload = url.path == "/api/v1/books/42/download" ? "original" : "decoy-ep"
+        } else if mode == "upload", url.path == "/api/v1/libraries/2/refresh" {
+            payload = "{}"
         } else if url.path == "/api/v1/libraries/1/book" {
             if mode == "failure" { code = 503 }
             payload = mode == "legacy-only" ? "[\(record(42))]" : "[]"
+        } else if mode == "newer-epub", url.path == "/api/v1/books/42" {
+            payload = #"{"id":42,"libraryId":1,"primaryFile":{"id":42,"bookType":"EPUB"},"readStatus":"READING","lastReadTime":"2026-11-01T12:00:01Z","epubProgress":{"percentage":67}}"#
+        } else if mode == "unavailable-progress", url.path == "/api/v1/books/42" {
+            code = 503
+            payload = "{}"
         } else if url.path == "/api/v1/books/42" {
             payload = record(42).replacingOccurrences(of: "EPUB", with: "MOBI")
                 .replacingOccurrences(of: ".epub", with: ".mobi")
@@ -124,6 +150,17 @@ nonisolated private final class CatalogConsistencyServer: @unchecked Sendable {
                 + "\"color\":\"#FFFF00\",\"style\":\"highlight\",\"chapterTitle\":\"One\",\"primaryBookType\":\"EPUB\","
                 + "\"createdAt\":\"2026-11-01T10:00:00\",\"updatedAt\":\"2026-11-01T10:00:00\"}"
             payload = "{\"content\":[\(entry)],\"page\":{\"size\":1,\"number\":\(page),\"totalElements\":2,\"totalPages\":2}}"
+        } else if mode.hasPrefix("upload"), url.path == "/api/v1/libraries" {
+            payload = """
+                [{"id":2,"name":"Books","paths":[{"id":8,"path":"/books"}],"allowedFormats":["EPUB"]},
+                 {"id":3,"name":"Audio","paths":[{"id":9,"path":"/audio"}],"allowedFormats":["AUDIOBOOK"]},
+                 {"id":4,"name":"No paths"}]
+                """
+        } else if mode.hasPrefix("upload"), method == "POST", url.path == "/api/v1/files/upload" {
+            let valid = request.contains("name=\"file\"; filename=\"Test.epub\"")
+                && request.contains("\r\n\r\nEPUB fixture\r\n--")
+            code = mode == "upload-denied" ? 403 : (valid ? 204 : 400)
+            payload = ""
         } else if url.path == "/api/v1/books/batch" {
             let ids = (query.first { $0.name == "ids" }?.value ?? "")
                 .split(separator: ",").compactMap { Int($0) }
@@ -175,6 +212,73 @@ struct BookloreCatalogConsistencyTests {
         return (BookloreProvider(connection: ServerConnection(
             name: "Fixture", url: "http://127.0.0.1:\(port)", type: .booklore, token: "fixture-token"
         )), server)
+    }
+
+    @Test func epubUploadUsesTheSelectedLibraryAndPathAndAcceptsAnEmptyResponse() async throws {
+        let (provider, server) = try await fixture(mode: "upload")
+        defer { server.stop() }
+        let libraries = try await provider.uploadLibraries()
+        #expect(libraries.map(\.id) == [2])
+        #expect(libraries.first?.paths.map(\.id) == [8])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".epub")
+        try Data("EPUB fixture".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await provider.uploadEPUB(file, filename: "Test.epub", libraryID: 2, pathID: 8)
+        #expect(server.targets.last == "/api/v1/files/upload?libraryId=2&pathId=8")
+        try await provider.requestUploadLibraryScan(2)
+        #expect(server.requestLines.last == "PUT /api/v1/libraries/2/refresh")
+        server.setMode("upload-denied")
+        do {
+            try await provider.uploadEPUB(file, filename: "Test.epub", libraryID: 2, pathID: 8)
+            Issue.record("A forbidden upload appeared successful.")
+        } catch {
+            #expect(error.localizedDescription.contains("Upload Books"))
+        }
+    }
+
+    @Test func indexedUploadChecksFolderAndBytesEvenWhenTitlesAndSizesMatch() async throws {
+        let (provider, server) = try await fixture(mode: "uploaded-index")
+        defer { server.stop() }
+        let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("original".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let digest = try await EpubPublicationFingerprint.sha256(fileURL: file)
+        var rejected = Set<String>()
+        let book = try await provider.indexedUpload(libraryID: 1, pathID: 2, title: "Same title", bytes: 8, digest: digest, since: .distantPast, rejected: &rejected)
+        #expect(book?.id == "42")
+        #expect(rejected == ["41"])
+        #expect(server.paths.filter { $0.hasSuffix("/download") } == ["/api/v1/books/41/download", "/api/v1/books/42/download"])
+    }
+
+    @Test func reconnectRetainsQueuedEPUBDuringOutageAndPreservesNewerGrimmoryProgress() async throws {
+        let (provider, server) = try await fixture(mode: "unavailable-progress")
+        defer { server.stop() }
+        let suite = "GrimmoryReconnect." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let queue = PendingSyncQueueStore(defaults: defaults)
+        let book = Book(id: "42", title: "Fixture", source: .booklore, mediaType: .ebook,
+                        ebookFormat: "epub", providerId: provider.connection.id)
+        let resolver = ProviderConnectionStore(initialConnections: [provider.connection], providerFactory: { _ in provider })
+        resolver[provider.connection.id] = provider
+        let entry = PendingServerSync(stableId: book.stableId, sourceRaw: book.source.rawValue,
+                                      backendId: nil, serverItemId: book.id, position: 0, duration: 0,
+                                      updatedAt: 1, domainRaw: "ebook", progress: 0.32)
+        queue.enqueue(entry)
+        let transport = ProviderPendingSyncTransport(providerResolver: resolver, storytellerPositions: { .shared },
+                                                     bookLookup: { _ in book }, pendingSync: queue)
+        var clock = Date()
+        let flusher = PendingSyncQueueFlusher(store: queue, transport: transport, now: { clock })
+        await flusher.flush()
+        let pending = try #require(queue.entries[book.stableId])
+        #expect(pending.progress == 0.32 && pending.retryCount == 1)
+        server.setMode("newer-epub")
+        clock = Date(timeIntervalSince1970: pending.nextRetryAfter + 1)
+        await flusher.flush()
+        #expect(queue.entries[book.stableId] == nil)
+        #expect(server.requestLines.allSatisfy { $0 == "GET /api/v1/books/42" })
+        let current = try #require(try await provider.fetchEbookProgressState(for: book))
+        #expect(current.progress == 0.67)
     }
 
     @Test func recentAdditionsUseSmallNewestFirstLibraryPages() async throws {

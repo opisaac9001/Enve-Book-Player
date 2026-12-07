@@ -32,7 +32,7 @@ struct ClubReadingView: View {
 
     private var base: String { "clubs/\(club.id)/reads/\(read.id)" }
     private var isArchived: Bool { read.closedAt != nil || details?.read.closedAt != nil }
-    private var isHost: Bool { club.ownerID == account.id }
+    private var isHost: Bool { store.canManage(club) }
     private var localBook: Book? {
         guard let bookID = store.copy(for: read.id)?.bookID else { return nil }
         return session.appState.bookInMemory(uniqueId: bookID) ?? (downloadedBook?.uniqueId == bookID ? downloadedBook : nil)
@@ -104,7 +104,7 @@ struct ClubReadingView: View {
         if let book = localBook {
             Button(book.mediaType == .audiobook ? "Continue Listening" : "Continue Reading",
                    systemImage: book.mediaType == .audiobook ? "headphones" : "book") {
-                store.queueBook(book)
+                session.clubs?.queueBook(book)
                 closeClubs()
             }
             .buttonStyle(.borderedProminent)
@@ -212,6 +212,14 @@ struct ClubReadingView: View {
                 Label("Reading Notes", systemImage: "note.text")
             }
             .accessibilityIdentifier("clubs-reading-notes")
+            if store.discovery?.features.contains("reading-moments") == true {
+                NavigationLink {
+                    ClubMomentsScreen(store: store, account: account, club: club, read: details.read)
+                } label: {
+                    Label("Reading Moments", systemImage: "sparkles")
+                }
+                .accessibilityIdentifier("clubs-reading-moments")
+            }
             ForEach(details.checkpoints) { checkpoint in
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {

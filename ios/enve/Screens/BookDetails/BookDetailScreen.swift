@@ -44,7 +44,10 @@ struct BookDetailScreen: View {
     @State private var separationError: String?
     @State private var sharePositionShown = false
     #if os(iOS)
+    @State private var grimmoryUploadState = GrimmoryUploadState.unavailable
+    @State private var uploadBook: Book?
     @State private var showBookClubs = false
+    @State private var clubDiscussion: ClubActiveRead?
     #endif
 
     private enum DetailMetadataTool: Identifiable {
@@ -92,6 +95,12 @@ struct BookDetailScreen: View {
 
                     actions
                         .padding(.horizontal, 24)
+
+                    #if os(iOS)
+                    if let clubs = profileSession.clubs {
+                        ClubBookPanel(book: shown, connections: clubs) { clubDiscussion = $0 }
+                    }
+                    #endif
 
                     if let message = savedBooks.syncErrors[shown.uniqueId] {
                         Text(message)
@@ -232,13 +241,36 @@ struct BookDetailScreen: View {
                 .enveEnvironment()
         }
         #if os(iOS)
+        .sheet(item: $uploadBook) { book in
+            GrimmoryUploadSheet(book: book)
+                .enveEnvironment(session: profileSession)
+                .hearthPresentationBackground()
+        }
+        .task(id: uploadEligibility) {
+            await updateGrimmoryUploadState()
+            for await _ in engine.library.libraryChanges() {
+                await updateGrimmoryUploadState()
+            }
+        }
         .sheet(isPresented: $showBookClubs, onDismiss: {
             profileSession.clubs?.openQueuedBook(using: engine.playback)
         }) {
             if let clubs = profileSession.clubs {
-                ClubsHomeScreen(store: clubs, session: profileSession, initialBook: clubBook)
+                ClubsHomeScreen(connections: clubs, session: profileSession, initialBook: clubBook)
                     .enveEnvironment(session: profileSession)
                     .hearthPresentationBackground()
+            }
+        }
+        .sheet(item: $clubDiscussion, onDismiss: {
+            profileSession.clubs?.openQueuedBook(using: engine.playback)
+        }) { read in
+            ClubBookDiscussionSheet(read: read, session: profileSession, book: clubBook) { clubDiscussion = nil }
+                .enveEnvironment(session: profileSession)
+                .hearthPresentationBackground()
+        }
+        .task(id: book.uniqueId) {
+            if let clubs = profileSession.clubs {
+                await ClubActiveRead.refreshSummaries(for: book, in: clubs)
             }
         }
         #endif
@@ -799,7 +831,8 @@ struct BookDetailScreen: View {
             }
 
             #if os(iOS)
-            if profileSession.clubs != nil, shown.mediaType == .ebook || shown.mediaType == .audiobook {
+            if let clubs = profileSession.clubs, clubs.signedInStores.contains(where: { $0.canCreateClubs || $0.profile == nil }),
+               shown.mediaType == .ebook || shown.mediaType == .audiobook {
                 Button { showBookClubs = true } label: { Label("Start a Club", systemImage: "person.2") }
             }
             #endif
@@ -903,6 +936,24 @@ struct BookDetailScreen: View {
             }
 
             Divider()
+
+            #if os(iOS)
+            switch grimmoryUploadState {
+            case .available:
+                Button {
+                    uploadBook = shown
+                } label: {
+                    Label("Upload to Grimmory", systemImage: "arrow.up.doc")
+                }
+                .accessibilityIdentifier("detail.grimmoryUpload")
+            case .uploading:
+                Label("Uploading to Grimmory…", systemImage: "arrow.up.doc")
+            case .awaitingIndex:
+                Label("Waiting for Grimmory to index", systemImage: "clock")
+            case .unavailable:
+                EmptyView()
+            }
+            #endif
 
             Button(role: .destructive) {
                 hideBook()
@@ -1319,6 +1370,31 @@ struct BookDetailScreen: View {
             .scrollIndicators(.hidden)
         }
     }
+
+    #if os(iOS)
+    private struct UploadEligibility: Equatable {
+        let bookID: String
+        let downloaded: Bool
+        let servers: [UUID]
+        let revision: Int
+    }
+
+    private var uploadEligibility: UploadEligibility {
+        let servers = engine.grimmoryUploads.servers.map(\.id)
+        return UploadEligibility(
+            bookID: shown.uniqueId,
+            downloaded: !servers.isEmpty && engine.downloads.isDownloaded(shown),
+            servers: servers,
+            revision: engine.grimmoryUploads.revision
+        )
+    }
+
+    private func updateGrimmoryUploadState() async {
+        let state = await engine.grimmoryUploads.state(for: shown)
+        guard !Task.isCancelled else { return }
+        grimmoryUploadState = state
+    }
+    #endif
 
     private func versionsLine(_ summary: LibraryWorkSummary) -> String {
         let copies = summary.sources == 1 ? "one copy" : "\(summary.sources) copies"

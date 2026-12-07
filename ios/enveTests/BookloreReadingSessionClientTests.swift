@@ -12,17 +12,20 @@ struct BookloreReadingSessionClientTests {
             capturedRequest = request
             return (Data(), Self.response(for: request, statusCode: 201))
         }
-        let book = Self.book(id: "42", mediaType: .ebook)
-
-        try await client.uploadEbookSession(
-            for: book,
-            bookId: 42,
-            startDate: now.addingTimeInterval(-10),
-            activeSeconds: 10,
-            startProgress: 0.1,
-            endProgress: 0.4,
-            locator: "{\"page\":40}"
+        let session = try #require(
+            BookloreReadingSessionClient.ebookSession(
+                for: Self.book(id: "42", mediaType: .ebook),
+                bookId: 42,
+                startTime: now.addingTimeInterval(-10),
+                endTime: now,
+                activeSeconds: 10,
+                startProgress: 0.1,
+                endProgress: 0.4,
+                locator: "{\"page\":40}"
+            )
         )
+
+        try await client.uploadEbookSession(session)
 
         let request = try #require(capturedRequest)
         #expect(request.url?.path == "/api/v1/reading-sessions")
@@ -38,25 +41,21 @@ struct BookloreReadingSessionClientTests {
         #expect(root["endLocation"] as? String == "40")
     }
 
-    @Test func shortEbookSessionDoesNotIssueRequest() async throws {
-        var requestCount = 0
+    @Test func shortEbookSessionIsNotQueued() {
         let now = Date(timeIntervalSince1970: 1_000)
-        let client = Self.makeClient(now: now) { request in
-            requestCount += 1
-            return (Data(), Self.response(for: request, statusCode: 201))
-        }
 
-        try await client.uploadEbookSession(
+        let session = BookloreReadingSessionClient.ebookSession(
             for: Self.book(id: "42", mediaType: .ebook),
             bookId: 42,
-            startDate: now.addingTimeInterval(-4),
+            startTime: now.addingTimeInterval(-4),
+            endTime: now,
             activeSeconds: 4,
             startProgress: 0.1,
             endProgress: 0.2,
             locator: nil
         )
 
-        #expect(requestCount == 0)
+        #expect(session == nil)
     }
 
     @Test func ebookSessionReportsActiveTimeNotTimeOpen() async throws {
@@ -66,19 +65,97 @@ struct BookloreReadingSessionClientTests {
             capturedRequest = request
             return (Data(), Self.response(for: request, statusCode: 201))
         }
-
-        try await client.uploadEbookSession(
-            for: Self.book(id: "42", mediaType: .ebook),
-            bookId: 42,
-            startDate: now.addingTimeInterval(-8 * 3600),
-            activeSeconds: 300,
-            startProgress: 0.1,
-            endProgress: 0.2,
-            locator: nil
+        let session = try #require(
+            BookloreReadingSessionClient.ebookSession(
+                for: Self.book(id: "42", mediaType: .ebook),
+                bookId: 42,
+                startTime: now.addingTimeInterval(-8 * 3600),
+                endTime: now,
+                activeSeconds: 300,
+                startProgress: 0.1,
+                endProgress: 0.2,
+                locator: nil
+            )
         )
+
+        try await client.uploadEbookSession(session)
 
         let root = try Self.jsonBody(from: try #require(capturedRequest))
         #expect(root["durationSeconds"] as? Int == 300)
+    }
+
+    @Test func delayedEbookUploadKeepsOriginalWallClockWindow() async throws {
+        var capturedRequest: URLRequest?
+        let uploadTime = Date(timeIntervalSince1970: 1_800_000_000)
+        let client = Self.makeClient(now: uploadTime) { request in
+            capturedRequest = request
+            return (Data(), Self.response(for: request, statusCode: 202))
+        }
+        let session = try #require(
+            BookloreReadingSessionClient.ebookSession(
+                for: Self.book(id: "42", mediaType: .ebook),
+                bookId: 42,
+                startTime: Date(timeIntervalSince1970: 1_700_000_000),
+                endTime: Date(timeIntervalSince1970: 1_700_003_600),
+                activeSeconds: 1_200,
+                startProgress: 0.2,
+                endProgress: 0.5,
+                locator: "{\"locations\":{\"position\":50}}"
+            )
+        )
+
+        try await client.uploadEbookSession(session)
+
+        let root = try Self.jsonBody(from: try #require(capturedRequest))
+        #expect(root["startTime"] as? String == "2023-11-14T22:13:20Z")
+        #expect(root["endTime"] as? String == "2023-11-14T23:13:20Z")
+        #expect(root["durationSeconds"] as? Int == 1_200)
+        #expect(root["endProgress"] as? Double == 50)
+        #expect(root["endLocation"] as? String == "50")
+    }
+
+    @Test func rejectedEbookUploadThrowsStatus() async throws {
+        let client = Self.makeClient(now: .distantPast) { request in
+            (Data(), Self.response(for: request, statusCode: 503))
+        }
+
+        await #expect(throws: BookloreReadingSessionClient.HTTPStatusError(statusCode: 503)) {
+            try await client.uploadEbookSession(Self.ebookSession(startTime: Date(timeIntervalSince1970: 1_000)))
+        }
+    }
+
+    @Test func existingServerSessionMatchesByStartSecondAndDuration() async throws {
+        var requestedPath: String?
+        let client = Self.makeClient(now: .distantPast) { request in
+            requestedPath = request.url?.path
+            let data = Data(
+                "{\"content\":[{\"bookId\":42,\"startTime\":\"1970-01-01T00:16:40.000Z\",\"endTime\":\"1970-01-01T00:17:40.000Z\",\"durationSeconds\":30}]}".utf8
+            )
+            return (data, Self.response(for: request, statusCode: 200))
+        }
+
+        let found = try await client.containsEbookSession(Self.ebookSession(startTime: Date(timeIntervalSince1970: 1_000.4)))
+        let missing = try await client.containsEbookSession(Self.ebookSession(startTime: Date(timeIntervalSince1970: 1_001)))
+
+        #expect(requestedPath == "/api/v1/reading-sessions/book/42")
+        #expect(found)
+        #expect(!missing)
+    }
+
+    @Test func receiptCheckCanFindTheSessionBeyondTheFirstHistoryPage() async throws {
+        var pages: [String] = []
+        let client = Self.makeClient(now: .distantPast) { request in
+            let page = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "page" }?.value ?? ""
+            pages.append(page)
+            let body = page == "0"
+                ? #"{"content":[{"bookId":42,"startTime":"1970-01-01T01:16:40Z","endTime":"1970-01-01T01:17:40Z","durationSeconds":30}],"totalPages":2}"#
+                : #"{"content":[{"bookId":42,"startTime":"1970-01-01T00:16:40Z","endTime":"1970-01-01T00:17:40Z","durationSeconds":30}],"totalPages":2}"#
+            return (Data(body.utf8), Self.response(for: request, statusCode: 200))
+        }
+
+        #expect(try await client.containsEbookSession(Self.ebookSession(startTime: Date(timeIntervalSince1970: 1_000))))
+        #expect(pages == ["0", "1"])
     }
 
     @Test func audiobookSessionEncodesListeningWindow() async throws {
@@ -142,6 +219,19 @@ struct BookloreReadingSessionClientTests {
             },
             performAuthorizedRequest: perform,
             now: { now }
+        )
+    }
+
+    private static func ebookSession(startTime: Date) -> GrimmoryEbookReadingSession {
+        GrimmoryEbookReadingSession(
+            bookId: 42,
+            bookType: "EPUB",
+            startTime: startTime,
+            endTime: startTime.addingTimeInterval(60),
+            durationSeconds: 30,
+            startProgress: 0.1,
+            endProgress: 0.2,
+            locator: nil
         )
     }
 

@@ -4,9 +4,15 @@ struct LibraryHealthScreen: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.profileSession) private var profileSession
     @State private var model: LibraryHealthModel
+    @State private var destination: Destination?
+
+    private enum Destination: Hashable {
+        case source(UUID)
+        case sync
+    }
 
     init(profileSession: ProfileSession = .owner) {
-        _model = State(initialValue: LibraryHealthModel(appState: profileSession.appState, engine: profileSession.engine))
+        _model = State(initialValue: LibraryHealthModel(profileSession: profileSession))
     }
 
     private var session: ProfileSession { profileSession ?? .owner }
@@ -27,6 +33,12 @@ struct LibraryHealthScreen: View {
             }
         }
         .accessibilityIdentifier("library-health-screen")
+        .navigationDestination(item: $destination) { destination in
+            switch destination {
+            case .source(let id): SourceDetailScreen(connectionId: id)
+            case .sync: SyncScreen()
+            }
+        }
         .task { await model.load() }
     }
 
@@ -107,12 +119,18 @@ struct LibraryHealthScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 ForEach(snapshot.sources) { source in
-                    NavigationLink {
-                        SourceDetailScreen(connectionId: source.id)
-                    } label: {
-                        sourceRow(source)
+                    VStack(alignment: .leading, spacing: 10) {
+                        NavigationLink {
+                            SourceDetailScreen(connectionId: source.id)
+                        } label: {
+                            sourceRow(source)
+                        }
+                        .buttonStyle(PressableStyle())
+                        catalogCheck(source)
+                        progressCheck(source)
                     }
-                    .buttonStyle(PressableStyle())
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("library-health-source-\(source.id.uuidString)")
                 }
             }
         }
@@ -136,9 +154,6 @@ struct LibraryHealthScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Image(systemName: sourceSymbol(source.health))
-                .foregroundStyle(sourceColor(source.health))
-                .accessibilityHidden(true)
             Image(systemName: "chevron.right")
                 .font(.hearthUI(12, weight: .semibold))
                 .foregroundStyle(hearth.textTertiary)
@@ -146,8 +161,98 @@ struct LibraryHealthScreen: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(source.name), \(sourceStatus(source.health))")
-        .accessibilityValue("\(source.bookCount.formatted()) cached books. \(sourceVerification(source.lastVerified)).")
+        .accessibilityLabel(source.name)
+        .accessibilityValue(sourceDetail(source))
+        .accessibilityHint("Opens this source")
+    }
+
+    private func catalogCheck(_ source: LibraryHealthSourceStatus) -> some View {
+        let retrying = model.retryingCatalogIds.contains(source.id)
+        return LibraryHealthCheckRow(
+            title: "Catalog",
+            presentation: retrying ? .working("Checking…") : catalogPresentation(source.catalog)
+        ) {
+            switch source.catalog {
+            case .failed:
+                QuietButton(title: "Retry", systemImage: "arrow.clockwise") {
+                    Task { await model.retryCatalog(sourceId: source.id) }
+                }
+                .disabled(retrying)
+                .opacity(retrying ? 0.5 : 1)
+                .accessibilityLabel("Retry catalog check for \(source.name)")
+            case .needsSignIn:
+                reconnectButton(source)
+            case .notChecked, .checked:
+                EmptyView()
+            }
+        }
+        .accessibilityIdentifier("library-health-catalog-\(source.id.uuidString)")
+    }
+
+    private func progressCheck(_ source: LibraryHealthSourceStatus) -> some View {
+        let retrying = model.retryingProgressIds.contains(source.id)
+        return LibraryHealthCheckRow(
+            title: "Reading progress",
+            presentation: retrying ? .working("Sending…") : progressPresentation(source.progress)
+        ) {
+            switch source.progress {
+            case .failed, .waiting:
+                // Pending progress is managed from Sync, which only the owner can open.
+                if session.isOwner {
+                    QuietButton(title: "Retry", systemImage: "arrow.clockwise") {
+                        Task { await model.retryProgress(sourceId: source.id) }
+                    }
+                    .disabled(retrying)
+                    .opacity(retrying ? 0.5 : 1)
+                    .accessibilityLabel("Retry sending reading progress to \(source.name)")
+                }
+            case .conflict:
+                if session.isOwner {
+                    QuietButton(title: "Review", systemImage: "arrow.left.arrow.right") { destination = .sync }
+                        .accessibilityLabel("Review reading progress for \(source.name)")
+                }
+            case .needsSignIn:
+                // The catalog row already offers Reconnect when the whole source is signed out.
+                if source.catalog != .needsSignIn { reconnectButton(source) }
+            case .notChecked, .notSynced, .syncOff, .checked:
+                EmptyView()
+            }
+        }
+        .accessibilityIdentifier("library-health-progress-\(source.id.uuidString)")
+    }
+
+    private func reconnectButton(_ source: LibraryHealthSourceStatus) -> some View {
+        QuietButton(title: "Reconnect", systemImage: "person.crop.circle.badge.exclamationmark") {
+            destination = .source(source.id)
+        }
+        .accessibilityLabel("Reconnect \(source.name)")
+    }
+
+    private func catalogPresentation(_ state: LibrarySourceCatalogState) -> LibraryHealthCheckPresentation {
+        switch state {
+        case .notChecked: .unknown("Not checked")
+        case .checked(let date): .ok("Checked \(relative(date))")
+        case .failed(let message): .attention(message)
+        case .needsSignIn: .attention("Sign-in needed")
+        }
+    }
+
+    private func progressPresentation(_ state: LibrarySourceProgressState) -> LibraryHealthCheckPresentation {
+        switch state {
+        case .notChecked: .unknown("Not checked")
+        case .notSynced: .unknown("This source doesn't sync reading progress")
+        case .syncOff: .unknown("Server sync is off for this profile")
+        case .checked(let date): .ok("Checked \(relative(date))")
+        case .waiting(let count): .working("\(updates(count)) waiting to send")
+        case .failed(let message, let count): .attention(count > 1 ? "\(message) \(updates(count)) affected." : message)
+        case .conflict(let count):
+            .attention("\(updates(count)) \(count == 1 ? "needs" : "need") you to choose which position to keep")
+        case .needsSignIn: .attention("Sign-in needed")
+        }
+    }
+
+    private func updates(_ count: Int) -> String {
+        count == 1 ? "1 update" : "\(count.formatted()) updates"
     }
 
     private func activityCard(_ snapshot: LibraryHealthSnapshot) -> some View {
@@ -274,33 +379,9 @@ struct LibraryHealthScreen: View {
         }
     }
 
-    private func sourceSymbol(_ health: LibrarySourceHealth) -> String {
-        switch health {
-        case .ready: "checkmark.circle.fill"
-        case .disconnected: "wifi.slash"
-        case .needsSignIn: "person.crop.circle.badge.exclamationmark"
-        }
-    }
-
-    private func sourceColor(_ health: LibrarySourceHealth) -> Color {
-        health == .ready ? hearth.statusOK : hearth.statusWarn
-    }
-
-    private func sourceStatus(_ health: LibrarySourceHealth) -> String {
-        switch health {
-        case .ready: "ready"
-        case .disconnected: "not connected"
-        case .needsSignIn: "sign-in needed"
-        }
-    }
-
     private func sourceDetail(_ source: LibraryHealthSourceStatus) -> String {
-        "\(source.bookCount.formatted()) cached · \(sourceVerification(source.lastVerified))"
-    }
-
-    private func sourceVerification(_ date: Date?) -> String {
-        guard let date else { return "not verified yet" }
-        return "verified \(relative(date))"
+        let cached = "\(source.bookCount.formatted()) cached"
+        return source.health == .disconnected ? "\(cached) · not connected" : cached
     }
 
     private func syncSubtitle(_ snapshot: LibraryHealthSnapshot) -> String {
@@ -340,5 +421,71 @@ struct LibraryHealthScreen: View {
 
     private func bytes(_ value: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+    }
+}
+
+private enum LibraryHealthCheckPresentation {
+    case ok(String)
+    case unknown(String)
+    case working(String)
+    case attention(String)
+
+    var detail: String {
+        switch self {
+        case .ok(let detail), .unknown(let detail), .working(let detail), .attention(let detail): detail
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .ok: "checkmark.circle.fill"
+        case .unknown: "questionmark.circle"
+        case .working: "clock"
+        case .attention: "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+private struct LibraryHealthCheckRow<Action: View>: View {
+    let title: String
+    let presentation: LibraryHealthCheckPresentation
+    @ViewBuilder var action: Action
+
+    @Environment(\.hearth) private var hearth
+
+    private var tint: Color {
+        switch presentation {
+        case .ok: hearth.statusOK
+        case .unknown: hearth.textTertiary
+        case .working: hearth.ember
+        case .attention: hearth.statusWarn
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: presentation.symbol)
+                    .font(.hearthUI(14, weight: .medium))
+                    .foregroundStyle(tint)
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.hearthCaption.weight(.semibold))
+                        .foregroundStyle(hearth.textSecondary)
+                    Text(presentation.detail)
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue(presentation.detail)
+            action
+                .padding(.leading, 32)
+        }
+        .padding(.leading, 50)
+        .accessibilityElement(children: .contain)
     }
 }

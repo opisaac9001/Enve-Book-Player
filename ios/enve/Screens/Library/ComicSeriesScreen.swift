@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ComicSeriesScreen: View {
     let aggregate: BrowseSeriesAggregate
+    let mediaScope: [String]
     let filter: ComicSeriesFilter
 
     @Environment(EnveEngine.self) private var engine
@@ -14,6 +15,7 @@ struct ComicSeriesScreen: View {
 
     init(aggregate: BrowseSeriesAggregate, mediaScope: [String], filter: ComicSeriesFilter, library: LibraryEngine) {
         self.aggregate = aggregate
+        self.mediaScope = mediaScope
         self.filter = filter
         _model = State(initialValue: ComicSeriesModel(aggregate: aggregate, mediaScope: mediaScope, filter: filter, library: library))
     }
@@ -23,7 +25,13 @@ struct ComicSeriesScreen: View {
             let contentWidth = HearthAdaptive.contentWidth(for: geo.size.width, maximum: HearthAdaptive.wideReadableWidth)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
-                    header
+                    VStack(alignment: .leading, spacing: 0) {
+                        header
+                        if model.hasLoaded, model.aggregate.standaloneBookUniqueID == nil {
+                            SeriesDownloadButton(aggregate: model.aggregate, mediaScope: mediaScope)
+                                .padding(.horizontal, 24)
+                        }
+                    }
                     if let book = model.continueBook {
                         continueAction(book)
                     }

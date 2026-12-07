@@ -369,7 +369,11 @@ final class SourcesEngine {
     func bookCountsByConnection(_ connections: [ServerConnection]) async -> [UUID: Int] {
         var counts: [UUID: Int] = [:]
         for connection in connections {
-            counts[connection.id] = await appState.bookStore.bookCount(providerId: connection.id, mediaType: nil)
+            if let provider = appState.getProvider(connection.id) as? any RemoteCatalogBrowsingProvider {
+                counts[connection.id] = try? await provider.fetchRemoteCatalogBookCount()
+            } else {
+                counts[connection.id] = await appState.bookStore.bookCount(providerId: connection.id, mediaType: nil)
+            }
         }
         return counts
     }

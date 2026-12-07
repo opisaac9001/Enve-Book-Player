@@ -9,6 +9,7 @@ final class BookIntelligenceSettingsStore {
     private static let backendKey = "bookIntelligence.librarianBackend"
     private static let serverURLKey = "bookIntelligence.librarianServerURL"
     private static let serverModelKey = "bookIntelligence.librarianServerModel"
+    private static let serverAPIKeyEndpointKey = "bookIntelligence.librarianAPIKeyEndpoint"
     private static let serverAPIKeyKeychainKey = "librarianServerAPIKey"
 
     var showPlayerButton: Bool {
@@ -28,12 +29,21 @@ final class BookIntelligenceSettingsStore {
     }
 
     var librarianServerAPIKey: String? {
-        get { KeychainHelper.shared.get(Self.serverAPIKeyKeychainKey) }
+        get {
+            guard let endpoint = librarianServerBaseURL,
+                userDefaults.string(forKey: Self.serverAPIKeyEndpointKey) == endpoint.absoluteString
+            else { return nil }
+            return KeychainHelper.shared.get(Self.serverAPIKeyKeychainKey)
+        }
         set {
-            if let newValue, !newValue.isEmpty {
-                KeychainHelper.shared.set(newValue, key: Self.serverAPIKeyKeychainKey)
-            } else {
+            if let key = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty,
+                let endpoint = librarianServerBaseURL
+            {
+                KeychainHelper.shared.set(key, key: Self.serverAPIKeyKeychainKey)
+                userDefaults.set(endpoint.absoluteString, forKey: Self.serverAPIKeyEndpointKey)
+            } else if newValue == nil {
                 KeychainHelper.shared.delete(Self.serverAPIKeyKeychainKey)
+                userDefaults.removeObject(forKey: Self.serverAPIKeyEndpointKey)
             }
         }
     }
@@ -63,5 +73,10 @@ final class BookIntelligenceSettingsStore {
         librarianBackendID = userDefaults.string(forKey: Self.backendKey) ?? "apple"
         librarianServerURLString = userDefaults.string(forKey: Self.serverURLKey) ?? ""
         librarianServerModel = userDefaults.string(forKey: Self.serverModelKey) ?? ""
+        if userDefaults.string(forKey: Self.serverAPIKeyEndpointKey) == nil,
+            KeychainHelper.shared.get(Self.serverAPIKeyKeychainKey) != nil
+        {
+            userDefaults.set(librarianServerBaseURL?.absoluteString ?? "", forKey: Self.serverAPIKeyEndpointKey)
+        }
     }
 }

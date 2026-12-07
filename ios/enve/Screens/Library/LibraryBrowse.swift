@@ -377,10 +377,218 @@ struct LibrarySeriesDestination: View {
         if aggregate.isComic {
             ComicSeriesScreen(aggregate: aggregate, mediaScope: mediaScope, filter: comicFilter, library: engine.library)
         } else {
-            LibraryFilteredGridScreen(overline: "Series", title: aggregate.name, showsSeriesPosition: true) {
+            LibraryFilteredGridScreen(
+                overline: "Series", title: aggregate.name, showsSeriesPosition: true,
+                seriesDownload: (aggregate, mediaScope)
+            ) {
                 await engine.library.books(forSeries: aggregate, mediaScope: mediaScope)
             }
         }
+    }
+}
+
+struct SeriesDownloadButton: View {
+    let aggregate: BrowseSeriesAggregate
+    let mediaScope: [String]
+
+    @Environment(EnveEngine.self) private var engine
+    @Environment(\.hearth) private var hearth
+    @State private var stored: [Book] = []
+    /// Books the server lists for this series that the library has not stored.
+    @State private var unstored: [Book] = []
+    @State private var downloadedIDs: Set<String> = []
+    @State private var hasUnlistedBooks = false
+    @State private var confirmCellular = false
+    @State private var confirmStop = false
+
+    private enum Phase {
+        case listing
+        case downloading
+        case complete
+        case failed
+        case idle
+    }
+
+    private var runID: String { "\(aggregate.id)|\(mediaScope.joined(separator: ","))" }
+
+    private var members: [Book] {
+        if let listed = engine.downloads.listedSeriesBooks(runID) { return listed }
+        let known = Set(stored.map(\.uniqueId))
+        return stored + unstored.filter { !known.contains($0.uniqueId) }
+    }
+
+    private func currentPhase(_ status: SeriesDownloadStatus) -> Phase {
+        let downloads = engine.downloads
+        if downloads.isListingSeries(runID) { return .listing }
+        if downloads.isSeriesDownloadRunning(runID) { return .downloading }
+        if hasUnlistedBooks && status.remaining == 0 { return .failed }
+        if status.isComplete { return .complete }
+        // Transfers started from the books' own pages cover everything that is left.
+        if status.remaining == 0 { return .downloading }
+        return status.failed == status.remaining ? .failed : .idle
+    }
+
+    var body: some View {
+        let downloads = engine.downloads
+        let status = downloads.seriesDownloadStatus(for: members, downloadedIDs: downloadedIDs)
+        let phase = currentPhase(status)
+        let isListing = downloads.isListingSeries(runID)
+        // Always present so its tasks run; the top padding sits inside because a host's spacing would show while empty.
+        VStack(alignment: .leading, spacing: 8) {
+            if status.total > 0 || isListing || hasUnlistedBooks {
+                Button {
+                    handleTap()
+                } label: {
+                    DetailActionLabel(title: title(status, phase: phase), tint: hearth.ember) {
+                        glyph(status, phase: phase)
+                    }
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(!downloads.isSeriesDownloadRunning(runID) && status.remaining == 0 && !hasUnlistedBooks)
+                .padding(.top, 14)
+                .accessibilityLabel(accessibilityText(status, phase: phase))
+                .accessibilityIdentifier("series-download-button")
+                if let caption = caption(status) {
+                    Text(caption)
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("series-download-caption")
+                }
+            }
+        }
+        .alert("You're on cellular", isPresented: $confirmCellular) {
+            Button("Download anyway") { start(overrideCellular: true) }
+            Button("Wait for Wi-Fi", role: .cancel) {}
+        } message: {
+            Text("Cellular downloads are off in settings.")
+        }
+        .alert("Stop downloading this series?", isPresented: $confirmStop) {
+            Button("Stop", role: .destructive) { downloads.stopSeriesDownload(id: runID) }
+            Button("Keep downloading", role: .cancel) {}
+        } message: {
+            Text("Books already saved stay on this device. A book that is mid-download finishes.")
+        }
+        .task(id: runID) {
+            let changes = engine.library.libraryChanges()
+            await refresh(reloading: true)
+            // Asked once per visit: a remote-catalog series can hold books that no browsed page has stored.
+            let listing = await engine.library.seriesDownloadListing(for: aggregate, mediaScope: mediaScope)
+            guard !Task.isCancelled else { return }
+            hasUnlistedBooks = !listing.unreachedSources.isEmpty
+            let known = Set(stored.map(\.uniqueId))
+            unstored = listing.books.filter { !known.contains($0.uniqueId) }
+            await refresh(reloading: false)
+            for await _ in changes {
+                await refresh(reloading: true)
+            }
+        }
+        .task(id: runID) {
+            for await _ in AppRefreshEvents.stream(
+                names: [UnifiedDownloadService.downloadCompletedNotification],
+                debounce: .milliseconds(150)
+            ) {
+                await refresh(reloading: false)
+            }
+        }
+        // Server books found by a run are not stored yet, so their saved state is read when the listing lands.
+        .onChange(of: isListing) { _, listing in
+            if !listing { Task { await refresh(reloading: false) } }
+        }
+    }
+
+    private func title(_ status: SeriesDownloadStatus, phase: Phase) -> String {
+        switch phase {
+        case .listing: "Queued"
+        case .downloading: "\(status.downloaded.formatted()) of \(status.total.formatted())"
+        case .complete: "Available offline"
+        case .failed: "Try again"
+        case .idle: "Download series"
+        }
+    }
+
+    private func caption(_ status: SeriesDownloadStatus) -> String? {
+        if let notice = engine.downloads.seriesDownloadNotice(runID) { return notice }
+        var parts: [String] = []
+        if hasUnlistedBooks { parts.append("Couldn't list the whole series") }
+        if status.downloaded > 0, !status.isComplete, status.remaining > 0 {
+            parts.append("\(status.downloaded.formatted()) of \(status.total.formatted()) available offline")
+        }
+        if status.failed > 0 { parts.append("\(status.failed.formatted()) failed") }
+        if status.unsupported > 0 { parts.append("\(status.unsupported.formatted()) can't be downloaded") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func accessibilityText(_ status: SeriesDownloadStatus, phase: Phase) -> String {
+        let saved = "\(status.downloaded.formatted()) of \(status.total.formatted()) available offline"
+        let stop = engine.downloads.isSeriesDownloadRunning(runID) ? ". Stop download" : ""
+        switch phase {
+        case .listing: return "Queued\(stop)"
+        case .downloading: return "Downloading series, \(saved)\(stop)"
+        case .complete: return "Series available offline"
+        case .failed: return "Series download incomplete, \(saved). Try again"
+        case .idle: return "Download series for offline, \(saved)"
+        }
+    }
+
+    @ViewBuilder
+    private func glyph(_ status: SeriesDownloadStatus, phase: Phase) -> some View {
+        switch phase {
+        case .listing, .downloading:
+            ZStack {
+                Circle()
+                    .stroke(hearth.hairline, lineWidth: 2.5)
+                Circle()
+                    .trim(from: 0, to: max(status.progress, 0.02))
+                    .stroke(hearth.ember, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.linear, value: status.progress)
+            }
+            .frame(width: 15, height: 15)
+        case .complete:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(hearth.statusOK)
+        case .failed:
+            Image(systemName: "arrow.clockwise")
+        case .idle:
+            Image(systemName: "arrow.down.circle")
+        }
+    }
+
+    private func handleTap() {
+        if engine.downloads.isSeriesDownloadRunning(runID) {
+            confirmStop = true
+        } else if engine.downloads.isCellularWithDownloadsDisabled {
+            confirmCellular = true
+        } else {
+            start()
+        }
+    }
+
+    private func start(overrideCellular: Bool = false) {
+        PlatformHaptics.impact(.light)
+        let library = engine.library
+        engine.downloads.downloadSeries(id: runID, overrideCellular: overrideCellular) { [aggregate, mediaScope] in
+            var listing = await library.seriesDownloadListing(for: aggregate, mediaScope: mediaScope)
+            if !Task.isCancelled {
+                hasUnlistedBooks = !listing.unreachedSources.isEmpty
+                let known = Set(stored.map(\.uniqueId))
+                unstored = listing.books.filter { !known.contains($0.uniqueId) }
+            }
+            if aggregate.isComic { listing.books = ComicSeriesGrouping(books: listing.books).orderedBooks }
+            return listing
+        }
+    }
+
+    private func refresh(reloading: Bool) async {
+        if reloading {
+            let books = await engine.library.books(forSeries: aggregate, mediaScope: mediaScope)
+            guard !Task.isCancelled else { return }
+            stored = books
+        }
+        let ids = await engine.downloads.downloadedBookIDs(in: members)
+        guard !Task.isCancelled else { return }
+        downloadedIDs = ids
     }
 }
 
@@ -627,6 +835,7 @@ struct LibraryFilteredGridScreen: View {
     let overline: String
     let title: String
     var showsSeriesPosition = false
+    var seriesDownload: (aggregate: BrowseSeriesAggregate, mediaScope: [String])? = nil
     let fetch: @MainActor () async -> [Book]
 
     @Environment(EnveEngine.self) private var engine
@@ -638,17 +847,22 @@ struct LibraryFilteredGridScreen: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    HStack(alignment: .bottom, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Overline(overline)
-                            Text(title)
-                                .font(.hearthDisplay(28))
-                                .foregroundStyle(hearth.text)
-                                .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .bottom, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Overline(overline)
+                                Text(title)
+                                    .font(.hearthDisplay(28))
+                                    .foregroundStyle(hearth.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                            LibraryPlayAllButton(playableCount: playableBooks.count) {
+                                engine.playback.playAll(books, groupKey: "\(overline.lowercased()):\(title)")
+                            }
                         }
-                        Spacer(minLength: 0)
-                        LibraryPlayAllButton(playableCount: playableBooks.count) {
-                            engine.playback.playAll(books, groupKey: "\(overline.lowercased()):\(title)")
+                        if let seriesDownload {
+                            SeriesDownloadButton(aggregate: seriesDownload.aggregate, mediaScope: seriesDownload.mediaScope)
                         }
                     }
                     .padding(.horizontal, 24)

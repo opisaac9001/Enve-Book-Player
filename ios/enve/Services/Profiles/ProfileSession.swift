@@ -16,11 +16,11 @@ final class ProfileSession {
 
     let profile: FamilyProfile
     #if os(iOS)
-    private var clubsStorage: ClubsStore?
-    var clubs: ClubsStore? {
-        guard profile.role == .adult, !isRetired, let url = ClubsAPI.configuredURL else { return nil }
+    private var clubsStorage: ClubConnectionStore?
+    var clubs: ClubConnectionStore? {
+        guard profile.role == .adult, !isRetired else { return nil }
         if let clubsStorage { return clubsStorage }
-        let store = ClubsStore(profileID: profile.id, defaults: defaults, url: url)
+        let store = ClubConnectionStore(profileID: profile.id, defaults: defaults)
         clubsStorage = store
         store.bindPlayback { [weak self] in self?.playback.composition.controller.snapshots }
         return store
@@ -93,6 +93,7 @@ final class ProfileSession {
     let listeningStats: ListeningStatsTracker
     let readingStats: ReadingStatsTracker
     let downloads: UnifiedDownloadService
+    let seriesDownloadQueue: SeriesDownloadQueueStore
     let downloadActivity: ProfileDownloadActivity
     let registry: PluginRegistry
     let autoSaver = ProgressAutoSaver()
@@ -302,6 +303,25 @@ final class ProfileSession {
         }
         return queue
     }()
+    private var didCreateGrimmoryReadingSessions = false
+    lazy var grimmoryReadingSessions: GrimmoryReadingSessionOutbox = {
+        didCreateGrimmoryReadingSessions = true
+        return GrimmoryReadingSessionOutbox(
+            fileURL: storage.applicationSupportDirectory.appending(
+                path: "Enve/ReadingState/grimmory-reading-sessions.json"
+            ),
+            resolveEndpoint: { [providerConnections] id in
+                guard let connection = providerConnections.connections.first(where: { $0.id == id }),
+                    connection.type == .booklore
+                else { return .removed }
+                guard let endpoint = providerConnections.provider(for: id) as? any GrimmoryReadingSessionEndpoint else {
+                    return .unavailable
+                }
+                return .available(endpoint)
+            },
+            isEnabled: { [unowned self] in !isRetired && serverSyncEnabled && progress.syncProgressToServer }
+        )
+    }()
     private var didCreateSync = false
     lazy var sync: SyncCoordinator = {
         didCreateSync = true
@@ -440,6 +460,7 @@ final class ProfileSession {
             bookQuerying: appState.bookStore, bookWriting: appState.bookStore, libraryCache: appState,
             clientCertificate: clientCertificate
         )
+        seriesDownloadQueue = SeriesDownloadQueueStore(storage: storage)
         appState.bind(to: self)
         configureProviderFactories()
         providerConnections.syncProviders()
@@ -452,15 +473,18 @@ final class ProfileSession {
         hasStarted = true
         playback.autoSleep.start()
         downloads.start()
+        if seriesDownloadQueue.hasPendingBatches { engine.downloads.restoreSeriesDownloads() }
         configureSyncPlugins()
         #if os(iOS)
         _ = clubs
+        engine.grimmoryUploads.resumeLinking()
         #endif
         appState.start()
         sessionManager.start()
         sync.startAppIntegration()
         bookEdits.start()
         Task { await bookEdits.flush() }
+        Task { await grimmoryReadingSessions.flush() }
     }
 
     func retire() async {
@@ -492,6 +516,7 @@ final class ProfileSession {
         #endif
         await autoSaver.retire()
         if didCreateBookEdits { await bookEdits.retire() }
+        if didCreateGrimmoryReadingSessions { await grimmoryReadingSessions.retire() }
         if didCreateCloudProgress { await cloudProgress.retire() }
         if didCreateKoreaderSink { koreaderSink.retire() }
         sessionManager.retire()

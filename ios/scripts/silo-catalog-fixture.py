@@ -5,9 +5,39 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-state = {"requests": [], "mode": "ready", "count": 120, "mixed": False, "expired": []}
+state = {"requests": [], "mode": "ready", "count": 120, "names": 230, "mixed": False, "expired": []}
 user = {"id": "7", "username": "fixture", "email": "", "role": "user", "permissions": [],
         "download_allowed": True, "password_change_required": False}
+
+
+VOCABULARY_CAP = 1000
+GROUP_CURSOR = "groups-"
+
+
+def library_kind(lib):
+    return "ebook" if state["mixed"] and lib == "4" else "audiobook"
+
+
+# Two names carry the books; the rest exist only to push each directory past one page.
+def directory(lib, facet):
+    kind = library_kind(lib)
+    if facet == "narrator" and kind == "ebook":
+        return []
+    label = "Ebook" if kind == "ebook" else "Fixture"
+    booked = {"author": ["Early Author", "Beyond Preview Author"], "narrator": ["Fixture Narrator"],
+              "series": ["Fixture Series"]}[facet]
+    noun = {"author": "Author", "narrator": "Narrator", "series": "Series"}[facet]
+    return sorted(booked + [f"{label} {noun} {i:03}" for i in range(state["names"])], key=str.lower)
+
+
+def scoped_names(query, facet):
+    libs = query.get("library_id") or ["3", "4"]
+    media = query.get("type", [None])[0]
+    names = set()
+    for lib in libs:
+        if media is None or media == library_kind(lib):
+            names.update(directory(lib, facet))
+    return sorted(names, key=str.lower)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -55,16 +85,45 @@ class Handler(BaseHTTPRequestHandler):
                                           "sort_order": i, "box_sets_enabled": False} for i in [3, 4]]})
         if url.path == "/api/v2/catalog/search/capabilities":
             return self.reply({"facet_value_search": True})
+        if url.path == "/api/v2/catalog/audiobook-groups":
+            lib = query.get("library_id", [""])[0]
+            facet = query.get("group_by", [""])[0]
+            cursor = query.get("cursor", [None])[0]
+            if lib not in ["3", "4"] or library_kind(lib) != "audiobook" or facet not in ["author", "narrator", "series"]:
+                return self.problem(422, "validation")
+            if cursor is not None and not (cursor.startswith(GROUP_CURSOR) and cursor[len(GROUP_CURSOR):].isdigit()):
+                return self.problem(400, "invalid_cursor")
+            if state["mode"] == "names_page_failure" and cursor:
+                return self.problem(503)
+            prefix = query.get("q", [""])[0].lower()
+            names = [name for name in directory(lib, facet) if name.lower().startswith(prefix)]
+            start = int(cursor[len(GROUP_CURSOR):]) if cursor else 0
+            end = min(start + min(int(query.get("limit", ["50"])[0]), 200), len(names))
+            page = {"has_more": end < len(names)}
+            if page["has_more"]:
+                page["next_cursor"] = GROUP_CURSOR + str(end)
+            return self.reply({"items": [{"name": name, "item_count": 1, "total_duration_seconds": 600,
+                                          "in_progress_count": 0, "finished_count": 0, "poster_urls": []}
+                                         for name in names[start:end]],
+                               "page": page, "total": len(names), "total_exact": query.get("skip_total") != ["true"]})
         if url.path == "/api/v2/catalog/filters":
-            return self.reply({"authors": ["Early Author", "Beyond Preview Author"],
-                               "narrators": ["Fixture Narrator"], "series": ["Fixture Series"]})
+            return self.reply({"genres": ["Fiction", "History"], "studios": [], "networks": [], "countries": [],
+                               "original_languages": ["en"], "content_ratings": [],
+                               "authors": scoped_names(query, "author")[:VOCABULARY_CAP],
+                               "narrators": scoped_names(query, "narrator")[:VOCABULARY_CAP],
+                               "series": scoped_names(query, "series")[:VOCABULARY_CAP]})
         if url.path == "/api/v2/catalog/filters/search":
-            values = {"author": ["Early Author", "Beyond Preview Author"], "narrator": ["Fixture Narrator"],
-                      "series": ["Fixture Series"], "genre": ["Fiction", "History"], "original_language": ["en"]}
+            facet = query.get("facet", [""])[0]
             search = query.get("q", [""])[0].lower()
-            return self.reply({"values": [{"value": value, "count": 60}
-                                         for value in values.get(query.get("facet", [""])[0], [])
-                                         if search in value.lower()], "values_has_more": False})
+            limit = min(int(query.get("limit", ["20"])[0]), 100)
+            if facet in ["author", "narrator", "series"]:
+                values = [value for value in scoped_names(query, facet) if value.lower().startswith(search)]
+            else:
+                values = [value for value in {"genre": ["Fiction", "History"], "original_language": ["en"]}.get(facet, [])
+                          if search in value.lower()]
+            return self.reply({"matches": values[:limit] if search else [], "has_more": len(values) > limit,
+                               "values": [{"value": value, "count": 60} for value in values[:limit]],
+                               "values_has_more": len(values) > limit})
         if url.path in ["/api/v2/catalog", "/api/v2/catalog/query"]:
             cursor = query.get("cursor", [None])[0]
             if state["mode"] == "failure" or (state["mode"] == "page_failure" and cursor):
@@ -100,6 +159,8 @@ class Handler(BaseHTTPRequestHandler):
             items = [x for x in items if search in x["title"].lower()
                      and (media_filter is None or x["type"] == media_filter)
                      and all(any(matches(rule, x) for rule in group["rules"]) for group in groups)]
+            if cursor is not None and not cursor.isdigit():
+                return self.problem(400, "invalid_cursor")
             start = int(cursor or "0")
             limit = int(query.get("limit", ["50"])[0])
             end = min(start + limit, len(items))
@@ -133,6 +194,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=57881)
     parser.add_argument("--books-per-library", type=int, default=120)
+    parser.add_argument("--names-per-directory", type=int, default=230)
     args = parser.parse_args()
     state["count"] = args.books_per_library
+    state["names"] = args.names_per_directory
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

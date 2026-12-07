@@ -163,6 +163,9 @@ final class LibraryModel {
     private(set) var isLoadingRemoteFacet = false
     private(set) var remoteFacetError: String?
     private(set) var remoteFacetSearch = ""
+    private(set) var isLoadingMoreRemoteFacet = false
+    private(set) var remoteFacetPageError: String?
+    private var remoteFacetCursor: RemoteCatalogFacetCursor?
     @ObservationIgnored private var remoteFacetKey: RemoteFacetKey?
     @ObservationIgnored private var remoteFacetTask: Task<Void, Never>?
 
@@ -1454,12 +1457,45 @@ final class LibraryModel {
                 remoteFacetKey == key, currentRemoteFacetKey == key else { return }
             remoteFacetValues = result.options.values
             remoteFacetHasMore = result.options.hasMore
+            remoteFacetCursor = result.next
             remoteFacetError = result.issues.isEmpty ? nil : result.issues.map { issue in
                 issue.message.map { "\(issue.sourceName): \($0)" } ?? "\(issue.sourceName) couldn't be reached."
             }
             .joined(separator: "\n")
             isLoadingRemoteFacet = false
         }
+    }
+
+    var canLoadMoreRemoteFacet: Bool { remoteFacetCursor != nil }
+
+    // Every reset cancels this task, so a completion that is neither cancelled nor re-keyed still owns the list it extends.
+    @discardableResult
+    func loadMoreRemoteFacet() -> Task<Void, Never>? {
+        guard let key = remoteFacetKey, key == currentRemoteFacetKey, let cursor = remoteFacetCursor,
+            !isLoadingRemoteFacet, !isLoadingMoreRemoteFacet else { return nil }
+        let library = (profileSession?.engine ?? EnveEngine.shared).library
+        isLoadingMoreRemoteFacet = true
+        remoteFacetPageError = nil
+        remoteFacetTask = Task { [weak self, profileSession] in
+            defer { withExtendedLifetime(profileSession) {} }
+            let result = await library.remoteCatalogFacetValues(
+                mediaType: key.mediaType, facet: key.facet, search: key.search, after: cursor
+            )
+            guard let self, !Task.isCancelled, profileSession?.isRetired != true, remoteFacetKey == key else { return }
+            isLoadingMoreRemoteFacet = false
+            guard currentRemoteFacetKey == key else {
+                scheduleReload()
+                return
+            }
+            remoteFacetValues = key.facet.sortedDirectoryValues(remoteFacetValues + result.options.values)
+            remoteFacetHasMore = remoteFacetHasMore || result.options.hasMore
+            remoteFacetCursor = result.next
+            remoteFacetPageError = result.issues.isEmpty ? nil : result.issues.map { issue in
+                issue.message.map { "\(issue.sourceName): \($0)" } ?? "\(issue.sourceName) couldn't be reached."
+            }
+            .joined(separator: "\n")
+        }
+        return remoteFacetTask
     }
 
     private func resetRemoteFacet(isLoading: Bool) {
@@ -1469,6 +1505,9 @@ final class LibraryModel {
         remoteFacetValues = []
         remoteFacetHasMore = false
         remoteFacetError = nil
+        remoteFacetCursor = nil
+        remoteFacetPageError = nil
+        isLoadingMoreRemoteFacet = false
         isLoadingRemoteFacet = isLoading
     }
 

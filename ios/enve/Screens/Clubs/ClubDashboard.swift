@@ -6,6 +6,7 @@ struct ClubDashboard: View {
     let session: ProfileSession
     let account: ClubAccount
     let clubID: String
+    var initialSection: Section? = nil
     let closeClubs: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -18,9 +19,10 @@ struct ClubDashboard: View {
     @State private var editor: ReadEditor?
     @State private var error: String?
     @State private var changing = false
+    @State private var openedInitialSection = false
 
-    private enum Section: String, CaseIterable, Identifiable {
-        case now = "Now Reading", activity = "Activity", next = "Next Up", history = "History"
+    enum Section: String, CaseIterable, Identifiable {
+        case now = "Now Reading", sessions = "Sessions", activity = "Activity", next = "Next Up", history = "History"
         var id: String { rawValue }
     }
 
@@ -44,8 +46,12 @@ struct ClubDashboard: View {
         }
     }
 
-    private var isHost: Bool { club?.ownerID == account.id }
+    private var canManage: Bool { club.map { store.canManage($0) } ?? false }
+    private var isOwner: Bool { club?.ownerID == account.id }
+    private var isMember: Bool { club?.members.contains { $0.id == account.id } ?? false }
     private var base: String { "clubs/\(clubID)" }
+    private var supportsSessions: Bool { store.discovery?.features.contains("reading-sessions") == true }
+    private var availableSections: [Section] { Section.allCases.filter { $0 != .sessions || supportsSessions } }
 
     var body: some View {
         ClubPage {
@@ -54,9 +60,15 @@ struct ClubDashboard: View {
                 sections
                 switch tab {
                 case .now: nowReading(club)
+                case .sessions:
+                    if supportsSessions {
+                        ClubSessionsView(store: store, account: account, club: club)
+                    } else {
+                        ClubNote("This server doesn’t offer reading sessions.")
+                    }
                 case .activity: activity(club)
                 case .next:
-                    ClubNextUpView(store: store, account: account, clubID: clubID, isHost: isHost) { nominee, pollID in
+                    ClubNextUpView(store: store, account: account, clubID: clubID, isHost: canManage) { nominee, pollID in
                         editor = .winner(nominee, pollID)
                     }
                 case .history: history(club)
@@ -77,6 +89,11 @@ struct ClubDashboard: View {
             }
         }
         .refreshable { await reload() }
+        .onAppear {
+            guard !openedInitialSection else { return }
+            openedInitialSection = true
+            if let initialSection, availableSections.contains(initialSection) { tab = initialSection }
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -106,7 +123,7 @@ struct ClubDashboard: View {
     private var sections: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(Section.allCases) { choice in
+                ForEach(availableSections) { choice in
                     HearthChip(title: choice.rawValue, isSelected: tab == choice) { tab = choice }
                 }
             }
@@ -122,7 +139,7 @@ struct ClubDashboard: View {
         } else {
             ClubPanel {
                 Text("Choose the first book").font(.headline)
-                if isHost { startMenu }
+                if canManage { startMenu }
                 else { Text("The host can add a book or start a vote in Next Up.").foregroundStyle(.secondary) }
             }
         }
@@ -183,18 +200,22 @@ struct ClubDashboard: View {
         }
     }
 
-    private var clubMenu: some View {
-        Menu {
-            if isHost {
-                Button("Invite Members", systemImage: "person.badge.plus") { showInvite = true }
-                startMenu
-                Button("Revoke Invitation", systemImage: "link.badge.plus", role: .destructive) { action = .revoke }
-                Button("Delete Club", systemImage: "trash", role: .destructive) { action = .delete }
-            } else {
-                Button("Leave Club", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { action = .leave }
-            }
-        } label: { Image(systemName: "ellipsis.circle") }
-        .accessibilityLabel("Club actions")
+    // A host hands the club over before leaving; an administrator who never joined has nothing to leave.
+    @ViewBuilder private var clubMenu: some View {
+        if canManage || isMember {
+            Menu {
+                if canManage {
+                    Button("Invite Members", systemImage: "person.badge.plus") { showInvite = true }
+                    startMenu
+                    Button("Revoke Invitation", systemImage: "link.badge.plus", role: .destructive) { action = .revoke }
+                    Button("Delete Club", systemImage: "trash", role: .destructive) { action = .delete }
+                }
+                if isMember, !isOwner {
+                    Button("Leave Club", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { action = .leave }
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .accessibilityLabel("Club actions")
+        }
     }
 
     private var startMenu: some View {
@@ -208,7 +229,7 @@ struct ClubDashboard: View {
         let blocked = club.blockedIDs.contains(member.id)
         return Menu {
             Button(blocked ? "Unblock Member" : "Block Member", systemImage: "hand.raised") { action = .block(member, blocked) }
-            if isHost {
+            if canManage {
                 Button("Transfer Hosting", systemImage: "person.badge.key") { action = .handoff(member) }
                 Button("Remove from Club", systemImage: "person.badge.minus", role: .destructive) { action = .remove(member) }
             }
@@ -226,11 +247,12 @@ struct ClubDashboard: View {
                             .accessibilityIdentifier("clubs-active-invite")
                         Text("Expires \(invitation.expiresAt.formatted(date: .abbreviated, time: .shortened))")
                             .font(.footnote).foregroundStyle(.secondary)
-                        ShareLink(item: invitation.shareText) { Label("Share Invitation", systemImage: "square.and.arrow.up") }
+                        ShareLink(item: store.shareText(for: invitation)) { Label("Share Invitation", systemImage: "square.and.arrow.up") }
                             .buttonStyle(.borderedProminent)
                     }
                 }
                 Text("Anyone with the active invitation can join. A new code replaces the previous one.").foregroundStyle(.secondary)
+                ClubNote(inviteScope)
                 Button(invitation == nil ? "Generate Invite Code" : "Replace Invite Code") { generateInvite() }
                     .buttonStyle(.bordered).disabled(changing)
                 if let error { ClubErrorLine(message: error) }
@@ -238,6 +260,15 @@ struct ClubDashboard: View {
             .navigationTitle("Invitation")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showInvite = false } } }
+        }
+    }
+
+    private var inviteScope: String {
+        let host = store.origin.displayHost
+        switch store.discovery?.registration {
+        case .invite: return "This invitation works on \(host). Friends without a profile there also need a sign-up invitation from its administrator."
+        case .closed: return "This invitation works on \(host), which isn’t accepting new profiles. Only people who already have one can join."
+        case .open, nil: return "This invitation works on \(host). Friends connect to that server, then join with the code."
         }
     }
 
@@ -273,7 +304,7 @@ struct ClubDashboard: View {
         case .leave: "You’ll lose access to this club’s reading plan and discussions."
         case .delete: "The reading plan, discussions, and history will be deleted for everyone."
         case .revoke: "The current invitation will stop working."
-        case .handoff: "The new host will manage invitations, the plan, and membership."
+        case .handoff: "The new host will manage invitations, the plan, and membership. They need hosting permission on this server."
         case .remove: "This member will lose access to the club and its invitations."
         case .block(_, let blocked): blocked ? "You’ll be able to see their posts and reactions again." : "You’ll stop seeing each other’s posts and reactions."
         }

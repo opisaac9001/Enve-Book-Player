@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Build a shareable cover collage from Journal recaps. In the EPUB reader, preview a Librarian citation in place or jump to its source.
+- Upload downloaded EPUBs to Grimmory, queue series downloads, and check library health in Settings.
+- Connect multiple Book Clubs servers and open clubs from Settings. The companion server adds community and browser reading features.
+- Use the player side by side on a closed Duo in landscape and retain the Readium spread layout when chapters change.
+- Export sanitized diagnostic logs from Report an Issue.
+
 - Browse and search Silo libraries a page at a time. Connecting a source or refreshing Home fetches recent books without waiting for a full library import.
 - Recover Plex connections and refresh server progress before resuming a book.
 - Queue offline BookOrbit edits and add smart library filters and Book Drop.

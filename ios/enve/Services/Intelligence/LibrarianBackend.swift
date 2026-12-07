@@ -26,14 +26,14 @@ final class FoundationModelsLibrarianBackend: LibrarianBackend {
     func availabilityMessage() -> String? {
         #if os(iOS)
         guard #available(iOS 26.0, *) else {
-            return "Apple Intelligence requires iOS 26 or later. Connect a local server in Settings to use the Librarian on this device."
+            return "Apple Intelligence requires iOS 26 or later. Choose an AI server in Settings to use the Librarian on this device."
         }
         switch SystemLanguageModel.default.availability {
         case .available:
             return nil
         case .unavailable(.deviceNotEligible):
             return
-                "Apple Intelligence requires newer iPhone hardware. Connect a local server in Settings to use the Librarian on this device."
+                "Apple Intelligence requires newer iPhone hardware. Choose an AI server in Settings to use the Librarian on this device."
         case .unavailable(.appleIntelligenceNotEnabled):
             return "Turn on Apple Intelligence in Settings to use Enve Librarian."
         case .unavailable(.modelNotReady):
@@ -85,7 +85,7 @@ final class OpenAICompatibleLibrarianBackend: LibrarianBackend {
     private init() {}
 
     let id = "server"
-    let displayName = "Local Server"
+    let displayName = "AI Server"
     let contextBudgetCharacters = 24_000
     let keepsDataOnDevice = false
 
@@ -113,24 +113,27 @@ final class OpenAICompatibleLibrarianBackend: LibrarianBackend {
         authorize(&request)
         request.httpBody = try JSONEncoder().encode(
             WireRequest(
-                model: settings.librarianServerModel,
+                model: settings.librarianServerModel.trimmingCharacters(in: .whitespacesAndNewlines),
                 messages: messages,
-                stream: true,
-                temperature: 0.2,
-                max_tokens: 800,
-                reasoning_effort: "none"
+                stream: true
             )
         )
 
         let (bytes, response) = try await Self.makeSession().bytes(for: request)
         guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
             throw EnveLibrarianError.backendUnavailable(
-                "The local server returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)."
+                "The AI server returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)."
             )
         }
 
+        let streaming = http.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("text/event-stream") == true
         var answer = ""
+        var jsonResponse = ""
         for try await line in bytes.lines {
+            if !streaming, !line.hasPrefix("data:") {
+                jsonResponse += line
+                continue
+            }
             let payload =
                 line.hasPrefix("data:")
                 ? line.dropFirst(5).trimmingCharacters(in: .whitespaces)
@@ -143,9 +146,14 @@ final class OpenAICompatibleLibrarianBackend: LibrarianBackend {
             else { continue }
             answer += content
         }
+        if answer.isEmpty, let data = jsonResponse.data(using: .utf8),
+            let completion = try? JSONDecoder().decode(CompletionResponse.self, from: data)
+        {
+            answer = completion.choices.first?.message.content ?? ""
+        }
         let cleaned = Self.strippingThinkBlocks(answer).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else {
-            throw EnveLibrarianError.backendUnavailable("The local server did not return an answer.")
+            throw EnveLibrarianError.backendUnavailable("The AI server did not return an answer.")
         }
         return cleaned
     }
@@ -159,7 +167,7 @@ final class OpenAICompatibleLibrarianBackend: LibrarianBackend {
         let (data, response) = try await Self.makeSession().data(for: request)
         guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
             throw EnveLibrarianError.backendUnavailable(
-                "The local server returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)."
+                "The AI server returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)."
             )
         }
         return try JSONDecoder().decode(ModelsResponse.self, from: data).data.map(\.id)
@@ -176,7 +184,16 @@ final class OpenAICompatibleLibrarianBackend: LibrarianBackend {
         cfg.timeoutIntervalForRequest = 300
         cfg.timeoutIntervalForResource = 600
         cfg.waitsForConnectivity = true
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: NoRedirects(), delegateQueue: nil)
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        nonisolated func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
     }
 
     private static func strippingThinkBlocks(_ text: String) -> String {
@@ -195,15 +212,19 @@ final class OpenAICompatibleLibrarianBackend: LibrarianBackend {
         let model: String
         let messages: [WireMessage]
         let stream: Bool
-        let temperature: Double
-        let max_tokens: Int
-
-        let reasoning_effort: String
     }
 
     private struct ModelsResponse: Decodable {
         struct Entry: Decodable { let id: String }
         let data: [Entry]
+    }
+
+    private struct CompletionResponse: Decodable {
+        struct Choice: Decodable {
+            struct Message: Decodable { let content: String? }
+            let message: Message
+        }
+        let choices: [Choice]
     }
 
     private struct StreamChunk: Decodable {
@@ -216,10 +237,20 @@ final class OpenAICompatibleLibrarianBackend: LibrarianBackend {
 }
 
 func normalizedLibrarianServerURL(_ raw: String) -> URL? {
-    var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !value.isEmpty else { return nil }
-    if !value.contains("://") { value = "http://" + value }
-    while value.hasSuffix("/") { value.removeLast() }
-    if !value.hasSuffix("/v1") { value += "/v1" }
-    return URL(string: value)
+    let explicitScheme = value.contains("://")
+
+    guard var parts = URLComponents(string: explicitScheme ? value : "https://" + value),
+        let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+        let host = parts.host?.lowercased(), !host.isEmpty,
+        parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil
+    else { return nil }
+
+    parts.scheme = !explicitScheme && NetworkHostUtils.isLocalNetworkHost(host) ? "http" : scheme
+    parts.host = host
+    while parts.path.hasSuffix("/") { parts.path.removeLast() }
+    if parts.path.hasSuffix("/chat/completions") { parts.path.removeLast("/chat/completions".count) }
+    if parts.path.isEmpty { parts.path = "/v1" }
+    return parts.url
 }

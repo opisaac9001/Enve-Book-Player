@@ -173,18 +173,21 @@ struct LibrarianMessage: Identifiable, Codable, Equatable, Sendable {
     let text: String
     let scope: BookIntelligenceScope?
     let createdAt: Date
+    let readingCitations: [LibrarianReadingCitation]?
 
     init(
         id: UUID = UUID(),
         role: Role,
         text: String,
         scope: BookIntelligenceScope? = nil,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        readingCitations: [LibrarianReadingCitation]? = nil
     ) {
         self.id = id
         self.role = role
         self.text = text
         self.scope = scope
         self.createdAt = createdAt
+        self.readingCitations = readingCitations
     }
 }

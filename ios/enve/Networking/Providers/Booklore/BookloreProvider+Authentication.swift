@@ -26,8 +26,14 @@ extension BookloreProvider {
         )
     }
 
-    func send(_ request: URLRequest, allowCloudflareRefresh: Bool = true) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await transport.data(for: request)
+    func send(_ request: URLRequest, uploadFile: URL? = nil, allowCloudflareRefresh: Bool = true) async throws -> (Data, HTTPURLResponse) {
+        let data: Data
+        let response: URLResponse
+        if let uploadFile {
+            (data, response) = try await transport.upload(for: request, fromFile: uploadFile)
+        } else {
+            (data, response) = try await transport.data(for: request)
+        }
         guard let httpResponse = response as? HTTPURLResponse else {
             throw ProviderError.invalidResponse
         }
@@ -40,7 +46,7 @@ extension BookloreProvider {
                 if let cookie = connection.customHeaders?[CloudflareAccessHeaders.cookieHeader] {
                     retry.setValue(cookie, forHTTPHeaderField: CloudflareAccessHeaders.cookieHeader)
                 }
-                return try await send(retry, allowCloudflareRefresh: false)
+                return try await send(retry, uploadFile: uploadFile, allowCloudflareRefresh: false)
             }
             let endpoint = request.url?.path ?? "request"
             throw ProviderError.serverError(
@@ -97,7 +103,7 @@ extension BookloreProvider {
         AppLogger.network.info("Updated Booklore Cookie header from server response")
     }
 
-    func performAuthorizedRequest(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func performAuthorizedRequest(_ request: URLRequest, uploadFile: URL? = nil) async throws -> (Data, HTTPURLResponse) {
         if let token = connection.token,
             let jwt = BookloreJWT(token),
             jwt.isExpiring(buffer: 60),
@@ -118,7 +124,7 @@ extension BookloreProvider {
 
         var authedRequest = request
         addAuthHeaders(&authedRequest)
-        let (data, response) = try await send(authedRequest)
+        let (data, response) = try await send(authedRequest, uploadFile: uploadFile)
         if response.statusCode != 401 {
             return (data, response)
         }
@@ -126,7 +132,7 @@ extension BookloreProvider {
         var currentRequest = request
         addAuthHeaders(&currentRequest)
         if currentRequest.value(forHTTPHeaderField: "Authorization") != authedRequest.value(forHTTPHeaderField: "Authorization") {
-            return try await send(currentRequest)
+            return try await send(currentRequest, uploadFile: uploadFile)
         }
 
         if shouldAttemptTokenRefresh() {
@@ -136,7 +142,7 @@ extension BookloreProvider {
                 notifyTokenUpdated()
                 var retry = request
                 addAuthHeaders(&retry)
-                return try await send(retry)
+                return try await send(retry, uploadFile: uploadFile)
             }
         }
 
@@ -152,7 +158,7 @@ extension BookloreProvider {
 
         var retry = request
         addAuthHeaders(&retry)
-        return try await send(retry)
+        return try await send(retry, uploadFile: uploadFile)
     }
 
     func performAuthorizedDownload(

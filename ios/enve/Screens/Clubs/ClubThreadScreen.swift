@@ -88,7 +88,7 @@ struct ClubThreadScreen: View {
     private var threadPath: String { base + "/threads/" + (checkpoint?.id ?? "general") }
     private var heading: String { checkpoint?.label ?? "General Discussion" }
     private var canPost: Bool { !archived && read.closedAt == nil }
-    private var canEditPrompt: Bool { discussionTools && canPost && club.ownerID == account.id }
+    private var canEditPrompt: Bool { discussionTools && canPost && store.canManage(club) }
 
     var body: some View {
         ClubPage {
@@ -207,7 +207,7 @@ struct ClubThreadScreen: View {
                 Menu {
                     if canPost { Button("Reply", systemImage: "arrowshape.turn.up.left") { sheet = .compose(post) } }
                     if post.authorID != account.id { Button("Report Post", systemImage: "flag") { sheet = .report(post) } }
-                    if post.authorID == account.id || club.ownerID == account.id {
+                    if post.authorID == account.id || store.canManage(club) {
                         Button("Delete Post", systemImage: "trash", role: .destructive) { removing = .post(post) }
                     }
                 } label: { Image(systemName: "ellipsis").padding(8) }
@@ -254,12 +254,12 @@ struct ClubThreadScreen: View {
             if let chapter = post.passageChapter { Text(chapter).font(.caption).foregroundStyle(.secondary) }
             if let book, book.mediaType == .ebook, session.preferences.readingEnabled {
                 Button("Find in My Copy", systemImage: "magnifyingglass") {
-                    store.queueBook(book, passage: passage)
+                    session.clubs?.queueBook(book, passage: passage)
                     closeClubs()
                 }
             } else if let book, let chapter = matchingChapter(post, book: book) {
                 Button("Play This Chapter", systemImage: "play.circle") {
-                    store.queueBook(book, position: chapter.start)
+                    session.clubs?.queueBook(book, position: chapter.start)
                     closeClubs()
                 }
             }

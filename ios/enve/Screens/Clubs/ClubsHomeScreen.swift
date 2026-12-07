@@ -1,122 +1,247 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 struct ClubsHomeScreen: View {
-    let store: ClubsStore
+    let connections: ClubConnectionStore
     let session: ProfileSession
-    var initialCode: String? = nil
+    var invitation: ClubInvitationLink? = nil
     var initialBook: Book? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.hearth) private var hearth
     @State private var path: [Route] = []
     @State private var pendingPath: [Route]?
     @State private var destination: Destination?
-    @State private var name = ""
-    @State private var recoveryKey = ""
-    @State private var creatingAccount = true
-    @State private var busy = false
-    @State private var loaded = false
-    @State private var handledInitialRoute = false
-    @State private var supportsFeed = false
+    @State private var loadedSession: String?
     @State private var error: String?
+    @State private var invite: ClubInvitationLink?
+    @State private var inviteOrigin: ClubOrigin?
+    @State private var startedInvitation = false
+    @State private var joinOffered = false
+    @State private var createOffered = false
+    @State private var newProfile: ClubOrigin?
+    @State private var landing: Route?
+    @State private var unreadNotifications: (session: String, count: Int)?
 
     private enum Route: Hashable {
-        case club(String)
-        case discussion(ClubDiscussionLink)
+        case club(ClubOrigin, String)
+        case discussion(ClubOrigin, ClubDiscussionLink)
+        case notes(ClubOrigin)
+        case notifications(ClubOrigin)
+        case notificationTarget(ClubOrigin, ClubNotificationRoute)
     }
 
-    private enum Destination: String, Identifiable {
-        case create, join, account, feed
-        var id: String { rawValue }
+    private enum Destination: Identifiable {
+        case create(ClubsStore), join(ClubsStore, code: String), account(ClubsStore), feed(ClubsStore)
+        case servers, connect(ClubInvitationLink?)
+
+        var id: String {
+            switch self {
+            case .create: "create"
+            case .join: "join"
+            case .account: "account"
+            case .feed: "feed"
+            case .servers: "servers"
+            case .connect: "connect"
+            }
+        }
+
+        var needsSession: Bool {
+            switch self {
+            case .create, .join, .account, .feed: true
+            case .servers, .connect: false
+            }
+        }
+    }
+
+    private var sessionKey: String? {
+        guard let store = connections.selected, let account = store.account else { return nil }
+        return store.origin.id + "|" + account.id
+    }
+
+    private var loaded: Bool { loadedSession != nil && loadedSession == sessionKey }
+
+    private var inviteStore: ClubsStore? {
+        guard let invite else { return nil }
+        if let inviteOrigin { return connections.store(for: inviteOrigin) }
+        return connections.store(for: invite)
+    }
+
+    private var joinOfferKey: String? {
+        guard let invite, invite.clubCode != nil, !joinOffered, destination == nil,
+              let store = inviteStore, let account = store.account,
+              store.origin == connections.selected?.origin, !showsRecoveryKey(store) else { return nil }
+        return store.origin.id + "|" + account.id
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             ClubPage {
                 ClubHeading(overline: "Read together", title: "Book Clubs")
-                if let account = store.account {
-                    signedIn(account)
+                if let invite { invitationPanel(invite) }
+                if let store = connections.selected {
+                    serverMenu(store)
+                    if let error { ClubErrorLine(message: error) }
+                    if store.account != nil {
+                        signedIn(store)
+                    } else {
+                        ClubSignInView(store: store, invitation: inviteStore === store ? invite : nil) { event in
+                            signUp(event, on: store)
+                        }
+                        .id(store.origin)
+                    }
                 } else {
-                    signIn
+                    welcome
                 }
             }
             .navigationTitle("Book Clubs")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                if store.account != nil {
+                if let store = connections.selected, store.account != nil {
                     ToolbarItem(placement: .primaryAction) {
-                        Button { destination = .account } label: { Image(systemName: "person.crop.circle") }
+                        Button { destination = .account(store) } label: { Image(systemName: "person.crop.circle") }
                             .accessibilityLabel("Clubs account")
                     }
                 }
             }
-            .navigationDestination(for: Route.self) { route in
-                if let account = store.account {
-                    switch route {
-                    case .club(let id):
-                        ClubDashboard(store: store, session: session, account: account, clubID: id, closeClubs: { dismiss() })
-                    case .discussion(let link):
-                        ClubDiscussionLinkScreen(store: store, session: session, account: account, link: link, closeClubs: { dismiss() })
-                    }
-                }
+            .navigationDestination(for: Route.self) { route in routeScreen(route) }
+            .task { startInvitation() }
+            .task(id: sessionKey) { await startSession() }
+            .task(id: path.isEmpty) {
+                if path.isEmpty, loaded { await reload() }
             }
-            .task(id: store.account?.id) {
-                guard store.account != nil else { loaded = false; path = []; return }
-                if !handledInitialRoute {
-                    handledInitialRoute = true
-                    if initialCode != nil { destination = .join }
-                    else if initialBook != nil { destination = .create }
-                }
-                await reload()
-                let discovery: Features? = try? await store.request("discovery")
-                if !Task.isCancelled { supportsFeed = discovery?.features.contains("club-feed") == true }
+            .task(id: joinOfferKey) { offerJoin() }
+            .onChange(of: connections.selected?.origin) { _, _ in
+                path = []
+                error = nil
+                landing = nil
             }
-            .task(id: path.count) {
-                if path.isEmpty, loaded, store.account != nil { await reload() }
-            }
-            .refreshable { if store.account != nil { await reload() } }
+            .refreshable { await reload() }
             .sheet(item: $destination, onDismiss: openPendingClub) { destination in
                 switch destination {
-                case .create:
-                    ClubStartEditor(store: store, input: .create(initialBook), onSaved: openClub)
-                case .join:
-                    ClubJoinEditor(store: store, initialCode: initialCode ?? "", onJoined: openClub)
-                case .account:
-                    ClubAccountScreen(store: store)
-                case .feed:
-                    ClubActivityFeedScreen(store: store, onOpen: openFeedEvent)
+                case .create(let store):
+                    ClubStartEditor(store: store, input: .create(initialBook)) { openClub($0, on: store) }
+                case .join(let store, let code):
+                    ClubJoinEditor(store: store, initialCode: code) { id in
+                        if code == invite?.clubCode { invite = nil }
+                        openClub(id, on: store)
+                    }
+                case .account(let store):
+                    ClubAccountScreen(store: store) { error = $0 }
+                case .feed(let store):
+                    ClubActivityFeedScreen(store: store) { id, discussion in openClub(id, discussion: discussion, on: store) }
+                case .servers:
+                    ClubServersScreen(connections: connections)
+                case .connect(let link):
+                    ClubConnectScreen(connections: connections, invitation: link) { pasted in
+                        invite = pasted
+                        inviteOrigin = nil
+                        joinOffered = false
+                    }
                 }
             }
         }
         .tint(Hearth.accent)
     }
 
-    private func signedIn(_ account: ClubAccount) -> some View {
+    private var welcome: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ViewThatFits(in: .horizontal) {
-                HStack { clubActions }
-                VStack(alignment: .leading) { clubActions }
+            ClubPanel {
+                Text("Read the same book with friends")
+                    .font(.hearthDisplay(22, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("A book club lives on a server run by someone you know, or one you host yourself. Connect to it with its address or an invitation link.")
+                    .font(.hearthBody).foregroundStyle(hearth.textSecondary)
+                EmberButton(title: "Connect a Server", systemImage: "plus") { destination = .connect(nil) }
+                    .accessibilityIdentifier("clubs-connect-first")
+            }
+            ClubNote("Your library sign-ins stay on this device. Reading progress is shared only with clubs where you turn it on.")
+        }
+    }
+
+    private func serverMenu(_ store: ClubsStore) -> some View {
+        Menu {
+            ForEach(connections.instances) { instance in
+                Button {
+                    connections.select(instance.origin)
+                } label: {
+                    Label(instance.origin.displayHost, systemImage: instance.origin == store.origin ? "checkmark" : "server.rack")
+                }
+            }
+            Divider()
+            Button("Connect Another Server", systemImage: "plus") { destination = .connect(nil) }
+            Button("Manage Servers", systemImage: "slider.horizontal.3") { destination = .servers }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "server.rack").font(.hearthUI(17)).foregroundStyle(hearth.ember)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.origin.displayHost).font(.hearthUI(15, weight: .semibold)).foregroundStyle(hearth.text)
+                    Text(store.discovery?.name ?? "Book club server").font(.hearthCaption).foregroundStyle(hearth.textSecondary)
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down").font(.hearthUI(13, weight: .semibold)).foregroundStyle(hearth.textSecondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(minHeight: 52)
+            .background {
+                HearthChromeBackground(shape: .rounded(Hearth.radiusInner), fill: hearth.bgElevated, stroke: hearth.hairline,
+                                       tint: hearth.bgElevated)
+            }
+        }
+        .accessibilityLabel("Server, \(store.origin.displayHost)")
+        .accessibilityHint("Switch servers or connect another")
+        .accessibilityIdentifier("clubs-server-menu")
+    }
+
+    private func signedIn(_ store: ClubsStore) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if showsRecoveryKey(store), let key = store.recoveryKey { recoveryPanel(key, store: store) }
+            if let initialBook, loaded, !store.canCreateClubs {
+                ClubPanel {
+                    Text("Starting a club needs hosting permission").font(.hearthUI(17, weight: .semibold))
+                    ClubNote("Ask an administrator of \(store.origin.displayHost) to make you a host, then start a club for “\(initialBook.title)”.")
+                }
             }
             ViewThatFits(in: .horizontal) {
-                HStack { memberActions(account) }
-                VStack(alignment: .leading) { memberActions(account) }
+                HStack(spacing: 10) { clubActions(store) }
+                VStack(alignment: .leading, spacing: 10) { clubActions(store) }
             }
-            if let error { ClubErrorLine(message: error) }
-            if !loaded && error == nil {
-                ProgressView().accessibilityLabel("Loading clubs")
+            if loaded, !store.canCreateClubs, store.discovery?.supportsRoles == true {
+                ClubNote("Hosts start clubs on this server. Ask its administrator if you’d like to host one.")
+                    .accessibilityIdentifier("clubs-hosting-note")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { memberActions(store) }
+                VStack(alignment: .leading, spacing: 10) { memberActions(store) }
+            }
+            if !loaded {
+                if error == nil {
+                    ProgressView().accessibilityLabel("Loading clubs")
+                } else {
+                    QuietButton(title: "Try Again", systemImage: "arrow.clockwise") { Task { await reload() } }
+                }
             } else if store.clubSummaries.isEmpty {
                 ClubPanel {
-                    Text("Your reading group starts here.").font(.headline)
-                    Text("Start a private club or join friends with an invitation.").foregroundStyle(.secondary)
+                    Text("Your reading group starts here.").font(.hearthUI(17, weight: .semibold))
+                    Text(store.canCreateClubs ? "Start a private club or join friends with an invitation."
+                                              : "Join friends with a club invitation.")
+                        .font(.hearthBody).foregroundStyle(hearth.textSecondary)
                 }
             } else {
                 ForEach(store.clubSummaries) { club in
-                    NavigationLink(value: Route.club(club.id)) {
+                    NavigationLink(value: Route.club(store.origin, club.id)) {
                         ClubPanel {
-                            Label(club.name, systemImage: "books.vertical").font(.headline)
-                            if let current = club.currentTitle { Text(current).foregroundStyle(.secondary) }
+                            Label(club.name, systemImage: "books.vertical").font(.hearthUI(17, weight: .semibold))
+                            if let current = club.currentTitle {
+                                Text(current).font(.hearthBody).foregroundStyle(hearth.textSecondary)
+                            }
                         }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -124,90 +249,242 @@ struct ClubsHomeScreen: View {
         }
     }
 
-    private func memberActions(_ account: ClubAccount) -> some View {
-        Group {
-            if supportsFeed {
-                Button("Club Feed", systemImage: "text.bubble") { destination = .feed }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("clubs-feed")
-            }
-            NavigationLink {
-                ClubNotesScreen(store: store, account: account, source: .personal)
-            } label: {
-                Label("My Club Notes", systemImage: "note.text")
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("clubs-my-notes")
-        }
-    }
-
-    private struct Features: Decodable { let features: [String] }
-
-    private var clubActions: some View {
-        Group {
-            Button { destination = .create } label: { Label("Start a Club", systemImage: "plus") }
-                .buttonStyle(.borderedProminent)
+    @ViewBuilder private func clubActions(_ store: ClubsStore) -> some View {
+        if store.canCreateClubs {
+            EmberButton(title: "Start a Club", systemImage: "plus") { destination = .create(store) }
                 .accessibilityIdentifier("clubs-create")
-            Button { destination = .join } label: { Label("Join a Club", systemImage: "person.badge.plus") }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("clubs-join")
         }
-        .controlSize(.large)
+        QuietButton(title: "Join a Club", systemImage: "person.badge.plus") { destination = .join(store, code: "") }
+            .accessibilityIdentifier("clubs-join")
     }
 
-    private var signIn: some View {
-        ClubPanel {
-            Text(initialCode == nil ? "Read the same book with friends" : "You’re invited to an Enve book club")
-                .font(.headline)
-            Text("Members see your display name and what you share in the club. Use any copy of the book.")
-                .foregroundStyle(.secondary)
-            if let issue = store.storageError ?? error { ClubErrorLine(message: issue) }
-            if creatingAccount {
-                TextField("Display name", text: $name).textContentType(.nickname)
-                    .accessibilityIdentifier("clubs-display-name")
-            } else {
-                SecureField("Recovery key", text: $recoveryKey)
-                    .textInputAutocapitalization(.characters).autocorrectionDisabled()
+    @ViewBuilder private func memberActions(_ store: ClubsStore) -> some View {
+        if store.discovery?.features.contains("club-feed") == true {
+            QuietButton(title: "Club Feed", systemImage: "text.bubble") { destination = .feed(store) }
+                .accessibilityIdentifier("clubs-feed")
+        }
+        QuietButton(title: "My Club Notes", systemImage: "note.text") { path.append(.notes(store.origin)) }
+            .accessibilityIdentifier("clubs-my-notes")
+        if store.discovery?.supportsNotifications == true {
+            let unread = unreadNotifications.flatMap { $0.session == sessionKey ? $0.count : nil } ?? 0
+            QuietButton(title: unread > 0 ? "Notifications (\(unread))" : "Notifications",
+                        systemImage: unread > 0 ? "bell.badge" : "bell") { path.append(.notifications(store.origin)) }
+                .accessibilityLabel(unread > 0 ? "Notifications, \(unread) unread" : "Notifications")
+                .accessibilityIdentifier("clubs-notifications")
+        }
+    }
+
+    private func showsRecoveryKey(_ store: ClubsStore) -> Bool {
+        store.recoveryKey != nil && (store.profile?.hasPassword == true || newProfile == store.origin)
+    }
+
+    private func recoveryPanel(_ key: String, store: ClubsStore) -> some View {
+        let hasPassword = store.profile?.hasPassword == true
+        return ClubPanel {
+            Overline("Save this now", color: hearth.ember)
+            Text("Your recovery key").font(.hearthDisplay(20, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            ClubRecoveryKeyText(key: key)
+            ClubNote(hasPassword
+                ? "It restores your profile if you forget your password. Enve won’t show this key again after you continue."
+                : "It’s the only way back into this profile on another device. You can see it again in Clubs Account.")
+            if landing != nil { ClubNote("Your club opens next.") }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { recoveryActions(key, store: store) }
+                VStack(alignment: .leading, spacing: 10) { recoveryActions(key, store: store) }
             }
-            Button(creatingAccount ? "Create Clubs Profile" : "Restore Clubs Profile") {
-                busy = true
-                error = nil
-                Task {
-                    defer { busy = false }
-                    do {
-                        try await store.authorize(name: creatingAccount ? name : nil, recoveryKey: recoveryKey)
-                        recoveryKey = ""
-                    } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    @ViewBuilder private func recoveryActions(_ key: String, store: ClubsStore) -> some View {
+        QuietButton(title: "Copy", systemImage: "doc.on.doc") {
+            // Keeps the key off Universal Clipboard and clears it shortly after.
+            UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: key]],
+                                          options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)])
+        }
+        EmberButton(title: "I’ve Saved It", systemImage: "checkmark") {
+            do {
+                try store.acknowledgeRecoveryKey()
+                newProfile = nil
+                openLanding()
+            } catch { self.error = error.localizedDescription }
+        }
+        .accessibilityIdentifier("clubs-recovery-saved")
+    }
+
+    @ViewBuilder private func invitationPanel(_ link: ClubInvitationLink) -> some View {
+        let target = inviteStore
+        ClubPanel {
+            Overline("Invitation", color: hearth.ember)
+            Text(link.clubCode == nil ? "You’re invited to join a server" : "You’re invited to a book club")
+                .font(.hearthDisplay(20, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let origin = target?.origin ?? link.origin {
+                Text(origin.string)
+                    .font(.hearthUI(15, weight: .medium).monospaced())
+                    .textSelection(.enabled)
+                    .accessibilityLabel("Invitation from \(origin.string)")
+                    .accessibilityIdentifier("clubs-invitation-origin")
+            }
+            if let target {
+                if target.origin != connections.selected?.origin {
+                    ClubNote("This invitation is for a different server than the one shown below.")
+                    QuietButton(title: "Switch to \(target.origin.displayHost)") { connections.select(target.origin) }
+                } else if target.account == nil {
+                    ClubNote(link.signupInvitation == nil ? "Sign in or create a profile below to accept."
+                                                          : "Create a profile below to accept. Your sign-up invitation is filled in.")
+                } else if let code = link.clubCode {
+                    EmberButton(title: "Join Club", systemImage: "person.badge.plus") { destination = .join(target, code: code) }
+                        .accessibilityIdentifier("clubs-invitation-join")
+                } else {
+                    ClubNote("You already have a profile on this server, so this sign-up invitation isn’t needed.")
+                }
+            } else if link.origin != nil {
+                ClubNote("Connect to this server to continue. Nothing about you is sent until you choose to sign in.")
+                EmberButton(title: "Review Server", systemImage: "server.rack") { destination = .connect(link) }
+                    .accessibilityIdentifier("clubs-invitation-review")
+            } else if connections.instances.isEmpty {
+                ClubNote("This invitation doesn’t say which server it’s for. Ask the person who invited you for the server address, then connect it.")
+                EmberButton(title: "Connect a Server", systemImage: "plus") { destination = .connect(nil) }
+            } else {
+                ClubNote("This invitation doesn’t say which server it’s for. Choose the one it came from.")
+                ForEach(connections.instances) { instance in
+                    QuietButton(title: instance.origin.displayHost, systemImage: "server.rack") {
+                        inviteOrigin = instance.origin
+                        connections.select(instance.origin)
+                    }
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(busy || (creatingAccount ? name.clubTrimmed.isEmpty : recoveryKey.clubTrimmed.isEmpty))
-            Button(creatingAccount ? "I already have a profile" : "Create a new profile") {
-                creatingAccount.toggle()
-                error = nil
-            }
-            .disabled(busy)
+            Button("Dismiss Invitation") { invite = nil }
+                .font(.hearthUI(15))
+                .foregroundStyle(hearth.textSecondary)
+                .frame(minHeight: 44, alignment: .leading)
+                .accessibilityIdentifier("clubs-invitation-dismiss")
         }
+    }
+
+    @ViewBuilder private func routeScreen(_ route: Route) -> some View {
+        switch route {
+        case .club(let origin, let id):
+            if let store = connections.store(for: origin), let account = store.account {
+                ClubDashboard(store: store, session: session, account: account, clubID: id, closeClubs: { dismiss() })
+            } else {
+                signedOutPage
+            }
+        case .discussion(let origin, let link):
+            if let store = connections.store(for: origin), let account = store.account {
+                ClubDiscussionLinkScreen(store: store, session: session, account: account, link: link, closeClubs: { dismiss() })
+            } else {
+                signedOutPage
+            }
+        case .notes(let origin):
+            if let store = connections.store(for: origin), let account = store.account {
+                ClubNotesScreen(store: store, account: account, source: .personal)
+            } else {
+                signedOutPage
+            }
+        case .notifications(let origin):
+            if let store = connections.store(for: origin), let account = store.account {
+                ClubNotificationsScreen(store: store, account: account) { route in
+                    path.append(.notificationTarget(origin, route))
+                }
+            } else {
+                signedOutPage
+            }
+        case .notificationTarget(let origin, let route):
+            if let store = connections.store(for: origin), let account = store.account {
+                ClubNotificationTargetScreen(store: store, session: session, account: account, route: route,
+                                             closeClubs: { dismiss() })
+            } else {
+                signedOutPage
+            }
+        }
+    }
+
+    private var signedOutPage: some View {
+        ClubPage { ClubNote("You’re no longer signed in to this server.") }
+    }
+
+    private func startInvitation() {
+        guard !startedInvitation else { return }
+        startedInvitation = true
+        guard let invitation else { return }
+        invite = invitation
+        if let store = connections.store(for: invitation) {
+            connections.select(store.origin)
+        } else if invitation.origin != nil {
+            destination = .connect(invitation)
+        }
+    }
+
+    private func offerJoin() {
+        guard joinOfferKey != nil, let store = inviteStore, let code = invite?.clubCode else { return }
+        joinOffered = true
+        destination = .join(store, code: code)
+    }
+
+    private func startSession() async {
+        guard let store = connections.selected, store.account != nil else {
+            path = []
+            landing = nil
+            if destination?.needsSession == true { destination = nil }
+            return
+        }
+        error = nil
+        try? await store.refreshDiscovery()
+        await reload()
+        if !showsRecoveryKey(store) { openLanding() }
+        guard !Task.isCancelled, initialBook != nil, !createOffered, destination == nil else { return }
+        let hosts = [store] + connections.signedInStores.filter { $0 !== store }
+        guard let host = hosts.first(where: { $0.canCreateClubs }) else { return }
+        createOffered = true
+        connections.select(host.origin)
+        destination = .create(host)
     }
 
     private func reload() async {
+        guard let store = connections.selected, let key = sessionKey else { return }
         do {
             try await store.refreshClubs()
-            loaded = true
+            loadedSession = key
             error = nil
         } catch is CancellationError {
-        } catch { self.error = error.localizedDescription }
+            return
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+            return
+        }
+        // The count is a hint on the button; the notifications screen reports its own loading errors.
+        guard store.discovery?.supportsNotifications == true else { return }
+        let count = try? await store.unreadNotificationCount()
+        guard key == sessionKey else { return }
+        unreadNotifications = count.map { (session: key, count: $0) }
     }
 
-    private func openClub(_ id: String) {
-        openFeedEvent(id, discussion: nil)
-    }
-
-    private func openFeedEvent(_ id: String, discussion: ClubDiscussionLink?) {
-        var routes = [Route.club(id)]
-        if let discussion { routes.append(.discussion(discussion)) }
+    private func openClub(_ id: String, discussion: ClubDiscussionLink? = nil, on store: ClubsStore) {
+        var routes = [Route.club(store.origin, id)]
+        if let discussion { routes.append(.discussion(store.origin, discussion)) }
         pendingPath = routes
         destination = nil
+    }
+
+    // The key panel is armed before the request so an invitation's join step can't open ahead of it.
+    private func signUp(_ event: ClubSignInView.SignUp, on store: ClubsStore) {
+        switch event {
+        case .started:
+            newProfile = store.origin
+        case .failed:
+            newProfile = nil
+        case .finished(let joinedClubID):
+            guard let joinedClubID else { return }
+            invite = nil
+            landing = .club(store.origin, joinedClubID)
+        }
+    }
+
+    private func openLanding() {
+        guard let landing, case .club(let origin, _) = landing, origin == connections.selected?.origin else { return }
+        self.landing = nil
+        path = [landing]
     }
 
     private func openPendingClub() {
@@ -216,192 +493,5 @@ struct ClubsHomeScreen: View {
         path = pendingPath
         Task { await reload() }
     }
-}
-
-private struct ClubJoinEditor: View {
-    let store: ClubsStore
-    let initialCode: String
-    let onJoined: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var code = ""
-    @State private var name = ""
-    @State private var busy = false
-    @State private var error: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Invitation") {
-                    TextField("Invite code", text: $code)
-                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
-                        .accessibilityIdentifier("clubs-invite-code")
-                }
-                Section {
-                    TextField("Display name", text: $name)
-                        .textContentType(.nickname).autocorrectionDisabled()
-                        .accessibilityIdentifier("clubs-join-display-name")
-                } header: {
-                    Text("Your Name")
-                } footer: {
-                    Text("Members of this club can see this name, your checkpoint check-ins, and anything you choose to share. Automatic progress is a separate choice.")
-                }
-                if let error { ClubErrorLine(message: error) }
-            }
-            .disabled(busy)
-            .navigationTitle("Join a Club")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Join", action: join)
-                        .disabled(code.clubTrimmed.isEmpty || name.clubTrimmed.isEmpty || busy)
-                        .accessibilityIdentifier("clubs-join-confirm")
-                }
-            }
-            .onAppear {
-                if code.isEmpty { code = initialCode }
-                if name.isEmpty { name = store.account?.name ?? "" }
-            }
-            .interactiveDismissDisabled(busy)
-        }
-    }
-
-    private func join() {
-        busy = true
-        error = nil
-        var body = ["code": code]
-        if name.clubTrimmed != store.account?.name { body["name"] = name.clubTrimmed }
-        Task {
-            defer { busy = false }
-            do {
-                let id: ClubsAPI.ID = try await store.request("clubs/join", method: "POST", body: body)
-                onJoined(id.id)
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-}
-
-private struct ClubAccountScreen: View {
-    let store: ClubsStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var showRecovery = false
-    @State private var confirmation: AccountAction?
-    @State private var busy = false
-    @State private var error: String?
-
-    private enum AccountAction: String, Identifiable {
-        case regenerate = "Replace Recovery Key", signOut = "Sign Out", delete = "Delete Clubs Profile"
-        var id: String { rawValue }
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Profile") {
-                    Text(store.account?.name ?? "Clubs")
-                    Button(showRecovery ? "Hide Recovery Key" : "Show Recovery Key") { showRecovery.toggle() }
-                    if showRecovery, let key = store.recoveryKey {
-                        Text(key).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                        Text("Save this key somewhere private. It restores your club membership on another device.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Button("Replace Recovery Key") { confirmation = .regenerate }
-                }
-                Section {
-                    Button("Sign Out") { confirmation = .signOut }
-                    Button("Delete Clubs Profile", role: .destructive) { confirmation = .delete }
-                    if let error { ClubErrorLine(message: error) }
-                }
-                Section("Support") {
-                    Link("Enve support", destination: URL(string: "https://envemedia.com/community.html")!)
-                }
-            }
-            .disabled(busy)
-            .navigationTitle("Clubs Account")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .alert(item: $confirmation) { action in
-                Alert(title: Text(action.rawValue), message: Text(message(for: action)),
-                      primaryButton: .destructive(Text(action.rawValue)) { perform(action) }, secondaryButton: .cancel())
-            }
-        }
-    }
-
-    private func message(for action: AccountAction) -> String {
-        switch action {
-        case .regenerate: "The old key will stop working and your other devices will be signed out."
-        case .signOut: "Save your recovery key before signing out."
-        case .delete: "Your posts, progress, and votes will be removed. Clubs with other members pass to another host."
-        }
-    }
-
-    private func perform(_ action: AccountAction) {
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                if action == .regenerate { try await store.rotateRecoveryKey(); showRecovery = true }
-                else { try await store.endSession(deleting: action == .delete); dismiss() }
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-}
-
-struct ClubPage<Content: View>: View {
-    @Environment(\.hearth) private var hearth
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) { content }
-                .frame(maxWidth: 680)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 22)
-                .frame(maxWidth: .infinity, alignment: .top)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .background(HearthBackground())
-        .foregroundStyle(hearth.text)
-    }
-}
-
-struct ClubHeading: View {
-    let overline: String
-    let title: String
-    @Environment(\.hearth) private var hearth
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Overline(overline)
-            Text(title).font(.hearthScreenTitle).foregroundStyle(hearth.text)
-                .accessibilityAddTraits(.isHeader)
-        }
-    }
-}
-
-struct ClubPanel<Content: View>: View {
-    @Environment(\.hearth) private var hearth
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) { content }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(hearth.bgElevated, in: RoundedRectangle(cornerRadius: 15))
-            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(hearth.hairline))
-    }
-}
-
-struct ClubErrorLine: View {
-    var message: String
-    var body: some View {
-        Label(message, systemImage: "exclamationmark.circle").font(.callout)
-            .foregroundStyle(.red)
-    }
-}
-
-extension String {
-    var clubTrimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
-    var clubOptional: String? { clubTrimmed.isEmpty ? nil : clubTrimmed }
 }
 #endif

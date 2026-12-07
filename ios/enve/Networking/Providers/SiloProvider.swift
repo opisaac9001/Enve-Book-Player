@@ -45,10 +45,12 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
     }
 
     private let pageSize = 200
+    private static let audiobookGroupPageSize = 200
+    private static let vocabularyCap = 1000
     private let progressPageSize = 200
     private let annotationPageSize = 50
     private let progressBatchLimit = 100
-    private let session: URLSession
+    private let session: ProviderURLSession
     private let decoder: JSONDecoder
     private let encoder = JSONEncoder()
 
@@ -66,6 +68,7 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
     private var authenticationRecovery: Task<Bool, Never>?
     private var readRetryDeadline: ContinuousClock.Instant?
     private var supportsFacetValueSearch: Bool?
+    private var libraryCatalogTypes: [String: String] = [:]
 
     private struct MultipartPartSession {
         let sessionID: String
@@ -117,15 +120,17 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         if let customHeaders = connection.customHeaders {
             config.httpAdditionalHeaders = customHeaders
         }
+        let networkSession: URLSession
         if let overrideSession {
-            self.session = overrideSession
+            networkSession = overrideSession
         } else if let profileSession {
-            self.session = profileSession.transport.makeSession(configuration: config)
+            networkSession = profileSession.transport.makeSession(configuration: config)
         } else if connection.mtlsEnabled {
-            self.session = MTLSManager.shared.makeSession(for: connection.id, configuration: config)
+            networkSession = MTLSManager.shared.makeSession(for: connection.id, configuration: config)
         } else {
-            self.session = InsecureURLSession.shared
+            networkSession = InsecureURLSession.shared
         }
+        session = ProviderURLSession(networkSession)
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom(Self.decodeDate)
@@ -150,6 +155,7 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
             try makeRequest(path: "/user/libraries"),
             as: SiloLibrariesResponse.self
         ).items
+        rememberCatalogTypes(of: libraries)
         return
             libraries
             .filter { ["audiobooks", "audiobook", "ebooks", "ebook", "books", "manga"].contains($0.type.lowercased()) }
@@ -278,6 +284,29 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
             cursor: nil,
             limit: limit
         ).books
+    }
+
+    func fetchRemoteCatalogBookCount() async throws -> Int {
+        let libraries = try await fetchLibraries()
+        let selected = connection.selectedLibraryIds
+        var total = 0
+        for library in libraries {
+            if let selected, !selected.isEmpty, !selected.contains(library.id) { continue }
+            try Task.checkCancellation()
+            var request = try makeRequest(path: "/catalog", query: [
+                URLQueryItem(name: "library_id", value: library.id),
+                URLQueryItem(name: "type", value: library.type == "audiobooks" ? "audiobook" : "ebook"),
+                URLQueryItem(name: "limit", value: "1"),
+                URLQueryItem(name: "skip_total", value: "false"),
+            ])
+            request.timeoutInterval = 15
+            let response = try await send(request, as: SiloCatalogCountResponse.self)
+            guard response.total >= 0, response.totalExact != false else {
+                throw ProviderError.invalidResponse
+            }
+            total += response.total
+        }
+        return total
     }
 
     func fetchRemoteCatalogPage(
@@ -412,53 +441,128 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
     }
 
     func fetchRemoteCatalogFacetValues(
-        libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String
+        libraryId: String, mediaType: AppMediaType?, facet: RemoteCatalogFacet, search: String, cursor: String?
     ) async throws -> RemoteCatalogFacetValues {
         if mediaType == .podcast || (facet == .narrator && mediaType == .ebook) {
             return RemoteCatalogFacetValues()
         }
         try await ensureAuthenticated()
         _ = try await ensureProfile()
-        try await ensureFacetValueSearch()
+        if facet == .genre {
+            try await ensureFacetValueSearch()
+            guard cursor == nil else { return RemoteCatalogFacetValues() }
+            var query = [URLQueryItem(name: "library_id", value: libraryId), URLQueryItem(name: "limit", value: "24")]
+            if let type = mediaType?.rawValue { query.append(URLQueryItem(name: "type", value: type)) }
+            if !search.isEmpty { query.append(URLQueryItem(name: "q", value: search)) }
+            let result = try await facetValues(facet.rawValue, query: query)
+            return RemoteCatalogFacetValues(values: result.values.map(\.value), hasMore: result.valuesHasMore)
+        }
+        let libraryType = try await knownLibraryCatalogType(libraryId)
+        if libraryType == "audiobook" {
+            guard mediaType != .ebook else { return RemoteCatalogFacetValues() }
+            return try await audiobookGroupNames(libraryId: libraryId, facet: facet, search: search, cursor: cursor)
+        }
+        guard cursor == nil else { return RemoteCatalogFacetValues() }
+        if libraryType == "ebook" {
+            guard mediaType != .audiobook, facet != .narrator else { return RemoteCatalogFacetValues() }
+            return try await vocabularyNames(libraryId: libraryId, type: "ebook", facet: facet, search: search)
+        }
         var type = mediaType?.rawValue
         if type == nil {
             switch facet {
-            case .series: type = try await libraryCatalogType(libraryId)
+            case .series: throw ProviderError.serverError("Silo did not return a supported library type.")
             case .narrator: type = "audiobook"
             case .author, .genre: break
             }
         }
-        if search.isEmpty, facet != .genre {
-            var query = [URLQueryItem(name: "library_id", value: libraryId), URLQueryItem(name: "skip_technical", value: "true")]
-            if let type { query.append(URLQueryItem(name: "type", value: type)) }
-            var request = try makeRequest(path: "/catalog/filters", query: query)
-            request.timeoutInterval = 15
-            let vocabulary = try await send(request, as: SiloCatalogFilterVocabulary.self)
-            let values: [String]
-            switch facet {
-            case .author: values = vocabulary.authors
-            case .narrator: values = vocabulary.narrators
-            case .series: values = vocabulary.series
-            case .genre: values = []
-            }
-            // The vocabulary is capped by Silo; searching remains available beyond this preview.
-            return RemoteCatalogFacetValues(values: Array(values.prefix(24)), hasMore: values.count > 24)
-        }
-        var query = [URLQueryItem(name: "library_id", value: libraryId), URLQueryItem(name: "limit", value: "24")]
-        if let type { query.append(URLQueryItem(name: "type", value: type)) }
+        return try await vocabularyNames(libraryId: libraryId, type: type, facet: facet, search: search)
+    }
+
+    private func audiobookGroupNames(
+        libraryId: String, facet: RemoteCatalogFacet, search: String, cursor: String?
+    ) async throws -> RemoteCatalogFacetValues {
+        var query = [
+            URLQueryItem(name: "library_id", value: libraryId),
+            URLQueryItem(name: "group_by", value: facet.rawValue),
+            URLQueryItem(name: "sort", value: "name"),
+            URLQueryItem(name: "skip_total", value: "true"),
+            URLQueryItem(name: "limit", value: String(Self.audiobookGroupPageSize)),
+        ]
         if !search.isEmpty { query.append(URLQueryItem(name: "q", value: search)) }
-        let result = try await facetValues(facet.rawValue, query: query)
-        return RemoteCatalogFacetValues(values: result.values.map(\.value), hasMore: result.valuesHasMore)
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        var request = try makeRequest(path: "/catalog/audiobook-groups", query: query)
+        request.timeoutInterval = 15
+        let response: SiloAudiobookGroupPage
+        do {
+            let (data, http) = try await perform(request)
+            if http.statusCode == 404, cursor == nil, Self.problemType(data) != "profile_verification_required" {
+                return try await vocabularyNames(libraryId: libraryId, type: "audiobook", facet: facet, search: search)
+            }
+            try validate(http, data)
+            response = try decode(SiloAudiobookGroupPage.self, from: data)
+        } catch SiloCursorError.invalid {
+            guard cursor != nil else { throw ProviderError.invalidResponse }
+            // An expired cursor cannot be resumed, and restarting would only repeat names already listed.
+            return RemoteCatalogFacetValues(hasMore: true)
+        }
+        let names = response.items.map(\.name).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard let page = response.page, page.hasMore else { return RemoteCatalogFacetValues(values: names) }
+        guard let next = page.nextCursor, !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, next != cursor else {
+            // A blank or repeated cursor leads nowhere; keep this page and leave the rest to search.
+            return RemoteCatalogFacetValues(values: names, hasMore: true)
+        }
+        return RemoteCatalogFacetValues(values: names, nextCursor: next)
+    }
+
+    private func vocabularyNames(
+        libraryId: String, type: String?, facet: RemoteCatalogFacet, search: String
+    ) async throws -> RemoteCatalogFacetValues {
+        var query = [URLQueryItem(name: "library_id", value: libraryId)]
+        if let type { query.append(URLQueryItem(name: "type", value: type)) }
+        guard search.isEmpty else {
+            try await ensureFacetValueSearch()
+            query.append(URLQueryItem(name: "limit", value: "50"))
+            query.append(URLQueryItem(name: "q", value: search))
+            let result = try await facetValues(facet.rawValue, query: query)
+            return RemoteCatalogFacetValues(values: result.values.map(\.value), hasMore: result.valuesHasMore)
+        }
+        query.append(URLQueryItem(name: "skip_technical", value: "true"))
+        var request = try makeRequest(path: "/catalog/filters", query: query)
+        request.timeoutInterval = 15
+        let vocabulary = try await send(request, as: SiloCatalogFilterVocabulary.self)
+        let values: [String]
+        switch facet {
+        case .author: values = vocabulary.authors
+        case .narrator: values = vocabulary.narrators
+        case .series: values = vocabulary.series
+        case .genre: values = []
+        }
+        return RemoteCatalogFacetValues(values: values, hasMore: values.count >= Self.vocabularyCap)
     }
 
     private func libraryCatalogType(_ libraryId: String) async throws -> String {
+        guard let type = try await knownLibraryCatalogType(libraryId) else {
+            throw ProviderError.serverError("Silo did not return a supported library type.")
+        }
+        return type
+    }
+
+    // Nil when Silo does not list the library or lists a kind Enve does not browse by name.
+    private func knownLibraryCatalogType(_ libraryId: String) async throws -> String? {
+        if let known = libraryCatalogTypes[libraryId] { return known }
         var request = try makeRequest(path: "/user/libraries")
         request.timeoutInterval = 15
-        let libraries = try await send(request, as: SiloLibrariesResponse.self).items
-        switch libraries.first(where: { $0.id == libraryId })?.type.lowercased() {
-        case "audiobooks", "audiobook": return "audiobook"
-        case "ebooks", "ebook", "books": return "ebook"
-        default: throw ProviderError.serverError("Silo did not return a supported library type.")
+        rememberCatalogTypes(of: try await send(request, as: SiloLibrariesResponse.self).items)
+        return libraryCatalogTypes[libraryId]
+    }
+
+    private func rememberCatalogTypes(of libraries: [SiloLibrary]) {
+        for library in libraries {
+            switch library.type.lowercased() {
+            case "audiobooks", "audiobook": libraryCatalogTypes[library.id] = "audiobook"
+            case "ebooks", "ebook", "books": libraryCatalogTypes[library.id] = "ebook"
+            default: libraryCatalogTypes[library.id] = nil
+            }
         }
     }
 
@@ -528,6 +632,11 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
     func activityProfileID() async throws -> String {
         try await ensureAuthenticated()
         return try await ensureProfile()
+    }
+
+    var cachedActivityAccountKey: String? {
+        guard let profileId = storedProfileID(), !profileId.isEmpty, storedProfileUserID() == connection.userId else { return nil }
+        return ServerMirrorFingerprint.accountKey(for: connection, profileId: profileId)
     }
 
     func syncAudiobookProgress(_ updates: [UserMediaProgress]) async throws -> Set<String> {
@@ -2852,6 +2961,16 @@ private struct SiloCatalogResponse: Decodable {
     }
 }
 
+private struct SiloCatalogCountResponse: Decodable {
+    let total: Int
+    let totalExact: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case total
+        case totalExact = "total_exact"
+    }
+}
+
 private struct SiloCatalogBrowseResponse: Decodable {
     let items: [SiloCatalogCard]
     let page: SiloPageInfo?
@@ -2936,6 +3055,15 @@ private enum SiloCatalogQueryValue: Encodable {
         case .bool(let value): try container.encode(value)
         }
     }
+}
+
+private struct SiloAudiobookGroupPage: Decodable {
+    let items: [SiloAudiobookGroup]
+    let page: SiloPageInfo?
+}
+
+private struct SiloAudiobookGroup: Decodable {
+    let name: String
 }
 
 private struct SiloCatalogFilterVocabulary: Decodable {

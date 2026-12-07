@@ -1490,9 +1490,7 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
     func uploadBookDockFile(at fileURL: URL, filename: String) async throws -> BookDockFile {
         try await ensureValidToken()
         let boundary = "enve-\(UUID().uuidString)"
-        let bodyURL = try await Task.detached(priority: .utility) {
-            try BookOrbitProvider.multipartBody(fileURL: fileURL, filename: filename, boundary: boundary)
-        }.value
+        let bodyURL = try await MultipartUploadBody.prepare(fileURL: fileURL, filename: filename, boundary: boundary)
         defer { try? FileManager.default.removeItem(at: bodyURL) }
 
         var (data, http) = try await sendUpload("book-dock/upload", bodyURL: bodyURL, boundary: boundary)
@@ -1606,32 +1604,6 @@ final class BookOrbitProvider: IncrementalCatalogProvider, PlaybackSessionProvid
         let (data, response) = try await (session ?? InsecureURLSession.shared).upload(for: request, fromFile: bodyURL)
         guard let http = response as? HTTPURLResponse else { throw ProviderError.invalidResponse }
         return (data, http)
-    }
-
-    // Streamed to disk so a multi-gigabyte audiobook is never held in memory.
-    private nonisolated static func multipartBody(fileURL: URL, filename: String, boundary: String) throws -> URL {
-        let safeName = filename.components(separatedBy: CharacterSet(charactersIn: "\"\r\n\\/")).joined(separator: "_")
-        let bodyURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(boundary).multipart")
-        guard FileManager.default.createFile(atPath: bodyURL.path, contents: nil) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        do {
-            let output = try FileHandle(forWritingTo: bodyURL)
-            defer { try? output.close() }
-            let input = try FileHandle(forReadingFrom: fileURL)
-            defer { try? input.close() }
-            let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n"
-                + "Content-Type: application/octet-stream\r\n\r\n"
-            try output.write(contentsOf: Data(header.utf8))
-            while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
-                try output.write(contentsOf: chunk)
-            }
-            try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
-            return bodyURL
-        } catch {
-            try? FileManager.default.removeItem(at: bodyURL)
-            throw error
-        }
     }
 
     func fetchSeries(libraryId: String) async throws -> [Series] { [] }
