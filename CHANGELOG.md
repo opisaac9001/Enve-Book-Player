@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Android 1.2 build 65 and iOS 1.2.9
+
+- Create a cover collage from Journal recaps. Choose the dates, books, layout and statistics, then share one or more PNGs.
+- Open a cited Librarian passage over the current EPUB page. Jump to the passage or return to the conversation without losing your place.
+- Upload a downloaded EPUB to a selected Grimmory library from book details. Enve links the indexed copy and carries reading progress across.
+- Browse Kavita reading shelves and download a series. On iOS, check library and sync status in Settings.
+- On Android, imported reader fonts appear in the font picker and Bionic Reading survives reopening a book. On iOS, the player adapts to a closed Duo in landscape, and Readium reapplies the spread layout as chapters load.
+- Book Clubs adds multiple server connections on iOS, a browser reader, community discussions and self-hosted account management.
+
 ### BookOrbit / Android 1.2 build 64
 
 - Keep Read and Listen together for titles with an audiobook and an EPUB. Read opens the narrated EPUB when one is available.
