@@ -5,6 +5,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import okio.ByteString.Companion.encodeUtf8
+import okio.ByteString.Companion.toByteString
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -49,9 +52,39 @@ class GrimmoryApiContractTest {
             assertEquals("7", catalog.id)
             assertEquals("Books", catalog.name)
             assertEquals(listOf("EPUB", "AUDIOBOOK"), catalog.allowedFormats)
+            val folder = requireNotNull(catalog.paths).single()
+            assertEquals("1", folder.id)
+            assertEquals("/library", folder.path)
             assertEquals(catalog, browse)
             repeat(2) { assertEquals("/api/v1/libraries", server.takeRequest().path) }
         }
+    }
+
+    @Test
+    fun directUploadSendsTheOriginalEpubAndAcceptsAnEmptyResponse() {
+        val bytes = ByteArray(170_000) { (it % 251).toByte() }
+        val progress = mutableListOf<Float>()
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("POST", request.method)
+            assertEquals("/grimmory/api/v1/files/upload", request.url.encodedPath)
+            assertEquals("7", request.url.queryParameter("libraryId"))
+            assertEquals("12", request.url.queryParameter("pathId"))
+            val sent = okio.Buffer()
+            requireNotNull(request.body).writeTo(sent)
+            assertTrue(sent.indexOf("name=\"file\"; filename=\"Fixture.epub\"".encodeUtf8()) >= 0)
+            assertTrue(sent.indexOf(bytes.toByteString()) >= 0)
+            okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(204).message("No Content").body(ByteArray(0).toResponseBody()).build()
+        }.build()
+        val api = Retrofit.Builder().baseUrl("https://grimmory.test/grimmory/").client(client)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build().create(GrimmoryApi::class.java)
+        val body = com.enve.app.hearth.EpubUploadBody(bytes.size.toLong(), { bytes.inputStream() }) { progress += it }
+        val part = okhttp3.MultipartBody.Part.createFormData("file", "Fixture.epub", body)
+        assertTrue(api.uploadEpub("7", "12", part).execute().isSuccessful)
+        assertTrue(progress.zipWithNext().all { (first, second) -> first < second })
+        assertEquals(1f, progress.last())
     }
 
     @Test

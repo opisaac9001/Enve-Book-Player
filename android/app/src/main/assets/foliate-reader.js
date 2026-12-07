@@ -301,10 +301,10 @@ const rangeFromTextQuote = (doc, quote, selector) => {
             const offset = haystack.indexOf(needle, cursor)
             if (offset < 0) break
             let score = 0
-            if (prefix && haystack.slice(Math.max(0, offset - prefix.length), offset) === prefix) {
+            if (prefix && haystack.slice(0, offset).trimEnd().endsWith(prefix)) {
                 score += 2
             }
-            if (suffix && haystack.slice(offset + needle.length, offset + needle.length + suffix.length) === suffix) {
+            if (suffix && haystack.slice(offset + needle.length).trimStart().startsWith(suffix)) {
                 score += 2
             }
             matches.push({ offset, score })

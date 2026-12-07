@@ -86,16 +86,14 @@ class LibrarianEngineManager @Inject constructor(
 
     suspend fun remoteServerSettings(): LibrarianRemoteServerSettings = remoteServerStore.load()
 
-    fun hasRemoteApiKey(): Boolean = remoteServerStore.apiKey() != null
+    fun hasRemoteApiKey(settings: LibrarianRemoteServerSettings): Boolean = remoteServerStore.apiKey(settings.normalizedBaseUrl) != null
 
-    suspend fun saveRemoteServerSettings(settings: LibrarianRemoteServerSettings) {
-        remoteServerStore.save(settings)
+    suspend fun saveRemoteServerSettings(settings: LibrarianRemoteServerSettings, apiKey: String?) {
+        remoteServerStore.save(settings, apiKey)
         refreshStatuses()
     }
 
-    fun saveRemoteApiKey(value: String?) = remoteServerStore.saveApiKey(value)
-
-    suspend fun testRemoteServer(): List<String> = remoteServerEngine.availableModels()
+    suspend fun testRemoteServer(settings: LibrarianRemoteServerSettings): List<String> = remoteServerEngine.availableModels(settings)
 
     suspend fun importLiteRtModel(uri: Uri): Long = withContext(Dispatchers.IO) {
         val dir = File(context.filesDir, "enve-librarian/models").also { it.mkdirs() }
@@ -241,16 +239,26 @@ class LibrarianEngineManager @Inject constructor(
         question: String,
         book: LibrarianBookRef,
         context: BookContextResult,
+        requestRemoteConsent: suspend (String) -> Boolean = { false },
     ): LibrarianAnswer {
         val preference = selectedPreference()
+        var fallbackNotice: String? = null
+        if (preference == LibrarianEnginePreference.AUTOMATIC || preference == LibrarianEnginePreference.REMOTE_SERVER) {
+            if (remoteServerEngine.status().isUsable) {
+                try {
+                    return remoteServerEngine.answer(question, context, requestRemoteConsent)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: LibrarianRemoteConsentDeclined) {
+                    throw e
+                } catch (e: Exception) {
+                    fallbackNotice = "The API server couldn't answer (${e.message ?: "request failed"}), so Enve used an on-device engine."
+                }
+            }
+        }
         val ordered = when (preference) {
-
-            LibrarianEnginePreference.AUTOMATIC -> listOf(
-                remoteServerEngine,
-                liteRtEngine,
-                localExtractiveEngine,
-            )
-            LibrarianEnginePreference.REMOTE_SERVER -> listOf(remoteServerEngine, localExtractiveEngine)
+            LibrarianEnginePreference.AUTOMATIC -> listOf(liteRtEngine, localExtractiveEngine)
+            LibrarianEnginePreference.REMOTE_SERVER -> listOf(localExtractiveEngine)
             LibrarianEnginePreference.GEMINI_NANO -> listOf(
                 geminiNanoEngine,
                 liteRtEngine,
@@ -260,7 +268,6 @@ class LibrarianEngineManager @Inject constructor(
             LibrarianEnginePreference.LOCAL_EXTRACTIVE -> listOf(localExtractiveEngine)
         }
         val errors = mutableListOf<String>()
-        var fallbackNotice: String? = null
         for (engine in ordered) {
             val status = engine.status()
             if (!status.isUsable) {
@@ -280,8 +287,6 @@ class LibrarianEngineManager @Inject constructor(
                     fallbackNotice = "The installed Local Model couldn't answer this time, so Enve answered with Basic Local."
                 } else if (engine.preference == LibrarianEnginePreference.GEMINI_NANO) {
                     fallbackNotice = "Gemini Nano couldn't answer this request, so Enve is trying the next on-device model."
-                } else if (engine.preference == LibrarianEnginePreference.REMOTE_SERVER) {
-                    fallbackNotice = "The local server couldn't answer (${e.message ?: "request failed"}), so Enve fell back to an on-device engine."
                 }
             }
         }
@@ -302,7 +307,7 @@ class LibrarianEngineManager @Inject constructor(
             preference = LibrarianEnginePreference.AUTOMATIC,
             availability = selected.availability,
             title = "Automatic",
-            detail = "Uses ${selected.title} on this device.",
+            detail = "Uses ${selected.title}.",
             isUsable = true,
         )
     }
@@ -365,6 +370,10 @@ class GeminiNanoLibrarianEngine @Inject constructor() : LibrarianGenerationEngin
         }
         try {
             ensureWarmup()
+            context.readingPrompt(question)?.let { prompt ->
+                val response = model.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty()
+                return context.generatedAnswer(response, title)
+            }
             val focusedPrompt = buildGeminiPrompt(question, book, context, broaden = false)
             val focusedText = model.generateContent(focusedPrompt)
                 .candidates
@@ -500,9 +509,9 @@ class LiteRtLibrarianEngine @Inject constructor(
         val text = processClient.generate(
             modelPath = modelFile.absolutePath,
             cacheDir = cacheDir.absolutePath,
-            prompt = buildLlmPrompt(question, book, context),
+            prompt = context.readingPrompt(question) ?: buildLlmPrompt(question, book, context),
         )
-        return LibrarianAnswer(text = text, engineTitle = title)
+        return context.generatedAnswer(text, title)
     }
 }
 
@@ -620,7 +629,7 @@ private fun Long.humanBytes(): String {
     return if (gb >= 1.0) "%.1f GB".format(gb) else "%.0f MB".format(mb)
 }
 
-private fun File.sha256(): String {
+internal fun File.sha256(): String {
     val digest = MessageDigest.getInstance("SHA-256")
     inputStream().buffered().use { input ->
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)

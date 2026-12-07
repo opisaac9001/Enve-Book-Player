@@ -32,6 +32,7 @@ data class DownloadsHubState(
     val activeDownloads: List<OfflineDownloadProgress> = emptyList(),
     val activeComicDownloads: List<ComicDownloadProgress> = emptyList(),
     val terminalDownloads: List<OfflineDownloadProgress> = emptyList(),
+    val failedComicDownloads: List<FailedComicDownload> = emptyList(),
     val isLoading: Boolean = false,
     val error: String? = null,
     val autoDeleteFinishedBooks: Boolean = false,
@@ -40,6 +41,12 @@ data class DownloadsHubState(
     val downloadOnCellular: Boolean = false,
     val keepNextOfflineEnabled: Boolean = false,
     val keepNextOfflineCount: Int = 1,
+)
+
+data class FailedComicDownload(
+    val downloadKey: String,
+    val title: String,
+    val canRetry: Boolean,
 )
 
 val Book.downloadEntryId: String get() = "${mediaType.name}:$uniqueKey"
@@ -72,12 +79,11 @@ class DownloadsHubViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            comicOfflineService.progressByDownloadKey.collect { progressById ->
-                val active = progressById.values
-                    .filter { it.status == ComicDownloadStatus.DOWNLOADING || it.status == ComicDownloadStatus.QUEUED }
-                    .sortedWith(Comparator { a, b -> NaturalSort.compare(a.title, b.title) })
-                _state.update { it.copy(activeComicDownloads = active) }
-            }
+            combine(
+                comicOfflineService.progressByDownloadKey,
+                comicOfflineService.downloadedKeys,
+            ) { progressById, downloadedKeys -> progressById to downloadedKeys }
+                .collect { (progressById, downloadedKeys) -> publishComicDownloads(progressById, downloadedKeys) }
         }
 
         viewModelScope.launch {
@@ -215,5 +221,29 @@ class DownloadsHubViewModel @Inject constructor(
         if (!queued) {
             _state.update { it.copy(error = "Download request is no longer available.") }
         }
+    }
+
+    fun retryComicDownload(downloadKey: String) {
+        if (!comicOfflineService.retryDownload(downloadKey)) publishComicDownloads()
+    }
+
+    fun removeFailedComicDownload(downloadKey: String) {
+        val failed = comicOfflineService.progressByDownloadKey.value[downloadKey]?.status == ComicDownloadStatus.FAILED
+        if (failed && !comicOfflineService.isDownloaded(downloadKey)) comicOfflineService.removeDownload(downloadKey)
+    }
+
+    private fun publishComicDownloads(
+        progressById: Map<String, ComicDownloadProgress> = comicOfflineService.progressByDownloadKey.value,
+        downloadedKeys: Set<String> = comicOfflineService.downloadedKeys.value,
+    ) {
+        val sorted = progressById.values
+            .sortedWith(Comparator { a, b -> NaturalSort.compare(a.title, b.title) })
+        val active = sorted.filter {
+            it.status == ComicDownloadStatus.DOWNLOADING || it.status == ComicDownloadStatus.QUEUED
+        }
+        val failed = sorted
+            .filter { it.status == ComicDownloadStatus.FAILED && it.downloadKey !in downloadedKeys }
+            .map { FailedComicDownload(it.downloadKey, it.title, comicOfflineService.canRetryDownload(it.downloadKey)) }
+        _state.update { it.copy(activeComicDownloads = active, failedComicDownloads = failed) }
     }
 }

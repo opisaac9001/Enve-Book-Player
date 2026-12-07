@@ -44,6 +44,15 @@ class DownloadActivityTransferTest {
         }
     }
 
+    @Test
+    fun `only failed downloads are retry candidates`() {
+        val downloads = OfflineDownloadStatus.entries.map { status ->
+            audio(status = status, progress = 0f, downloadedBytes = 0L, totalBytes = 0L, completedTracks = 0, totalTracks = 0, key = status.name)
+        }
+
+        assertEquals(setOf(OfflineDownloadStatus.FAILED.name), failedDownloadKeys(downloads))
+    }
+
     private fun audio(
         status: OfflineDownloadStatus = OfflineDownloadStatus.DOWNLOADING,
         progress: Float,
@@ -51,8 +60,9 @@ class DownloadActivityTransferTest {
         totalBytes: Long,
         completedTracks: Int,
         totalTracks: Int,
+        key: String = "dl-book",
     ) = OfflineDownloadProgress(
-        downloadKey = "dl-book",
+        downloadKey = key,
         bookId = "book",
         title = "Book",
         status = status,

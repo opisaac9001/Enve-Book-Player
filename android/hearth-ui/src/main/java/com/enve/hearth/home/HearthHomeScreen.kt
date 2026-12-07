@@ -11,6 +11,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import com.enve.hearth.R
 import androidx.compose.ui.semantics.Role
@@ -79,6 +82,8 @@ import com.enve.hearth.shell.profileViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.engine.library.KavitaWantToReadSeries
+import com.enve.engine.library.LibrarySyncOutcome
 import com.enve.engine.prefs.HearthHomeSection
 import com.enve.hearth.design.CoverTile
 import com.enve.hearth.design.coverAspectRatio
@@ -88,6 +93,7 @@ import com.enve.hearth.design.HearthFormat
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.LocalMantelInset
 import com.enve.hearth.design.Overline
+import com.enve.hearth.design.QuietButton
 import com.enve.hearth.design.ScreenHeader
 import com.enve.hearth.design.ShelfLedge
 import com.enve.hearth.design.ShelfHeader
@@ -96,6 +102,9 @@ import com.enve.hearth.design.hearthUI
 import com.enve.hearth.design.rememberAmbientTint
 import com.enve.hearth.MarkUnreadDialog
 import com.enve.hearth.detail.detailListenTarget
+import com.enve.hearth.library.SourceAction
+import com.enve.hearth.library.SourceAttention
+import com.enve.hearth.library.homeSyncStatus
 import com.enve.hearth.needsUnreadConfirmation
 import kotlin.math.abs
 
@@ -111,8 +120,12 @@ fun HearthHomeScreen(
     onAddSource: () -> Unit,
     onOpenPodcasts: () -> Unit,
     onOpenHardcover: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenSource: (String?) -> Unit,
     onOpenProfiles: (() -> Unit)? = null,
     profileName: String? = null,
+    onImportFile: (() -> Unit)? = null,
+    onTrySampleBook: (() -> Unit)? = null,
 ) {
     val vm: HearthHomeViewModel = profileViewModel()
     val continueBooks by vm.continueBooks.collectAsStateWithLifecycle()
@@ -129,6 +142,9 @@ fun HearthHomeScreen(
     val networkAvailable by vm.networkAvailable.collectAsStateWithLifecycle()
     val dismissedKeys by vm.dismissedShelfKeys.collectAsStateWithLifecycle()
     val readingEnabled by vm.readingEnabled.collectAsStateWithLifecycle()
+    val sourceAttention by vm.sourceAttention.collectAsStateWithLifecycle()
+    val dismissableImportIssues by vm.hasDismissableImportIssues.collectAsStateWithLifecycle()
+    val syncOutcome by vm.syncOutcome.collectAsStateWithLifecycle()
     var showingDiscover by rememberSaveable { mutableStateOf(false) }
     var seeAllSection by rememberSaveable { mutableStateOf<HearthHomeSection?>(null) }
     var contextBook by remember { mutableStateOf<Book?>(null) }
@@ -154,6 +170,46 @@ fun HearthHomeScreen(
         }
         BackHandler { seeAllSection = null }
         HomeSeeAll(selectedSection.label, books, onBack = { seeAllSection = null }, onOpen = onSelectBook)
+        return
+    }
+
+    val kavitaWantToRead by vm.kavitaWantToRead.collectAsStateWithLifecycle()
+    val kavitaReadingLists by vm.kavitaReadingLists.collectAsStateWithLifecycle()
+    val kavitaDestination by vm.kavitaDestination.collectAsStateWithLifecycle()
+    val openKavitaSeries: (KavitaWantToReadSeries) -> Unit = { series ->
+        val only = series.books.singleOrNull()
+        if (only != null) onSelectBook(only) else vm.openKavitaSeries(series)
+    }
+    val kavitaScreen = kavitaDestination.takeIf { readingEnabled }
+    if (kavitaScreen != null) {
+        BackHandler { vm.closeKavita() }
+        when (kavitaScreen) {
+            KavitaDestination.WantToRead -> KavitaWantToReadScreen(
+                state = kavitaWantToRead,
+                onBack = vm::closeKavita,
+                onOpen = openKavitaSeries,
+                onLoadMore = vm::loadMoreKavitaWantToRead,
+                onRetry = vm::retryKavitaWantToRead,
+            )
+            KavitaDestination.ReadingLists -> KavitaReadingListsScreen(
+                state = kavitaReadingLists,
+                onBack = vm::closeKavita,
+                onOpen = vm::openKavitaReadingList,
+                onLoadMore = vm::loadMoreKavitaReadingLists,
+                onRetry = vm::retryKavitaReadingLists,
+            )
+            is KavitaDestination.Entries -> {
+                val kavitaEntries by vm.kavitaEntries.collectAsStateWithLifecycle()
+                KavitaEntriesScreen(
+                    title = kavitaScreen.title,
+                    state = kavitaEntries,
+                    onBack = vm::closeKavita,
+                    onRead = onReadBook,
+                    onDetails = onSelectBook,
+                    onRetry = vm::retryKavitaEntries,
+                )
+            }
+        }
         return
     }
 
@@ -223,11 +279,28 @@ fun HearthHomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(if (Hearth.typeCompact) Hearth.Spacing.L else Hearth.Spacing.XXL),
         ) {
-            item { HomeHeader(lastSyncMillis, onOpenSettings, onOpenProfiles, profileName) }
-            if (!networkAvailable) item { OfflineBanner() }
+            item { HomeHeader(lastSyncMillis, syncOutcome, onOpenSettings, onOpenProfiles, profileName) }
+            if (!networkAvailable) item {
+                OfflineBanner(
+                    hasDownloads = downloaded.isNotEmpty(),
+                    onOpenDownloaded = { seeAllSection = HearthHomeSection.DOWNLOADED },
+                    onOpenDownloads = onOpenDownloads,
+                )
+            }
+            if (networkAvailable && sourceAttention.isNotEmpty()) item {
+                SourceAttentionCard(
+                    items = sourceAttention,
+                    refreshing = refreshing,
+                    dismissable = dismissableImportIssues,
+                    onRetry = vm::refresh,
+                    onSignIn = onAddSource,
+                    onOpenSource = onOpenSource,
+                    onDismiss = vm::dismissImportIssues,
+                )
+            }
             item { QuoteBlock() }
             if (hasNoMedia) {
-                item { EmptyHearth(onAddSource) }
+                item { EmptyHearth(onAddSource, onImportFile, onTrySampleBook) }
             } else {
                 hero?.let { book ->
                     item {
@@ -314,19 +387,56 @@ fun HearthHomeScreen(
                         }
                     }
                 }
+                if (readingEnabled && kavitaWantToRead.showsOnHome) {
+                    item {
+                        KavitaWantToReadShelf(
+                            state = kavitaWantToRead,
+                            onOpen = openKavitaSeries,
+                            onSeeAll = { vm.openKavita(KavitaDestination.WantToRead) },
+                            onRetry = vm::retryKavitaWantToRead,
+                        )
+                    }
+                }
+                if (readingEnabled && kavitaReadingLists.showsOnHome) {
+                    item {
+                        KavitaReadingListsCard(
+                            state = kavitaReadingLists,
+                            onOpen = vm::openKavitaReadingList,
+                            onSeeAll = { vm.openKavita(KavitaDestination.ReadingLists) },
+                            onRetry = vm::retryKavitaReadingLists,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HomeHeader(lastSyncMillis: Long, onOpenSettings: () -> Unit, onOpenProfiles: (() -> Unit)?, profileName: String?) {
+private fun HomeHeader(
+    lastSyncMillis: Long,
+    syncOutcome: LibrarySyncOutcome?,
+    onOpenSettings: () -> Unit,
+    onOpenProfiles: (() -> Unit)?,
+    profileName: String?,
+) {
     val palette = Hearth.palette
     ScreenHeader(
         title = "Hearth",
         overline = HearthFormat.greeting(),
-        subtitle = HearthFormat.relativeAgo(lastSyncMillis)?.let { synced ->
-            { Text("Synced $synced", style = hearthUI(11.sp), color = palette.textTertiary) }
+        subtitle = homeSyncStatus(syncOutcome, HearthFormat.relativeAgo(lastSyncMillis))?.let { sync ->
+            {
+                Text(
+                    sync.text,
+                    style = hearthUI(11.sp),
+                    color = if (sync.failed) palette.statusWarn else palette.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (sync.failed) {
+                        Modifier.clickable(role = Role.Button, onClickLabel = "Open settings", onClick = onOpenSettings)
+                    } else Modifier,
+                )
+            }
         },
     ) {
         if (onOpenProfiles != null) {
@@ -514,8 +624,9 @@ internal fun splitContinueShelves(
     return listening to reading
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EmptyHearth(onAddSource: () -> Unit) {
+private fun EmptyHearth(onConnectServer: () -> Unit, onImportFile: (() -> Unit)?, onTrySampleBook: (() -> Unit)?) {
     val palette = Hearth.palette
     Column(
         Modifier
@@ -536,23 +647,97 @@ private fun EmptyHearth(onAddSource: () -> Unit) {
             style = HearthText.Body,
             color = palette.textSecondary,
         )
-        EmberButton("Add a source", onClick = onAddSource, leadingIcon = Icons.Outlined.Add)
+        EmberButton("Connect a server", onClick = onConnectServer, leadingIcon = Icons.Outlined.Add)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+            onImportFile?.let { QuietButton("Import a file", it) }
+            onTrySampleBook?.let { QuietButton("Try a sample book", it) }
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OfflineBanner() {
+private fun OfflineBanner(hasDownloads: Boolean, onOpenDownloaded: () -> Unit, onOpenDownloads: () -> Unit) {
     val palette = Hearth.palette
-    Row(
+    val eink = Hearth.eink
+    val shape = RoundedCornerShape(Hearth.Radius.Inner)
+    Column(
         Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL)
-            .clip(RoundedCornerShape(Hearth.Radius.Inner))
-            .background(palette.statusWarn.copy(alpha = 0.12f))
+            .clip(shape)
+            .then(
+                if (eink.active) Modifier.border(1.5.dp, palette.text, shape)
+                else Modifier.background(palette.statusWarn.copy(alpha = 0.12f)),
+            )
             .padding(Hearth.Spacing.M),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+        verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
     ) {
-        Icon(Icons.Outlined.WifiOff, null, tint = palette.statusWarn, modifier = Modifier.size(18.dp))
-        Text("Offline · Your downloaded books are ready", style = HearthText.Caption, color = palette.text)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+            Icon(Icons.Outlined.WifiOff, null, tint = if (eink.monochrome) palette.text else palette.statusWarn, modifier = Modifier.size(18.dp))
+            Text(
+                if (hasDownloads) "Offline · Your downloaded books are ready" else "Offline · Nothing is downloaded on this device yet",
+                style = HearthText.Caption,
+                color = palette.text,
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+            if (hasDownloads) QuietButton("Open downloaded books", onOpenDownloaded)
+            QuietButton("Downloads", onOpenDownloads)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SourceAttentionCard(
+    items: List<SourceAttention>,
+    refreshing: Boolean,
+    dismissable: Boolean,
+    onRetry: () -> Unit,
+    onSignIn: () -> Unit,
+    onOpenSource: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = Hearth.palette
+    val shape = RoundedCornerShape(Hearth.Radius.Inner)
+    val sources = items.count { it.connectionId != null }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL)
+            .clip(shape)
+            .background(palette.bgElevated)
+            .border(if (Hearth.eink.active) 1.5.dp else 1.dp, if (Hearth.eink.active) palette.text else palette.hairline, shape)
+            .padding(Hearth.Spacing.M)
+            .testTag("home-source-attention"),
+        verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+    ) {
+        Text(
+            when (sources) {
+                0 -> "Library needs attention"
+                1 -> "1 source needs attention"
+                else -> "$sources sources need attention"
+            },
+            style = HearthText.Label,
+            color = palette.text,
+        )
+        items.forEach { item ->
+            Column(
+                Modifier.fillMaxWidth().clip(shape)
+                    .clickable(role = Role.Button, onClickLabel = "Open source settings") { onOpenSource(item.connectionId) }
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = Hearth.Spacing.XS),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(item.name, style = hearthUI(13.sp, FontWeight.SemiBold), color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.message, style = HearthText.Caption, color = palette.textSecondary, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+            if (items.any { it.action == SourceAction.SIGN_IN }) QuietButton("Sign in again", onSignIn)
+            if (items.any { it.action == SourceAction.RETRY }) {
+                if (refreshing) Text("Retrying…", style = HearthText.Caption, color = palette.textSecondary)
+                else QuietButton("Retry", onRetry)
+            }
+            if (dismissable) QuietButton("Dismiss", onDismiss)
+        }
     }
 }
 

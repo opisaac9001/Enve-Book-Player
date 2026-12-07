@@ -3,8 +3,10 @@ package com.enve.app.hearth
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
+import com.enve.core.data.provider.RemoteCatalogFacetValues
 import com.enve.core.data.provider.RemoteCatalogRequest
 import com.enve.core.data.provider.RemoteCatalogStatus
+import com.enve.engine.library.RemoteLibraryFacetValues
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.ConnectException
@@ -173,6 +176,44 @@ class RemoteLibraryCatalogTest {
         assertFalse(remoteCatalogUnavailable(IllegalStateException("HTTP 500")))
         assertFalse(remoteCatalogUnavailable(kotlinx.coroutines.CancellationException()))
     }
+    @Test
+    fun nameLanesMergeEveryServerNameAndKeepEachLibraryCursor() {
+        val audio = RemoteLibraryFacetValues(
+            RemoteCatalogFacetValues((1..200).map { "Author %03d".format(it) }, nextCursor = "audio-two"),
+            nextCursors = mapOf("silo::audio" to "audio-two"),
+        )
+        val ebook = RemoteLibraryFacetValues(RemoteCatalogFacetValues(listOf("author 001", " Zed ", "Emile", "Émile")))
+        val merged = mergeRemoteFacetLanes(listOf(audio, ebook))
+        assertEquals(203, merged.options.values.size)
+        assertEquals("Author 001", merged.options.values.first())
+        assertEquals(listOf("Emile", "Zed", "Émile"), merged.options.values.takeLast(3))
+        assertFalse(merged.options.hasMore)
+        assertNull(merged.options.nextCursor)
+        assertEquals(mapOf("silo::audio" to "audio-two"), merged.nextCursors)
+        assertTrue(merged.failedLibraryIds.isEmpty())
+        assertNull(merged.error)
+    }
+
+    @Test
+    fun aFailedNamePageKeepsItsCursorWhileOtherLibrariesAdvance() {
+        val failed = RemoteLibraryFacetValues(
+            error = "Couldn't load more names.",
+            nextCursors = mapOf("silo::one" to "one-two"),
+            failedLibraryIds = setOf("silo::one"),
+        )
+        val advanced = RemoteLibraryFacetValues(
+            RemoteCatalogFacetValues(listOf("Next Author"), nextCursor = "two-three"),
+            nextCursors = mapOf("silo::two" to "two-three"),
+        )
+        val finished = RemoteLibraryFacetValues(RemoteCatalogFacetValues(listOf("Last Author"), hasMore = true))
+        val merged = mergeRemoteFacetLanes(listOf(failed, advanced, finished))
+        assertEquals(listOf("Last Author", "Next Author"), merged.options.values)
+        assertTrue(merged.options.hasMore)
+        assertEquals(mapOf("silo::one" to "one-two", "silo::two" to "two-three"), merged.nextCursors)
+        assertEquals(setOf("silo::one"), merged.failedLibraryIds)
+        assertEquals("Couldn't load more names.", merged.error)
+    }
+
     @Test fun namesAndStatusesNarrowDownloadedBooksWithoutChangingUnreadMeaning() {
         val progressing = book.copy(author = "First Author, Second Author", narrator = "First Narrator, Second Narrator", seriesName = "Series", epubProgress = .4f)
         val request = RemoteCatalogRequest(authors = setOf("Second Author"), narrators = setOf("Second Narrator"), seriesNames = setOf("Series"), status = RemoteCatalogStatus.READING)

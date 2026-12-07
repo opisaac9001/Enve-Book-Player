@@ -90,7 +90,7 @@ class BookContextRetriever @Inject constructor(
 
         val progress = currentProgress.coerceIn(0.0, 1.0)
         val range = rangeForScope(scope, progress, chunks)
-        val terms = questionTerms(query)
+        val terms = retrievalTerms(query)
         val entityHint = entityHint(query)
 
         val scored = chunks.mapIndexedNotNull { listIndex, chunk ->
@@ -263,9 +263,9 @@ private fun String.approxTokenCount(): Int {
         }
 }
 
-private fun questionTerms(question: String): Set<String> =
+internal fun retrievalTerms(question: String): Set<String> =
     question.lowercase(Locale.US)
-        .split(Regex("[^a-z0-9']+"))
+        .split(Regex("[^\\p{L}\\p{N}']+"))
         .filter { it.length >= 3 && it !in retrievalStopWords }
         .toSet()
 
@@ -309,7 +309,7 @@ private fun scoreChunk(
 }
 
 private fun String.retrievalScore(question: String): Int {
-    val terms = questionTerms(question)
+    val terms = retrievalTerms(question)
     val entityHint = entityHint(question)
     val lower = lowercase(Locale.US)
     var score = 0

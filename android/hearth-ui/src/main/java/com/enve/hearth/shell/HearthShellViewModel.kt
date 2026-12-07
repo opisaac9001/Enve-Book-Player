@@ -43,6 +43,8 @@ class HearthShellViewModel @Inject constructor(
 
     val activeDownloads: StateFlow<List<DownloadTransfer>> =
         downloadActivity.activeTransfers.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val retryableDownloadFailures: StateFlow<Int> =
+        downloadActivity.retryableFailureCount.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val transport: StateFlow<PlaybackTransport> = playback.transport
     val nowPlaying: StateFlow<NowPlaying?> = playback.nowPlaying
@@ -68,6 +70,8 @@ class HearthShellViewModel @Inject constructor(
     }
 
     fun requestEinkRefresh(view: android.view.View) = eink.requestFullRefresh(view)
+
+    fun requestEinkPageTurnRefresh(view: android.view.View) = eink.requestPageTurnRefresh(view)
 
     fun replayPendingEdits() = bookEdits.replayOnForeground()
 

@@ -31,6 +31,7 @@ private const val TAG = "SyncCoordinator"
 
 @Singleton
 class SyncCoordinator @Inject constructor(
+    private val uploadedBooks: GrimmoryUploadLinks,
     private val koreaderSink: BookloreKoreaderSink,
     private val koreaderHub: KOReaderHubService,
     private val annotationRepo: AnnotationRepository,
@@ -178,6 +179,7 @@ class SyncCoordinator @Inject constructor(
         }
 
         if (book.mediaType == AppMediaType.EBOOK) {
+            uploadedBooks.snapshot(book)?.let { snapshots += it }
             runSuspendCatching { koreaderHub.snapshotFor(book) }.getOrNull()?.let { snapshots += it }
         }
 

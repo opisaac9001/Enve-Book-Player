@@ -18,6 +18,8 @@ import com.enve.engine.theme.HearthThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -40,7 +42,30 @@ class HearthSettingsViewModel @Inject constructor(
     val defaultSpeed = prefs.defaultSpeed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1.0f)
     val einkState: StateFlow<EinkState> = eink.state
     val connections = sources.connections.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _bookCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val bookCounts = _bookCounts.asStateFlow()
+
+    suspend fun loadBookCounts() {
+        _bookCounts.value = sources.bookCountsByConnection(connections.value)
+    }
+
     val isRefreshing = library.isRefreshing
+    val refreshError = library.refreshError
+    val catalogIssues = sources.catalogIssues.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    val progressEvidence = sources.progressEvidence.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    private val _retryingProgress = MutableStateFlow<Set<String>>(emptySet())
+    val retryingProgress = _retryingProgress.asStateFlow()
+
+    fun retryProgress(id: String) = launch {
+        if (id in _retryingProgress.value) return@launch
+        _retryingProgress.value += id
+        try {
+            sources.retryProgress(id)
+        } finally {
+            _retryingProgress.value -= id
+        }
+    }
+    val syncOutcome = library.syncOutcome.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val comicPageLoadingMode = prefs.comicPageLoadingMode.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),

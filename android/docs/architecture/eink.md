@@ -57,6 +57,14 @@ Page turns run through `EpdPageTurnPolicy.decide`, which is pure and unit-testab
 
 Screen transitions go through `requestTransitionRefresh`, which also respects strength. Refreshes are driven by explicit page-turn and navigation actions, never by locator emissions — locators fire far too often and produce visible flashing.
 
+## Library list paging
+
+While e-ink is active, the Library's Books, Authors, Narrators, Series, name-directory, drilled-series and comic-series lists page instead of scrolling. Previous and Next buttons sit above the list, and hardware Page Up / Page Down do the same. A page jump is instant and row-aligned: forward starts at the first row the viewport cut off, backward moves one viewport and settles on the first whole row. Rows are never skipped, and a Load more control stays reachable at the end of the list or below it.
+
+`MainActivity.dispatchKeyEvent` hands only `KEYCODE_PAGE_UP` and `KEYCODE_PAGE_DOWN` to `HearthPageKeys`. One page turns per key-down; repeats and key-up are consumed without a second jump. The keys pass through untouched when e-ink is off, when the library list is covered by another screen, while the search field is open, and for every other key, including volume, media, Tab and D-pad. Reader Activities keep their own key handling.
+
+Each jump calls `EinkFacade.requestPageTurnRefresh`, so the user's refresh strength and full-refresh interval apply through `EpdPageTurnPolicy`. This paging moves through entries already loaded on the device. It is separate from Silo's server pagination, which still happens only through Load more.
+
 ## Design-system degradation
 
 `:hearth-ui` never branches on device model. `HearthEink` wraps `EinkState` and exposes render flags that every primitive reads from `LocalHearth`:

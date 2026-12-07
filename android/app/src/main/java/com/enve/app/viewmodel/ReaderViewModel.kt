@@ -469,28 +469,32 @@ class ReaderViewModel @Inject constructor(
     fun runSearch(query: String = state.value.search.query) = readerSearch.run(query)
 
     fun seekToSearchResult(result: ReaderSearchResult) {
+        seekToPassage(result.locator)
+    }
+
+    fun seekToPassage(locator: Locator) {
         readingSpeedTracker.pause()
         cancelSearch()
         _state.update { it.copy(showSearchSheet = false, showChrome = false) }
         viewModelScope.launch {
             delay(1_000)
-            engineNavigator?.goToLocator(result.locator) ?: navigator?.let { nav ->
+            engineNavigator?.goToLocator(locator) ?: navigator?.let { nav ->
                 beginReadiumUserNavigation()
                 val sameResource = EpubBridgeRestoreMatcher.hrefMatches(
-                    expected = result.locator.href.toString(),
+                    expected = locator.href.toString(),
                     actual = nav.currentLocator.value.href.toString(),
                 )
-                if (sameResource || nav.go(result.locator, animated = false)) {
+                if (sameResource || nav.go(locator, animated = false)) {
                     val restored = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-                        nav.currentLocator.first { locator ->
+                        nav.currentLocator.first { current ->
                             EpubBridgeRestoreMatcher.hrefMatches(
-                                expected = result.locator.href.toString(),
-                                actual = locator.href.toString(),
+                                expected = locator.href.toString(),
+                                actual = current.href.toString(),
                             )
                         }
                         val response = nav.evaluateJavascript(
                             ReadiumPortableAnchorScript.restore(
-                                result.locator.toJSON().toString(),
+                                locator.toJSON().toString(),
                                 searchResult = true,
                             ),
                         )
@@ -498,7 +502,7 @@ class ReaderViewModel @Inject constructor(
                             ?: decodeJavaScriptStringResult(response)?.toBooleanStrictOrNull()
                             ?: false
                     }
-                    if (restored != true && !nav.go(result.locator, animated = false)) {
+                    if (restored != true && !nav.go(locator, animated = false)) {
                         readiumUserInteractionPending = false
                     }
                 } else {
@@ -3225,9 +3229,9 @@ class ReaderViewModel @Inject constructor(
         )
     }
 
-    suspend fun readiumReadingAnchor(): Locator? {
+    suspend fun readiumReadingAnchor(requireVisibleText: Boolean = false): Locator? {
         val nav = navigator ?: return null
-        return firstVisibleTextLocator(nav) ?: nav.currentLocator.value
+        return firstVisibleTextLocator(nav) ?: nav.currentLocator.value.takeUnless { requireVisibleText }
     }
 
     fun noteInternalLinkJump(returnLocator: Locator) {
@@ -3996,6 +4000,8 @@ class ReaderViewModel @Inject constructor(
         val page = _state.value.currentPage.takeIf { it > 0 }
         val pageCount = _state.value.totalPages.takeIf { it > 0 }
         val interval = if (_state.value.readAlongActive) 0L else hearthPreferences.ebookSyncInterval.first().milliseconds
+        val observedAt = System.currentTimeMillis()
+        aggregatorRepository.stageGrimmoryReaderCheckpoint(book, pct, locatorJson, observedAt)
         var sinksSubmitted = false
         return ebookProgressSync.submit(interval) {
             if (progressPushesHeld) return@submit Result.success(Unit)
@@ -4021,6 +4027,7 @@ class ReaderViewModel @Inject constructor(
                     page = page,
                     pageCount = pageCount,
                     connectionId = book.connectionId,
+                    observedAt = observedAt,
                 ).onSuccess {
                     rewindTracker.recordOutboundWrite(
                         key = RemoteProgressWriteKey.of(book),

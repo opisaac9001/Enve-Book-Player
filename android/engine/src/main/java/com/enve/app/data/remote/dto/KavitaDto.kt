@@ -140,6 +140,34 @@ data class KavitaSaveProgressDto(
 )
 
 @Serializable
+data class KavitaPaginationDto(
+    val totalPages: Int = 0,
+)
+
+@Serializable
+data class KavitaReadingListDto(
+    val id: Int = 0,
+    val title: String? = null,
+    val summary: String? = null,
+    val itemCount: Int = 0,
+)
+
+@Serializable
+data class KavitaReadingListItemDto(
+    val id: Int = 0,
+    val order: Int = 0,
+    val chapterId: Int = 0,
+    val seriesId: Int = 0,
+    val volumeId: Int = 0,
+    val libraryId: Int = 0,
+    val seriesName: String? = null,
+    val title: String? = null,
+    val chapterNumber: String? = null,
+    val volumeNumber: String? = null,
+    val chapterTitleName: String? = null,
+)
+
+@Serializable
 data class KavitaAnnotationDto(
     val id: Int = 0,
     val selectedText: String? = null,

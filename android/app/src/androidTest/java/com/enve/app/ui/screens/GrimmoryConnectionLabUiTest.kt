@@ -55,7 +55,7 @@ class GrimmoryConnectionLabUiTest {
                     compose.onNodeWithText("Maybe later").performClick()
                 }
                 stage = "manual setup"
-                compose.onNodeWithText("Add a source").performClick()
+                compose.onNodeWithText("Connect a server").performClick()
                 compose.waitUntil(10_000) { compose.onAllNodesWithText("Set up manually").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Set up manually").performClick()
                 compose.waitUntil(10_000) { compose.onAllNodesWithText("Grimmory").fetchSemanticsNodes().isNotEmpty() }

@@ -47,7 +47,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +72,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.enve.hearth.shell.LocalEinkPageTurnRefresh
+import com.enve.hearth.shell.LocalHearthPageKeys
 import com.enve.hearth.shell.profileViewModel
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
@@ -103,6 +108,7 @@ fun HearthLibraryScreen(
     onOpenSettings: () -> Unit = {},
     onOpenClubs: (() -> Unit)? = null,
     onOpenBookOrbitTool: (BookOrbitTool) -> Unit = {},
+    listVisible: Boolean = !covered,
 ) {
     var showPositionScanner by rememberSaveable { mutableStateOf(false) }
     if (showPositionScanner) {
@@ -188,6 +194,24 @@ fun HearthLibraryScreen(
     val catalogStatus by vm.catalogStatus.collectAsStateWithLifecycle()
     val nameDirectory by vm.nameDirectory.collectAsStateWithLifecycle()
     val directory = nameDirectory?.takeIf { savedList == null && drill == null }
+    val filteredSeries by vm.filteredSeries.collectAsStateWithLifecycle()
+    val einkPager = remember { EinkListPager() }.takeIf { Hearth.eink.active }
+    val pageTarget = einkPager?.target
+    val pageScope = rememberCoroutineScope()
+    val pageTurnRefresh = LocalEinkPageTurnRefresh.current
+    val turnPage: (Boolean) -> Unit = { forward ->
+        if (pageTarget != null) {
+            pageScope.launch {
+                pageTarget.page(forward)
+                pageTurnRefresh()
+            }
+        }
+    }
+    val pageKeys = LocalHearthPageKeys.current
+    DisposableEffect(pageKeys, pageTarget, listVisible, searchExpanded) {
+        val detach = if (pageKeys != null && pageTarget != null && listVisible && !searchExpanded) pageKeys.attach(turnPage) else null
+        onDispose { detach?.invoke() }
+    }
 
     val activeFilterCount = remember(status, mediaFilter, advancedFilters) {
         libraryActiveFilterCount(status, mediaFilter, advancedFilters)
@@ -222,6 +246,7 @@ fun HearthLibraryScreen(
             }
         }
     }
+    CompositionLocalProvider(LocalEinkListPager provides einkPager) {
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = vm::refresh,
@@ -414,6 +439,7 @@ fun HearthLibraryScreen(
             FacetRow(selected = facet.takeIf { savedList == null }) { selected -> savedList = null; vm.setFacet(selected) }
         }
         Spacer(Modifier.size(Hearth.Spacing.XS))
+        if (pageTarget != null) EinkPageControls(pageTarget, turnPage)
         if (savedList == null && drill == null && facet != LibraryFacet.SHELVES) {
             NameFilterChips(advancedFilters, onRemove = vm::removeNameFilter)
             LibraryCatalogNotices(catalogStatus, onRetry = vm::retryCatalog)
@@ -450,6 +476,13 @@ fun HearthLibraryScreen(
                         Text("Edit", style = HearthText.Label, color = palette.ember, modifier = Modifier.clickable { collectionEditor = drillNow.shelf })
                     }
                 }
+                if (drillNow.kind == DrillKind.SERIES) {
+                    SeriesDownloadRow(
+                        vm,
+                        remember(drillNow.title, drillNow.books) { SeriesDownloadScope(drillNow.title, drillNow.books) },
+                        Modifier.padding(horizontal = Hearth.Spacing.XL),
+                    )
+                }
                 BookGrid(
                     drillNow.books,
                     columns,
@@ -480,6 +513,12 @@ fun HearthLibraryScreen(
                 onToggleVolume = vm::toggleComicVolume,
                 onRead = play,
                 onDetails = onSelectBook,
+                seriesActions = if (openComic.isStandalone) null else ({
+                    SeriesDownloadRow(
+                        vm,
+                        remember(openComic) { SeriesDownloadScope(openComic.name, openComic.grouping.orderedBooks) },
+                    )
+                }),
             )
 
             showsBookGrid && catalogStatus.live && catalogStatus.loading && books.isEmpty() -> BrowseLoadingState()
@@ -488,6 +527,7 @@ fun HearthLibraryScreen(
 
             showsBookGrid -> Column(Modifier.fillMaxSize()) {
                 val footer = catalogStatus.live && (catalogStatus.loading || catalogStatus.hasMore)
+                filteredSeries?.let { SeriesDownloadRow(vm, it, Modifier.padding(horizontal = Hearth.Spacing.XL)) }
                 Box(Modifier.weight(1f)) {
                     CompositionLocalProvider(LocalMantelInset provides if (footer) 0.dp else LocalMantelInset.current) {
                         BookGrid(
@@ -514,6 +554,7 @@ fun HearthLibraryScreen(
                     closeSearch()
                 },
                 onRetry = vm::retryNameDirectory,
+                onLoadMore = vm::loadMoreNames,
             )
 
             facet == LibraryFacet.SERIES && series.isEmpty() -> BrowseEmptyState(
@@ -711,6 +752,7 @@ fun HearthLibraryScreen(
         )
         }
     }
+}
 }
 }
 

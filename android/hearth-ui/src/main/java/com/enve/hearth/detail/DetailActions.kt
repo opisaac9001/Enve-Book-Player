@@ -85,6 +85,7 @@ internal fun DetailSecondaryActions(
     isForLater: Boolean,
     onToggleFavorite: () -> Unit,
     onToggleForLater: () -> Unit,
+    onGrimmoryUpload: (() -> Unit)?,
     onDelete: () -> Unit,
     onSharePosition: () -> Unit,
 ) {
@@ -189,6 +190,12 @@ internal fun DetailSecondaryActions(
                     DropdownMenuItem(text = { Text("BookOrbit collections") }, onClick = {
                         menu = false
                         onBookOrbitCollections()
+                    })
+                }
+                if (onGrimmoryUpload != null) {
+                    DropdownMenuItem(text = { Text("Upload to Grimmory") }, onClick = {
+                        menu = false
+                        onGrimmoryUpload()
                     })
                 }
                 DropdownMenuItem(text = { Text("Hide from library") }, onClick = { menu = false; confirmHide = true })

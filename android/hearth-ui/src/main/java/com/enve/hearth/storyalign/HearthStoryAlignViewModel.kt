@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookLinkAnalyzer
 import com.enve.engine.library.LibraryFacade
 import com.enve.engine.storyalign.StoryAlignEngine
 import com.enve.engine.storyalign.StoryAlignSettings
@@ -58,15 +59,17 @@ class HearthStoryAlignViewModel @Inject constructor(
                     .sortedBy { it.title.lowercase() }
                     .take(40)
                 PickTarget.AUDIOBOOK -> {
+                    val audiobooks = input.all
+                        .filter { it.mediaType == AppMediaType.AUDIOBOOK || it.hasAudio }
+                        .filter { input.query.isBlank() || it.matches(input.query) }
+                        .map { it.copy(mediaType = AppMediaType.AUDIOBOOK) }
                     val ebook = input.ebook
                     if (ebook != null) {
-                        library.linkCandidates(ebook, input.query).map { it.book }.take(40)
+                        val sameBook = audiobooks.filter { it.uniqueKey == ebook.uniqueKey }
+                        val matches = BookLinkAnalyzer.rankMatches(ebook, audiobooks).map { it.book }
+                        (sameBook + matches).take(40)
                     } else {
-                        input.all
-                            .filter { it.mediaType == AppMediaType.AUDIOBOOK || it.hasAudio }
-                            .filter { input.query.isBlank() || it.matches(input.query) }
-                            .sortedBy { it.title.lowercase() }
-                            .take(40)
+                        audiobooks.sortedBy { it.title.lowercase() }.take(40)
                     }
                 }
                 null -> emptyList()
@@ -84,11 +87,8 @@ class HearthStoryAlignViewModel @Inject constructor(
 
     fun choose(book: Book) {
         when (picking.value) {
-            PickTarget.EBOOK -> {
-                selectedEbook.value = book
-
-            }
-            PickTarget.AUDIOBOOK -> selectedAudiobook.value = book
+            PickTarget.EBOOK -> selectedEbook.value = book.copy(mediaType = AppMediaType.EBOOK)
+            PickTarget.AUDIOBOOK -> selectedAudiobook.value = book.copy(mediaType = AppMediaType.AUDIOBOOK)
             null -> {}
         }
         picking.value = null
@@ -102,7 +102,7 @@ class HearthStoryAlignViewModel @Inject constructor(
         val ebook = selectedEbook.value ?: return
         val audiobook = selectedAudiobook.value ?: return
         viewModelScope.launch {
-            library.linkEditions(ebook, audiobook)
+            if (ebook.uniqueKey != audiobook.uniqueKey) library.linkEditions(ebook, audiobook)
             storyAlign.createJob(ebook.uniqueKey, audiobook.uniqueKey, StoryAlignSettings(engine = selectedEngine.value))
             selectedEbook.value = null
             selectedAudiobook.value = null

@@ -21,9 +21,11 @@ The dependency graph enforces this: `:hearth-ui` cannot see an engine class, so 
 | `PlaybackFacade` | `AudioPlaybackManager` via `MediaController` | `transport` / `nowPlaying` / `queue` StateFlows, `open`, `playAll`, queue mutation, transport controls, an error `SharedFlow`. |
 | `PlayerSessionFacade` | `PlayerChapterService`, `PlayerBookmarkService`, `PlayerSleepTimerService`, `PlayerProgressService`, `PlaybackChapterStore`, `PlayerReadAloudService` | Chapter list and current index, bookmark CRUD and seek, sleep timer including end-of-chapter, synchronized read-aloud sentences and sentence seeking. |
 | `AnnotationsFacade` | `AnnotationRepository`, `ReaderAnnotationDao` | Per-book annotation flow, tags, refresh, update, delete. |
-| `SourcesFacade` | `ConnectionRegistry` | Connection list, enable/disable, edit, remove. Provider auth flows stay in their own Activities. |
+| `SourcesFacade` | `ConnectionRegistry`, `CatalogImportStore` | Connection list, enable/disable, edit, remove, and `catalogIssues`: recorded import reports per enabled connection. Provider auth flows stay in their own Activities. |
+| `DownloadActivityFacade` | `OfflineDownloadManager`, `ComicOfflineService` | `activeTransfers` for the shell download indicator and `retryableFailureCount`: failed audiobook downloads whose saved request can still be retried from Downloads. |
+| `ClubsFacade` | `ClubsStore` | Book Clubs account, clubs, reads, discussions, and `copyLinks`: the club and read each locally linked copy belongs to, keyed by the exact book key. |
 | `PreferencesFacade` | `PreferencesManager` (DataStore) | Typed slices only — theme mode, OLED, accent, text scale, reduce motion, skip intervals, default speed, library layout/sort/filters, start tab, home section order. Not a whole-store passthrough. |
-| `EinkFacade` | `EinkManager`, `EpdRefreshManager` | `state: StateFlow<EinkState>`, `requestFullRefresh(view)`, mode / refresh-strength / bold-text writes. See [eink.md](eink.md). |
+| `EinkFacade` | `EinkManager`, `EpdRefreshManager` | `state: StateFlow<EinkState>`, `requestFullRefresh(view)`, `requestPageTurnRefresh(view)`, mode / refresh-strength / bold-text writes. See [eink.md](eink.md). |
 | `ServerToolsFacade` | Per-provider admin and stats APIs | Available targets plus stats, achievements, highlights, bookmarks, history, and related books per connection. |
 | `BookOrbitFacade` | BookOrbit provider repositories, `BookOrbitSmartScopes`, `BookOrbitBookDrop` | Insights, achievements, the account-wide highlight hub, saved smart scopes with paged book queries, and the Book Drop inbox (list, import, edit, apply fetched details, approve, discard). Failures surface as `BookOrbitToolException` with a reason; a missing permission is never reported as an empty list. |
 | `PendingBookMutationsFacade` | `PendingBookMutationStore`, `PendingBookMutationReplay`, `PendingBookMutationScheduler` | Durable personal-rating and reading-status edits. An edit is written to the profile's store and the local cache before any request, keyed by source, connection, account, book and kind; the newest edit wins and only its own revision can be acknowledged. `pending` drives the Waiting to sync, retry and discard states. Replays on profile activation, reconnect and foreground. Progress pushes stay on `PendingProgressPushDao`. |
@@ -78,8 +80,22 @@ class HearthHomeViewModel @Inject constructor(
 
 Keep the facade thin. It exists to hide backend types from the UI, not to become a second place where domain logic lives.
 
+### Series downloads
+
+`LibraryFacade.downloadStates(books)` reports queue state for a whole list in one flow, and `supportsDownload(book)` says whether the per-book downloader can take a work. The Library's Download series action uses both with the existing `download(book)` call: it queues works in reading order, skips downloaded, queued and unsupported ones, and retries failed ones. Progress comes from the download stores, so it survives navigation. A Silo series is collected through `remoteCatalogPage` with an exact series request in the displayed source, library and media scope. Every library cursor is followed, bounded by repeated-cursor detection, a restart limit and a page cap; an incomplete traversal is reported to the user instead of being treated as the whole series.
+
+### Kavita shelves
+
+`kavitaShelfConnections`, `kavitaWantToRead`, `kavitaReadingLists` and `kavitaReadingListEntries` are read-only. They use `POST /api/want-to-read/v2`, `POST /api/ReadingList/lists` and `GET /api/ReadingList/items` inside the connection's scope, page by page, and fetch a list's items only when it is opened. Entries keep the server's order and resolve to the cached issue for that exact chapter, including the legacy series-ID alias. Excluded libraries are left out. A server that answers 404 or 405 hides the shelf; other failures surface with Retry.
+
 ### Import notices
 
 `LibraryFacade.importIssues` exposes undismissed catalog notices for the active profile. `dismissImportIssues` hides the supplied reports without marking their imports complete or deleting books. Dismissal is persisted separately from diagnostic status; recording a new import attempt resurfaces failures. The library presents a compact count, bounded expandable source/library details, Retry, and Dismiss. HTTP 401/403/404 statuses are retained when available without retaining raw server response text.
 
 Changing an existing connection URL schedules a refresh using the current registry entry. Old endpoint diagnostics and provider caches are invalidated after acquiring the refresh lock, so an older in-flight import cannot restore stale errors afterward. Books stay available until a complete refreshed catalog can reconcile them. A connection-address edit no longer immediately deletes its cached books.
+
+### Source and sync status
+
+Hearth and Settings report only what was observed. `SourcesFacade.catalogIssues` carries every recorded import report, including dismissed ones, so a source row and its detail page name the failure and offer Retry, or Sign in again for a 401 or a connection flagged for re-authentication. A source with no report and no live answer is shown as unknown; the enabled flag is never shown as proof of a working connection. Hearth uses the undismissed `LibraryFacade.importIssues`, matched to connections by connection key, and falls back to `refreshError`.
+
+`LibraryFacade.syncOutcome` is the result of the most recent progress sync in this process: whether it ran, items pulled and pushed, and the sources that failed. It is `null` until a sync runs. `refresh()` records the last-sync time only when the catalog refresh reported no error and no sync source failed.

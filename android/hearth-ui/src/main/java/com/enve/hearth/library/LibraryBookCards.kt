@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -76,8 +77,11 @@ internal fun BookGrid(
         EmptyLibraryState(hasLibraryBooks, onAddSource)
         return
     }
+    val gridState = rememberLazyGridState()
+    EinkPaged(gridState)
     LazyVerticalGrid(
         columns = if (listLayout) GridCells.Fixed(1) else GridCells.Fixed(columns.coerceIn(2, 4)),
+        state = gridState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = Hearth.Spacing.XL, end = Hearth.Spacing.XL,
             top = 0.dp, bottom = LocalMantelInset.current + Hearth.Spacing.L,

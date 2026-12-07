@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,9 +69,13 @@ internal data class DownloadPillSummary(
     val count: Int,
     val transferring: Boolean,
     val fraction: Float?,
+    val failed: Int = 0,
 ) {
+    val failedOnly: Boolean get() = count == 0
+
     val label: String
         get() = when {
+            failedOnly -> if (failed == 1) "Download failed" else "$failed downloads failed"
             !transferring -> "$count queued"
             count == 1 -> "Downloading"
             else -> "Downloading $count"
@@ -78,17 +83,24 @@ internal data class DownloadPillSummary(
 
     val accessibilityValue: String
         get() {
+            val failures = if (failed == 1) "1 failed download, retry available" else "$failed failed downloads, retry available"
+            if (failedOnly) return failures
             val items = if (count == 1) "1 item" else "$count items"
-            return when {
+            val active = when {
                 !transferring -> "$items queued"
                 fraction == null -> "$items, starting"
                 else -> "$items, ${(fraction * 100).roundToInt()} percent"
             }
+            return if (failed == 0) active else "$active, $failures"
         }
+
+    val actionLabel: String get() = if (failed > 0) "Open Downloads to retry" else "Open Downloads"
 }
 
-internal fun downloadPillSummary(transfers: List<DownloadTransfer>): DownloadPillSummary? {
-    if (transfers.isEmpty()) return null
+internal fun downloadPillSummary(transfers: List<DownloadTransfer>, retryableFailures: Int = 0): DownloadPillSummary? {
+    if (transfers.isEmpty()) {
+        return if (retryableFailures > 0) DownloadPillSummary(0, transferring = false, fraction = null, failed = retryableFailures) else null
+    }
     val transferring = transfers.any { it.status == DownloadTransferStatus.DOWNLOADING }
     val started = transfers.any { it.progress > 0f || it.downloadedBytes > 0L }
     val fraction = when {
@@ -97,16 +109,17 @@ internal fun downloadPillSummary(transfers: List<DownloadTransfer>): DownloadPil
             transfers.sumOf { it.downloadedBytes }.toFloat() / transfers.sumOf { it.totalBytes }
         else -> transfers.map { it.progress }.average().toFloat()
     }?.coerceIn(0f, 1f)
-    return DownloadPillSummary(transfers.size, transferring, fraction)
+    return DownloadPillSummary(transfers.size, transferring, fraction, retryableFailures)
 }
 
 @Composable
 fun DownloadProgressPill(
     transfers: List<DownloadTransfer>,
+    retryableFailures: Int,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val summary = downloadPillSummary(transfers)
+    val summary = downloadPillSummary(transfers, retryableFailures)
     var lastSummary by remember { mutableStateOf(summary) }
     LaunchedEffect(summary) { if (summary != null) lastSummary = summary }
     val eink = Hearth.eink
@@ -145,7 +158,7 @@ private fun PillContent(summary: DownloadPillSummary, onOpen: () -> Unit, animat
                 role = Role.Button
                 contentDescription = "Downloads"
                 stateDescription = summary.accessibilityValue
-                onClick(label = "Open Downloads") { onOpen(); true }
+                onClick(label = summary.actionLabel) { onOpen(); true }
             }
             .padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
@@ -177,6 +190,15 @@ private fun TransferRing(summary: DownloadPillSummary, animate: Boolean) {
         animationSpec = if (animate) tween(250, easing = LinearEasing) else snap(),
         label = "downloadFraction",
     )
+    if (summary.failedOnly) {
+        Icon(
+            Icons.Outlined.ErrorOutline,
+            contentDescription = null,
+            tint = if (eink.monochrome) palette.text else palette.statusError,
+            modifier = Modifier.size(ringSize),
+        )
+        return
+    }
     Box(Modifier.size(ringSize), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val stroke = 2.5.dp.toPx()

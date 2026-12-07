@@ -84,8 +84,32 @@ data class CachedDownloadState(
     val readAlongAvailable: Boolean,
 )
 
+data class GrimmoryFormatCandidate(
+    val cacheKey: String,
+    val id: String,
+    val primaryFileType: String?,
+    val connectionId: String?,
+    val title: String,
+    val author: String?,
+    val isbn13: String?,
+    val seriesName: String?,
+    val seriesNumber: String?,
+)
+
 @Dao
 interface BookCacheDao {
+
+    @Query("""
+        SELECT cacheKey, id, connectionId, primaryFileType, title, author, isbn13, seriesName, seriesNumber
+        FROM book_cache
+        WHERE source = 'GRIMMORY' AND (mediaType = 'EBOOK' OR hasEbook OR readAlongAvailable)
+          AND (cacheKey IN (:groupKeys) OR title = :title COLLATE NOCASE
+            OR (:titleToken != '' AND instr(lower(title), :titleToken) > 0)
+            OR (:isbn != '' AND upper(replace(replace(isbn13, '-', ''), ' ', '')) = :isbn))
+    """)
+    fun observeGrimmoryFormatCandidates(
+        groupKeys: List<String>, title: String, titleToken: String, isbn: String,
+    ): Flow<List<GrimmoryFormatCandidate>>
 
     @Query("UPDATE book_cache SET readAlongAvailable = 1, hasAudio = 1, hasEbook = 1 WHERE cacheKey = :cacheKey")
     suspend fun markReadAlongAvailable(cacheKey: String)

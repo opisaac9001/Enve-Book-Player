@@ -51,6 +51,8 @@ class EinkFacadeImpl @Inject constructor(
 
     override fun requestFullRefresh(view: View) = epdRefreshManager.requestFullRefresh(view)
 
+    override fun requestPageTurnRefresh(view: View) = epdRefreshManager.requestPageTurnRefresh(view)
+
     override suspend fun setMode(mode: EinkMode) = einkManager.setDisplayMode(mode.toDisplayMode())
     override suspend fun setRefreshStrength(strength: Int) = einkManager.setRefreshStrength(strength)
     override suspend fun setBoldText(enabled: Boolean) = einkManager.setBoldText(enabled)

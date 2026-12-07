@@ -45,7 +45,7 @@ enum class LibrarianEnginePreference {
     val title: String
         get() = when (this) {
             AUTOMATIC -> "Automatic"
-            REMOTE_SERVER -> "Local Server"
+            REMOTE_SERVER -> "API Server"
             GEMINI_NANO -> "Gemini Nano"
             LITERT_LM -> "Local Model"
             LOCAL_EXTRACTIVE -> "Basic Local"
@@ -83,6 +83,25 @@ data class LibrarianModelDownloadState(
 data class LibrarianAnswer(
     val text: String,
     val engineTitle: String,
+    val citations: List<LibrarianReadingCitation> = emptyList(),
+)
+
+@Serializable
+data class LibrarianReadingAnchor(
+    val href: String,
+    val highlight: String = "",
+    val before: String = "",
+    val after: String = "",
+    val selected: Boolean = false,
+    val publicationPath: String? = null,
+    val publicationSha256: String? = null,
+)
+
+@Serializable
+data class LibrarianReadingCitation(
+    val excerpt: String,
+    val locatorJson: String,
+    val title: String? = null,
 )
 
 @Serializable
@@ -144,6 +163,7 @@ data class BookContextResult(
     val rangeEnd: Double,
     val text: String,
     val chunkCount: Int,
+    val citations: List<LibrarianReadingCitation> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = text.isBlank()
@@ -157,6 +177,7 @@ data class LibrarianMessage(
     val scope: BookIntelligenceScope? = null,
     val engineTitle: String? = null,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val citations: List<LibrarianReadingCitation> = emptyList(),
 )
 
 @Serializable

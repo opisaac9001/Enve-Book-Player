@@ -22,6 +22,7 @@ import com.enve.app.data.repository.AggregatorRepository
 import com.enve.app.data.repository.GrimmoryAppRepository
 import com.enve.app.data.repository.LibraryCacheRepository
 import com.enve.app.data.sync.RecentlyPlayedSyncService
+import com.enve.app.data.sync.ServerStatusSyncResult
 import com.enve.app.data.sync.ServerStatusSyncTrigger
 import com.enve.app.playback.AudioPlaybackManager
 import com.enve.app.playback.PlaybackChapterStore
@@ -44,12 +45,14 @@ import com.enve.core.data.model.isVisibleLibraryBook
 import com.enve.core.data.model.visibleLibraryBooks
 import com.enve.core.data.model.BrowseGroup
 import com.enve.core.data.model.Chapter
+import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.model.toShallowBook
 import com.enve.core.data.provider.ProviderMetadataUpdate
 import com.enve.core.data.remote.ConnectionScope
 import com.enve.core.di.ApplicationScope
 import com.enve.engine.library.BookOrbitCollectionEdit
 import com.enve.engine.library.BookOrbitCollectionMembership
+import com.enve.engine.library.KavitaReadingList
 import com.enve.engine.library.LibraryFacade
 import com.enve.engine.library.LibraryDownloadState
 import com.enve.engine.library.LibraryDownloadStatus
@@ -64,6 +67,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -103,6 +107,7 @@ class LibraryFacadeImpl @Inject constructor(
     private val groupingOverrides: AudiobookGroupingOverrideStore,
     private val hardcoverSync: HardcoverSyncService,
     private val bookEdits: com.enve.engine.library.PendingBookMutationsFacade,
+    private val kavitaShelves: com.enve.app.data.kavita.KavitaReadingShelves,
     @ApplicationScope scope: CoroutineScope,
 ) : LibraryFacade {
     override val locallyMatchedMetadataKeys: Flow<Set<String>> = matchedMetadata.matchedKeys
@@ -119,8 +124,12 @@ class LibraryFacadeImpl @Inject constructor(
     override val catalogLocalBooks: Flow<List<Book>> = visibleBooks(cache::catalogLocalBooks)
     override suspend fun remoteCatalogPage(request: com.enve.engine.library.RemoteLibraryRequest, cursors: Map<String, String>?) =
         remoteCatalog.page(request, cursors)
-    override suspend fun remoteCatalogFacetValues(request: com.enve.engine.library.RemoteLibraryRequest, facet: com.enve.core.data.provider.RemoteCatalogFacet, search: String) =
-        remoteCatalog.facetValues(request, facet, search)
+    override suspend fun remoteCatalogFacetValues(
+        request: com.enve.engine.library.RemoteLibraryRequest,
+        facet: com.enve.core.data.provider.RemoteCatalogFacet,
+        search: String,
+        cursors: Map<String, String>?,
+    ) = remoteCatalog.facetValues(request, facet, search, cursors)
     override suspend fun remoteCatalogFilterOptions(request: com.enve.engine.library.RemoteLibraryRequest, search: String) =
         remoteCatalog.filterOptions(request, search)
     override val totalCount: Flow<Int> = prefs.excludedLibraryIds.flatMapLatest(cache::totalCountExcludingLibraries)
@@ -132,6 +141,8 @@ class LibraryFacadeImpl @Inject constructor(
     override val isRefreshing: StateFlow<Boolean> = cache.isRefreshing
     override val refreshError: StateFlow<String?> = cache.refreshError
     override val importIssues: Flow<List<com.enve.core.data.provider.CatalogImportIssue>> = cache.importIssues
+    override val syncOutcome: Flow<com.enve.engine.library.LibrarySyncOutcome?> =
+        recentlyPlayedSync.lastResult.map { it?.toLibrarySyncOutcome() }
 
     private fun visibleBooks(source: (Set<String>) -> Flow<List<Book>>): Flow<List<Book>> =
         prefs.excludedLibraryIds.flatMapLatest { excluded ->
@@ -337,6 +348,40 @@ class LibraryFacadeImpl @Inject constructor(
         }
         return result
     }
+
+    override val kavitaShelfConnections: Flow<List<LibraryConnectionOption>> =
+        combine(connectionRegistry.connections, prefs.excludedLibraryIds) { connections, excluded ->
+            connections.filter { it.enabled && it.source == BookSource.KAVITA }
+                .map { listOf(it.id, it.name, it.serverUrl, it.username) } to excluded
+        }.distinctUntilChanged().map { (connections, _) ->
+            connections.map { (id, name, url) -> LibraryConnectionOption(id, name.ifBlank { url }) }
+        }
+
+    override suspend fun kavitaWantToRead(connectionId: String, page: Int) =
+        withKavitaShelfConnection(connectionId) { connection ->
+            kavitaShelves.wantToRead(connection, page, prefs.excludedLibraryIds.first())
+        }
+
+    override suspend fun kavitaReadingLists(connectionId: String, page: Int) =
+        withKavitaShelfConnection(connectionId) { connection -> kavitaShelves.readingLists(connection.id, page) }
+
+    override suspend fun kavitaReadingListEntries(list: KavitaReadingList) =
+        withKavitaShelfConnection(list.connectionId) { connection ->
+            kavitaShelves.readingListEntries(connection, list, prefs.excludedLibraryIds.first())
+        }
+
+    private suspend fun <T> withKavitaShelfConnection(id: String, load: suspend (ProviderConnection) -> T): T {
+        val connection = connectionRegistry.connections.first().firstOrNull {
+            it.id == id && it.enabled && it.source == BookSource.KAVITA
+        } ?: error("Kavita connection is unavailable")
+        val result = load(connection)
+        check(connectionRegistry.connections.first().any {
+            it.id == id && it.enabled && it.source == BookSource.KAVITA &&
+                it.serverUrl == connection.serverUrl && it.username == connection.username
+        }) { "Kavita connection changed while loading" }
+        return result
+    }
+
     override suspend fun book(bookId: String): Book? =
         bookCache.getById(bookId)?.toBook()?.withActualDownloadState(
             audioDownloadedIds = offlineDownloads.downloadedKeys.value,
@@ -452,8 +497,8 @@ class LibraryFacadeImpl @Inject constructor(
     override suspend fun refresh() {
         cache.refreshNow()
 
-        recentlyPlayedSync.sync(ServerStatusSyncTrigger.HOME_PULL_TO_REFRESH)
-        prefs.setLastSyncTime(System.currentTimeMillis())
+        val sync = recentlyPlayedSync.sync(ServerStatusSyncTrigger.HOME_PULL_TO_REFRESH)
+        if (refreshVerified(cache.refreshError.value, sync)) prefs.setLastSyncTime(System.currentTimeMillis())
     }
 
     override suspend fun separateAudiobookChapter(book: Book, chapter: Chapter): Boolean {
@@ -492,23 +537,32 @@ class LibraryFacadeImpl @Inject constructor(
         prefs.updateLibraryHiddenBookIds { if (hidden) it + bookId else it - bookId }
     }
 
-    override fun downloadState(book: Book): Flow<LibraryDownloadState> {
-        val key = book.offlineDownloadKey
+    override fun downloadState(book: Book): Flow<LibraryDownloadState> =
+        downloadStates(listOf(book)).map { it.getValue(book.uniqueKey) }
+
+    override fun downloadStates(books: List<Book>): Flow<Map<String, LibraryDownloadState>> {
+        val keys = books.associate { it.uniqueKey to it.offlineDownloadKey }
         return combine(
             offlineDownloads.progressByDownloadKey,
             comicOffline.progressByDownloadKey,
             offlineDownloads.downloadedKeys,
             comicOffline.downloadedKeys,
         ) { audioProgress, comicProgress, audioDownloadedKeys, comicDownloadedKeys ->
-            audioProgress[key]?.toLibraryDownloadState()
-                ?: comicProgress[key]?.toLibraryDownloadState()
-                ?: when {
-                    key in audioDownloadedKeys || key in comicDownloadedKeys ->
-                        LibraryDownloadState(status = LibraryDownloadStatus.COMPLETED, progress = 1f)
-                    else -> LibraryDownloadState()
-                }
+            keys.mapValues { (_, key) ->
+                audioProgress[key]?.toLibraryDownloadState()
+                    ?: comicProgress[key]?.toLibraryDownloadState()
+                    ?: when {
+                        key in audioDownloadedKeys || key in comicDownloadedKeys ->
+                            LibraryDownloadState(status = LibraryDownloadStatus.COMPLETED, progress = 1f)
+                        else -> LibraryDownloadState()
+                    }
+            }
         }
     }
+
+    override fun supportsDownload(book: Book): Boolean =
+        book.source != BookSource.LOCAL &&
+            (!book.usesOfflineAudioDownload() || offlineDownloads.supportsAudiobookDownload(book.source))
 
     override suspend fun download(book: Book) {
         if (book.source == BookSource.LOCAL) return
@@ -652,6 +706,16 @@ class LibraryFacadeImpl @Inject constructor(
     private fun PlaybackChapterStore.Snapshot.isBook(book: Book): Boolean =
         bookId == book.id || cacheKey == book.uniqueKey
 }
+
+internal fun refreshVerified(refreshError: String?, sync: ServerStatusSyncResult): Boolean =
+    refreshError == null && !sync.hasFailures
+
+internal fun ServerStatusSyncResult.toLibrarySyncOutcome() = com.enve.engine.library.LibrarySyncOutcome(
+    attempted = attemptedStrategyCount > 0,
+    pulled = pulledItemCount,
+    pushed = pushedItemCount,
+    failedSources = failedStrategies,
+)
 
 internal fun Book.usesOfflineAudioDownload(): Boolean =
     !(source == BookSource.STORYTELLER && readAlongAvailable) &&

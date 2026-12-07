@@ -21,6 +21,12 @@ data class SiloCollection<T>(
 )
 
 @Serializable
+data class SiloCatalogCountDto(
+    val total: Int,
+    @SerialName("total_exact") val totalExact: Boolean? = null,
+)
+
+@Serializable
 data class SiloProblem(
     val type: String = "",
     val status: Int = 0,
@@ -161,6 +167,9 @@ data class SiloCatalogFilterVocabulary(
     val narrators: List<String> = emptyList(),
     val series: List<String> = emptyList(),
 )
+
+@Serializable
+data class SiloAudiobookGroupDto(val name: String)
 
 @Serializable
 data class SiloCatalogSearchCapabilities(@SerialName("facet_value_search") val facetValueSearch: Boolean = false)

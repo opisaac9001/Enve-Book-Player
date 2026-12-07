@@ -2,6 +2,13 @@
 
 Release notes for the Android app. Versions are `<name> build <code>`, matching `versionName` and `versionCode` in `app/build.gradle.kts`.
 
+## 1.2 build 65 (unreleased)
+
+- Share cover collages from Journal and preview Librarian citations inside the reader.
+- Choose a Grimmory upload destination from book details and sync progress after the EPUB is indexed.
+- Browse Kavita reading shelves and Silo catalogs, and queue downloads for a whole series.
+- Select imported fonts in either EPUB engine and keep the Bionic Reading setting across book reopens.
+
 ## 1.2 build 58 (unreleased)
 
 - Reduce memory use during library refreshes and preserve Audiobookshelf narrators and download status after sync.

@@ -22,6 +22,7 @@ import javax.inject.Singleton
 @Singleton
 class PendingBookMutationScheduler @Inject constructor(
     private val replay: PendingBookMutationReplay,
+    private val progress: PendingProgressReplay,
     @ApplicationContext private val context: Context,
     @ApplicationScope parentScope: CoroutineScope,
 ) {
@@ -41,6 +42,7 @@ class PendingBookMutationScheduler @Inject constructor(
 
     private suspend fun run(trigger: PendingBookMutationTrigger) {
         try {
+            if (trigger == PendingBookMutationTrigger.NETWORK || trigger == PendingBookMutationTrigger.FOREGROUND) progress.replay()
             replay.replay(trigger)
         } catch (cancellation: CancellationException) {
             throw cancellation

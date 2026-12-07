@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
     private val clubInvite = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     private val readerShortcut = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     private val incomingFiles = kotlinx.coroutines.flow.MutableStateFlow<List<android.net.Uri>>(emptyList())
+    private val pageKeys = com.enve.hearth.shell.HearthPageKeys()
 
     @Inject
     lateinit var profiles: com.enve.app.profiles.ProfileSwitchCoordinator
@@ -308,6 +309,15 @@ class MainActivity : ComponentActivity() {
                             classicInitialRoute = Routes.QUICK_CONNECT
                             resumeHearthInSettings = true
                         },
+                        onImportFile = {
+                            startActivity(
+                                com.enve.app.cloud.CloudImportActivity.createIntent(
+                                    this@MainActivity,
+                                    com.enve.app.cloud.CloudStorageService.INCOMING_FILES,
+                                ),
+                            )
+                        },
+                        onTrySampleBook = { openSampleBook() },
                         onOpenSettingsDestination = { destination ->
                             classicInitialRoute = destination.toRoute()
                             resumeHearthInSettings = true
@@ -328,6 +338,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenEbook = { book -> openReader(book) },
                         onOpenAnnotation = { book, annotation -> openReader(book, annotation) },
+                        pageKeys = pageKeys,
                     )
                 }
             } else {
@@ -394,61 +405,81 @@ class MainActivity : ComponentActivity() {
         val host = runtimeHost ?: return
         if (!host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)) return
         host.takeReaderOpenJob()
-        val runtime = host.runtime
+        host.readerOpenJob = lifecycleScope.launch { launchReader(host, book, annotation, searchQuery) }
+    }
+
+    private fun openSampleBook() {
+        val host = runtimeHost ?: return
+        if (!host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)) return
+        host.takeReaderOpenJob()
         host.readerOpenJob = lifecycleScope.launch {
-            val resolved = if (book.readerFormat() == null) {
-                try {
-                    runtime.component.library().bookDetail(book) ?: book
-                } catch (error: kotlinx.coroutines.CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    if (runtimeHost === host && host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)) {
-                        android.widget.Toast.makeText(this@MainActivity, "Couldn't open this book. Check the server connection and try again.", android.widget.Toast.LENGTH_LONG).show()
-                    }
-                    return@launch
+            val book = try {
+                com.enve.app.cloud.SampleBookImport.import(this@MainActivity, host.runtime.component)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (runtimeHost === host && host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)) {
+                    android.widget.Toast.makeText(this@MainActivity, error.message ?: "Couldn't open the sample book.", android.widget.Toast.LENGTH_LONG).show()
                 }
-            } else book
-            if (runtimeHost !== host || !host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)) return@launch
-            val readerFormat = resolved.readerFormat()
-            startActivity(
-                when (readerFormat?.uppercase()) {
-                    "PDF" -> com.enve.app.ui.screens.PdfReaderActivity.createIntent(
-                        context = this@MainActivity,
-                        bookId = resolved.id,
-                        bookSource = resolved.source,
-                        connectionId = resolved.connectionId,
-                        title = resolved.title,
-                        author = resolved.author ?: "",
-                        locator = annotation?.readerLocator(readerFormat) ?: resolved.epubLocator,
-                    )
-                    "CBZ", "CBX", "CBR" -> com.enve.app.ui.screens.ComicReaderActivity.createIntent(
-                        context = this@MainActivity,
-                        bookId = resolved.id,
-                        bookSource = resolved.source,
-                        connectionId = resolved.connectionId,
-                        title = resolved.title,
-                        author = resolved.author ?: "",
-                        format = readerFormat,
-                        locator = annotation?.readerLocator(readerFormat) ?: resolved.epubLocator,
-                    )
-                    else -> com.enve.app.ui.screens.EbookReaderActivity.createIntent(
-                        context = this@MainActivity,
-                        bookId = resolved.id,
-                        bookSource = resolved.source,
-                        connectionId = resolved.connectionId,
-                        title = resolved.title,
-                        author = resolved.author ?: "",
-                        bookFormat = readerFormat,
-                        epubLocator = annotation?.readerLocator(readerFormat) ?: resolved.epubLocator,
-                        epubProgress = annotation?.totalProgression?.toFloat()?.coerceIn(0f, 1f)
-                            ?: resolved.epubProgress
-                            ?: resolved.readProgress,
-                        lastReadTime = resolved.lastReadTime,
-                        searchQuery = searchQuery,
-                    )
-                },
-            )
+                return@launch
+            }
+            launchReader(host, book)
         }
+    }
+
+    private suspend fun launchReader(host: RuntimeHost, book: Book, annotation: ReaderAnnotation? = null, searchQuery: String? = null) {
+        val resolved = if (book.readerFormat() == null) {
+            try {
+                host.runtime.component.library().bookDetail(book) ?: book
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (runtimeHost === host && host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)) {
+                    android.widget.Toast.makeText(this@MainActivity, "Couldn't open this book. Check the server connection and try again.", android.widget.Toast.LENGTH_LONG).show()
+                }
+                return
+            }
+        } else book
+        if (runtimeHost !== host || !host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)) return
+        val readerFormat = resolved.readerFormat()
+        startActivity(
+            when (readerFormat?.uppercase()) {
+                "PDF" -> com.enve.app.ui.screens.PdfReaderActivity.createIntent(
+                    context = this@MainActivity,
+                    bookId = resolved.id,
+                    bookSource = resolved.source,
+                    connectionId = resolved.connectionId,
+                    title = resolved.title,
+                    author = resolved.author ?: "",
+                    locator = annotation?.readerLocator(readerFormat) ?: resolved.epubLocator,
+                )
+                "CBZ", "CBX", "CBR" -> com.enve.app.ui.screens.ComicReaderActivity.createIntent(
+                    context = this@MainActivity,
+                    bookId = resolved.id,
+                    bookSource = resolved.source,
+                    connectionId = resolved.connectionId,
+                    title = resolved.title,
+                    author = resolved.author ?: "",
+                    format = readerFormat,
+                    locator = annotation?.readerLocator(readerFormat) ?: resolved.epubLocator,
+                )
+                else -> com.enve.app.ui.screens.EbookReaderActivity.createIntent(
+                    context = this@MainActivity,
+                    bookId = resolved.id,
+                    bookSource = resolved.source,
+                    connectionId = resolved.connectionId,
+                    title = resolved.title,
+                    author = resolved.author ?: "",
+                    bookFormat = readerFormat,
+                    epubLocator = annotation?.readerLocator(readerFormat) ?: resolved.epubLocator,
+                    epubProgress = annotation?.totalProgression?.toFloat()?.coerceIn(0f, 1f)
+                        ?: resolved.epubProgress
+                        ?: resolved.readProgress,
+                    lastReadTime = resolved.lastReadTime,
+                    searchQuery = searchQuery,
+                )
+            },
+        )
     }
 
     private fun ReaderAnnotation.readerLocator(readerFormat: String?): String? {
@@ -460,6 +491,9 @@ class MainActivity : ComponentActivity() {
             else -> null
         }
     }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        pageKeys.dispatch(event.keyCode, event.action, event.repeatCount) || super.dispatchKeyEvent(event)
 
     override fun onResume() {
         super.onResume()

@@ -32,4 +32,6 @@ data class RemoteLibraryFilterOptions(
 data class RemoteLibraryFacetValues(
     val options: RemoteCatalogFacetValues = RemoteCatalogFacetValues(),
     val error: String? = null,
+    val nextCursors: Map<String, String> = emptyMap(),
+    val failedLibraryIds: Set<String> = emptySet(),
 )

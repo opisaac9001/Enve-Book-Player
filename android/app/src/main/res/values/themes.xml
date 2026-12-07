@@ -4,6 +4,10 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+    <style name="Theme.Enve.Librarian" parent="Theme.Enve">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
     <style name="Theme.Enve.Reader" parent="Theme.Enve">
         <item name="android:colorAccent">@color/enve_ember</item>
         <item name="android:colorControlActivated">@color/enve_ember</item>

@@ -121,6 +121,7 @@ internal fun ComicSeriesList(
 ) {
     val palette = Hearth.palette
     val listLayout = columns == 1 || Hearth.eink.denseListLibrary
+    EinkPaged(state)
     LazyVerticalGrid(
         columns = GridCells.Fixed(if (listLayout) 1 else columns.coerceIn(2, 4)),
         state = state,
@@ -180,10 +181,12 @@ internal fun ComicSeriesContent(
     onToggleVolume: (String) -> Unit,
     onRead: (Book) -> Unit,
     onDetails: (Book) -> Unit,
+    seriesActions: (@Composable () -> Unit)? = null,
 ) {
     val palette = Hearth.palette
     val listLayout = columns == 1 || Hearth.eink.denseListLibrary
     val gridState = rememberSaveable(view.key, saver = LazyGridState.Saver) { LazyGridState() }
+    EinkPaged(gridState)
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     LazyVerticalGrid(
         columns = GridCells.Fixed(if (listLayout) 1 else columns.coerceIn(2, 4)),
@@ -221,6 +224,9 @@ internal fun ComicSeriesContent(
                     Text(comicIssueCaption(book), style = HearthText.Caption, color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
+        if (seriesActions != null) {
+            item(key = "series-actions", span = full) { seriesActions() }
         }
         if (view.grouping.sections.size > 1) {
             item(key = "sections", span = full) {

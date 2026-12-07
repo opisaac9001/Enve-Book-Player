@@ -280,6 +280,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.hearthDismissedShelfStore(),
             markUnreadAction(),
             component.resources().context,
+            component.sources(),
         )
         com.enve.hearth.opds.HearthOpdsCatalogViewModel::class.java -> com.enve.hearth.opds.HearthOpdsCatalogViewModel(
             component.opdsCatalog(),
@@ -324,6 +325,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             markUnreadAction(),
             component.pendingBookMutations(),
             component.preferencesFacade(),
+            component.grimmoryUpload(),
         )
         com.enve.hearth.bookorbit.BookOrbitHighlightsViewModel::class.java -> com.enve.hearth.bookorbit.BookOrbitHighlightsViewModel(
             component.bookOrbit(),

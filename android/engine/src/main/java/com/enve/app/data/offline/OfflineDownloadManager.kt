@@ -252,6 +252,8 @@ class OfflineDownloadManager @Inject constructor(
         }
     }
 
+    fun canRetryDownload(key: String): Boolean = storage.getPendingRequest(key) != null
+
     fun retryDownload(key: String, allowCellular: Boolean = false): Boolean = synchronized(admissionLock) {
         check(acceptingDownloads) { "Downloads are paused for this profile." }
         val book = storage.getPendingRequest(key) ?: return false

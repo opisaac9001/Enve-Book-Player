@@ -68,13 +68,16 @@ fun BookClubsScreen(
     onClose: () -> Unit,
     onOpenBook: (Book, Long?) -> Unit,
     onFindPassage: (Book, String) -> Unit,
+    thread: ClubThreadTarget? = null,
 ) {
     val palette = Hearth.palette
     val scope = rememberCoroutineScope()
     val account by clubs.account.collectAsState()
+    val canHost = rememberClubHostingPermission(clubs)
     val books by inventory.collectAsState(initial = emptyList())
     val supported = remember(books) { books.filter { it.mediaType in setOf(AppMediaType.AUDIOBOOK, AppMediaType.EBOOK) } }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf(thread?.clubID) }
+    var opening by remember { mutableStateOf(thread) }
     var form by remember { mutableStateOf<Form?>(null) }
     var listing by remember { mutableStateOf<List<ClubSummary>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -96,13 +99,13 @@ fun BookClubsScreen(
         }
     }
 
-    LaunchedEffect(account?.id, selected, invitation, firstBook) {
+    LaunchedEffect(account?.id, selected, invitation, firstBook, canHost) {
         val user = account ?: return@LaunchedEffect
-        if (!handledInvite) {
+        if (!handledInvite && (invitation != null || firstBook == null || canHost != null)) {
             handledInvite = true
             form = when {
                 invitation != null -> Form.Join(invitation)
-                firstBook != null -> Form.Create(firstBook)
+                firstBook != null && canHost == true -> Form.Create(firstBook)
                 else -> form
             }
         }
@@ -113,11 +116,16 @@ fun BookClubsScreen(
         }
     }
 
-    BackHandler { if (selected != null) selected = null else onClose() }
+    val leaveRoom = {
+        selected = null
+        opening = null
+    }
+    BackHandler { if (selected != null) leaveRoom() else onClose() }
     val clubID = selected
     if (clubID != null && account != null) {
         key(clubID) {
-            ClubRoom(clubs, clubID, checkNotNull(account), supported, onBack = { selected = null }, onOpenBook = onOpenBook, onFindPassage = onFindPassage)
+            ClubRoom(clubs, clubID, checkNotNull(account), supported, onBack = leaveRoom, onOpenBook = onOpenBook, onFindPassage = onFindPassage,
+                initialThread = opening?.takeIf { it.clubID == clubID })
         }
         return
     }
@@ -137,7 +145,7 @@ fun BookClubsScreen(
             TextButton({ restoring = !restoring }) { Text(if (restoring) "Create a profile" else "I already have a profile") }
         } else {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                Button({ form = Form.Create(null) }) { Text("Start a Club") }
+                if (canHost == true) Button({ form = Form.Create(null) }) { Text("Start a Club") }
                 TextButton({ form = Form.Join("") }) { Text("Join a Club") }
                 TextButton({ form = Form.Account }) { Text("Account") }
             }
@@ -212,7 +220,8 @@ private fun ClubAccountDialog(clubs: ClubsFacade, busy: Boolean, close: () -> Un
 }
 
 @Composable
-private fun ClubRoom(clubs: ClubsFacade, id: String, member: ClubAccount, books: List<Book>, onBack: () -> Unit, onOpenBook: (Book, Long?) -> Unit, onFindPassage: (Book, String) -> Unit) {
+private fun ClubRoom(clubs: ClubsFacade, id: String, member: ClubAccount, books: List<Book>, onBack: () -> Unit, onOpenBook: (Book, Long?) -> Unit, onFindPassage: (Book, String) -> Unit,
+                     initialThread: ClubThreadTarget? = null) {
     val palette = Hearth.palette
     val scope = rememberCoroutineScope()
     val copies by clubs.copies.collectAsState()
@@ -221,6 +230,7 @@ private fun ClubRoom(clubs: ClubsFacade, id: String, member: ClubAccount, books:
     var reading by remember { mutableStateOf<ClubReadDetails?>(null) }
     var archived by remember { mutableStateOf<ClubRead?>(null) }
     var thread by remember { mutableStateOf<Discussion?>(null) }
+    var pendingThread by remember { mutableStateOf(initialThread) }
     var next by remember { mutableStateOf<ClubNextUp?>(null) }
     var page by remember { mutableStateOf("Now Reading") }
     var editor by remember { mutableStateOf<Editor?>(null) }
@@ -270,6 +280,12 @@ private fun ClubRoom(clubs: ClubsFacade, id: String, member: ClubAccount, books:
     }
     val room = club
     val details = reading
+    LaunchedEffect(details, pendingThread) {
+        val target = pendingThread ?: return@LaunchedEffect
+        val loaded = details ?: return@LaunchedEffect
+        if (loaded.read.id == target.readID) thread = clubThread(loaded, member.id, target.checkpointID)
+        pendingThread = null
+    }
     val conversation = thread
     if (conversation != null && room != null) {
         ClubDiscussion(clubs, room, member, conversation, books.firstOrNull { it.uniqueKey == copies[conversation.read.id] },

@@ -16,6 +16,7 @@ import javax.inject.Singleton
 class GrimmoryEbookSyncStrategy @Inject constructor(
     private val aggregatorRepository: AggregatorRepository,
     private val bookCacheDao: BookCacheDao,
+    private val pending: com.enve.core.data.local.PendingProgressPushDao,
 ) : ProviderSyncStrategy {
 
     override val id: String = "grimmory-ebook"
@@ -46,6 +47,9 @@ class GrimmoryEbookSyncStrategy @Inject constructor(
             val snapshot = aggregatorRepository.fetchEbookProgress(book)
                 .onFailure { failed = true }.getOrNull() ?: continue
 
+            val localWrite = pending.get(book.id, book.source.name, book.connectionId.orEmpty())
+            if (localWrite != null && (snapshot.updatedAt ?: 0L) <= localWrite.createdAt) continue
+            if (snapshot.updatedAt?.let { it < cachedBook.lastReadTime } == true) continue
             val localPercentage = cachedBook.readProgress
             val progressAdvanced = snapshot.percentage > localPercentage + 0.005f
             if (!snapshot.finished && !progressAdvanced) continue

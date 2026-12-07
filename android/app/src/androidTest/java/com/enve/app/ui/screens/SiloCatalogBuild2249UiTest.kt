@@ -85,9 +85,10 @@ class SiloCatalogBuild2249UiTest {
                     )).isEmpty())
                     val names = library.remoteCatalogFacetValues(request, RemoteCatalogFacet.AUTHOR, "")
                     assertNull(names.error)
-                    assertEquals(24, names.options.values.size)
-                    assertTrue(names.options.hasMore)
-                    assertFalse("ZZ Beyond Preview Author" in names.options.values)
+                    assertTrue(names.options.values.size > 24)
+                    assertTrue("ZZ Beyond Preview Author" in names.options.values)
+                    assertFalse(names.options.hasMore)
+                    assertTrue(names.nextCursors.isEmpty())
                     for (search in listOf("", "QA E")) {
                         val series = library.remoteCatalogFacetValues(request.copy(libraryId = "silo-2249-live::2"), RemoteCatalogFacet.SERIES, search)
                         assertNull(series.error)

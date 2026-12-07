@@ -14,6 +14,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
 private val byteRange = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
@@ -51,7 +52,18 @@ internal class DownloadTransferLocks {
     }
 }
 
-internal class DownloadCalls(private val client: OkHttpClient) {
+internal class DownloadCalls(client: OkHttpClient) {
+    private val client = client.newBuilder().addNetworkInterceptor { chain ->
+        val response = chain.proceed(chain.request())
+        val destination = response.header("Location")?.let(response.request.url::resolve)
+        if (response.isRedirect && destination != null &&
+            ((response.request.url.isHttps && !destination.isHttps) ||
+                destination.username.isNotEmpty() || destination.password.isNotEmpty())) {
+            response.close()
+            throw IOException("Unsafe download redirect")
+        }
+        response
+    }.build()
     private val active = AtomicReference<Call?>()
 
     suspend fun execute(request: Request): Response {

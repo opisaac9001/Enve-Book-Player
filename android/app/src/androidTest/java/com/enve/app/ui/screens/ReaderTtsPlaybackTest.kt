@@ -153,20 +153,27 @@ class ReaderTtsPlaybackTest {
                     withContext(Dispatchers.Main) { vm.pauseTts() }
                     assertTrue(vm.state.value.ttsPlayback.passage.startsWith("Opening sentence on the first page."))
                     withContext(Dispatchers.Main) { vm.stopTts() }
-                    val firstPage = vm.state.value.currentPage
-                    withContext(Dispatchers.Main) { vm.pageForward() }
-                    await { vm.state.value.currentPage > firstPage }
-                    delay(500)
-                    val page = vm.state.value.currentPage
-                    val expected = withContext(Dispatchers.Main) {
-                        checkNotNull(vm.readBackAnchor()?.text?.highlight)
+                    repeat(3) {
+                        val previousText = withContext(Dispatchers.Main) { vm.readBackAnchor()?.text?.highlight }
+                        withContext(Dispatchers.Main) { vm.pageForward() }
+                        withTimeout(10_000) {
+                            while (withContext(Dispatchers.Main) { vm.readBackAnchor()?.text?.highlight } == previousText) delay(50)
+                        }
+                        delay(500)
+                        val page = vm.state.value.currentPage
+                        val expected = withContext(Dispatchers.Main) {
+                            checkNotNull(vm.readBackAnchor()?.text?.highlight)
+                        }
+                        withContext(Dispatchers.Main) { vm.startTts() }
+                        await { vm.state.value.ttsPlayback.passage.isNotEmpty() }
+                        withContext(Dispatchers.Main) { vm.pauseTts() }
+                        val normalize: (String) -> String = { it.replace(Regex("[\\s\\p{Z}]+"), " ").trim() }
+                        assertTrue("Speech must start at the visible text", normalize(vm.state.value.ttsPlayback.passage).startsWith(normalize(expected)))
+                        assertEquals("Starting speech must keep the visible page", page, vm.state.value.currentPage)
+                        delay(350)
+                        assertEquals("Speech highlighting must keep the visible page", page, vm.state.value.currentPage)
+                        withContext(Dispatchers.Main) { vm.stopTts() }
                     }
-                    withContext(Dispatchers.Main) { vm.startTts() }
-                    await { vm.state.value.ttsPlayback.passage.isNotEmpty() }
-                    withContext(Dispatchers.Main) { vm.pauseTts() }
-                    val normalize: (String) -> String = { it.replace(Regex("[\\s\\p{Z}]+"), " ").trim() }
-                    assertTrue("Speech must start at the visible text", normalize(vm.state.value.ttsPlayback.passage).startsWith(normalize(expected)))
-                    assertEquals("Starting speech must keep the visible page", page, vm.state.value.currentPage)
                 } finally {
                     withContext(Dispatchers.Main) { vm.stopTts(); vm.selectNarrator(priorNarrator) }
                 }

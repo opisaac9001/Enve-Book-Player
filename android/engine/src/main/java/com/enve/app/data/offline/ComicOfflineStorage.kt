@@ -127,6 +127,13 @@ class ComicOfflineStorage(
         return File(pendingDirectory, "$key.json").isFile
     }
 
+    fun getPendingRequest(key: String): Book? {
+        require(SAFE_SEGMENT.matches(key))
+        val file = android.util.AtomicFile(File(pendingDirectory, "$key.json"))
+        return runCatching { file.openRead().bufferedReader().use { json.decodeFromString<Book>(it.readText()) } }
+            .getOrNull()?.takeIf { it.offlineDownloadKey == key }
+    }
+
     fun clearPendingRequest(key: String) {
         require(SAFE_SEGMENT.matches(key))
         android.util.AtomicFile(File(pendingDirectory, "$key.json")).delete()

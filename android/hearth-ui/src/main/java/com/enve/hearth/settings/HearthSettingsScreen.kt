@@ -73,7 +73,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import com.enve.core.data.model.BookSource
+import com.enve.hearth.library.SourceAction
+import com.enve.hearth.library.SourceAttention
+import com.enve.hearth.library.settingsSyncStatus
+import com.enve.hearth.library.sourceAttention
 import com.enve.hearth.design.EmberAccent
 import com.enve.hearth.design.HearthToggleRow
 import com.enve.hearth.design.parseHexColor
@@ -159,11 +164,22 @@ fun HearthSettingsScreen(
     onOpenDestination: (HearthSettingsDestination) -> Unit = {},
     onOpdsAuthorize: (connectionId: String, methodType: String, authorizeUrl: String) -> Unit = { _, _, _ -> },
     onOpenBookOrbitTool: (BookOrbitTool, String?) -> Unit = { _, _ -> },
+    startInSources: Boolean = false,
+    startConnectionId: String? = null,
 ) {
     val vm: HearthSettingsViewModel = profileViewModel()
     val connections by vm.connections.collectAsStateWithLifecycle()
-    var category by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
-    var selectedConnectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    val bookCounts by vm.bookCounts.collectAsStateWithLifecycle()
+    val catalogIssues by vm.catalogIssues.collectAsStateWithLifecycle()
+    val progressEvidence by vm.progressEvidence.collectAsStateWithLifecycle()
+    val retryingProgress by vm.retryingProgress.collectAsStateWithLifecycle()
+    val refreshing by vm.isRefreshing.collectAsStateWithLifecycle()
+    val attention = remember(connections, catalogIssues) { sourceAttention(connections, catalogIssues).associateBy { it.connectionId } }
+    var category by rememberSaveable { mutableStateOf(if (startInSources) SettingsCategory.Sources else null) }
+    androidx.compose.runtime.LaunchedEffect(connections, category) {
+        if (category == SettingsCategory.Sources) vm.loadBookCounts()
+    }
+    var selectedConnectionId by rememberSaveable { mutableStateOf(startConnectionId) }
     var catalogConnectionId by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(enabled = category != null || selectedConnectionId != null) {
         if (selectedConnectionId != null) selectedConnectionId = null else category = null
@@ -196,6 +212,13 @@ fun HearthSettingsScreen(
                 }
             SourceDetailPage(
                 connection = connection,
+                attention = attention[connection.id],
+                serverBookCount = bookCounts[connection.id],
+                progress = progressEvidence[connection.id],
+                retryingProgress = connection.id in retryingProgress,
+                onRetryProgress = { vm.retryProgress(connection.id) },
+                refreshing = refreshing,
+                onRefresh = vm::syncNow,
                 onBack = { selectedConnectionId = null },
                 onBrowseCatalog = { catalogConnectionId = connection.id }
                     .takeIf { connection.source == BookSource.OPDS },
@@ -215,11 +238,13 @@ fun HearthSettingsScreen(
 
     when (category) {
         null -> SettingsOverview(
-            connections, onBack, onSelect = { category = it },
+            connections, attention.size, onBack, onSelect = { category = it },
             onProfiles = { onOpenDestination(HearthSettingsDestination.Profiles) },
         )
         SettingsCategory.Sources -> SourcesPage(
             connections,
+            bookCounts,
+            attention,
             onBack = { category = null },
             onManageSources = onManageSources,
             onSelectConnection = { selectedConnectionId = it },
@@ -236,19 +261,12 @@ fun HearthSettingsScreen(
 @Composable
 private fun SettingsOverview(
     connections: List<ProviderConnection>,
+    attentionCount: Int,
     onBack: () -> Unit,
     onSelect: (SettingsCategory) -> Unit,
     onProfiles: () -> Unit,
 ) {
     val palette = Hearth.palette
-    val enabled = connections.count { it.enabled }
-    val needsAuth = connections.count { it.needsReauth }
-    val sourcesSummary = when {
-        connections.isEmpty() -> "No libraries connected"
-        needsAuth > 0 -> "${connections.size} source${if (connections.size == 1) "" else "s"} · $needsAuth need${if (needsAuth == 1) "s" else ""} sign-in"
-        enabled < connections.size -> "$enabled of ${connections.size} enabled"
-        else -> "$enabled connected"
-    }
     SettingsPage("Sources & Settings", "Settings", onBack) {
         item {
             QuietCard {
@@ -259,8 +277,8 @@ private fun SettingsOverview(
             QuietCard {
                 CategoryRow(
                     SettingsCategory.Sources,
-                    subtitle = sourcesSummary,
-                    subtitleColor = if (needsAuth > 0) palette.statusWarn else null,
+                    subtitle = sourcesSummary(connections, attentionCount),
+                    subtitleColor = if (attentionCount > 0) palette.statusWarn else null,
                 ) { onSelect(SettingsCategory.Sources) }
             }
         }
@@ -284,6 +302,8 @@ private fun SettingsOverview(
 @Composable
 private fun SourcesPage(
     connections: List<ProviderConnection>,
+    bookCounts: Map<String, Int>,
+    attention: Map<String?, SourceAttention>,
     onBack: () -> Unit,
     onManageSources: () -> Unit,
     onSelectConnection: (String) -> Unit,
@@ -294,7 +314,7 @@ private fun SourcesPage(
                 if (connections.isEmpty()) {
                     Text("No libraries connected.", style = HearthText.Body, color = Hearth.palette.textSecondary)
                 } else {
-                    connections.forEach { c -> ConnectionRow(c) { onSelectConnection(c.id) } }
+                    connections.forEach { c -> ConnectionRow(c, bookCounts[c.id], attention[c.id]) { onSelectConnection(c.id) } }
                 }
                 Spacer(Modifier.size(Hearth.Spacing.M))
                 EmberButton("Add a source", onClick = onManageSources, leadingIcon = Icons.Outlined.Add)
@@ -675,12 +695,23 @@ private fun DownloadsPage(
 ) {
     val palette = Hearth.palette
     val refreshing by vm.isRefreshing.collectAsStateWithLifecycle()
+    val refreshError by vm.refreshError.collectAsStateWithLifecycle()
+    val syncOutcome by vm.syncOutcome.collectAsStateWithLifecycle()
     SettingsPage("Settings", SettingsCategory.Downloads.pageTitle, onBack) {
         item {
             Group("Library data") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (refreshing) "Syncing…" else "Refresh your library", style = HearthText.Body, color = palette.text)
                     HearthChip("Sync now", selected = false, onClick = vm::syncNow)
+                }
+                if (!refreshing) {
+                    val sync = settingsSyncStatus(syncOutcome, refreshError)
+                    Text(
+                        sync.text,
+                        style = HearthText.Caption,
+                        color = if (sync.failed) palette.statusError else palette.textSecondary,
+                        modifier = Modifier.testTag("settings-sync-status"),
+                    )
                 }
                 ToolRow(Icons.Outlined.Download, "Downloads", "Queue, finished files, and download rules") {
                     onOpenDestination(HearthSettingsDestination.Downloads)
@@ -881,13 +912,42 @@ private fun ChipRow(options: List<Pair<String, Boolean>>, onSelect: (Int) -> Uni
     }
 }
 
+internal fun sourcesSummary(connections: List<ProviderConnection>, attentionCount: Int): String {
+    val enabled = connections.count { it.enabled }
+    val sources = "${connections.size} source${if (connections.size == 1) "" else "s"}"
+    return when {
+        connections.isEmpty() -> "No libraries connected"
+        attentionCount > 0 -> "$sources · $attentionCount need${if (attentionCount == 1) "s" else ""} attention"
+        enabled < connections.size -> "$enabled of ${connections.size} enabled"
+        else -> "$sources enabled"
+    }
+}
+
+internal enum class SourceRowStatus { NEEDS_SIGN_IN, IMPORT_INCOMPLETE, DISABLED, RESPONDING, UNKNOWN }
+
+internal fun sourceRowStatus(connection: ProviderConnection, attention: SourceAttention?, serverBookCount: Int?): SourceRowStatus = when {
+    connection.needsReauth || attention?.action == SourceAction.SIGN_IN -> SourceRowStatus.NEEDS_SIGN_IN
+    !connection.enabled -> SourceRowStatus.DISABLED
+    attention != null -> SourceRowStatus.IMPORT_INCOMPLETE
+    serverBookCount != null -> SourceRowStatus.RESPONDING
+    else -> SourceRowStatus.UNKNOWN
+}
+
 @Composable
-private fun ConnectionRow(c: ProviderConnection, onClick: () -> Unit) {
+private fun ConnectionRow(c: ProviderConnection, bookCount: Int?, attention: SourceAttention?, onClick: () -> Unit) {
     val palette = Hearth.palette
-    val statusColor = when {
-        c.needsReauth -> palette.statusWarn
-        c.enabled -> palette.statusOK
-        else -> palette.textTertiary
+    val status = sourceRowStatus(c, attention, bookCount)
+    val statusColor = when (status) {
+        SourceRowStatus.NEEDS_SIGN_IN -> palette.statusWarn
+        SourceRowStatus.IMPORT_INCOMPLETE -> palette.statusError
+        SourceRowStatus.RESPONDING -> palette.statusOK
+        SourceRowStatus.DISABLED, SourceRowStatus.UNKNOWN -> palette.textTertiary
+    }
+    val statusLabel = when (status) {
+        SourceRowStatus.NEEDS_SIGN_IN -> "Needs sign-in"
+        SourceRowStatus.IMPORT_INCOMPLETE -> "Import incomplete"
+        SourceRowStatus.DISABLED -> "Disabled"
+        SourceRowStatus.RESPONDING, SourceRowStatus.UNKNOWN -> null
     }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Hearth.Radius.Inner)).clickable(onClick = onClick)
@@ -899,7 +959,14 @@ private fun ConnectionRow(c: ProviderConnection, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(c.name.ifBlank { c.source.name }, style = HearthText.Label, color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(c.serverUrl, style = HearthText.Caption, color = palette.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (c.needsReauth) Text("Needs sign-in", style = HearthText.Caption, color = palette.statusWarn)
+            if (statusLabel != null) Text(statusLabel, style = HearthText.Caption, color = statusColor)
+        }
+        if (bookCount != null) {
+            Text(
+                java.text.NumberFormat.getIntegerInstance().format(bookCount),
+                style = HearthText.Caption,
+                color = palette.textSecondary,
+            )
         }
         Icon(
             Icons.Outlined.ChevronRight, "Edit", tint = palette.textTertiary,

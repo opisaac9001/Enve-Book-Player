@@ -13,6 +13,8 @@ import com.enve.core.data.model.ReaderAnnotation
 import com.enve.engine.annotations.AnnotationsFacade
 import com.enve.engine.bookorbit.BookOrbitFacade
 import com.enve.engine.bookorbit.BookOrbitRelated
+import com.enve.engine.library.GrimmoryUploadException
+import com.enve.engine.library.GrimmoryUploadFacade
 import com.enve.engine.library.BookEditOutcome
 import com.enve.engine.library.LibraryFacade
 import com.enve.engine.library.PendingBookMutationsFacade
@@ -50,6 +52,7 @@ class HearthDetailViewModel @Inject constructor(
     private val markUnreadAction: MarkUnreadAction,
     private val bookEdits: PendingBookMutationsFacade,
     preferences: PreferencesFacade,
+    val grimmoryUpload: GrimmoryUploadFacade,
 ) : ViewModel() {
     val readingEnabled: StateFlow<Boolean> =
         preferences.readingEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -412,6 +415,34 @@ class HearthDetailViewModel @Inject constructor(
     private fun PendingBookMutationKind.subject(): String = when (this) {
         PendingBookMutationKind.RATING -> "Rating"
         PendingBookMutationKind.READ_STATUS -> "Reading status"
+    }
+
+    private val _grimmoryTransfer = MutableStateFlow<GrimmoryTransfer?>(null)
+    internal val grimmoryTransfer: StateFlow<GrimmoryTransfer?> = _grimmoryTransfer
+
+    internal fun clearGrimmoryResult() {
+        if (_grimmoryTransfer.value?.active != true) _grimmoryTransfer.value = null
+    }
+
+    internal fun uploadToGrimmory(book: Book, server: String, library: String, path: String) {
+        val previous = _grimmoryTransfer.value
+        if (previous?.active == true || (previous?.bookKey == book.uniqueKey && previous.accepted)) return
+        val transfer = GrimmoryTransfer(book.uniqueKey)
+        _grimmoryTransfer.value = transfer
+        viewModelScope.launch {
+            try {
+                grimmoryUpload.upload(book, server, library, path) { fraction ->
+                    _grimmoryTransfer.value = transfer.copy(percent = (fraction * 100).toInt().coerceIn(0, 100))
+                }
+                _grimmoryTransfer.value = transfer.copy(accepted = true)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: GrimmoryUploadException) {
+                _grimmoryTransfer.value = transfer.copy(error = error.message ?: "Grimmory could not accept this EPUB.")
+            } catch (_: Exception) {
+                _grimmoryTransfer.value = transfer.copy(error = "Couldn’t confirm the upload. Check the Grimmory library before retrying.")
+            }
+        }
     }
 
     fun dismissNotice() {

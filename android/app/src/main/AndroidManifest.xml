@@ -98,7 +98,7 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|uiMode|keyboard|keyboardHidden"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.Enve" />
+            android:theme="@style/Theme.Enve.Librarian" />
 
         <service
             android:name=".data.librarian.LiteRtLibrarianProcessService"

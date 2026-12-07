@@ -20,6 +20,7 @@ import javax.inject.Singleton
 
 @Singleton
 class PendingProgressReplay @Inject constructor(
+    private val uploadLinks: GrimmoryUploadLinks,
     private val pending: PendingProgressPushDao,
     private val books: BookCacheDao,
     private val connections: ConnectionRegistry,
@@ -30,6 +31,7 @@ class PendingProgressReplay @Inject constructor(
     private val mutex = Mutex()
 
     suspend fun replay(only: PendingProgressPush? = null): Int = mutex.withLock {
+        if (only == null) uploadLinks.replay()
         if (!serverSync.isEnabled) return@withLock 0
         var completed = 0
         val entries = if (only == null) pending.getAll() else listOfNotNull(
@@ -67,6 +69,13 @@ class PendingProgressReplay @Inject constructor(
             if (adapters.none { it.source == source && it.syncCapability.supports(SyncCapabilityFlag.PUSH_PROGRESS) }) continue
             val book = cached.toBook().copy(mediaType = media)
             try {
+                if (source == BookSource.GRIMMORY && media == AppMediaType.EBOOK) {
+                    val remote = aggregator.fetchEbookProgress(book).getOrThrow()
+                    if ((remote?.updatedAt ?: 0L) > entry.createdAt) {
+                        completed += pending.deleteIfUnchanged(entry.bookId, entry.source, entry.connectionKey, entry.createdAt, entry.percentage, entry.mediaType, entry.isFinished)
+                        continue
+                    }
+                }
                 val result = when (media) {
                     AppMediaType.AUDIOBOOK -> aggregator.syncAudiobookProgress(book, cached.currentTime, cached.readProgress, acknowledgePending = false)
                     AppMediaType.EBOOK -> aggregator.syncEbookProgress(

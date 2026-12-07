@@ -43,16 +43,26 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.enve.core.data.model.ProviderConnection
+import com.enve.engine.sources.SourceProgressEvidence
 import com.enve.hearth.bookorbit.BookOrbitTool
 import com.enve.hearth.design.EmberButton
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.LocalMantelInset
 import com.enve.hearth.design.Overline
+import com.enve.hearth.library.SourceAction
+import com.enve.hearth.library.SourceAttention
 
 @Composable
 internal fun SourceDetailPage(
     connection: ProviderConnection,
+    attention: SourceAttention?,
+    serverBookCount: Int?,
+    progress: SourceProgressEvidence?,
+    retryingProgress: Boolean,
+    onRetryProgress: () -> Unit,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
     onBack: () -> Unit,
     onSave: (ProviderConnection) -> Unit,
     onEnabled: (Boolean) -> Unit,
@@ -91,6 +101,55 @@ internal fun SourceDetailPage(
                 .padding(bottom = LocalMantelInset.current + Hearth.Spacing.XL),
             verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.L),
         ) {
+            if (connection.enabled) {
+                SourceCard {
+                    Overline("Catalog status")
+                    Text(
+                        sourceStatusMessage(attention, serverBookCount),
+                        style = HearthText.Body,
+                        color = when {
+                            attention == null -> palette.textSecondary
+                            attention.action == SourceAction.SIGN_IN -> palette.statusWarn
+                            else -> palette.statusError
+                        },
+                        modifier = Modifier.testTag("source-catalog-status"),
+                    )
+                    if (attention?.action == SourceAction.SIGN_IN) {
+                        OutlinedButton(onClick = onReauthenticate, modifier = Modifier.fillMaxWidth()) { Text("Sign in again") }
+                    } else {
+                        OutlinedButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                when {
+                                    refreshing -> "Refreshing…"
+                                    attention != null -> "Retry import"
+                                    else -> "Refresh library"
+                                },
+                            )
+                        }
+                    }
+                }
+                SourceCard {
+                    Overline("Reading progress")
+                    Text(
+                        when {
+                            progress?.enabled == false -> "Server sync is off for this profile."
+                            progress?.supported == false -> "This source doesn't accept progress updates."
+                            progress != null && progress.failed > 0 -> "${progress.failed} updates couldn't be sent."
+                            progress != null && progress.waiting > 0 -> "${progress.waiting} updates waiting to be sent."
+                            else -> "No progress result recorded."
+                        },
+                        style = HearthText.Body,
+                        color = palette.textSecondary,
+                        modifier = Modifier.testTag("source-progress-status"),
+                    )
+                    if (progress?.enabled == true && progress.supported != false && progress.failed + progress.waiting > 0) {
+                        OutlinedButton(onClick = onRetryProgress, enabled = !retryingProgress, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (retryingProgress) "Sending…" else "Retry progress sync")
+                        }
+                    }
+                }
+            }
+
             SourceCard {
                 Overline("Connection")
                 SourceField("Name", name, { name = it })
@@ -202,6 +261,13 @@ internal fun SourceDetailPage(
             textContentColor = palette.textSecondary,
         )
     }
+}
+
+internal fun sourceStatusMessage(attention: SourceAttention?, serverBookCount: Int?): String = when {
+    attention != null -> attention.message
+    serverBookCount != null ->
+        "The server answered when this page opened and reports ${java.text.NumberFormat.getIntegerInstance().format(serverBookCount)} books. No import problems are recorded."
+    else -> "Status unknown. No import problems are recorded, but this source hasn't been checked since this page opened. Refresh the library to check it."
 }
 
 @Composable

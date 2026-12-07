@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.enve.app.R
-import com.enve.app.data.offline.OfflineDownloadProgress
 import com.enve.app.data.offline.OfflineDownloadStatus
 import com.enve.app.ui.components.*
 import com.enve.app.ui.components.ScreenBackButton
@@ -55,6 +54,8 @@ fun DownloadsHubScreen(
     onCancelDownload: (String) -> Unit = {},
     onCancelComicDownload: (String) -> Unit = {},
     onRetryDownload: (String) -> Unit = {},
+    onRetryComicDownload: (String) -> Unit = {},
+    onRemoveFailedComicDownload: (String) -> Unit = {},
     autoDeleteFinishedBooks: Boolean = false,
     autoDeleteFailedDownloads: Boolean = true,
     seriesPreDownloadCount: Int = 5,
@@ -168,7 +169,8 @@ fun DownloadsHubScreen(
                 state.downloadedBooks.isEmpty() &&
                     state.activeDownloads.isEmpty() &&
                     state.activeComicDownloads.isEmpty() &&
-                    state.terminalDownloads.isEmpty() -> {
+                    state.terminalDownloads.isEmpty() &&
+                    state.failedComicDownloads.isEmpty() -> {
                     item(key = "empty") {
                         EmptyDownloadsState(
                             modifier = Modifier
@@ -179,22 +181,42 @@ fun DownloadsHubScreen(
                 }
 
                 else -> {
-                    if (state.terminalDownloads.isNotEmpty()) {
+                    if (state.terminalDownloads.isNotEmpty() || state.failedComicDownloads.isNotEmpty()) {
                         item(key = "terminal-header") {
                             Box(modifier = Modifier.padding(horizontal = hPad)) {
                                 SectionHeaderRow(
                                     icon = Icons.Default.ReportProblem,
                                     title = "Needs Attention",
-                                    count = state.terminalDownloads.size,
+                                    count = state.terminalDownloads.size + state.failedComicDownloads.size,
                                 )
                             }
                         }
 
-                        items(state.terminalDownloads, key = { "terminal-${it.downloadKey}" }) { download ->
+                        items(state.terminalDownloads, key = { "terminal-audio-${it.downloadKey}" }) { download ->
+                            val failed = download.status == OfflineDownloadStatus.FAILED
                             TerminalDownloadCard(
-                                download = download,
+                                title = download.title,
+                                failed = failed,
+                                detail = download.errorMessage,
+                                canRetry = failed,
                                 onRetry = { onRetryDownload(download.downloadKey) },
                                 onRemove = { onRemoveItem(download.downloadKey) },
+                                modifier = Modifier.padding(horizontal = hPad),
+                            )
+                        }
+
+                        items(state.failedComicDownloads, key = { "terminal-comic-${it.downloadKey}" }) { download ->
+                            TerminalDownloadCard(
+                                title = download.title,
+                                failed = true,
+                                detail = if (download.canRetry) {
+                                    "Couldn't download this book."
+                                } else {
+                                    "Can't be retried. Download the book again."
+                                },
+                                canRetry = download.canRetry,
+                                onRetry = { onRetryComicDownload(download.downloadKey) },
+                                onRemove = { onRemoveFailedComicDownload(download.downloadKey) },
                                 modifier = Modifier.padding(horizontal = hPad),
                             )
                         }
@@ -588,14 +610,16 @@ private fun ActiveDownloadCard(
 
 @Composable
 private fun TerminalDownloadCard(
-    download: OfflineDownloadProgress,
+    title: String,
+    failed: Boolean,
+    detail: String?,
+    canRetry: Boolean,
     onRetry: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = EnveTheme.colors
     val metrics = rememberAdaptiveMetrics()
-    val failed = download.status == OfflineDownloadStatus.FAILED
     val statusLabel = if (failed) "Failed" else "Cancelled"
     val statusColor = if (failed) colors.accent else colors.secondaryText
 
@@ -616,21 +640,21 @@ private fun TerminalDownloadCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    download.title,
+                    title,
                     color = colors.primaryText,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = DS.FontSize.Subheadline.scaled(metrics),
                     maxLines = 1,
                 )
                 Text(
-                    text = listOfNotNull(statusLabel, download.errorMessage).joinToString(" • "),
+                    text = listOfNotNull(statusLabel, detail).joinToString(" • "),
                     color = colors.secondaryText,
                     fontSize = DS.FontSize.Caption.scaled(metrics),
                     maxLines = 2,
                 )
             }
 
-            if (failed) {
+            if (canRetry) {
                 TextButton(onClick = onRetry) {
                     Text("Retry", color = colors.accent)
                 }
