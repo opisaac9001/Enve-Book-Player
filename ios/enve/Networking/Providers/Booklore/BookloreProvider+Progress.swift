@@ -100,6 +100,8 @@ extension BookloreProvider {
     enum GrimmoryReadStatus: String {
         case reading = "READING"
         case abandoned = "ABANDONED"
+        case read = "READ"
+        case unread = "UNREAD"
     }
 
     func updateReadStatus(for book: Book, status: GrimmoryReadStatus) async throws {
@@ -193,5 +195,36 @@ extension BookloreProvider: GrimmoryReadingSessionEndpoint {
 
     func containsEbookReadingSession(_ session: GrimmoryEbookReadingSession) async throws -> Bool {
         try await readingSessionClient.containsEbookSession(session)
+    }
+}
+
+extension BookloreProvider: ReadStatusEditingProvider {
+    func updateReadStatus(for book: Book, rawStatus: String) async throws {
+        guard let status = GrimmoryReadStatus(rawValue: rawStatus.uppercased()) else {
+            throw ProviderError.invalidResponse
+        }
+        // Grimmory takes the furthest of the reader and KOReader progress, so unread clears both before the status.
+        if status == .unread {
+            try await resetProgress(for: book, types: ["BOOKLORE", "KOREADER"])
+        }
+        try await updateReadStatus(for: book, status: status)
+    }
+
+    private func resetProgress(for book: Book, types: [String]) async throws {
+        guard !useLegacyRestAPI, !useKomgaFallback else { throw ProviderError.notImplemented }
+        guard let bookId = Int(grimmoryNumericId(book)) else { throw ProviderError.invalidResponse }
+        for type in types {
+            let request = try makeRequest(
+                path: "/api/v1/books/reset-progress",
+                method: "POST",
+                queryItems: [URLQueryItem(name: "type", value: type)],
+                body: JSONEncoder().encode([bookId]),
+                contentType: "application/json"
+            )
+            let (_, response) = try await performAuthorizedRequest(request)
+            guard (200...204).contains(response.statusCode) else {
+                throw ProviderError.serverError("Failed to reset Grimmory progress (HTTP \(response.statusCode))")
+            }
+        }
     }
 }
