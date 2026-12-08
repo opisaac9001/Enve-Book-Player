@@ -176,6 +176,8 @@ final class UserProgressStore {
             book.ebookProgress = targetEbookProgress(book)
             if let locator = progress.epubLocator {
                 book.epubLocator = locator
+            } else if !preserveEbookPosition {
+                book.epubLocator = nil
             }
             if progress.ebookProgress == nil,
                 book.isStorytellerReadAloud,
@@ -349,7 +351,7 @@ final class UserProgressStore {
         await bookStore.applyAuthoritativeProgress(persistenceUpdates)
     }
 
-    func resetToBeginning(for book: Book) {
+    func resetToBeginning(for book: Book, observedAt: Date = Date()) {
         let hasTextPosition =
             book.mediaType == .ebook
             || book.isReadAloudBook
@@ -364,7 +366,7 @@ final class UserProgressStore {
             progress: 0,
             isFinished: false,
             duration: book.duration ?? 0,
-            lastUpdate: Date(),
+            lastUpdate: observedAt,
             ebookProgress: hasTextPosition ? 0 : nil
         )
 
@@ -445,7 +447,7 @@ final class UserProgressStore {
 
     }
 
-    func toggleFinished(for book: Book) {
+    func toggleFinished(for book: Book, observedAt: Date = Date()) {
         let newFinished = !book.isFinished
         let hasTextPosition = book.mediaType == .ebook || book.hasEPUB3MediaOverlay
 
@@ -458,11 +460,11 @@ final class UserProgressStore {
             progress: newFinished ? 1.0 : 0.0,
             isFinished: newFinished,
             duration: book.duration ?? 0,
-            lastUpdate: Date(),
+            lastUpdate: observedAt,
             ebookProgress: hasTextPosition ? (newFinished ? 1 : 0) : nil
         )
 
-        update(progress)
+        update(progress, preserveEbookPosition: book.source != .booklore || book.mediaType != .ebook)
         if book.isStorytellerReadAloud {
             let locator =
                 newFinished

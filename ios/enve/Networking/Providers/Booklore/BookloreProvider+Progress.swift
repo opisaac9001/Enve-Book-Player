@@ -114,7 +114,7 @@ extension BookloreProvider {
             let status: String
         }
 
-        guard let bookId = Int(grimmoryNumericId(book)) else {
+        guard let bookId = resolveGrimmoryBookId(for: book) else {
             throw ProviderError.invalidResponse
         }
         var request = try makeRequest(path: "/api/v1/books/status", method: "POST")
@@ -203,28 +203,44 @@ extension BookloreProvider: ReadStatusEditingProvider {
         guard let status = GrimmoryReadStatus(rawValue: rawStatus.uppercased()) else {
             throw ProviderError.invalidResponse
         }
-        // Grimmory takes the furthest of the reader and KOReader progress, so unread clears both before the status.
         if status == .unread {
-            try await resetProgress(for: book, types: ["BOOKLORE", "KOREADER"])
+            _ = try await resetEbookReadStatus(for: book, isCurrent: { true })
+        } else {
+            try await updateReadStatus(for: book, status: status)
         }
-        try await updateReadStatus(for: book, status: status)
     }
 
-    private func resetProgress(for book: Book, types: [String]) async throws {
-        guard !useLegacyRestAPI, !useKomgaFallback else { throw ProviderError.notImplemented }
-        guard let bookId = Int(grimmoryNumericId(book)) else { throw ProviderError.invalidResponse }
-        for type in types {
-            let request = try makeRequest(
-                path: "/api/v1/books/reset-progress",
-                method: "POST",
-                queryItems: [URLQueryItem(name: "type", value: type)],
-                body: JSONEncoder().encode([bookId]),
-                contentType: "application/json"
-            )
-            let (_, response) = try await performAuthorizedRequest(request)
-            guard (200...204).contains(response.statusCode) else {
-                throw ProviderError.serverError("Failed to reset Grimmory progress (HTTP \(response.statusCode))")
-            }
+    func resetEbookReadStatus(for book: Book, isCurrent: () async -> Bool) async throws -> Bool {
+        guard !useLegacyRestAPI, !useKomgaFallback, book.mediaType == .ebook else {
+            throw ProviderError.notImplemented
         }
+        guard await isCurrent() else { return false }
+        guard let resource = try await resolveGrimmoryEbookResource(for: book) else {
+            throw ProviderError.invalidResponse
+        }
+
+        // Grimmory's BOOKLORE reset removes progress for every file, including audiobooks.
+        guard await isCurrent() else { return false }
+        try await progressClient.updateEbookProgress(
+            for: book, bookId: resource.bookId, resourceFileId: resource.fileId,
+            resourceFormat: resource.format, progress: 0, epubLocator: nil, sourceEngine: nil
+        )
+
+        guard await isCurrent() else { return false }
+        let request = try makeRequest(
+            path: "/api/v1/books/reset-progress",
+            method: "POST",
+            queryItems: [URLQueryItem(name: "type", value: "KOREADER")],
+            body: JSONEncoder().encode([resource.bookId]),
+            contentType: "application/json"
+        )
+        let (_, response) = try await performAuthorizedRequest(request)
+        guard (200...204).contains(response.statusCode) else {
+            throw ProviderError.serverError("Failed to reset Grimmory KOReader progress (HTTP \(response.statusCode))")
+        }
+
+        guard await isCurrent() else { return false }
+        try await updateReadStatus(for: book, status: .unread)
+        return true
     }
 }
