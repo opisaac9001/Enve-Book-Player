@@ -580,8 +580,8 @@ final class LibraryEngine {
     }
 
     func toggleFinished(_ book: Book) -> Book {
-        progressStore.toggleFinished(for: book)
         let observedAt = Date()
+        progressStore.toggleFinished(for: book, observedAt: observedAt)
         var updated = book
         updated.isFinished.toggle()
         updated.currentTime = updated.isFinished ? (updated.duration ?? 0) : 0
@@ -596,22 +596,23 @@ final class LibraryEngine {
                 finished: updated.isFinished,
                 observedAt: observedAt
             )
-            await queueGrimmoryReadStatus(for: updated, finished: updated.isFinished)
+            await queueGrimmoryReadStatus(for: updated, finished: updated.isFinished, observedAt: observedAt)
         }
         return updated
     }
 
     func resetProgressToBeginning(for book: Book) {
-        progressStore.resetToBeginning(for: book)
+        let observedAt = Date()
+        progressStore.resetToBeginning(for: book, observedAt: observedAt)
         Task {
-            await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared).resetPair(from: book)
-            await queueGrimmoryReadStatus(for: book, finished: false)
+            await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared)
+                .resetPair(from: book, observedAt: observedAt)
+            await queueGrimmoryReadStatus(for: book, finished: false, observedAt: observedAt)
         }
     }
 
-    /// Grimmory never lowers a finished status from a progress write, so finishing, unfinishing and resetting a Grimmory
-    /// ebook (or the Grimmory ebook paired with an audiobook) is sent as a read status edit.
-    private func queueGrimmoryReadStatus(for book: Book, finished: Bool) async {
+    // Grimmory progress writes cannot lower a finished status.
+    private func queueGrimmoryReadStatus(for book: Book, finished: Bool, observedAt: Date) async {
         guard profileSession?.serverSyncEnabled != false else { return }
         var targets: [Book] = []
         if carriesGrimmoryReadStatus(book) { targets.append(book) }
@@ -628,9 +629,13 @@ final class LibraryEngine {
         let edits = profileSession?.bookEdits ?? .shared
         let status = (finished ? BookloreProvider.GrimmoryReadStatus.read : .unread).rawValue
         for target in targets {
-            guard edits.submit(.readStatus(status), for: target) != nil else { continue }
-            if updateBook(uniqueId: target.uniqueId, { $0.serverReadStatus = status }) == nil {
-                var updated = target
+            let stored = await appState.bookStore.book(uniqueId: target.uniqueId)
+            let cached = appState.bookInMemory(uniqueId: target.uniqueId)
+            guard stored.map({ $0.lastUpdate <= observedAt }) ?? true,
+                cached.map({ $0.lastUpdate <= observedAt }) ?? true,
+                edits.submit(.readStatus(status), for: target, observedAt: observedAt) != nil
+            else { continue }
+            if updateBook(uniqueId: target.uniqueId, { $0.serverReadStatus = status }) == nil, var updated = stored {
                 updated.serverReadStatus = status
                 await appState.bookStore.upsertBooks([updated])
             }

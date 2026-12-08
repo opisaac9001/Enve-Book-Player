@@ -288,8 +288,17 @@ final class ProfileSession {
             store: pendingBookEdits,
             transport: ProviderPendingBookEditTransport(
                 providerResolver: providerConnections,
-                bookLookup: { [bookStore] in await bookStore.book(uniqueId: $0) },
-                serialQueue: providerProgressQueue
+                bookLookup: { [appState, bookStore] uniqueId in
+                    let stored = await bookStore.book(uniqueId: uniqueId)
+                    if let cached = appState.bookInMemory(uniqueId: uniqueId),
+                        stored.map({ cached.lastUpdate >= $0.lastUpdate }) ?? true
+                    {
+                        return cached
+                    }
+                    return stored
+                },
+                serialQueue: providerProgressQueue,
+                pendingSync: pendingSync
             ),
             connection: { [providerConnections] id in providerConnections.connections.first { $0.id == id } },
             isEnabled: { [unowned self] in !isRetired && serverSyncEnabled }

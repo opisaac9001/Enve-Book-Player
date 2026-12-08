@@ -28,15 +28,18 @@ final class ProviderPendingBookEditTransport: PendingBookEditTransporting {
     private let providerResolver: any LibraryProviderResolving
     private let bookLookup: (String) async -> Book?
     private let serialQueue: PerBookSerialQueue
+    private let pendingSync: PendingSyncQueueStore
 
     init(
         providerResolver: any LibraryProviderResolving,
         bookLookup: @escaping (String) async -> Book?,
-        serialQueue: PerBookSerialQueue
+        serialQueue: PerBookSerialQueue,
+        pendingSync: PendingSyncQueueStore
     ) {
         self.providerResolver = providerResolver
         self.bookLookup = bookLookup
         self.serialQueue = serialQueue
+        self.pendingSync = pendingSync
     }
 
     func send(_ edit: PendingBookEdit, isCurrent: @escaping @MainActor () -> Bool) async throws -> PendingBookEditDisposition {
@@ -61,7 +64,21 @@ final class ProviderPendingBookEditTransport: PendingBookEditTransporting {
                         result = .success(.obsolete)
                         return
                     }
-                    try await statuses.updateReadStatus(for: book, rawStatus: rawStatus)
+                    if let grimmory = provider as? BookloreProvider,
+                        rawStatus == BookloreProvider.GrimmoryReadStatus.unread.rawValue
+                    {
+                        let delivered = try await grimmory.resetEbookReadStatus(for: book) {
+                            guard isCurrent() else { return false }
+                            let latest = await self.bookLookup(edit.key.uniqueId)
+                            return isCurrent() && !self.hasNewerReadingProgress(than: edit, book: latest ?? book)
+                        }
+                        if !delivered {
+                            result = .success(isCurrent() ? .obsolete : .unavailable)
+                            return
+                        }
+                    } else {
+                        try await statuses.updateReadStatus(for: book, rawStatus: rawStatus)
+                    }
                 }
                 result = .success(.delivered)
             } catch {
@@ -69,6 +86,17 @@ final class ProviderPendingBookEditTransport: PendingBookEditTransporting {
             }
         }
         return try result.get()
+    }
+
+    private func hasNewerReadingProgress(than edit: PendingBookEdit, book: Book) -> Bool {
+        if let pending = pendingSync.entries[book.stableId],
+            pending.domain.usesEbookProgress, pending.updatedAt > edit.editedAt,
+            (pending.progress ?? 0) > 0 || pending.locator != nil || pending.isFinished == true
+        {
+            return true
+        }
+        return book.lastUpdate.timeIntervalSince1970 > edit.editedAt
+            && (book.canonicalEbookProgress > 0 || book.epubLocator != nil || book.isFinished)
     }
 }
 
@@ -140,9 +168,12 @@ final class PendingBookEditQueue {
 
     /// Persists the edit before any network work. Returns nil when the book has no connection to deliver it to.
     @discardableResult
-    func submit(_ value: PendingBookEdit.Value, for book: Book) -> PendingBookEdit? {
+    func submit(_ value: PendingBookEdit.Value, for book: Book, observedAt: Date? = nil) -> PendingBookEdit? {
         guard let key = key(for: book, kind: value.kind) else { return nil }
-        return store.enqueue(value, key: key, at: now())
+        if let observedAt, let pending = store.entry(for: key), pending.editedAt > observedAt.timeIntervalSince1970 {
+            return nil
+        }
+        return store.enqueue(value, key: key, at: observedAt ?? now())
     }
 
     func retry(_ book: Book, kind: PendingBookEditKind) async {
