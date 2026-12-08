@@ -283,6 +283,9 @@ interface GrimmoryApi {
         @Body request: ReadStatusUpdateRequest,
     ): Response<Unit>
 
+    @POST("api/v1/books/reset-progress?type=KOREADER")
+    suspend fun resetKoreaderProgress(@Body bookIds: List<Long>): Response<Unit>
+
     @PUT("api/v1/books/personal-rating")
     suspend fun updateBookRating(
         @Body request: UpdateRatingRequest,

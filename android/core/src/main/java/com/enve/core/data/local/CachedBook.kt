@@ -445,6 +445,16 @@ interface BookCacheDao {
 
     @Query("""
         UPDATE book_cache
+        SET readProgress = 0, epubProgress = 0, epubLocator = NULL, currentTime = 0,
+            isFinished = 0, hideFromContinue = 0, inProgress = 0,
+            serverReadStatus = 'UNREAD', lastReadTime = :observedAt
+        WHERE cacheKey = :cacheKey AND source = 'GRIMMORY' AND mediaType = 'EBOOK'
+            AND lastReadTime <= :observedAt
+    """)
+    suspend fun resetGrimmoryEbookReadState(cacheKey: String, observedAt: Long)
+
+    @Query("""
+        UPDATE book_cache
         SET readProgress = CASE
                 WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN readProgress
                 ELSE :progress
@@ -487,6 +497,7 @@ interface BookCacheDao {
                 ELSE 0
             END
         WHERE id = :bookId AND (connectionId = :connectionId OR (:connectionId IS NULL AND connectionId IS NULL))
+            AND (source != 'GRIMMORY' OR mediaType != 'EBOOK' OR lastReadTime <= :nowMs)
     """)
     suspend fun updateUnifiedProgress(
         bookId: String,

@@ -793,7 +793,9 @@ class AggregatorRepository @Inject constructor(
             return
         }
         val connectionId = book.connectionId ?: return
-        bookCacheDao.updateUnifiedProgress(book.id, connectionId, percentage, -1L, locator, observedAt)
+        if (bookCacheDao.updateUnifiedProgress(book.id, connectionId, percentage, -1L, locator, observedAt) == 0 &&
+            (bookCacheDao.getByCacheKey(book.uniqueKey)?.lastReadTime ?: 0L) > observedAt
+        ) return
         pendingEbook.upsertUnlessNewer(com.enve.core.data.local.PendingProgressPush(
             bookId = book.id, source = book.source.name, connectionKey = connectionId,
             mediaType = AppMediaType.EBOOK.name, percentage = percentage, isFinished = percentage >= 1f, createdAt = observedAt,
@@ -845,11 +847,21 @@ class AggregatorRepository @Inject constructor(
                 observedAt = observedAt,
             )
         }
-        val result = when {
-            connection != null -> withConnectionContext(connection, push)
-            connectionId != null -> Result.failure(IllegalStateException("Requested provider connection is unavailable"))
-            else -> push()
+        val write: suspend () -> Result<Unit> = {
+            when {
+                connection != null -> withConnectionContext(connection, push)
+                connectionId != null -> Result.failure(IllegalStateException("Requested provider connection is unavailable"))
+                else -> push()
+            }
         }
+        val result = if (source == BookSource.GRIMMORY) {
+            val routedBook = book.copy(connectionId = connection?.id ?: connectionId)
+            audiobookProgressPush.ordered(routedBook) {
+                val latest = bookCacheDao.getByCacheKey(routedBook.uniqueKey)
+                if (!serverSync.accepts(observedAt) || (latest?.lastReadTime ?: 0L) > observedAt) Result.success(Unit)
+                else write()
+            }
+        } else write()
         if (result.isSuccess && checkpoint != null) {
             pendingEbook.deleteIfUnchanged(bookId, source.name, checkpoint.connectionKey, observedAt, percentage, checkpoint.mediaType, checkpoint.isFinished)
         }

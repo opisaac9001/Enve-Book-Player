@@ -96,6 +96,56 @@ private val BookSource.requiresConfiguredServer: Boolean
 
 private val GRIMMORY_EBOOK_PROGRESS_TYPES = setOf("EPUB", "PDF", "CBX", "FB2", "MOBI", "AZW3")
 
+internal suspend fun GrimmoryApi.resetEbookReadStatus(
+    book: Book,
+    isCurrent: suspend () -> Boolean,
+): Result<Unit> = runSuspendCatching {
+    if (!isCurrent()) return@runSuspendCatching
+    val bookId = book.id.grimmoryServerBookId().toLong()
+    val detail = getBook(bookId.toString(), withDescription = false)
+    if (!detail.isSuccessful) throw retrofit2.HttpException(detail)
+    val fileId = detail.body()?.toBookDetailDto()
+        ?.progressFile(locator = null, preferredType = book.primaryFileType)?.id?.toLongOrNull()
+        ?: throw UnsupportedOperationException("Grimmory could not identify the ebook file")
+    if (!isCurrent()) return@runSuspendCatching
+    val progress = postBookProgress(GrimmoryProgressRequest(bookId, GrimmoryFileProgressDto(fileId, progressPercent = 0.0)))
+    if (!progress.isSuccessful) throw retrofit2.HttpException(progress)
+    if (!isCurrent()) return@runSuspendCatching
+    val koreader = resetKoreaderProgress(listOf(bookId))
+    if (!koreader.isSuccessful) throw retrofit2.HttpException(koreader)
+    if (!isCurrent()) return@runSuspendCatching
+    val status = updateReadStatus(ReadStatusUpdateRequest(bookIds = listOf(bookId), status = "UNREAD"))
+    if (!status.isSuccessful) throw retrofit2.HttpException(status)
+}
+
+private fun BookDetailDto.progressFile(locator: String?, preferredType: String? = null): BookFileDto? {
+    val candidates = (listOfNotNull(primaryFile) + files.orEmpty()).distinctBy { it.id }
+    val format = normalizeGrimmoryProgressType(preferredType)
+    if (format in GRIMMORY_EBOOK_PROGRESS_TYPES) {
+        return candidates.firstOrNull { it.resolvedProgressType() == format }
+    }
+    val expectedType = when {
+        Regex("""\"page\"\s*:\s*\d+""").containsMatchIn(locator.orEmpty()) -> "PDF"
+        Regex("""^(cbz|cbx|cbr)-page:""", RegexOption.IGNORE_CASE).containsMatchIn(locator.orEmpty()) -> "CBX"
+        else -> primaryFile?.resolvedProgressType()
+    }
+    if (expectedType in GRIMMORY_EBOOK_PROGRESS_TYPES) {
+        candidates.firstOrNull { it.resolvedProgressType() == expectedType }?.let { return it }
+    }
+    return candidates.firstOrNull { it.resolvedProgressType() in GRIMMORY_EBOOK_PROGRESS_TYPES }
+}
+
+private fun BookFileDto.resolvedProgressType(): String? = listOf(
+    bookType, fileExtension, fileName?.substringAfterLast('.', ""), filePath?.substringAfterLast('.', ""),
+).firstNotNullOfOrNull(::normalizeGrimmoryProgressType)
+
+private fun normalizeGrimmoryProgressType(value: String?): String? = when (val type = value?.trim()?.uppercase()) {
+    "CBX", "CBZ", "CBR", "CB7" -> "CBX"
+    "AZW" -> "AZW3"
+    "EPUB", "PDF", "FB2", "MOBI", "AZW3", "AUDIOBOOK" -> type
+    else -> null
+}
+
 private const val GRIMMORY_HOME_LANE_SIZE = 10
 
 private const val KAVITA_PAGE_SIZE = 100
@@ -1373,7 +1423,7 @@ class GrimmoryRepository @Inject constructor(
                 ?: return Result.failure(Exception("Unrecognized Grimmory book id"))
             val response = api.updateReadStatus(ReadStatusUpdateRequest(bookIds = listOf(serverId), status = status))
             if (response.isSuccessful) Result.success(Unit)
-            else Result.failure(Exception("Failed to update book status"))
+            else Result.failure(retrofit2.HttpException(response))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1866,44 +1916,6 @@ class GrimmoryRepository @Inject constructor(
             throw e
         } catch (e: Exception) {
             Result.failure(e)
-        }
-    }
-
-    private fun BookDetailDto.progressFile(locator: String?): BookFileDto? {
-        val candidates = buildList {
-            primaryFile?.let(::add)
-            addAll(files.orEmpty())
-        }.distinctBy { it.id }
-        val expectedType = when {
-            Regex("""\"page\"\s*:\s*\d+""").containsMatchIn(locator.orEmpty()) -> "PDF"
-            Regex("""^(cbz|cbx|cbr)-page:""", RegexOption.IGNORE_CASE).containsMatchIn(locator.orEmpty()) -> "CBX"
-            else -> primaryFile?.resolvedProgressType()
-        }
-        if (expectedType != null && expectedType != "AUDIOBOOK") {
-            candidates.firstOrNull { it.resolvedProgressType() == expectedType }?.let { return it }
-        }
-        return candidates.firstOrNull { it.resolvedProgressType() in GRIMMORY_EBOOK_PROGRESS_TYPES }
-    }
-
-    private fun BookFileDto.resolvedProgressType(): String? {
-        val values = listOf(
-            bookType,
-            fileExtension,
-            fileName?.substringAfterLast('.', ""),
-            filePath?.substringAfterLast('.', ""),
-        )
-        return values.firstNotNullOfOrNull { value ->
-            when (value?.trim()?.uppercase()) {
-                "CBX", "CBZ", "CBR", "CB7" -> "CBX"
-                "AZW" -> "AZW3"
-                "EPUB" -> "EPUB"
-                "PDF" -> "PDF"
-                "FB2" -> "FB2"
-                "MOBI" -> "MOBI"
-                "AZW3" -> "AZW3"
-                "AUDIOBOOK" -> "AUDIOBOOK"
-                else -> null
-            }
         }
     }
 

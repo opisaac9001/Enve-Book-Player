@@ -52,7 +52,7 @@ class PendingBookMutationReplayTest {
         override fun target(mutation: PendingBookMutation): PendingBookMutationTarget =
             if (mutation.accountKey != account) PendingBookMutationTarget.UNAVAILABLE else target
 
-        override suspend fun applyLocally(book: Book, kind: PendingBookMutationKind, value: String) {
+        override suspend fun applyLocally(book: Book, kind: PendingBookMutationKind, value: String, observedAt: Long) {
             applied += kind to value
         }
 
