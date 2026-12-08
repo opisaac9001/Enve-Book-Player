@@ -596,6 +596,7 @@ final class LibraryEngine {
                 finished: updated.isFinished,
                 observedAt: observedAt
             )
+            await queueGrimmoryReadStatus(for: updated, finished: updated.isFinished)
         }
         return updated
     }
@@ -604,7 +605,45 @@ final class LibraryEngine {
         progressStore.resetToBeginning(for: book)
         Task {
             await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared).resetPair(from: book)
+            await queueGrimmoryReadStatus(for: book, finished: false)
         }
+    }
+
+    /// Grimmory never lowers a finished status from a progress write, so finishing, unfinishing and resetting a Grimmory
+    /// ebook (or the Grimmory ebook paired with an audiobook) is sent as a read status edit.
+    private func queueGrimmoryReadStatus(for book: Book, finished: Bool) async {
+        guard profileSession?.serverSyncEnabled != false else { return }
+        var targets: [Book] = []
+        if carriesGrimmoryReadStatus(book) { targets.append(book) }
+        let linked = profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared
+        if let pairedId = await linked.pairedStableId(for: book),
+            let paired = await appState.bookStore.book(stableId: pairedId),
+            carriesGrimmoryReadStatus(paired),
+            !targets.contains(where: { $0.stableId == paired.stableId })
+        {
+            targets.append(paired)
+        }
+        guard !targets.isEmpty else { return }
+
+        let edits = profileSession?.bookEdits ?? .shared
+        let status = (finished ? BookloreProvider.GrimmoryReadStatus.read : .unread).rawValue
+        for target in targets {
+            guard edits.submit(.readStatus(status), for: target) != nil else { continue }
+            if updateBook(uniqueId: target.uniqueId, { $0.serverReadStatus = status }) == nil {
+                var updated = target
+                updated.serverReadStatus = status
+                await appState.bookStore.upsertBooks([updated])
+            }
+        }
+        await edits.flush()
+    }
+
+    private func carriesGrimmoryReadStatus(_ book: Book) -> Bool {
+        guard book.source == .booklore, book.mediaType == .ebook,
+            !book.id.hasPrefix(BookloreProvider.companionAudiobookIDPrefix),
+            let provider = appState.getProvider(book.providerId) as? BookloreProvider
+        else { return false }
+        return !provider.useLegacyRestAPI && !provider.useKomgaFallback
     }
 
     private var unreadMarker: BookUnreadMarker {
