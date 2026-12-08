@@ -51,6 +51,13 @@ interface PendingProgressPushDao {
     @Query("DELETE FROM pending_progress_push WHERE bookId = :bookId AND source = :source AND connectionKey = :connectionKey")
     suspend fun delete(bookId: String, source: String, connectionKey: String)
 
+    @Query("""
+        DELETE FROM pending_progress_push
+        WHERE bookId = :bookId AND source = 'GRIMMORY' AND connectionKey = :connectionKey
+            AND mediaType = 'EBOOK' AND createdAt <= :observedAt
+    """)
+    suspend fun discardGrimmoryEbookProgressThrough(bookId: String, connectionKey: String, observedAt: Long)
+
     @Query("DELETE FROM pending_progress_push WHERE bookId = :bookId AND source = :source AND connectionKey = :connectionKey AND createdAt = :createdAt AND percentage = :percentage AND mediaType = :mediaType AND isFinished = :isFinished")
     suspend fun deleteIfUnchanged(bookId: String, source: String, connectionKey: String, createdAt: Long, percentage: Float, mediaType: String, isFinished: Boolean): Int
 

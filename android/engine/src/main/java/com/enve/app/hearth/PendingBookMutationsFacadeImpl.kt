@@ -4,6 +4,7 @@ import com.enve.app.data.repository.AggregatorRepository
 import com.enve.app.data.sync.PendingBookMutationReplay
 import com.enve.app.data.sync.PendingBookMutationScheduler
 import com.enve.app.data.sync.PendingBookMutationTrigger
+import com.enve.app.data.sync.hasGrimmoryEbookReadStatus
 import com.enve.core.data.local.ConnectionRegistry
 import com.enve.core.data.local.PendingBookMutation
 import com.enve.core.data.local.PendingBookMutationKind
@@ -57,7 +58,9 @@ class PendingBookMutationsFacadeImpl @Inject constructor(
 
     override suspend fun setReadStatus(book: Book, status: String): BookEditOutcome {
         val normalized = status.uppercase()
-        if (normalized !in readStatusOptions(book)) return BookEditOutcome.REJECTED
+        val supported = normalized in readStatusOptions(book) ||
+            (book.hasGrimmoryEbookReadStatus && normalized in PROGRESS_QUEUE_STATUSES)
+        if (!supported) return BookEditOutcome.REJECTED
         if (book.usesProgressQueue(normalized)) {
             return if (aggregator.updateBookStatus(book, normalized).isSuccess) BookEditOutcome.SYNCED
             else BookEditOutcome.NOT_SAVED

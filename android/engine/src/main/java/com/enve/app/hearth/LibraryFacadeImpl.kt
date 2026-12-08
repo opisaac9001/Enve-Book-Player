@@ -24,6 +24,7 @@ import com.enve.app.data.repository.LibraryCacheRepository
 import com.enve.app.data.sync.RecentlyPlayedSyncService
 import com.enve.app.data.sync.ServerStatusSyncResult
 import com.enve.app.data.sync.ServerStatusSyncTrigger
+import com.enve.app.data.sync.hasGrimmoryEbookReadStatus
 import com.enve.app.playback.AudioPlaybackManager
 import com.enve.app.playback.PlaybackChapterStore
 import com.enve.bookorbit.BookOrbitRepository
@@ -521,7 +522,7 @@ class LibraryFacadeImpl @Inject constructor(
 
     override suspend fun setFinished(book: Book, finished: Boolean): Boolean {
         val status = if (finished) "READ" else "UNREAD"
-        val updated = if (status in bookEdits.readStatusOptions(book)) {
+        val updated = if (book.hasGrimmoryEbookReadStatus || status in bookEdits.readStatusOptions(book)) {
             bookEdits.setReadStatus(book, status).accepted
         } else {
             aggregator.updateBookStatus(book, status).isSuccess
@@ -590,7 +591,8 @@ class LibraryFacadeImpl @Inject constructor(
     }
 
     override suspend fun resetProgress(book: Book) {
-        aggregator.resetBookProgress(book)
+        if (book.hasGrimmoryEbookReadStatus) bookEdits.setReadStatus(book, "UNREAD")
+        else aggregator.resetBookProgress(book)
     }
 
     override suspend fun supportsMetadataEdit(book: Book): Boolean =

@@ -6,8 +6,11 @@ import com.enve.core.data.local.PendingBookMutationFailure
 import com.enve.core.data.local.PendingBookMutationIdentity
 import com.enve.core.data.local.PendingBookMutationKind
 import com.enve.core.data.local.PendingBookMutationStore
+import com.enve.core.data.local.PendingProgressPush
 import com.enve.core.data.local.forCurrentAccounts
+import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.provider.ProviderMutationException
 import com.enve.engine.library.BookEditOutcome
@@ -31,10 +34,19 @@ interface PendingBookMutationTransport {
 
     fun target(mutation: PendingBookMutation): PendingBookMutationTarget
 
-    suspend fun applyLocally(book: Book, kind: PendingBookMutationKind, value: String)
+    suspend fun applyLocally(book: Book, kind: PendingBookMutationKind, value: String, observedAt: Long)
 
     suspend fun send(mutation: PendingBookMutation): Result<Unit>
 }
+
+internal val Book.hasGrimmoryEbookReadStatus: Boolean
+    get() = source == BookSource.GRIMMORY && mediaType == AppMediaType.EBOOK
+
+internal fun PendingBookMutation.hasNewerEbookProgress(book: CachedBook, checkpoint: PendingProgressPush?): Boolean =
+    (book.lastReadTime > createdAt &&
+        (book.readProgress > 0f || (book.epubProgress ?: 0f) > 0f || book.epubLocator != null || book.isFinished)) ||
+        (checkpoint != null && checkpoint.mediaType == AppMediaType.EBOOK.name &&
+            checkpoint.createdAt > createdAt && (checkpoint.percentage > 0f || checkpoint.isFinished))
 
 internal object PendingBookMutationPolicy {
     const val MAX_AUTOMATIC_ATTEMPTS = 8
@@ -139,8 +151,9 @@ class PendingBookMutationReplay internal constructor(
     private val mutex = Mutex()
 
     suspend fun submit(book: Book, kind: PendingBookMutationKind, value: String): BookEditOutcome {
+        val observedAt = clock()
         if (!transport.syncEnabled) {
-            transport.applyLocally(book, kind, value)
+            transport.applyLocally(book, kind, value, observedAt)
             return BookEditOutcome.LOCAL_ONLY
         }
         val identity = PendingBookMutationIdentity(
@@ -150,8 +163,8 @@ class PendingBookMutationReplay internal constructor(
             bookId = book.id,
             kind = kind,
         )
-        store.enqueue(identity, value, clock()) ?: return BookEditOutcome.NOT_SAVED
-        transport.applyLocally(book, kind, value)
+        store.enqueue(identity, value, observedAt) ?: return BookEditOutcome.NOT_SAVED
+        transport.applyLocally(book, kind, value, observedAt)
         replay(PendingBookMutationTrigger.SUBMIT, identity)
         return PendingBookMutationPolicy.outcome(store.find(identity))
     }
