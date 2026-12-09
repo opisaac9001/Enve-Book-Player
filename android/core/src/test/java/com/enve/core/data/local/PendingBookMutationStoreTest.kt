@@ -120,6 +120,39 @@ class PendingBookMutationStoreTest {
     }
 
     @Test
+    fun resetTargetBaselineAndFailureReasonSurviveRelaunch(): Unit = runBlocking {
+        val store = PendingBookMutationStore(file)
+        val identity = identity(kind = PendingBookMutationKind.READ_STATUS)
+        val queued = store.enqueue(identity, "UNREAD", now = 10L, targetFileId = "501", baselineRevision = "fixture-revision")!!
+        store.recordFailure(identity, queued.revision, PendingBookMutationFailure.REJECTED, now = 20L, reason = "Held")
+
+        val restored = PendingBookMutationStore(file).find(identity)!!
+        assertEquals("501", restored.targetFileId)
+        assertEquals("fixture-revision", restored.baselineRevision)
+        assertEquals("Held", restored.failureReason)
+
+        val replacement = store.enqueue(identity, "UNREAD", now = 30L)!!
+        assertNull(replacement.targetFileId)
+        assertNull(replacement.baselineRevision)
+        assertNull(replacement.failureReason)
+    }
+
+    @Test
+    fun legacySnapshotWithoutResetFieldsStillLoads(): Unit = runBlocking {
+        file.parentFile!!.mkdirs()
+        file.writeText(
+            """{"nextRevision":2,"mutations":[{"source":"GRIMMORY","connectionKey":"c","accountKey":"a",""" +
+                """"bookId":"42","kind":"READ_STATUS","value":"UNREAD","revision":1,"createdAt":5}]}""",
+        )
+
+        val restored = PendingBookMutationStore(file).mutations.value.single()
+        assertEquals("UNREAD", restored.value)
+        assertNull(restored.targetFileId)
+        assertNull(restored.baselineRevision)
+        assertNull(restored.failureReason)
+    }
+
+    @Test
     fun unreadableFileStartsEmptyAndAcceptsNewEdits(): Unit = runBlocking {
         file.parentFile!!.mkdirs()
         file.writeText("{not json")

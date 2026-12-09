@@ -449,9 +449,9 @@ interface BookCacheDao {
             isFinished = 0, hideFromContinue = 0, inProgress = 0,
             serverReadStatus = 'UNREAD', lastReadTime = :observedAt
         WHERE cacheKey = :cacheKey AND source = 'GRIMMORY' AND mediaType = 'EBOOK'
-            AND lastReadTime <= :observedAt
+            AND lastReadTime <= :knownThrough
     """)
-    suspend fun resetGrimmoryEbookReadState(cacheKey: String, observedAt: Long)
+    suspend fun resetGrimmoryEbookReadState(cacheKey: String, observedAt: Long, knownThrough: Long)
 
     @Query("""
         UPDATE book_cache
@@ -497,7 +497,7 @@ interface BookCacheDao {
                 ELSE 0
             END
         WHERE id = :bookId AND (connectionId = :connectionId OR (:connectionId IS NULL AND connectionId IS NULL))
-            AND (source != 'GRIMMORY' OR mediaType != 'EBOOK' OR lastReadTime <= :nowMs)
+            AND (source != 'GRIMMORY' OR mediaType != 'EBOOK' OR lastReadTime <= :nowMs OR lastReadTime > :receivedAtMs)
     """)
     suspend fun updateUnifiedProgress(
         bookId: String,
@@ -506,6 +506,7 @@ interface BookCacheDao {
         currentTimeSec: Long,
         locatorJson: String?,
         nowMs: Long,
+        receivedAtMs: Long = System.currentTimeMillis(),
     ): Int
 
     @Query("SELECT cacheKey, id, connectionId, source, isDownloaded, mediaType, readAlongAvailable FROM book_cache ORDER BY cacheKey")

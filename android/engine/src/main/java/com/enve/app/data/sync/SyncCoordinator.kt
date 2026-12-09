@@ -165,7 +165,7 @@ class SyncCoordinator @Inject constructor(
 
     suspend fun fetchSnapshot(book: Book): SyncSnapshot? {
         val syncStartedAt = System.currentTimeMillis()
-        if (!serverSync.isEnabled) return null
+        if (!serverSync.isEnabled || aggregatorRepository.hasPendingGrimmoryReset(book)) return null
         val snapshots = mutableListOf<SyncSnapshot>()
 
         if (book.source == BookSource.GRIMMORY) {
@@ -193,7 +193,7 @@ class SyncCoordinator @Inject constructor(
             result.getOrNull()?.let { snapshots += it }
         }
 
-        if (!serverSync.accepts(syncStartedAt)) return null
+        if (!serverSync.accepts(syncStartedAt) || aggregatorRepository.hasPendingGrimmoryReset(book)) return null
         return ProgressResolutionPolicy.bestSnapshot(snapshots)
     }
 

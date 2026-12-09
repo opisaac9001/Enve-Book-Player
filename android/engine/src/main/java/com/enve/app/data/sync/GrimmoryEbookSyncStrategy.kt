@@ -44,8 +44,10 @@ class GrimmoryEbookSyncStrategy @Inject constructor(
         var failed = false
         for (cachedBook in cached) {
             val book = cachedBook.toBook()
+            if (aggregatorRepository.hasPendingGrimmoryReset(book)) continue
             val snapshot = aggregatorRepository.fetchEbookProgress(book)
                 .onFailure { failed = true }.getOrNull() ?: continue
+            if (aggregatorRepository.hasPendingGrimmoryReset(book)) continue
 
             val localWrite = pending.get(book.id, book.source.name, book.connectionId.orEmpty())
             if (localWrite != null && (snapshot.updatedAt ?: 0L) <= localWrite.createdAt) continue

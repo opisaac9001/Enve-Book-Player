@@ -45,6 +45,9 @@ data class PendingBookMutation(
     val attempts: Int = 0,
     val lastAttemptAt: Long = 0L,
     val failure: PendingBookMutationFailure? = null,
+    val failureReason: String? = null,
+    val targetFileId: String? = null,
+    val baselineRevision: String? = null,
 ) {
     val identity: PendingBookMutationIdentity
         get() = PendingBookMutationIdentity(source, connectionKey, accountKey, bookId, kind)
@@ -102,7 +105,13 @@ class PendingBookMutationStore(private val file: File) {
         kind: PendingBookMutationKind,
     ): Boolean = find(PendingBookMutationIdentity(source, connectionId.orEmpty(), accountKey, bookId, kind)) != null
 
-    suspend fun enqueue(identity: PendingBookMutationIdentity, value: String, now: Long): PendingBookMutation? =
+    suspend fun enqueue(
+        identity: PendingBookMutationIdentity,
+        value: String,
+        now: Long,
+        targetFileId: String? = null,
+        baselineRevision: String? = null,
+    ): PendingBookMutation? =
         mutex.withLock {
             val mutation = PendingBookMutation(
                 source = identity.source,
@@ -113,6 +122,8 @@ class PendingBookMutationStore(private val file: File) {
                 value = value,
                 revision = snapshot.nextRevision,
                 createdAt = now,
+                targetFileId = targetFileId,
+                baselineRevision = baselineRevision,
             )
             val updated = Snapshot(
                 nextRevision = snapshot.nextRevision + 1L,
@@ -131,6 +142,7 @@ class PendingBookMutationStore(private val file: File) {
         revision: Long,
         failure: PendingBookMutationFailure,
         now: Long,
+        reason: String? = null,
     ): Boolean = mutex.withLock {
         if (snapshot.mutations.none { it.identity == identity && it.revision == revision }) return@withLock false
         commit(
@@ -141,6 +153,7 @@ class PendingBookMutationStore(private val file: File) {
                         attempts = (mutation.attempts + 1).coerceAtMost(MAX_RECORDED_ATTEMPTS),
                         lastAttemptAt = now,
                         failure = failure,
+                        failureReason = reason,
                     )
                 },
             ),
