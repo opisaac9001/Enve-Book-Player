@@ -23,6 +23,7 @@ struct AuthoritativeProgressUpdate: Sendable {
     let lastUpdate: Date
     let hideFromContinue: Bool
     let serverReadStatus: String?
+    let knownThrough: Date?
 
     init(
         bookUniqueId: String,
@@ -34,7 +35,8 @@ struct AuthoritativeProgressUpdate: Sendable {
         isFinished: Bool,
         lastUpdate: Date,
         hideFromContinue: Bool = false,
-        serverReadStatus: String? = nil
+        serverReadStatus: String? = nil,
+        knownThrough: Date? = nil
     ) {
         self.bookUniqueId = bookUniqueId
         self.stableId = stableId
@@ -46,6 +48,7 @@ struct AuthoritativeProgressUpdate: Sendable {
         self.lastUpdate = lastUpdate
         self.hideFromContinue = hideFromContinue
         self.serverReadStatus = serverReadStatus
+        self.knownThrough = knownThrough
     }
 }
 

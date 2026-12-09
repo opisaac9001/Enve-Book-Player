@@ -64,20 +64,19 @@ final class ProviderPendingBookEditTransport: PendingBookEditTransporting {
                         result = .success(.obsolete)
                         return
                     }
-                    if let grimmory = provider as? BookloreProvider,
-                        rawStatus == BookloreProvider.GrimmoryReadStatus.unread.rawValue
-                    {
-                        let delivered = try await grimmory.resetEbookReadStatus(for: book) {
-                            guard isCurrent() else { return false }
-                            let latest = await self.bookLookup(edit.key.uniqueId)
-                            return isCurrent() && !self.hasNewerReadingProgress(than: edit, book: latest ?? book)
-                        }
-                        if !delivered {
-                            result = .success(isCurrent() ? .obsolete : .unavailable)
-                            return
-                        }
-                    } else {
-                        try await statuses.updateReadStatus(for: book, rawStatus: rawStatus)
+                    try await statuses.updateReadStatus(for: book, rawStatus: rawStatus)
+                case .grimmoryReset(let target):
+                    guard let grimmory = provider as? BookloreProvider else {
+                        result = .success(.obsolete)
+                        return
+                    }
+                    let delivered = try await grimmory.resetReadStatus(for: book, target: target, isCurrent: isCurrent) {
+                        let latest = await self.bookLookup(edit.key.uniqueId)
+                        return self.newerReadingStatus(than: edit, book: latest ?? book)
+                    }
+                    if !delivered {
+                        result = .success(.unavailable)
+                        return
                     }
                 }
                 result = .success(.delivered)
@@ -88,15 +87,17 @@ final class ProviderPendingBookEditTransport: PendingBookEditTransporting {
         return try result.get()
     }
 
-    private func hasNewerReadingProgress(than edit: PendingBookEdit, book: Book) -> Bool {
+    private func newerReadingStatus(than edit: PendingBookEdit, book: Book) -> BookloreProvider.GrimmoryReadStatus? {
         if let pending = pendingSync.entries[book.stableId],
-            pending.domain.usesEbookProgress, pending.updatedAt > edit.editedAt,
-            (pending.progress ?? 0) > 0 || pending.locator != nil || pending.isFinished == true
+            pending.updatedAt > edit.editedAt,
+            (pending.progress ?? 0) > 0 || pending.locator != nil || pending.position > 0 || pending.isFinished == true
         {
-            return true
+            return pending.isFinished == true ? .read : .reading
         }
-        return book.lastUpdate.timeIntervalSince1970 > edit.editedAt
-            && (book.canonicalEbookProgress > 0 || book.epubLocator != nil || book.isFinished)
+        guard book.lastUpdate.timeIntervalSince1970 > edit.editedAt,
+            book.canonicalEbookProgress > 0 || book.epubLocator != nil || book.currentTime > 0 || book.isFinished
+        else { return nil }
+        return book.isFinished ? .read : .reading
     }
 }
 
@@ -283,6 +284,10 @@ final class PendingBookEditQueue {
 
     private func record(_ error: any Error, for edit: PendingBookEdit) {
         if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+        if let resetError = error as? GrimmoryReadResetError {
+            store.suspend(edit, failure: failure(.rejected, resetError.localizedDescription))
+            return
+        }
         let status = Self.httpStatus(from: error)
         if case .unauthorized = error as? ProviderError {
             store.suspend(edit, failure: failure(.authentication, "The server needs you to sign in again."))

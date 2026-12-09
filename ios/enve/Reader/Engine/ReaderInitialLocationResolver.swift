@@ -120,7 +120,9 @@ final class ReaderInitialLocationResolver {
         ) {
             return shared
         }
-        if ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
+        let freshlyReset = freshestBook.source == .booklore && freshestBook.serverReadStatus == "UNREAD"
+            && freshestBook.canonicalEbookProgress == 0 && freshestBook.epubLocator == nil
+        if !freshlyReset, ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
             observedAt: request.bridge?.observedAt,
             bookLastUpdate: freshestBook.lastUpdate
         ),

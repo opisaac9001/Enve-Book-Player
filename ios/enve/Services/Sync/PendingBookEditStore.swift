@@ -37,11 +37,12 @@ struct PendingBookEdit: Codable, Equatable, Sendable {
         case rating(Int)
         /// The provider's own raw status value.
         case readStatus(String)
+        case grimmoryReset(GrimmoryReadResetTarget?)
 
         var kind: PendingBookEditKind {
             switch self {
             case .rating: .rating
-            case .readStatus: .readStatus
+            case .readStatus, .grimmoryReset: .readStatus
             }
         }
     }
@@ -87,6 +88,17 @@ final class PendingBookEditStore {
 
     func entry(for key: PendingBookEditKey) -> PendingBookEdit? {
         entries[key.storageKey]
+    }
+
+    func hasGrimmoryReset(for book: Book, connection: ServerConnection) -> Bool {
+        let key = PendingBookEditKey(
+            connectionId: connection.id,
+            accountKey: ServerMirrorFingerprint.accountKey(for: connection),
+            bookId: book.id,
+            kind: .readStatus
+        )
+        guard case .grimmoryReset = entry(for: key)?.value else { return false }
+        return true
     }
 
     func bookIds(connectionId: UUID, accountKey: String, kind: PendingBookEditKind) -> Set<String> {

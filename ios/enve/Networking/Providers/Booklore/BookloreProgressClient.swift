@@ -202,7 +202,7 @@ final class BookloreProgressClient {
         return ProviderEbookProgress(
             progress: fraction,
             locator: locator,
-            updatedAt: parseTimestamp(detail.lastReadTime),
+            updatedAt: parseTimestamp(detail.lastReadTime).map { min($0, Date()) },
             readState: readState
         )
     }
@@ -429,7 +429,7 @@ final class BookloreProgressClient {
             positionSeconds: positionSeconds,
             percentage: fraction,
             trackIndex: trackIndex,
-            updatedAt: parseTimestamp(progress?.updatedAt ?? payload.lastReadTime),
+            updatedAt: parseTimestamp(progress?.updatedAt ?? payload.lastReadTime).map { min($0, Date()) },
             readState: readState
         )
     }
