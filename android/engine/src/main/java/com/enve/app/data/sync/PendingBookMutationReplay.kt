@@ -27,12 +27,30 @@ enum class PendingBookMutationTrigger { SUBMIT, MANUAL, START, FOREGROUND, NETWO
 
 enum class PendingBookMutationTarget { READY, UNAVAILABLE, NEEDS_SIGN_IN }
 
+sealed interface PendingBookMutationPreflight {
+    data class Proceed(
+        val targetFileId: String? = null,
+        val baselineRevision: String? = null,
+    ) : PendingBookMutationPreflight
+
+    data class Park(
+        val failure: PendingBookMutationFailure,
+        val reason: String,
+        val applyLocally: Boolean = false,
+    ) : PendingBookMutationPreflight
+}
+
+class BookMutationHeldException(message: String) : Exception(message)
+
 interface PendingBookMutationTransport {
     val syncEnabled: Boolean
 
     fun accountKey(book: Book): String
 
     fun target(mutation: PendingBookMutation): PendingBookMutationTarget
+
+    suspend fun preflight(book: Book, kind: PendingBookMutationKind, value: String): PendingBookMutationPreflight =
+        PendingBookMutationPreflight.Proceed()
 
     suspend fun applyLocally(book: Book, kind: PendingBookMutationKind, value: String, observedAt: Long)
 
@@ -42,11 +60,21 @@ interface PendingBookMutationTransport {
 internal val Book.hasGrimmoryEbookReadStatus: Boolean
     get() = source == BookSource.GRIMMORY && mediaType == AppMediaType.EBOOK
 
-internal fun PendingBookMutation.hasNewerEbookProgress(book: CachedBook, checkpoint: PendingProgressPush?): Boolean =
-    (book.lastReadTime > createdAt &&
-        (book.readProgress > 0f || (book.epubProgress ?: 0f) > 0f || book.epubLocator != null || book.isFinished)) ||
-        (checkpoint != null && checkpoint.mediaType == AppMediaType.EBOOK.name &&
-            checkpoint.createdAt > createdAt && (checkpoint.percentage > 0f || checkpoint.isFinished))
+internal fun PendingBookMutation.newerEbookProgress(book: CachedBook, checkpoint: PendingProgressPush?): Float? {
+    val cached = (book.lastReadTime > createdAt &&
+        (book.readProgress > 0f || (book.epubProgress ?: 0f) > 0f || book.epubLocator != null || book.isFinished))
+    val staged = checkpoint != null && checkpoint.mediaType == AppMediaType.EBOOK.name &&
+        checkpoint.createdAt > createdAt && (checkpoint.percentage > 0f || checkpoint.isFinished)
+    if (!cached && !staged) return null
+    return maxOf(
+        if (cached) {
+            if (book.isFinished) 1f else maxOf(book.readProgress, book.epubProgress ?: 0f)
+        } else 0f,
+        if (staged) {
+            if (checkpoint.isFinished) 1f else checkpoint.percentage
+        } else 0f,
+    )
+}
 
 internal object PendingBookMutationPolicy {
     const val MAX_AUTOMATIC_ATTEMPTS = 8
@@ -56,6 +84,7 @@ internal object PendingBookMutationPolicy {
     private val finishedStatuses = setOf("READ", "SKIMMED", "COMPLETED", "FINISHED")
 
     fun classify(error: Throwable): PendingBookMutationFailure = when (error) {
+        is BookMutationHeldException -> PendingBookMutationFailure.REJECTED
         is ProviderMutationException -> classify(error.httpStatus)
         is retrofit2.HttpException -> classify(error.code())
         is IOException -> PendingBookMutationFailure.TRANSIENT
@@ -117,6 +146,17 @@ internal fun CachedBook.preservingPendingEdits(
         row = row.copy(personalRating = rating)
     }
     mine.firstOrNull { it.kind == PendingBookMutationKind.READ_STATUS }?.let { status ->
+        if (existing != null && source == BookSource.GRIMMORY.name && mediaType == AppMediaType.EBOOK.name &&
+            status.value == "UNREAD"
+        ) {
+            row = row.copy(
+                readProgress = existing.readProgress,
+                epubProgress = existing.epubProgress,
+                epubLocator = existing.epubLocator,
+                currentTime = existing.currentTime,
+                lastReadTime = existing.lastReadTime,
+            )
+        }
         row = if (existing != null) {
             row.copy(
                 serverReadStatus = existing.serverReadStatus,
@@ -163,9 +203,19 @@ class PendingBookMutationReplay internal constructor(
             bookId = book.id,
             kind = kind,
         )
-        store.enqueue(identity, value, observedAt) ?: return BookEditOutcome.NOT_SAVED
-        transport.applyLocally(book, kind, value, observedAt)
-        replay(PendingBookMutationTrigger.SUBMIT, identity)
+        when (val preflight = transport.preflight(book, kind, value)) {
+            is PendingBookMutationPreflight.Proceed -> {
+                store.enqueue(identity, value, observedAt, preflight.targetFileId, preflight.baselineRevision)
+                    ?: return BookEditOutcome.NOT_SAVED
+                transport.applyLocally(book, kind, value, observedAt)
+                replay(PendingBookMutationTrigger.SUBMIT, identity)
+            }
+            is PendingBookMutationPreflight.Park -> {
+                val parked = store.enqueue(identity, value, observedAt) ?: return BookEditOutcome.NOT_SAVED
+                if (preflight.applyLocally) transport.applyLocally(book, kind, value, observedAt)
+                store.recordFailure(identity, parked.revision, preflight.failure, clock(), preflight.reason)
+            }
+        }
         return PendingBookMutationPolicy.outcome(store.find(identity))
     }
 
@@ -217,6 +267,7 @@ class PendingBookMutationReplay internal constructor(
                             PendingBookMutationTarget.READY -> PendingBookMutationPolicy.classify(error)
                         },
                         clock(),
+                        (error as? BookMutationHeldException)?.message,
                     )
                 }
             }

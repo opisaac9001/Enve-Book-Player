@@ -190,5 +190,6 @@ extension BookloreProvider {
         let isPrimary: Bool
         let fileName: String?
         let format: String?
+        var resetTarget: GrimmoryReadResetTarget?
     }
 }

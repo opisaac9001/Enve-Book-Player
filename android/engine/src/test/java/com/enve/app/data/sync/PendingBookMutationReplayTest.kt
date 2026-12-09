@@ -44,6 +44,7 @@ class PendingBookMutationReplayTest {
         override var syncEnabled = true
         var account = "http://localhost|reader"
         var target = PendingBookMutationTarget.READY
+        var preflightResult: PendingBookMutationPreflight = PendingBookMutationPreflight.Proceed()
         var respond: suspend (PendingBookMutation) -> Result<Unit> = { Result.success(Unit) }
         val applied = mutableListOf<Pair<PendingBookMutationKind, String>>()
         val sent = mutableListOf<PendingBookMutation>()
@@ -51,6 +52,9 @@ class PendingBookMutationReplayTest {
         override fun accountKey(book: Book): String = account
         override fun target(mutation: PendingBookMutation): PendingBookMutationTarget =
             if (mutation.accountKey != account) PendingBookMutationTarget.UNAVAILABLE else target
+
+        override suspend fun preflight(book: Book, kind: PendingBookMutationKind, value: String): PendingBookMutationPreflight =
+            preflightResult
 
         override suspend fun applyLocally(book: Book, kind: PendingBookMutationKind, value: String, observedAt: Long) {
             applied += kind to value
@@ -309,6 +313,69 @@ class PendingBookMutationReplayTest {
         replay.submit(book, PendingBookMutationKind.RATING, "4")
         assertEquals(BookEditOutcome.SYNCED, replay.submit(book, PendingBookMutationKind.READ_STATUS, "READING"))
         assertEquals(PendingBookMutationKind.RATING, store.mutations.value.single().kind)
+    }
+
+    @Test
+    fun preflightTargetAndBaselineArePersistedOnTheQueuedEdit(): Unit = runBlocking {
+        val (store, replay) = replay()
+        transport.preflightResult = PendingBookMutationPreflight.Proceed(targetFileId = "501", baselineRevision = "fixture-revision")
+        transport.respond = { Result.failure(IOException("offline")) }
+
+        replay.submit(book, PendingBookMutationKind.READ_STATUS, "UNREAD")
+        val pending = store.mutations.value.single()
+        assertEquals("501", pending.targetFileId)
+        assertEquals("fixture-revision", pending.baselineRevision)
+        assertEquals(listOf(PendingBookMutationKind.READ_STATUS to "UNREAD"), transport.applied)
+
+        val restored = PendingBookMutationStore(file).mutations.value.single()
+        assertEquals("501", restored.targetFileId)
+        assertEquals("fixture-revision", restored.baselineRevision)
+    }
+
+    @Test
+    fun parkedPreflightStaysVisibleWithItsReasonAndIsNeverSent(): Unit = runBlocking {
+        val (store, replay) = replay()
+        transport.preflightResult =
+            PendingBookMutationPreflight.Park(PendingBookMutationFailure.REJECTED, "Held reason")
+
+        assertEquals(BookEditOutcome.REJECTED, replay.submit(book, PendingBookMutationKind.READ_STATUS, "UNREAD"))
+        assertTrue(transport.sent.isEmpty())
+        assertTrue(transport.applied.isEmpty())
+        val parked = store.mutations.value.single()
+        assertEquals(PendingBookMutationFailure.REJECTED, parked.failure)
+        assertEquals("Held reason", parked.failureReason)
+
+        now += 24L * 60L * 60L * 1_000L
+        replay.replay(PendingBookMutationTrigger.NETWORK)
+        replay.replay(PendingBookMutationTrigger.START)
+        assertTrue(transport.sent.isEmpty())
+    }
+
+    @Test
+    fun parkedPreflightCanStillApplyTheEditLocally(): Unit = runBlocking {
+        val (store, replay) = replay()
+        transport.preflightResult =
+            PendingBookMutationPreflight.Park(PendingBookMutationFailure.REJECTED, "Mixed files", applyLocally = true)
+
+        replay.submit(book, PendingBookMutationKind.READ_STATUS, "UNREAD")
+        assertEquals(listOf(PendingBookMutationKind.READ_STATUS to "UNREAD"), transport.applied)
+        assertTrue(transport.sent.isEmpty())
+        assertEquals("Mixed files", store.mutations.value.single().failureReason)
+    }
+
+    @Test
+    fun heldSendRecordsItsReasonAndWaitsForTheUser(): Unit = runBlocking {
+        val (store, replay) = replay()
+        transport.respond = { Result.failure(BookMutationHeldException("Changed on the server")) }
+
+        assertEquals(BookEditOutcome.REJECTED, replay.submit(book, PendingBookMutationKind.READ_STATUS, "UNREAD"))
+        val held = store.mutations.value.single()
+        assertEquals(PendingBookMutationFailure.REJECTED, held.failure)
+        assertEquals("Changed on the server", held.failureReason)
+
+        now += 24L * 60L * 60L * 1_000L
+        replay.replay(PendingBookMutationTrigger.NETWORK)
+        assertEquals(1, transport.sent.size)
     }
 
     @Test

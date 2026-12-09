@@ -58,6 +58,20 @@ class BookEditSyncTest {
     }
 
     @Test
+    fun heldEditShowsItsSpecificReason() {
+        val reason = "This book has multiple Grimmory files that share reading progress, so the reset was kept on this device."
+        val status = bookEditSyncStatus(
+            mutation(PendingBookMutationFailure.REJECTED).copy(failureReason = reason),
+            "Grimmory",
+        )
+
+        assertTrue(status.isError)
+        assertTrue(status.canRetry)
+        assertTrue(status.canDiscard)
+        assertEquals("Not synced. $reason", status.message)
+    }
+
+    @Test
     fun onlyAConfirmedServerWriteIsReportedAsSavedToTheSource() {
         assertEquals("Rating saved to BookOrbit.", bookEditNotice("Rating", "BookOrbit", BookEditOutcome.SYNCED))
         BookEditOutcome.entries.filter { it != BookEditOutcome.SYNCED }.forEach { outcome ->

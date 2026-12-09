@@ -159,6 +159,12 @@ extension SwiftDataBookStore.Worker {
         }
 
         for update in updates {
+            if let knownThrough = update.knownThrough,
+                [booksByUniqueId[update.bookUniqueId]?.lastUpdate,
+                 progressByUniqueId[update.bookUniqueId]?.lastUpdate].compactMap({ $0 }).contains(where: { $0 > knownThrough })
+            {
+                continue
+            }
             if let book = booksByUniqueId[update.bookUniqueId] {
                 book.currentTime = update.currentTime
                 book.ebookProgress = update.ebookProgress

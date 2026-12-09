@@ -211,6 +211,7 @@ struct BookOrbitFeatureLiveTests {
             switch edit.value {
             case .rating(let value): try await provider.updatePersonalRating(for: book, rating: value)
             case .readStatus(let value): try await provider.updateReadStatus(for: book, rawStatus: value)
+            case .grimmoryReset: return .obsolete
             }
             return .delivered
         }

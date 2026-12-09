@@ -581,74 +581,90 @@ final class LibraryEngine {
 
     func toggleFinished(_ book: Book) -> Book {
         let observedAt = Date()
-        progressStore.toggleFinished(for: book, observedAt: observedAt)
+        let grimmory = grimmoryReadStatusProvider(for: book)
+        if grimmory != nil, book.isFinished {
+            progressStore.resetToBeginning(for: book, observedAt: observedAt, pushToProvider: false)
+        } else {
+            progressStore.toggleFinished(for: book, observedAt: observedAt, pushToProvider: grimmory == nil)
+        }
         var updated = book
         updated.isFinished.toggle()
         updated.currentTime = updated.isFinished ? (updated.duration ?? 0) : 0
         if updated.mediaType == .ebook {
             updated.ebookProgress = updated.isFinished ? 1 : 0
-            updated.epubLocator = nil
+            if !updated.isFinished || grimmory == nil { updated.epubLocator = nil }
         }
         updated.lastUpdate = observedAt
         Task {
-            await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared).setPairFinished(
-                from: updated,
-                finished: updated.isFinished,
-                observedAt: observedAt
-            )
-            await queueGrimmoryReadStatus(for: updated, finished: updated.isFinished, observedAt: observedAt)
+            if let grimmory {
+                await queueGrimmoryReadStatus(for: book, provider: grimmory, finished: updated.isFinished, observedAt: observedAt)
+            } else {
+                await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared).setPairFinished(
+                    from: updated,
+                    finished: updated.isFinished,
+                    observedAt: observedAt
+                )
+            }
         }
         return updated
     }
 
     func resetProgressToBeginning(for book: Book) {
         let observedAt = Date()
-        progressStore.resetToBeginning(for: book, observedAt: observedAt)
+        let grimmory = grimmoryReadStatusProvider(for: book)
+        progressStore.resetToBeginning(for: book, observedAt: observedAt, pushToProvider: grimmory == nil)
         Task {
-            await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared)
-                .resetPair(from: book, observedAt: observedAt)
-            await queueGrimmoryReadStatus(for: book, finished: false, observedAt: observedAt)
+            if let grimmory {
+                await queueGrimmoryReadStatus(for: book, provider: grimmory, finished: false, observedAt: observedAt)
+            } else {
+                await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared)
+                    .resetPair(from: book, observedAt: observedAt)
+            }
         }
     }
 
-    // Grimmory progress writes cannot lower a finished status.
-    private func queueGrimmoryReadStatus(for book: Book, finished: Bool, observedAt: Date) async {
-        guard profileSession?.serverSyncEnabled != false else { return }
-        var targets: [Book] = []
-        if carriesGrimmoryReadStatus(book) { targets.append(book) }
-        let linked = profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared
-        if let pairedId = await linked.pairedStableId(for: book),
-            let paired = await appState.bookStore.book(stableId: pairedId),
-            carriesGrimmoryReadStatus(paired),
-            !targets.contains(where: { $0.stableId == paired.stableId })
-        {
-            targets.append(paired)
-        }
-        guard !targets.isEmpty else { return }
-
-        let edits = profileSession?.bookEdits ?? .shared
-        let status = (finished ? BookloreProvider.GrimmoryReadStatus.read : .unread).rawValue
-        for target in targets {
-            let stored = await appState.bookStore.book(uniqueId: target.uniqueId)
-            let cached = appState.bookInMemory(uniqueId: target.uniqueId)
-            guard stored.map({ $0.lastUpdate <= observedAt }) ?? true,
-                cached.map({ $0.lastUpdate <= observedAt }) ?? true,
-                edits.submit(.readStatus(status), for: target, observedAt: observedAt) != nil
-            else { continue }
-            if updateBook(uniqueId: target.uniqueId, { $0.serverReadStatus = status }) == nil, var updated = stored {
-                updated.serverReadStatus = status
-                await appState.bookStore.upsertBooks([updated])
+    private func queueGrimmoryReadStatus(for book: Book, provider: BookloreProvider, finished: Bool, observedAt: Date) async {
+        guard profileSession?.serverSyncEnabled != false, progressStore.syncProgressToServer else { return }
+        let value: PendingBookEdit.Value
+        let status: BookloreProvider.GrimmoryReadStatus = finished ? .read : .unread
+        if finished {
+            value = .readStatus(status.rawValue)
+        } else {
+            let cachedTarget = provider.cachedGrimmoryEbookResource(for: book)?.resetTarget
+            let target: GrimmoryReadResetTarget?
+            do {
+                target = try await provider.prepareReadReset(for: book)
+            } catch is CancellationError {
+                return
+            } catch is GrimmoryReadResetError {
+                target = nil
+            } catch {
+                target = cachedTarget
             }
+            value = .grimmoryReset(target)
+        }
+        let edits = profileSession?.bookEdits ?? .shared
+        let stored = await appState.bookStore.book(uniqueId: book.uniqueId)
+        let cached = appState.bookInMemory(uniqueId: book.uniqueId)
+        guard profileSession?.serverSyncEnabled != false, progressStore.syncProgressToServer,
+            grimmoryReadStatusProvider(for: book) === provider,
+            ![stored, cached].compactMap({ $0 }).contains(where: {
+                $0.lastUpdate > observedAt && $0.lastUpdate != book.lastUpdate
+            }),
+            edits.submit(value, for: book, observedAt: observedAt) != nil
+        else { return }
+        if updateBook(uniqueId: book.uniqueId, { $0.serverReadStatus = status.rawValue }) == nil, finished, var updated = stored {
+            updated.serverReadStatus = status.rawValue
+            await appState.bookStore.upsertBooks([updated])
         }
         await edits.flush()
     }
 
-    private func carriesGrimmoryReadStatus(_ book: Book) -> Bool {
-        guard book.source == .booklore, book.mediaType == .ebook,
-            !book.id.hasPrefix(BookloreProvider.companionAudiobookIDPrefix),
-            let provider = appState.getProvider(book.providerId) as? BookloreProvider
-        else { return false }
-        return !provider.useLegacyRestAPI && !provider.useKomgaFallback
+    private func grimmoryReadStatusProvider(for book: Book) -> BookloreProvider? {
+        guard let provider = appState.getProvider(book.providerId) as? BookloreProvider,
+            !provider.useLegacyRestAPI, !provider.useKomgaFallback
+        else { return nil }
+        return provider
     }
 
     private var unreadMarker: BookUnreadMarker {
@@ -659,7 +675,10 @@ final class LibraryEngine {
             session: appState,
             playback: session.playback.composition.controller,
             forgetRestoredBook: { session.playback.player.forgetRestoredBook(stableId: $0) },
-            pairedStableId: { await session.linkedProgress.pairedStableId(for: $0) },
+            pairedStableId: { [self] book in
+                guard grimmoryReadStatusProvider(for: book) == nil else { return nil }
+                return await session.linkedProgress.pairedStableId(for: book)
+            },
             resetProgress: { [self] in resetProgressToBeginning(for: $0) }
         )
     }

@@ -21,6 +21,8 @@ import com.enve.app.data.kavita.kavitaSeriesComicMetadata
 import com.enve.app.data.kavita.resolveKavitaIssue
 import com.enve.app.data.repository.grimmory.*
 import com.enve.app.data.remote.dto.*
+import com.enve.app.data.sync.BookMutationHeldException
+import com.enve.app.data.sync.PendingBookMutationPolicy
 import com.enve.core.data.provider.*
 import com.enve.core.data.util.*
 import com.enve.core.data.remote.dto.AuthResponse
@@ -28,6 +30,7 @@ import com.enve.core.data.remote.dto.AuthorSummaryDto
 import com.enve.core.data.remote.dto.RefreshRequest
 import com.enve.core.data.remote.dto.SeriesSummaryDto
 import com.enve.core.data.local.PreferencesManager
+import com.enve.core.data.local.pendingBookMutationAccountKey
 import com.enve.core.auth.CredentialVault
 import com.enve.core.data.provider.ProviderEbookResource
 import com.enve.core.reader.EpubBridgeCheckpointCodec
@@ -96,34 +99,113 @@ private val BookSource.requiresConfiguredServer: Boolean
 
 private val GRIMMORY_EBOOK_PROGRESS_TYPES = setOf("EPUB", "PDF", "CBX", "FB2", "MOBI", "AZW3")
 
+internal sealed interface GrimmoryEbookResetAssessment {
+    data class SoleFile(val fileId: String, val revision: GrimmoryReadResetRevision) : GrimmoryEbookResetAssessment
+    data class Held(val reason: String) : GrimmoryEbookResetAssessment
+}
+
+internal fun BookDetailDto.assessEbookResetTarget(
+    preferredFileId: String?,
+    preferredType: String? = null,
+): GrimmoryEbookResetAssessment {
+    val candidates = (listOfNotNull(primaryFile) + files.orEmpty()).distinctBy { it.id }
+    val typed = candidates.mapNotNull { file -> file.resolvedProgressType()?.let { file to it } }
+    val ebooks = typed.filter { it.second in GRIMMORY_EBOOK_PROGRESS_TYPES }
+    if (ebooks.isEmpty()) {
+        return GrimmoryEbookResetAssessment.Held(
+            "Grimmory no longer has an ebook file for this book, so the reset was kept on this device. Discard it, or mark the book unread again once the file is back.",
+        )
+    }
+    val titleAudiobookProgress = audiobookProgress?.let { (it.positionMs ?: 0L) > 0L || (it.percentage ?: 0f) > 0f } == true
+    if (candidates.size > 1 || hasAudioFormat() || titleAudiobookProgress) {
+        return GrimmoryEbookResetAssessment.Held(
+            "This book has multiple Grimmory files that share reading progress, so the reset was kept on this device.",
+        )
+    }
+    val (sole, soleType) = ebooks.single()
+    val fileId = sole.id?.takeIf { it == primaryFile?.id && it.toLongOrNull()?.let { id -> id > 0L } == true }
+        ?: return GrimmoryEbookResetAssessment.Held(
+            "Grimmory did not identify the ebook file, so the reset was kept on this device.",
+        )
+    if (preferredFileId != null && preferredFileId != fileId) {
+        return GrimmoryEbookResetAssessment.Held(
+            "The ebook file this reset was saved for changed on Grimmory, so the reset was kept on this device. Open the book, then mark it unread again.",
+        )
+    }
+    val expectedType = normalizeGrimmoryProgressType(preferredType)
+    if (expectedType != null && expectedType in GRIMMORY_EBOOK_PROGRESS_TYPES && expectedType != soleType) {
+        return GrimmoryEbookResetAssessment.Held(
+            "The ebook format this reset was saved for changed on Grimmory, so the reset was kept on this device. Open the book, then mark it unread again.",
+        )
+    }
+    return GrimmoryEbookResetAssessment.SoleFile(
+        fileId = fileId,
+        revision = GrimmoryReadResetRevision(this),
+    )
+}
+
+internal suspend fun GrimmoryApi.describeEbookResetTarget(
+    book: Book,
+    preferredFileId: String?,
+): Result<GrimmoryEbookResetAssessment> = runSuspendCatching {
+    val detail = getBook(book.id.grimmoryServerBookId(), withDescription = false)
+    if (!detail.isSuccessful) throw retrofit2.HttpException(detail)
+    val dto = detail.body()?.toBookDetailDto() ?: throw java.io.IOException("Grimmory book detail was unavailable")
+    dto.assessEbookResetTarget(preferredFileId = preferredFileId, preferredType = book.primaryFileType)
+}
+
 internal suspend fun GrimmoryApi.resetEbookReadStatus(
     book: Book,
+    targetFileId: String,
+    baselineRevision: String,
+    newerLocalProgress: suspend () -> Float?,
     isCurrent: suspend () -> Boolean,
 ): Result<Unit> = runSuspendCatching {
     if (!isCurrent()) return@runSuspendCatching
     val bookId = book.id.grimmoryServerBookId().toLong()
-    val detail = getBook(bookId.toString(), withDescription = false)
-    if (!detail.isSuccessful) throw retrofit2.HttpException(detail)
-    val fileId = detail.body()?.toBookDetailDto()
-        ?.progressFile(locator = null, preferredType = book.primaryFileType)?.id?.toLongOrNull()
-        ?: throw UnsupportedOperationException("Grimmory could not identify the ebook file")
+    suspend fun readTarget(): GrimmoryEbookResetAssessment.SoleFile {
+        val response = getBook(bookId.toString(), withDescription = false)
+        if (!response.isSuccessful) throw retrofit2.HttpException(response)
+        val detail = response.body()?.toBookDetailDto()
+            ?: throw java.io.IOException("Grimmory book detail was unavailable")
+        return when (val assessment = detail.assessEbookResetTarget(preferredFileId = targetFileId)) {
+            is GrimmoryEbookResetAssessment.SoleFile -> assessment
+            is GrimmoryEbookResetAssessment.Held -> throw BookMutationHeldException(assessment.reason)
+        }
+    }
+    val current = readTarget()
+    val superseding = newerLocalProgress()
     if (!isCurrent()) return@runSuspendCatching
+    val progressChanged = "Reading progress changed on Grimmory after the reset was saved. The server position was kept."
+    if (superseding != null) {
+        val serverStatus = current.revision.readStatus?.uppercase()
+        val serverFinished = serverStatus?.let(PendingBookMutationPolicy::isFinishedStatus) == true ||
+            current.revision.dateFinished != null
+        if (superseding == 1f || !serverFinished) return@runSuspendCatching
+        if (current.revision.encode() != baselineRevision) throw BookMutationHeldException(progressChanged)
+        val status = updateReadStatus(ReadStatusUpdateRequest(bookIds = listOf(bookId), status = "READING"))
+        if (!status.isSuccessful) throw retrofit2.HttpException(status)
+        return@runSuspendCatching
+    }
+    if (current.revision.encode() != baselineRevision) throw BookMutationHeldException(progressChanged)
+    val fileId = current.fileId.toLong()
     val progress = postBookProgress(GrimmoryProgressRequest(bookId, GrimmoryFileProgressDto(fileId, progressPercent = 0.0)))
     if (!progress.isSuccessful) throw retrofit2.HttpException(progress)
+    val reset = readTarget().revision
+    if (!reset.hasZeroFileProgress() || newerLocalProgress() != null) throw BookMutationHeldException(progressChanged)
     if (!isCurrent()) return@runSuspendCatching
     val koreader = resetKoreaderProgress(listOf(bookId))
     if (!koreader.isSuccessful) throw retrofit2.HttpException(koreader)
+    if (readTarget().revision != reset.copy(koreader = null) || newerLocalProgress() != null) {
+        throw BookMutationHeldException(progressChanged)
+    }
     if (!isCurrent()) return@runSuspendCatching
     val status = updateReadStatus(ReadStatusUpdateRequest(bookIds = listOf(bookId), status = "UNREAD"))
     if (!status.isSuccessful) throw retrofit2.HttpException(status)
 }
 
-private fun BookDetailDto.progressFile(locator: String?, preferredType: String? = null): BookFileDto? {
+private fun BookDetailDto.progressFile(locator: String?): BookFileDto? {
     val candidates = (listOfNotNull(primaryFile) + files.orEmpty()).distinctBy { it.id }
-    val format = normalizeGrimmoryProgressType(preferredType)
-    if (format in GRIMMORY_EBOOK_PROGRESS_TYPES) {
-        return candidates.firstOrNull { it.resolvedProgressType() == format }
-    }
     val expectedType = when {
         Regex("""\"page\"\s*:\s*\d+""").containsMatchIn(locator.orEmpty()) -> "PDF"
         Regex("""^(cbz|cbx|cbr)-page:""", RegexOption.IGNORE_CASE).containsMatchIn(locator.orEmpty()) -> "CBX"
@@ -250,6 +332,7 @@ class GrimmoryRepository @Inject constructor(
     private val serverSync: com.enve.core.data.local.ProfileServerSyncStore = com.enve.core.data.local.ProfileServerSyncStore(context, locations),
     private val catalogFetcher: GrimmoryCatalogFetcher = GrimmoryCatalogFetcher(api, Json { ignoreUnknownKeys = true; coerceInputValues = true }),
     private val catalogImports: CatalogImportStore = CatalogImportStore(locations),
+    private val resetSnapshots: GrimmoryReadResetSnapshots = GrimmoryReadResetSnapshots(),
 ) {
 
     suspend fun currentUserId(): Result<String> = runSuspendCatching {
@@ -1647,7 +1730,8 @@ class GrimmoryRepository @Inject constructor(
             val body = response.body() ?: return Result.success(null)
             val snapshot = grimmoryAudiobookProgressSnapshot(
                 body = body,
-                updatedAtMs = parseIsoToEpochMs(body.audiobookProgress?.updatedAt),
+                updatedAtMs = parseIsoToEpochMs(body.audiobookProgress?.updatedAt)
+                    ?.coerceAtMost(System.currentTimeMillis()),
             ) ?: return Result.success(null)
             val ab = body.audiobookProgress
             val trackStarts = if ((ab?.trackIndex ?: 0) > 0) {
@@ -1665,16 +1749,23 @@ class GrimmoryRepository @Inject constructor(
         if (!serverSync.isEnabled) return Result.success(null)
         return try {
             val rawBookId = book.id.grimmoryServerBookId()
+            val accountKey = connectionRegistry.getConnectionsSync()
+                .pendingBookMutationAccountKey(book.source.name, book.connectionId)
             val response = api.getBook(rawBookId, withDescription = false)
             if (!response.isSuccessful) {
                 error("Grimmory ebook progress failed: HTTP ${response.code()}")
             }
             val detail = response.body()?.toBookDetailDto()
                 ?: error("Grimmory ebook progress returned an empty response.")
+            if (accountKey.isNotEmpty()) {
+                val fileId = EpubBridgeCheckpointCodec.decode(book.epubLocator)?.providerFileId
+                resetSnapshots.save(book, accountKey, detail.assessEbookResetTarget(fileId, book.primaryFileType))
+            }
             val body = detail.toProgressDto()
             val snapshot = grimmoryEbookProgressSnapshot(
                 body = body,
-                updatedAtMs = parseIsoToEpochMs(body.epubProgress?.updatedAt) ?: parseIsoToEpochMs(body.lastReadTime),
+                updatedAtMs = (parseIsoToEpochMs(body.epubProgress?.updatedAt) ?: parseIsoToEpochMs(body.lastReadTime))
+                    ?.coerceAtMost(System.currentTimeMillis()),
                 audioProgressPresent = body.audiobookProgress != null || detail.hasAudioFormat(),
             )
             val epubProgress = body.epubProgress

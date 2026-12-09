@@ -284,7 +284,11 @@ extension BookloreProvider {
                 $0.id?.stringValue == String(cached.fileId)
             })
         {
-            return cached
+            var updated = cached
+            updated.resetTarget = detail.files.count == 1 && detail.primaryFile?.id?.stringValue == String(cached.fileId)
+                ? GrimmoryReadResetTarget(fileId: cached.fileId, detail: detail)
+                : nil
+            return updated
         }
 
         let matchingFiles = files.filter { file in
@@ -316,8 +320,16 @@ extension BookloreProvider {
             fileId: fileId,
             isPrimary: detail.isPrimary(selected),
             fileName: selected.fileName,
-            format: grimmoryEbookFormat(for: selected, preferredFormat: declaredFormat)
+            format: grimmoryEbookFormat(for: selected, preferredFormat: declaredFormat),
+            resetTarget: detail.files.count == 1 && detail.isPrimary(selected)
+                ? GrimmoryReadResetTarget(fileId: fileId, detail: detail)
+                : nil
         )
+    }
+
+    func cachedGrimmoryEbookResource(for book: Book) -> GrimmoryEbookResource? {
+        let format = BookloreBookMapper.normalizedEbookFormat(book.ebookFormat) ?? "primary"
+        return cachedEbookResources["\(book.id):\(format)"]
     }
 
     func cacheGrimmoryResource(

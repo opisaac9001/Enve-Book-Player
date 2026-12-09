@@ -33,6 +33,9 @@ interface EpubBridgeCheckpointDao {
     @Query("SELECT * FROM epub_bridge_checkpoints WHERE bookKey = :bookKey LIMIT 1")
     suspend fun get(bookKey: String): EpubBridgeCheckpointEntity?
 
+    @Query("SELECT * FROM epub_bridge_checkpoints WHERE substr(bookKey, 1, length(:bookKeyPrefix)) = :bookKeyPrefix")
+    suspend fun getByBookPrefix(bookKeyPrefix: String): List<EpubBridgeCheckpointEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: EpubBridgeCheckpointEntity)
 }
@@ -128,6 +131,33 @@ class EpubBridgeCheckpointStore @Inject constructor(
         database.epubBridgeCheckpointDao()
             .get(bookKey)
             ?.let { EpubBridgeCheckpointCodec.decode(it.checkpointJson) }
+
+    suspend fun providerFileIds(bookKeyPrefix: String): Set<String> =
+        database.epubBridgeCheckpointDao()
+            .getByBookPrefix(bookKeyPrefix)
+            .mapNotNullTo(mutableSetOf()) { it.providerFileId?.takeIf(String::isNotBlank) }
+
+    suspend fun invalidateForReset(bookKeyPrefix: String, fileId: String?, notAfter: Long): Unit = mutex.withLock {
+        database.withTransaction {
+            val dao = database.epubBridgeCheckpointDao()
+            val matching = dao.getByBookPrefix(bookKeyPrefix).filter {
+                it.observedAt <= notAfter && it.providerFileId == fileId
+            }
+            for (current in matching) {
+                val cleared = EpubBridgeCheckpoint(
+                    publicationSha256 = current.publicationSha256,
+                    providerFileId = current.providerFileId,
+                    revision = current.revision + 1L,
+                    writerEpoch = current.writerEpoch + 1L,
+                    observedAt = notAfter,
+                    sourceEngine = EpubBridgeCheckpointCodec.decode(current.checkpointJson)?.sourceEngine
+                        ?: ReaderEngineKind.READIUM,
+                    totalProgression = 0.0,
+                )
+                dao.upsert(cleared.toEntity(current.bookKey))
+            }
+        }
+    }
 
     private fun EpubBridgeCheckpoint.toEntity(bookKey: String) =
         EpubBridgeCheckpointEntity(

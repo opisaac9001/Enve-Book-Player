@@ -117,7 +117,9 @@ internal fun LegacyBookloreBookDto.toBookDetailDto(): BookDetailDto {
         epubProgress = epubProgress,
         pdfProgress = pdfProgress,
         cbxProgress = cbxProgress,
-        koreaderProgress = koreaderFraction?.let { GrimmoryKoreaderProgressDto(percentage = it) },
+        koreaderProgress = koreaderProgress?.let {
+            GrimmoryKoreaderProgressDto(percentage = koreaderFraction, progress = it.progress)
+        },
         coverUpdatedOn = metadata?.coverUpdatedOn,
         audiobookCoverUpdatedOn = metadata?.audiobookCoverUpdatedOn,
     )
@@ -338,7 +340,7 @@ internal fun BookSummaryDto.toBook(serverUrl: String, token: String?, progressFr
         libraryId = libraryId,
         libraryName = libraryName,
         addedOn = parseServerDate(addedOn),
-        lastReadTime = parseServerDate(lastReadTime),
+        lastReadTime = grimmoryLocalReadTime(lastReadTime),
         readProgress = progressFraction,
         readStatus = toReadStatus(readStatus),
         serverReadStatus = normalizedReadStatus,
@@ -383,7 +385,7 @@ internal fun BookDetailDto.toBook(serverUrl: String, token: String? = null): Boo
         seriesName = seriesName,
         seriesNumber = seriesNumber,
         addedOn = parseServerDate(addedOn),
-        lastReadTime = parseServerDate(lastReadTime),
+        lastReadTime = grimmoryLocalReadTime(lastReadTime),
         readProgress = progressFraction(),
         readStatus = toReadStatus(readStatus),
         serverReadStatus = normalizedReadStatus,
@@ -574,7 +576,7 @@ internal fun mergeListedAudiobook(
             isFinished = detailProgress >= FINISHED_PROGRESS_THRESHOLD || detail.readStatus == "READ" || detail.dateFinished != null || enriched.isFinished,
             hideFromContinue = detail.readStatus == "ABANDONED" || enriched.hideFromContinue,
             addedOn = parseServerDate(detail.addedOn).takeIf { it > 0 } ?: enriched.addedOn,
-            lastReadTime = parseServerDate(detail.lastReadTime).takeIf { it > 0 } ?: enriched.lastReadTime,
+            lastReadTime = grimmoryLocalReadTime(detail.lastReadTime).takeIf { it > 0 } ?: enriched.lastReadTime,
             hasAudio = enriched.hasAudio || detail.hasAudioFormat(),
             hasEbook = enriched.hasEbook || detail.hasEbookFormat(),
         )
@@ -646,12 +648,15 @@ internal fun mergeListedEbook(book: Book, detail: BookDetailDto, serverUrl: Stri
         isFinished = rawProgress >= FINISHED_PROGRESS_THRESHOLD || detail.readStatus == "READ" || detail.dateFinished != null || book.isFinished,
         hideFromContinue = detail.readStatus == "ABANDONED" || book.hideFromContinue,
         addedOn = parseServerDate(detail.addedOn).takeIf { it > 0 } ?: book.addedOn,
-        lastReadTime = parseServerDate(detail.lastReadTime).takeIf { it > 0 } ?: book.lastReadTime,
+        lastReadTime = grimmoryLocalReadTime(detail.lastReadTime).takeIf { it > 0 } ?: book.lastReadTime,
         libraryName = detail.libraryName ?: book.libraryName,
         hasAudio = book.hasAudio || detail.hasAudioFormat(),
         hasEbook = book.hasEbook || detail.hasEbookFormat(),
     )
 }
+
+private fun grimmoryLocalReadTime(value: String?): Long =
+    parseServerDate(value).coerceAtMost(System.currentTimeMillis())
 
 internal suspend fun resolveAmbiguousAudiobookTitles(
     books: List<Book>,

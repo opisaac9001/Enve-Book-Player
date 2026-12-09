@@ -62,6 +62,17 @@ object ReaderCheckpointIdentity {
         providerFileId: String?,
         publicationSha256: String,
     ): String = buildString {
+        append(bookPrefix(source, connectionId, bookId))
+        appendLengthPrefixed(providerFileId.orEmpty())
+        append('|')
+        append(publicationSha256.lowercase())
+    }
+
+    fun bookPrefix(
+        source: BookSource,
+        connectionId: String?,
+        bookId: String,
+    ): String = buildString {
         append("v1|")
         append(source.name)
         append('|')
@@ -69,9 +80,6 @@ object ReaderCheckpointIdentity {
         append('|')
         appendLengthPrefixed(bookId)
         append('|')
-        appendLengthPrefixed(providerFileId.orEmpty())
-        append('|')
-        append(publicationSha256.lowercase())
     }
 
     private fun StringBuilder.appendLengthPrefixed(value: String) {

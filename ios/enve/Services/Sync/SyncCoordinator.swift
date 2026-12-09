@@ -411,7 +411,11 @@ final class SyncCoordinator {
         domain: ProgressSyncDomain,
         excludingProvider: Bool = false
     ) async {
-        guard allowsServerSync else { return }
+        func hasPendingReset() -> Bool {
+            guard let provider = profileSession.appState.getProvider(book.providerId) else { return false }
+            return profileSession.pendingBookEdits.hasGrimmoryReset(for: book, connection: provider.connection)
+        }
+        guard allowsServerSync, !hasPendingReset() else { return }
         let bookId = book.stableId
 
         emit(.pullStarted(bookId: bookId))
@@ -462,7 +466,7 @@ final class SyncCoordinator {
             }
         }
 
-        guard allowsServerSync else { return }
+        guard allowsServerSync, !hasPendingReset() else { return }
         guard let snapshot = pickFreshest(snapshots) else {
             emit(.pullCompleted(bookId: bookId, applied: false))
             return
