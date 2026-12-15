@@ -217,9 +217,9 @@ fun BookDetailScreen(
                     )
                 }
             }
-            if (readStatusOptions.isNotEmpty()) {
+            val pendingStatus = pendingEdits.firstOrNull { it.kind == PendingBookMutationKind.READ_STATUS }
+            if (readStatusOptions.isNotEmpty() || pendingStatus != null) {
                 item {
-                    val pendingStatus = pendingEdits.firstOrNull { it.kind == PendingBookMutationKind.READ_STATUS }
                     ReadingStatusSection(
                         options = readStatusOptions,
                         current = pendingStatus?.value ?: b.serverReadStatus?.uppercase()

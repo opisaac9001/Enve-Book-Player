@@ -37,6 +37,12 @@ internal fun bookEditSyncStatus(mutation: PendingBookMutation, sourceName: Strin
             canRetry = true,
             canDiscard = true,
         )
+        PendingBookMutationFailure.LOCAL_ONLY -> BookEditSyncStatus(
+            message = mutation.failureReason ?: "Saved on this device only. $sourceName was not changed.",
+            isError = false,
+            canRetry = false,
+            canDiscard = true,
+        )
         PendingBookMutationFailure.UNAVAILABLE -> BookEditSyncStatus(
             message = "Not synced. This $sourceName account or source isn't available on this device.",
             isError = true,

@@ -602,6 +602,9 @@ class ReaderViewModel @Inject constructor(
             publicationSha256 = publicationSha256,
             providerFileId = resource.providerFileId,
             engine = engine,
+            grimmoryBookPrefix = if (bookSource == BookSource.GRIMMORY) {
+                ReaderCheckpointIdentity.bookPrefix(bookSource, bookConnectionId, bookId)
+            } else null,
         )
         val now = System.currentTimeMillis()
         val remoteCandidate = remote.snapshot?.let { snapshot ->

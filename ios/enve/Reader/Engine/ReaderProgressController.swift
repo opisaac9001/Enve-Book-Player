@@ -262,6 +262,7 @@ final class ReaderProgressController {
         #endif
         guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook",
               let provider = providerResolver.provider(for: target.providerId),
+            !profileSession.pendingBookEdits.hasGrimmoryReset(for: target, connection: provider.connection),
             provider.syncCapability.contains(.pullProgress)
         else { return nil }
         if book.isStorytellerReadAloud,
@@ -276,6 +277,7 @@ final class ReaderProgressController {
         guard profileSession.serverSyncEnabled else { return nil }
         guard profileSession.pendingSync.entries[book.stableId]?.domainRaw != "ebook" else { return nil }
         guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook" else { return nil }
+        guard !profileSession.pendingBookEdits.hasGrimmoryReset(for: target, connection: provider.connection) else { return nil }
         let serverProgress = result.progress
         let serverLocator = result.locator
         let serverDate = result.updatedAt ?? .distantPast

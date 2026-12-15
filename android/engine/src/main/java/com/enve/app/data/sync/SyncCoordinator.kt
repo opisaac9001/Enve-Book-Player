@@ -194,7 +194,9 @@ class SyncCoordinator @Inject constructor(
         }
 
         if (!serverSync.accepts(syncStartedAt)) return null
-        return ProgressResolutionPolicy.bestSnapshot(snapshots)
+        val resetCutoff = aggregatorRepository.grimmoryLocalResetCutoff(book)
+            ?: return ProgressResolutionPolicy.bestSnapshot(snapshots)
+        return ProgressResolutionPolicy.bestSnapshot(snapshots.filter { (it.updatedAt ?: 0L) > resetCutoff })
     }
 
     fun pushProgress(

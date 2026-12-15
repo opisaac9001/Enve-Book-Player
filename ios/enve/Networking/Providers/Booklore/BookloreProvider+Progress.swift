@@ -101,7 +101,6 @@ extension BookloreProvider {
         case reading = "READING"
         case abandoned = "ABANDONED"
         case read = "READ"
-        case unread = "UNREAD"
     }
 
     func updateReadStatus(for book: Book, status: GrimmoryReadStatus) async throws {
@@ -203,44 +202,6 @@ extension BookloreProvider: ReadStatusEditingProvider {
         guard let status = GrimmoryReadStatus(rawValue: rawStatus.uppercased()) else {
             throw ProviderError.invalidResponse
         }
-        if status == .unread {
-            _ = try await resetEbookReadStatus(for: book, isCurrent: { true })
-        } else {
-            try await updateReadStatus(for: book, status: status)
-        }
-    }
-
-    func resetEbookReadStatus(for book: Book, isCurrent: () async -> Bool) async throws -> Bool {
-        guard !useLegacyRestAPI, !useKomgaFallback, book.mediaType == .ebook else {
-            throw ProviderError.notImplemented
-        }
-        guard await isCurrent() else { return false }
-        guard let resource = try await resolveGrimmoryEbookResource(for: book) else {
-            throw ProviderError.invalidResponse
-        }
-
-        // Grimmory's BOOKLORE reset removes progress for every file, including audiobooks.
-        guard await isCurrent() else { return false }
-        try await progressClient.updateEbookProgress(
-            for: book, bookId: resource.bookId, resourceFileId: resource.fileId,
-            resourceFormat: resource.format, progress: 0, epubLocator: nil, sourceEngine: nil
-        )
-
-        guard await isCurrent() else { return false }
-        let request = try makeRequest(
-            path: "/api/v1/books/reset-progress",
-            method: "POST",
-            queryItems: [URLQueryItem(name: "type", value: "KOREADER")],
-            body: JSONEncoder().encode([resource.bookId]),
-            contentType: "application/json"
-        )
-        let (_, response) = try await performAuthorizedRequest(request)
-        guard (200...204).contains(response.statusCode) else {
-            throw ProviderError.serverError("Failed to reset Grimmory KOReader progress (HTTP \(response.statusCode))")
-        }
-
-        guard await isCurrent() else { return false }
-        try await updateReadStatus(for: book, status: .unread)
-        return true
+        try await updateReadStatus(for: book, status: status)
     }
 }

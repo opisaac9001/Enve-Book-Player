@@ -211,6 +211,46 @@ struct ProfileSyncOwnershipTests {
         await profile.tearDown()
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func grimmoryResetCompletesAnInFlightPullWithoutApplyingIt() async throws {
+        let profile = try SyncTestProfile()
+        let session = profile.session
+        let coordinator = makeCoordinator(session)
+        let connection = ServerConnection(name: "Grimmory", url: "http://127.0.0.1:1", type: .booklore, token: "test", isConnected: true)
+        session.providerConnections.connections = [connection]
+        if let generated = session.providerConnections[connection.id] { await generated.retire() }
+        session.providerConnections[connection.id] = BookloreProvider(connection: connection)
+        let book = Book(id: "42", title: "Book", source: .booklore, mediaType: .ebook, providerId: connection.id)
+        session.appState.ensureBookInMemory(book)
+        let remote = SuspendedSink(
+            id: "test.remote", bookId: book.stableId,
+            snapshot: SyncSnapshot(
+                progress: 0.7, positionSeconds: 0, locator: nil,
+                lastUpdate: Date().addingTimeInterval(60), isFinished: false, source: "Remote"
+            )
+        )
+        session.registry.register(sink: remote)
+        let events = coordinator.subscribe(book: book)
+        let pull = Task { await coordinator.pullOnOpen(book: book, domain: .ebook, excludingProvider: true) }
+        while !remote.isSuspended { await Task.yield() }
+        session.engine.library.resetProgressToBeginning(for: book)
+        remote.release()
+        await pull.value
+        await coordinator.retire()
+
+        var pulls: [String] = []
+        for await event in events {
+            switch event {
+            case .pullStarted: pulls.append("started")
+            case .pullCompleted(_, let applied): pulls.append(applied ? "applied" : "skipped")
+            default: break
+            }
+        }
+        #expect(pulls == ["started", "skipped"])
+        #expect(session.appState.bookInMemory(uniqueId: book.uniqueId)?.canonicalEbookProgress == 0)
+        await profile.tearDown()
+    }
+
     @Test func memberProfilesNeverReachOwnerOnlyIntegrations() async throws {
         let profile = try SyncTestProfile()
         let coordinator = makeCoordinator(profile.session)

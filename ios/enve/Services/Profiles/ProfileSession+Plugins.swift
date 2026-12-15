@@ -125,7 +125,8 @@ extension ProfileSession {
                 bookProgress: bookProgress,
                 pendingSync: pendingSync,
                 conflicts: ebookConflicts,
-                ebookLinks: ebookLinks
+                ebookLinks: ebookLinks,
+                pendingBookEdits: pendingBookEdits
             )
         )
         registry.register(
@@ -136,7 +137,8 @@ extension ProfileSession {
                 libraryCache: appState,
                 playbackState: playbackState,
                 bookProgress: bookProgress,
-                pendingSync: pendingSync
+                pendingSync: pendingSync,
+                pendingBookEdits: pendingBookEdits
             )
         )
         registry.register(

@@ -27,6 +27,7 @@ enum BookloreCatalogMapper {
         // Like Grimmory's own readProgress, catalog progress never includes audiobook progress.
         let readProgress = BookloreBookMapper.fraction(fromPercent: legacy.readProgressPercent) ?? 0
         let serverReadStatus = legacy.readStatus?.uppercased()
+        let now = Date()
         let coverURL = BookloreBookMapper.versionedCoverURL(
             BookloreBookMapper.absoluteURL(
                 from: "/api/books/\(legacy.id.stringValue)/cover",
@@ -57,10 +58,10 @@ enum BookloreCatalogMapper {
             isFinished: readProgress >= Book.finishedProgressThreshold
                 || serverReadStatus == "READ"
                 || legacy.dateFinished != nil,
-            lastUpdate: FlexibleDate.parse(legacy.dateFinished)
-                ?? FlexibleDate.parse(legacy.lastReadTime)
-                ?? legacy.addedOn?.date
-                ?? Date(),
+            lastUpdate: min(
+                FlexibleDate.parse(legacy.dateFinished) ?? FlexibleDate.parse(legacy.lastReadTime) ?? legacy.addedOn?.date ?? now,
+                now
+            ),
             libraryId: legacy.libraryId?.stringValue ?? context.libraryId,
             providerId: context.providerId,
             source: context.source,

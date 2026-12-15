@@ -98,6 +98,7 @@ class AggregatorRepository @Inject constructor(
     private val pendingEbook: com.enve.core.data.local.PendingProgressPushDao,
     private val audiobookProgressPush: com.enve.app.data.sync.AudiobookProgressPushService,
     private val progressReset: com.enve.app.data.sync.ProgressResetService,
+    private val pendingBookMutations: com.enve.core.data.local.PendingBookMutationStore,
 
     private val providerAdapters: Set<@JvmSuppressWildcards ProviderAdapter>,
     private val komgaRepository: com.enve.komga.KomgaRepository,
@@ -773,6 +774,17 @@ class AggregatorRepository @Inject constructor(
         return withBookConnection(book) { it.fetchEbookProgress(book) }
     }
 
+    internal suspend fun grimmoryLocalResetCutoff(book: Book): Long? {
+        if (book.source != BookSource.GRIMMORY || book.mediaType != AppMediaType.EBOOK) return null
+        val accountKey = connectionRegistry.getConnectionsSync()
+            .pendingBookMutationAccountKey(book.source.name, book.connectionId)
+        val reset = pendingBookMutations.mutations.value.firstOrNull {
+            it.targets(book) && it.accountKey == accountKey &&
+                it.kind == com.enve.core.data.local.PendingBookMutationKind.READ_STATUS && it.value == "UNREAD"
+        } ?: return null
+        return maxOf(reset.createdAt, bookCacheDao.getByCacheKey(book.uniqueKey)?.lastReadTime ?: 0L)
+    }
+
     suspend fun fetchAnnotations(book: Book): Result<List<com.enve.core.data.model.ReaderAnnotation>> =
         withBookConnection(book) { it.fetchAnnotations(book) }
 
@@ -857,8 +869,10 @@ class AggregatorRepository @Inject constructor(
         val result = if (source == BookSource.GRIMMORY) {
             val routedBook = book.copy(connectionId = connection?.id ?: connectionId)
             audiobookProgressPush.ordered(routedBook) {
-                val latest = bookCacheDao.getByCacheKey(routedBook.uniqueKey)
-                if (!serverSync.accepts(observedAt) || (latest?.lastReadTime ?: 0L) > observedAt) Result.success(Unit)
+                val lastReadAt = bookCacheDao.getByCacheKey(routedBook.uniqueKey)?.lastReadTime
+                val hasNewerProgress = lastReadAt != null && lastReadAt > observedAt &&
+                    lastReadAt <= System.currentTimeMillis()
+                if (!serverSync.accepts(observedAt) || hasNewerProgress) Result.success(Unit)
                 else write()
             }
         } else write()

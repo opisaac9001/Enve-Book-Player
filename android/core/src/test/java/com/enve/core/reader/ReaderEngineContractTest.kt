@@ -24,6 +24,17 @@ class ReaderEngineContractTest {
     }
 
     @Test
+    fun checkpointBookPrefixMatchesOnlyItsOwnBookAndConnection() {
+        val prefix = ReaderCheckpointIdentity.bookPrefix(BookSource.GRIMMORY, "conn", "42")
+
+        assertTrue(ReaderCheckpointIdentity.key(BookSource.GRIMMORY, "conn", "42", "501", "ABC").startsWith(prefix))
+        assertTrue(ReaderCheckpointIdentity.key(BookSource.GRIMMORY, "conn", "42", null, "abc").startsWith(prefix))
+        assertFalse(ReaderCheckpointIdentity.key(BookSource.GRIMMORY, "conn", "421", "501", "abc").startsWith(prefix))
+        assertFalse(ReaderCheckpointIdentity.key(BookSource.GRIMMORY, "conn2", "42", "501", "abc").startsWith(prefix))
+        assertFalse(ReaderCheckpointIdentity.key(BookSource.KOMGA, "conn", "42", "501", "abc").startsWith(prefix))
+    }
+
+    @Test
     fun bridgedReadiumLocatorKeepsTheNarratedSentenceId() {
         val narrated = """{"href":"OEBPS/text/ch1.xhtml","type":"application/xhtml+xml","locations":{"fragments":["ch1-sentence320"],"cssSelector":"#ch1-sentence320","progression":0.9,"totalProgression":0.12}}"""
         val checkpoint = requireNotNull(

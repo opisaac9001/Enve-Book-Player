@@ -411,10 +411,22 @@ final class SyncCoordinator {
         domain: ProgressSyncDomain,
         excludingProvider: Bool = false
     ) async {
-        guard allowsServerSync else { return }
+        func hasPendingReset() -> Bool {
+            guard let provider = profileSession.appState.getProvider(book.providerId) else { return false }
+            return profileSession.pendingBookEdits.hasGrimmoryReset(for: book, connection: provider.connection)
+        }
+        guard allowsServerSync, !hasPendingReset() else { return }
         let bookId = book.stableId
 
         emit(.pullStarted(bookId: bookId))
+
+        func canContinuePull() -> Bool {
+            guard allowsServerSync, !hasPendingReset() else {
+                emit(.pullCompleted(bookId: bookId, applied: false))
+                return false
+            }
+            return true
+        }
 
         if book.isStorytellerReadAloud && domain.usesEbookProgress {
             do {
@@ -426,7 +438,7 @@ final class SyncCoordinator {
                     emit(.pullCompleted(bookId: bookId, applied: false))
                     return
                 }
-                guard allowsServerSync else { return }
+                guard canContinuePull() else { return }
                 await applySnapshot(snapshot, to: book, usesEbookProgress: true)
                 emit(.pullCompleted(bookId: bookId, applied: true))
             } catch {
@@ -442,7 +454,10 @@ final class SyncCoordinator {
         #if os(iOS)
         if !excludingProvider, domain.usesEbookProgress, profileSession.progress.syncProgressToServer,
            let target = await profileSession.engine.grimmoryUploads.linkedBook(for: book) {
-            guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook" else { return }
+            guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook" else {
+                emit(.pullCompleted(bookId: bookId, applied: false))
+                return
+            }
             if let sink = profileSession.registry.sinks(applicableTo: target, domain: domain)
                 .first(where: { $0.id == ProviderSyncSink.identifier }),
                let snapshot = try? await sink.pull(book: target, domain: domain) {
@@ -451,7 +466,7 @@ final class SyncCoordinator {
         }
         #endif
         for sink in sinks {
-            guard allowsServerSync else { return }
+            guard canContinuePull() else { return }
             do {
                 if let snap = try await sink.pull(book: book, domain: domain) {
                     snapshots.append(snap)
@@ -462,7 +477,7 @@ final class SyncCoordinator {
             }
         }
 
-        guard allowsServerSync else { return }
+        guard canContinuePull() else { return }
         guard let snapshot = pickFreshest(snapshots) else {
             emit(.pullCompleted(bookId: bookId, applied: false))
             return
@@ -956,6 +971,14 @@ final class SyncCoordinator {
         // Until the user picks a side, pushing would overwrite the position they may still choose.
         if update.domain.usesEbookProgress, profileSession.ebookConflicts.contains(stableId: bookId) { return }
 
+        let edits = profileSession.bookEdits
+        let reset = book.source == .booklore ? edits.pendingEdit(for: book, kind: .readStatus) : nil
+        if let reset, reset.value == .grimmoryReset {
+            guard book.lastUpdate.timeIntervalSince1970 > reset.editedAt,
+                update.progress > 0 || update.positionSeconds > 0 || update.isFinished
+            else { return }
+        }
+
         let sinks = profileSession.registry.sinks(applicableTo: book, domain: update.domain)
             .filter { !providerOnly || $0.id == ProviderSyncSink.identifier }
         let providerSink = sinks.first { $0.id == ProviderSyncSink.identifier }
@@ -971,6 +994,13 @@ final class SyncCoordinator {
             guard let self, self.allowsServerSync,
                 pendingSync.downloadedProgressResolution(for: bookId) == resolution
             else { return }
+            if book.source == .booklore,
+                edits.pendingEdit(for: book, kind: .readStatus)?.revision != reset?.revision,
+                edits.status(for: book, kind: .readStatus) == .localReset
+            {
+                self.emit(.pushCompleted(bookId: bookId), recordsHistory: false)
+                return
+            }
             var providerSucceeded = false
             var providerError: Error?
             var anySinkSucceeded = false
@@ -1044,6 +1074,9 @@ final class SyncCoordinator {
                     )
                 }
             } else if hasProviderSync && providerSucceeded {
+                if let reset, reset.value == .grimmoryReset {
+                    edits.store.acknowledge(reset)
+                }
                 if let pending = pendingSync.entries[bookId],
                     pending.domain == update.domain,
                     pending.updatedAt <= book.lastUpdate.timeIntervalSince1970

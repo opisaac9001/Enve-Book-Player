@@ -16,6 +16,7 @@ final class BookloreAudiobookSyncStrategy: ProviderSyncStrategy {
     private let libraryCache: any RecentlyPlayedLibraryCaching
     private let bookProgress: BookProgressStore
     private let pendingSync: PendingSyncQueueStore
+    private let pendingBookEdits: PendingBookEditStore?
 
     init(
         providerConnections: any ProviderConnectionAccessing,
@@ -24,7 +25,8 @@ final class BookloreAudiobookSyncStrategy: ProviderSyncStrategy {
         libraryCache: any RecentlyPlayedLibraryCaching = AppState.shared,
         playbackState: any PlaybackStateProvider = ActivePlayback.controller,
         bookProgress: BookProgressStore = .shared,
-        pendingSync: PendingSyncQueueStore = .shared
+        pendingSync: PendingSyncQueueStore = .shared,
+        pendingBookEdits: PendingBookEditStore? = nil
     ) {
         self.providerConnections = providerConnections
         self.books = books
@@ -33,6 +35,7 @@ final class BookloreAudiobookSyncStrategy: ProviderSyncStrategy {
         self.playbackState = playbackState
         self.bookProgress = bookProgress
         self.pendingSync = pendingSync
+        self.pendingBookEdits = pendingBookEdits
     }
 
     func sync(force: Bool, launchOptimized: Bool) async -> ProviderSyncResult {
@@ -164,7 +167,9 @@ final class BookloreAudiobookSyncStrategy: ProviderSyncStrategy {
                     AppLogger.sync.debug("Booklore audiobook sync cancelled bookDiagnosticID=\(diagnosticID)")
                     return ProviderSyncResult(pulled: pullCount, pushed: pushCount, failedBackends: failedBackends, wasCancelled: true)
                 }
-                guard book.stableId != currentlyPlaying, pendingSync.entries[book.stableId] == nil else { continue }
+                guard book.stableId != currentlyPlaying, pendingSync.entries[book.stableId] == nil,
+                    pendingBookEdits?.hasGrimmoryReset(for: book, connection: provider.connection) != true
+                else { continue }
 
                 do {
                     let local = bookProgress.loadProgress(for: book)
@@ -173,7 +178,8 @@ final class BookloreAudiobookSyncStrategy: ProviderSyncStrategy {
 
                     let serverProgress = try await provider.fetchAudiobookProgressState(for: book)
                     guard book.stableId != playbackState.currentBook?.stableId,
-                        pendingSync.entries[book.stableId] == nil
+                        pendingSync.entries[book.stableId] == nil,
+                        pendingBookEdits?.hasGrimmoryReset(for: book, connection: provider.connection) != true
                     else { continue }
                     guard let serverResult = serverProgress else {
                         guard localTime > 1 else { continue }

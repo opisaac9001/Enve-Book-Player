@@ -37,11 +37,12 @@ struct PendingBookEdit: Codable, Equatable, Sendable {
         case rating(Int)
         /// The provider's own raw status value.
         case readStatus(String)
+        case grimmoryReset
 
         var kind: PendingBookEditKind {
             switch self {
             case .rating: .rating
-            case .readStatus: .readStatus
+            case .readStatus, .grimmoryReset: .readStatus
             }
         }
     }
@@ -79,14 +80,33 @@ final class PendingBookEditStore {
     init(defaults: UserDefaults = .standard, storageKey: String = "pendingBookEdits.v1") {
         self.defaults = defaults
         self.storageKey = storageKey
-        guard let data = defaults.data(forKey: storageKey),
-            let decoded = try? JSONDecoder().decode([String: PendingBookEdit].self, from: data)
-        else { return }
-        entries = decoded
+        let decoder = JSONDecoder()
+        func load(_ key: String) -> [String: PendingBookEdit] {
+            guard let data = defaults.data(forKey: key) else { return [:] }
+            return (try? decoder.decode([String: PendingBookEdit].self, from: data)) ?? [:]
+        }
+        let queued = load(storageKey)
+        entries = queued.merging(load(storageKey + ".localResets")) {
+            $0.editedAt > $1.editedAt ? $0 : $1
+        }
+        if queued.values.contains(where: { $0.value == .grimmoryReset }) {
+            persist()
+        }
     }
 
     func entry(for key: PendingBookEditKey) -> PendingBookEdit? {
         entries[key.storageKey]
+    }
+
+    func hasGrimmoryReset(for book: Book, connection: ServerConnection) -> Bool {
+        let key = PendingBookEditKey(
+            connectionId: connection.id,
+            accountKey: ServerMirrorFingerprint.accountKey(for: connection),
+            bookId: book.id,
+            kind: .readStatus
+        )
+        guard case .grimmoryReset = entry(for: key)?.value else { return false }
+        return true
     }
 
     func bookIds(connectionId: UUID, accountKey: String, kind: PendingBookEditKind) -> Set<String> {
@@ -124,7 +144,7 @@ final class PendingBookEditStore {
     func entriesReady(at now: Date = Date()) -> [PendingBookEdit] {
         let timestamp = now.timeIntervalSince1970
         return entries.values
-            .filter { $0.nextRetryAfter <= timestamp }
+            .filter { $0.value != .grimmoryReset && $0.nextRetryAfter <= timestamp }
             .sorted { ($0.editedAt, $0.revision.uuidString) < ($1.editedAt, $1.revision.uuidString) }
     }
 
@@ -156,7 +176,8 @@ final class PendingBookEditStore {
     /// Returns false when `selected` was replaced by a newer edit or already delivered.
     @discardableResult
     func retryNow(_ selected: PendingBookEdit) -> Bool {
-        update(selected) {
+        guard selected.value != .grimmoryReset else { return false }
+        return update(selected) {
             $0.retryCount = 0
             $0.nextRetryAfter = 0
         }
@@ -177,7 +198,12 @@ final class PendingBookEditStore {
     }
 
     private func persist() {
-        guard let data = try? JSONEncoder().encode(entries) else { return }
-        defaults.set(data, forKey: storageKey)
+        // Older builds decode the whole queue at once and must never replay a local reset.
+        let encoder = JSONEncoder()
+        guard let queued = try? encoder.encode(entries.filter { _, edit in edit.value != .grimmoryReset }),
+            let resets = try? encoder.encode(entries.filter { _, edit in edit.value == .grimmoryReset })
+        else { return }
+        defaults.set(queued, forKey: storageKey)
+        defaults.set(resets, forKey: storageKey + ".localResets")
     }
 }

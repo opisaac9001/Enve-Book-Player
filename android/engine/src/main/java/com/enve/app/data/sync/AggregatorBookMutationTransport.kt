@@ -1,22 +1,21 @@
 package com.enve.app.data.sync
 
-import com.enve.app.data.provider.GrimmoryProviderAdapter
+import com.enve.app.data.reader.EpubBridgeCheckpointStore
 import com.enve.app.data.repository.AggregatorRepository
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.ConnectionRegistry
 import com.enve.core.data.local.PendingBookMutation
 import com.enve.core.data.local.PendingBookMutationKind
-import com.enve.core.data.local.PendingBookMutationStore
 import com.enve.core.data.local.PendingProgressPushDao
 import com.enve.core.data.local.ProfileServerSyncStore
 import com.enve.core.data.local.pendingBookMutationAccountKey
 import com.enve.core.data.local.pendingBookMutationConnection
-import com.enve.core.data.local.toBook
 import com.enve.core.data.local.toCachedBook
+import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
-import com.enve.core.data.sync.AudiobookProgressWriteCoordinator
-import java.io.IOException
+import com.enve.core.reader.EpubBridgeCheckpointCodec
+import com.enve.core.reader.ReaderCheckpointIdentity
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -25,10 +24,9 @@ class AggregatorBookMutationTransport @Inject constructor(
     private val aggregator: AggregatorRepository,
     private val connections: ConnectionRegistry,
     private val books: BookCacheDao,
-    private val edits: PendingBookMutationStore,
     private val pendingProgress: PendingProgressPushDao,
     private val serverSync: ProfileServerSyncStore,
-    private val writer: AudiobookProgressWriteCoordinator,
+    private val checkpoints: EpubBridgeCheckpointStore,
 ) : PendingBookMutationTransport {
     override val syncEnabled: Boolean get() = serverSync.isEnabled
 
@@ -57,9 +55,22 @@ class AggregatorBookMutationTransport @Inject constructor(
         when (kind) {
             PendingBookMutationKind.RATING -> books.updatePersonalRating(book.id, connectionId, value.toFloat(), observedAt)
             PendingBookMutationKind.READ_STATUS -> when {
-                book.hasGrimmoryEbookReadStatus && value == "UNREAD" -> {
-                    books.resetGrimmoryEbookReadState(book.uniqueKey, observedAt)
-                    pendingProgress.discardGrimmoryEbookProgressThrough(book.id, connectionId.orEmpty(), observedAt)
+                book.isGrimmoryLocalReset(kind, value) -> {
+                    val cached = books.getByCacheKey(book.uniqueKey)
+                    val staged = pendingProgress.get(book.id, book.source.name, connectionId.orEmpty())
+                    val cutoff = maxOf(
+                        observedAt,
+                        book.lastReadTime,
+                        cached?.lastReadTime ?: 0L,
+                        staged?.takeIf { it.mediaType == AppMediaType.EBOOK.name }?.createdAt ?: 0L,
+                    )
+                    books.resetGrimmoryEbookReadState(book.uniqueKey, cutoff)
+                    pendingProgress.discardGrimmoryEbookProgressThrough(book.id, connectionId.orEmpty(), cutoff)
+                    checkpoints.invalidateForReset(
+                        ReaderCheckpointIdentity.bookPrefix(book.source, connectionId, book.id),
+                        locatorFileId = EpubBridgeCheckpointCodec.decode(cached?.epubLocator ?: book.epubLocator)?.providerFileId,
+                        notAfter = cutoff,
+                    )
                 }
                 book.source == BookSource.BOOKORBIT && connectionId != null -> {
                     val rating = books.getByIdAndConnection(book.id, connectionId)?.personalRating
@@ -79,29 +90,6 @@ class AggregatorBookMutationTransport @Inject constructor(
 
     override suspend fun send(mutation: PendingBookMutation): Result<Unit> {
         val source = BookSource.valueOf(mutation.source)
-        if (source == BookSource.GRIMMORY && mutation.kind == PendingBookMutationKind.READ_STATUS &&
-            mutation.value == "UNREAD"
-        ) {
-            val connectionId = connections.getConnectionsSync()
-                .pendingBookMutationConnection(mutation.source, mutation.connectionId)?.id ?: mutation.connectionId
-            return writer.ordered(source, connectionId) {
-                aggregator.pushBookEdit(source, mutation.connectionId, mutation.accountKey) { adapter ->
-                    val cacheKey = "${mutation.connectionId ?: mutation.source}:${mutation.bookId}"
-                    val book = books.getByCacheKey(cacheKey)?.toBook()?.takeIf { it.hasGrimmoryEbookReadStatus }
-                        ?: return@pushBookEdit Result.failure(IOException("The Grimmory ebook is unavailable"))
-                    (adapter as GrimmoryProviderAdapter).resetEbookReadStatus(book) {
-                        val latest = books.getByCacheKey(cacheKey)
-                            ?: throw IOException("The Grimmory ebook is unavailable")
-                        val checkpoint = pendingProgress.get(mutation.bookId, mutation.source, mutation.connectionKey)
-                        if (!syncEnabled || target(mutation) != PendingBookMutationTarget.READY) {
-                            throw IOException("The Grimmory connection is unavailable")
-                        }
-                        edits.find(mutation.identity)?.revision == mutation.revision &&
-                            !mutation.hasNewerEbookProgress(latest, checkpoint)
-                    }
-                }
-            }
-        }
         return aggregator.pushBookEdit(source, mutation.connectionId, mutation.accountKey) { adapter ->
             when (mutation.kind) {
                 PendingBookMutationKind.RATING -> adapter.updatePersonalRating(mutation.bookId, mutation.value.toInt())

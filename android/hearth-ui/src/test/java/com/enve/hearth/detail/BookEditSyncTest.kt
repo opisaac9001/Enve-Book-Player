@@ -58,6 +58,24 @@ class BookEditSyncTest {
     }
 
     @Test
+    fun localOnlyEditExplainsItselfAndCanOnlyBeDiscarded() {
+        val reason = "Unread on this device only. Grimmory keeps its saved position and status."
+        val status = bookEditSyncStatus(
+            mutation(PendingBookMutationFailure.LOCAL_ONLY).copy(failureReason = reason),
+            "Grimmory",
+        )
+
+        assertFalse(status.isError)
+        assertFalse(status.canRetry)
+        assertTrue(status.canDiscard)
+        assertEquals(reason, status.message)
+        assertEquals(
+            "Saved on this device only. Grimmory was not changed.",
+            bookEditSyncStatus(mutation(PendingBookMutationFailure.LOCAL_ONLY), "Grimmory").message,
+        )
+    }
+
+    @Test
     fun onlyAConfirmedServerWriteIsReportedAsSavedToTheSource() {
         assertEquals("Rating saved to BookOrbit.", bookEditNotice("Rating", "BookOrbit", BookEditOutcome.SYNCED))
         BookEditOutcome.entries.filter { it != BookEditOutcome.SYNCED }.forEach { outcome ->
