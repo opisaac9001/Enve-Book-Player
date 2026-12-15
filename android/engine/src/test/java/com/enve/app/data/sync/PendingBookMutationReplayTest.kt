@@ -1,5 +1,6 @@
 package com.enve.app.data.sync
 
+import com.enve.core.data.local.GRIMMORY_LOCAL_RESET_REASON
 import com.enve.core.data.local.PendingBookMutation
 import com.enve.core.data.local.PendingBookMutationFailure
 import com.enve.core.data.local.PendingBookMutationKind
@@ -44,7 +45,6 @@ class PendingBookMutationReplayTest {
         override var syncEnabled = true
         var account = "http://localhost|reader"
         var target = PendingBookMutationTarget.READY
-        var preflightResult: PendingBookMutationPreflight = PendingBookMutationPreflight.Proceed()
         var respond: suspend (PendingBookMutation) -> Result<Unit> = { Result.success(Unit) }
         val applied = mutableListOf<Pair<PendingBookMutationKind, String>>()
         val sent = mutableListOf<PendingBookMutation>()
@@ -52,9 +52,6 @@ class PendingBookMutationReplayTest {
         override fun accountKey(book: Book): String = account
         override fun target(mutation: PendingBookMutation): PendingBookMutationTarget =
             if (mutation.accountKey != account) PendingBookMutationTarget.UNAVAILABLE else target
-
-        override suspend fun preflight(book: Book, kind: PendingBookMutationKind, value: String): PendingBookMutationPreflight =
-            preflightResult
 
         override suspend fun applyLocally(book: Book, kind: PendingBookMutationKind, value: String, observedAt: Long) {
             applied += kind to value
@@ -315,67 +312,64 @@ class PendingBookMutationReplayTest {
         assertEquals(PendingBookMutationKind.RATING, store.mutations.value.single().kind)
     }
 
-    @Test
-    fun preflightTargetAndBaselineArePersistedOnTheQueuedEdit(): Unit = runBlocking {
-        val (store, replay) = replay()
-        transport.preflightResult = PendingBookMutationPreflight.Proceed(targetFileId = "501", baselineRevision = "fixture-revision")
-        transport.respond = { Result.failure(IOException("offline")) }
+    private val grimmoryEbook = book.copy(source = BookSource.GRIMMORY)
 
-        replay.submit(book, PendingBookMutationKind.READ_STATUS, "UNREAD")
-        val pending = store.mutations.value.single()
-        assertEquals("501", pending.targetFileId)
-        assertEquals("fixture-revision", pending.baselineRevision)
+    @Test
+    fun grimmoryEbookResetIsAppliedLocallyAndNeverSent(): Unit = runBlocking {
+        val (store, replay) = replay()
+
+        assertEquals(BookEditOutcome.LOCAL_ONLY, replay.submit(grimmoryEbook, PendingBookMutationKind.READ_STATUS, "UNREAD"))
         assertEquals(listOf(PendingBookMutationKind.READ_STATUS to "UNREAD"), transport.applied)
-
-        val restored = PendingBookMutationStore(file).mutations.value.single()
-        assertEquals("501", restored.targetFileId)
-        assertEquals("fixture-revision", restored.baselineRevision)
-    }
-
-    @Test
-    fun parkedPreflightStaysVisibleWithItsReasonAndIsNeverSent(): Unit = runBlocking {
-        val (store, replay) = replay()
-        transport.preflightResult =
-            PendingBookMutationPreflight.Park(PendingBookMutationFailure.REJECTED, "Held reason")
-
-        assertEquals(BookEditOutcome.REJECTED, replay.submit(book, PendingBookMutationKind.READ_STATUS, "UNREAD"))
-        assertTrue(transport.sent.isEmpty())
-        assertTrue(transport.applied.isEmpty())
-        val parked = store.mutations.value.single()
-        assertEquals(PendingBookMutationFailure.REJECTED, parked.failure)
-        assertEquals("Held reason", parked.failureReason)
+        val kept = PendingBookMutationStore(file).mutations.value.single()
+        assertEquals(PendingBookMutationFailure.LOCAL_ONLY, kept.failure)
+        assertEquals(GRIMMORY_LOCAL_RESET_REASON, kept.failureReason)
 
         now += 24L * 60L * 60L * 1_000L
-        replay.replay(PendingBookMutationTrigger.NETWORK)
-        replay.replay(PendingBookMutationTrigger.START)
+        for (trigger in PendingBookMutationTrigger.entries) replay.replay(trigger)
+        assertEquals(BookEditOutcome.LOCAL_ONLY, replay.retry(kept.identity))
         assertTrue(transport.sent.isEmpty())
+        assertEquals(kept, store.mutations.value.single())
     }
 
     @Test
-    fun parkedPreflightCanStillApplyTheEditLocally(): Unit = runBlocking {
+    fun grimmoryAudiobookUnreadStillSyncs(): Unit = runBlocking {
         val (store, replay) = replay()
-        transport.preflightResult =
-            PendingBookMutationPreflight.Park(PendingBookMutationFailure.REJECTED, "Mixed files", applyLocally = true)
+        val audiobook = grimmoryEbook.copy(mediaType = AppMediaType.AUDIOBOOK)
 
-        replay.submit(book, PendingBookMutationKind.READ_STATUS, "UNREAD")
-        assertEquals(listOf(PendingBookMutationKind.READ_STATUS to "UNREAD"), transport.applied)
-        assertTrue(transport.sent.isEmpty())
-        assertEquals("Mixed files", store.mutations.value.single().failureReason)
+        assertEquals(BookEditOutcome.SYNCED, replay.submit(audiobook, PendingBookMutationKind.READ_STATUS, "UNREAD"))
+        assertEquals(listOf("UNREAD"), transport.sent.map { it.value })
+        assertTrue(store.mutations.value.isEmpty())
     }
 
     @Test
-    fun heldSendRecordsItsReasonAndWaitsForTheUser(): Unit = runBlocking {
+    fun laterStatusReplacesTheLocalResetAndSyncs(): Unit = runBlocking {
         val (store, replay) = replay()
-        transport.respond = { Result.failure(BookMutationHeldException("Changed on the server")) }
+        replay.submit(grimmoryEbook, PendingBookMutationKind.READ_STATUS, "UNREAD")
 
-        assertEquals(BookEditOutcome.REJECTED, replay.submit(book, PendingBookMutationKind.READ_STATUS, "UNREAD"))
-        val held = store.mutations.value.single()
-        assertEquals(PendingBookMutationFailure.REJECTED, held.failure)
-        assertEquals("Changed on the server", held.failureReason)
+        assertEquals(BookEditOutcome.SYNCED, replay.submit(grimmoryEbook, PendingBookMutationKind.READ_STATUS, "READ"))
+        assertEquals(listOf("READ"), transport.sent.map { it.value })
+        assertTrue(store.mutations.value.isEmpty())
+    }
 
-        now += 24L * 60L * 60L * 1_000L
-        replay.replay(PendingBookMutationTrigger.NETWORK)
-        assertEquals(1, transport.sent.size)
+    @Test
+    fun localResetResistsStaleCatalogRowsButYieldsToNewerReading(): Unit = runBlocking {
+        now = 2_000L
+        val (store, replay) = replay()
+        replay.submit(grimmoryEbook, PendingBookMutationKind.READ_STATUS, "UNREAD")
+        val accounts = listOf(connection("reader").copy(source = BookSource.GRIMMORY))
+        val local = grimmoryEbook.copy(serverReadStatus = "UNREAD", lastReadTime = 2_000L).toCachedBook(nowMs = 2_000L)
+
+        val stale = grimmoryEbook.copy(
+            readProgress = .7f, epubProgress = .7f, isFinished = true, serverReadStatus = "READ", lastReadTime = 1_500L,
+        ).toCachedBook(nowMs = 3_000L).preservingPendingEdits(local, store.mutations.value, accounts)
+        assertEquals(0f, stale.readProgress, 0f)
+        assertEquals("UNREAD", stale.serverReadStatus)
+        assertFalse(stale.isFinished)
+        assertEquals(2_000L, stale.lastReadTime)
+
+        val newer = grimmoryEbook.copy(readProgress = .1f, serverReadStatus = "READING", lastReadTime = 2_500L)
+            .toCachedBook(nowMs = 3_000L)
+        assertEquals(newer, newer.preservingPendingEdits(local, store.mutations.value, accounts))
     }
 
     @Test

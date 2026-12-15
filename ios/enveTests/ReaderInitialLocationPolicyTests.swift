@@ -69,6 +69,16 @@ struct ReaderInitialLocationPolicyTests {
         #expect(ReaderInitialLocationResolver.selectedLocation(from: malformed) == nil)
     }
 
+    @Test func aLocalResetRequiresAStrictlyNewerCheckpoint() {
+        let reset = Date(timeIntervalSince1970: 1_000_000)
+        for delta in [-0.1, 0, 0.1] {
+            let accepted = ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
+                observedAt: reset.addingTimeInterval(delta), bookLastUpdate: reset, afterReset: true
+            )
+            #expect(accepted == (delta > 0))
+        }
+    }
+
     @Test func aBridgeCheckpointAllowsOneSecondOfClockSkewBeforeTheBookRecord() {
         let lastUpdate = Date(timeIntervalSince1970: 1_000_000)
 

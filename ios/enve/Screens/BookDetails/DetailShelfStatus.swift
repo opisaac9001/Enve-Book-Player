@@ -140,7 +140,11 @@ struct DetailPendingEditNote: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("\(identifier)-status")
                 Spacer(minLength: 8)
-                if status != .sending {
+                if status == .localReset {
+                    Button("Resume sync") {
+                        if edits.discard(book, kind: kind) { onDiscard() }
+                    }
+                } else if status != .sending {
                     Button("Retry") {
                         retrying = true
                         Task {
@@ -168,12 +172,13 @@ struct DetailPendingEditNote: View {
     private func isError(_ status: PendingBookEditStatus) -> Bool {
         switch status {
         case .needsSignIn, .rejected: true
-        case .sending, .waiting, .retrying: false
+        case .localReset, .sending, .waiting, .retrying: false
         }
     }
 
     private func glyph(_ status: PendingBookEditStatus) -> String {
         switch status {
+        case .localReset: "iphone"
         case .sending: "arrow.triangle.2.circlepath"
         case .waiting, .retrying: "clock"
         case .needsSignIn: "person.crop.circle.badge.exclamationmark"
@@ -184,6 +189,7 @@ struct DetailPendingEditNote: View {
     private func text(_ status: PendingBookEditStatus) -> String {
         let subject = kind == .rating ? "Rating" : "Reading status"
         switch status {
+        case .localReset: return "Reset on this device only. Grimmory keeps its saved position."
         case .sending: return "Sending \(subject.lowercased()) to \(serverName)…"
         case .waiting: return "\(subject) saved on this device. Waiting to sync with \(serverName)."
         case .retrying(let message): return "\(subject) saved on this device. Waiting to sync: \(message)"

@@ -32,6 +32,11 @@ object ProfileRuntimeModule {
 
     @Provides
     @Singleton
+    fun epubBridgeCheckpoints(resources: ProfileResources) =
+        com.enve.app.data.reader.EpubBridgeCheckpointStore(resources.database, resources.profilePreferences)
+
+    @Provides
+    @Singleton
     fun vault(resources: ProfileResources): com.enve.core.auth.CredentialVault =
         resources.vault
 

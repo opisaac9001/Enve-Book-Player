@@ -297,8 +297,7 @@ final class ProfileSession {
                     }
                     return stored
                 },
-                serialQueue: providerProgressQueue,
-                pendingSync: pendingSync
+                serialQueue: providerProgressQueue
             ),
             connection: { [providerConnections] id in providerConnections.connections.first { $0.id == id } },
             isEnabled: { [unowned self] in !isRetired && serverSyncEnabled }

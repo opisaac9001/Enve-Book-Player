@@ -774,14 +774,15 @@ class AggregatorRepository @Inject constructor(
         return withBookConnection(book) { it.fetchEbookProgress(book) }
     }
 
-    internal fun hasPendingGrimmoryReset(book: Book): Boolean {
-        if (book.source != BookSource.GRIMMORY || book.mediaType != AppMediaType.EBOOK) return false
-        val connection = connectionRegistry.getConnectionsSync().firstOrNull { it.id == book.connectionId }
-            ?: return false
-        return pendingBookMutations.mutations.value.any {
-            it.targets(book) && it.accountKey == connection.pendingBookMutationAccountKey() &&
+    internal suspend fun grimmoryLocalResetCutoff(book: Book): Long? {
+        if (book.source != BookSource.GRIMMORY || book.mediaType != AppMediaType.EBOOK) return null
+        val accountKey = connectionRegistry.getConnectionsSync()
+            .pendingBookMutationAccountKey(book.source.name, book.connectionId)
+        val reset = pendingBookMutations.mutations.value.firstOrNull {
+            it.targets(book) && it.accountKey == accountKey &&
                 it.kind == com.enve.core.data.local.PendingBookMutationKind.READ_STATUS && it.value == "UNREAD"
-        }
+        } ?: return null
+        return maxOf(reset.createdAt, bookCacheDao.getByCacheKey(book.uniqueKey)?.lastReadTime ?: 0L)
     }
 
     suspend fun fetchAnnotations(book: Book): Result<List<com.enve.core.data.model.ReaderAnnotation>> =

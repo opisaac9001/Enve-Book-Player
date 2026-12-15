@@ -259,7 +259,6 @@ data class LegacyBookloreBookDto(
 @Serializable
 data class GrimmoryPercentageDto(
     val percentage: Float? = null,
-    val progress: String? = null,
 )
 
 @Serializable
@@ -377,7 +376,6 @@ data class GrimmoryKoreaderProgressDto(
     val percentage: Float? = null,
     val device: String? = null,
     val deviceId: String? = null,
-    val progress: String? = null,
 )
 
 @Serializable

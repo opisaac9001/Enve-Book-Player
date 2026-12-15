@@ -138,15 +138,11 @@ nonisolated private final class ReadStatusServer: @unchecked Sendable {
 @MainActor
 @Suite(.serialized)
 struct BookloreReadStatusEditTests {
-    private let resetThenUnread = [
-        "/api/v1/books/progress", "/api/v1/books/reset-progress?type=KOREADER", "/api/v1/books/status",
-    ]
-
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<150 where !condition() { try await Task.sleep(for: .milliseconds(100)) }
     }
 
-    @Test(.timeLimit(.minutes(1))) func unreadClearsSingleEbookAndKOReader() async throws {
+    @Test(.timeLimit(.minutes(1))) func legacyUnreadCannotEraseServerProgress() async throws {
         let server = try ReadStatusServer()
         defer { server.stop() }
         let port = try await server.start()
@@ -155,25 +151,18 @@ struct BookloreReadStatusEditTests {
         var book = Book(id: "124", title: "Book", source: .booklore, mediaType: .ebook, providerId: provider.connection.id, libraryId: "1")
         book.ebookFormat = "epub"
 
-        let target = try await provider.prepareReadReset(for: book)
-        #expect(try await provider.resetReadStatus(for: book, target: target, isCurrent: { true }, resumedStatus: { nil }))
-        let writes = server.writes
-        try #require(writes.map(\.path) == resetThenUnread)
-        let reset = try JSONDecoder().decode(EbookProgressWrite.self, from: Data(writes[0].body.utf8))
-        #expect(reset.bookId == 124)
-        #expect(reset.fileProgress.bookFileId == 501)
-        #expect(reset.fileProgress.progressPercent == 0)
-        #expect(reset.fileProgress.positionData == nil)
-        #expect(writes[1].body == "[124]")
-        #expect(writes[2].body.contains(#""status":"UNREAD""#))
-        #expect(server.progressByFile == [501: 0])
+        await #expect(throws: ProviderError.self) {
+            try await provider.updateReadStatus(for: book, rawStatus: "UNREAD")
+        }
+        #expect(server.writes.isEmpty)
+        #expect(server.progressByFile == [501: 70])
 
         try await provider.updateReadStatus(for: book, rawStatus: "READ")
-        #expect(server.writes.dropFirst(3).map(\.path) == ["/api/v1/books/status"])
+        #expect(server.writes.map(\.path) == ["/api/v1/books/status"])
         #expect(server.writes.last?.body.contains(#""status":"READ""#) == true)
     }
 
-    @Test(.timeLimit(.minutes(1))) func finishToggleAndResetReachGrimmory() async throws {
+    @Test(.timeLimit(.minutes(1))) func finishSyncsButResetStaysLocal() async throws {
         let server = try ReadStatusServer()
         defer { server.stop() }
         let port = try await server.start()
@@ -197,11 +186,9 @@ struct BookloreReadStatusEditTests {
         )
 
         let unfinished = engine.toggleFinished(book)
-        try await waitUntil { server.writes.count >= 3 }
-        #expect(server.writes.map(\.path) == resetThenUnread)
-        #expect(server.writes.last { $0.path == "/api/v1/books/status" }?.body.contains(#""status":"UNREAD""#) == true)
-        try await waitUntil { session.bookEdits.pendingEdit(for: book, kind: .readStatus) == nil }
-        #expect(session.bookEdits.pendingEdit(for: book, kind: .readStatus) == nil)
+        #expect(session.bookEdits.status(for: book, kind: .readStatus) == .localReset)
+        await session.bookEdits.flush()
+        #expect(server.writes.isEmpty)
         #expect(session.appState.bookInMemory(uniqueId: book.uniqueId)?.serverReadStatus == "UNREAD")
 
         var resumed = unfinished
@@ -210,13 +197,16 @@ struct BookloreReadStatusEditTests {
         session.appState.ensureBookInMemory(resumed)
         let finished = engine.toggleFinished(resumed)
         #expect(finished.epubLocator == resumed.epubLocator)
-        try await waitUntil { server.writes.count >= 4 }
-        #expect(server.writes.map(\.path).dropFirst(3) == ["/api/v1/books/status"])
+        #expect(finished.canonicalEbookProgress == 0.4)
+        #expect(session.appState.bookInMemory(uniqueId: book.uniqueId)?.canonicalEbookProgress == 0.4)
+        try await waitUntil { session.bookEdits.pendingEdit(for: book, kind: .readStatus) == nil }
+        #expect(server.writes.map(\.path) == ["/api/v1/books/status"])
         #expect(server.writes.last?.body.contains(#""status":"READ""#) == true)
 
-        engine.resetProgressToBeginning(for: book)
-        try await waitUntil { server.writes.count >= 7 }
-        #expect(Array(server.writes.map(\.path).dropFirst(4)) == resetThenUnread)
+        engine.resetProgressToBeginning(for: finished)
+        #expect(session.bookEdits.status(for: finished, kind: .readStatus) == .localReset)
+        await session.bookEdits.retry(finished, kind: .readStatus)
+        #expect(server.writes.count == 1)
 
         await provider.retire()
         await profile.tearDown()
@@ -247,21 +237,14 @@ struct BookloreReadStatusEditTests {
         )
 
         engine.resetProgressToBeginning(for: book)
-        try await waitUntil { session.bookEdits.pendingEdit(for: book, kind: .readStatus)?.lastFailure != nil }
-        let reset = try #require(session.bookEdits.pendingEdit(for: book, kind: .readStatus))
-        guard case .grimmoryReset(let target) = reset.value else {
-            Issue.record("The queued reset did not record a file and server snapshot")
-            await profile.tearDown()
-            return
-        }
-        #expect(target?.fileId == 501)
+        #expect(session.pendingBookEdits.hasGrimmoryReset(for: book, connection: connection))
         #expect(server.writes.isEmpty)
 
         server.advanceFromOtherDevice()
         server.setUnavailable(false)
         await session.bookEdits.flush(afterReconnect: true)
 
-        #expect(session.bookEdits.pendingEdit(for: book, kind: .readStatus)?.lastFailure?.category == .rejected)
+        #expect(session.bookEdits.status(for: book, kind: .readStatus) == .localReset)
         #expect(server.writes.isEmpty)
         #expect(server.progressByFile == [501: 85])
         await provider.retire()
@@ -298,9 +281,13 @@ struct BookloreReadStatusEditTests {
         )
 
         await engine.markUnread(book)
-        try await waitUntil { session.bookEdits.pendingEdit(for: book, kind: .readStatus)?.lastFailure?.category == .rejected }
-        #expect(session.bookEdits.pendingEdit(for: book, kind: .readStatus)?.lastFailure?.category == .rejected)
+        await session.bookEdits.flush()
+        #expect(session.bookEdits.status(for: book, kind: .readStatus) == .localReset)
         #expect(session.appState.bookInMemory(uniqueId: book.uniqueId)?.canonicalEbookProgress == 0)
+        for _ in 0..<100 {
+            if await session.bookStore.book(uniqueId: book.uniqueId)?.canonicalEbookProgress == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(await session.bookStore.book(uniqueId: book.uniqueId)?.canonicalEbookProgress == 0)
         #expect(session.appState.bookInMemory(uniqueId: audiobook.uniqueId)?.currentTime == 45)
         #expect(server.writes.isEmpty)
@@ -313,13 +300,25 @@ struct BookloreReadStatusEditTests {
         let server = try ReadStatusServer(primaryType: "AUDIOBOOK")
         defer { server.stop() }
         let port = try await server.start()
-        let provider = BookloreProvider(connection: ServerConnection(name: "Grimmory", url: "http://127.0.0.1:\(port)", type: .booklore, token: "token"))
-        defer { Task { await provider.retire() } }
-        let book = Book(id: "124", title: "Audiobook", source: .booklore, mediaType: .audiobook, providerId: provider.connection.id, libraryId: "1")
-        let target = try await provider.prepareReadReset(for: book)
-        #expect(try await provider.resetReadStatus(for: book, target: target, isCurrent: { true }, resumedStatus: { nil }))
-        #expect(server.writes.map(\.path) == resetThenUnread)
-        #expect(server.progressByFile == [501: 0])
+        let profile = try SyncTestProfile()
+        let session = profile.session
+        let connection = ServerConnection(name: "Grimmory", url: "http://127.0.0.1:\(port)", type: .booklore, token: "token", isConnected: true)
+        session.providerConnections.connections = [connection]
+        if let generated = session.providerConnections[connection.id] { await generated.retire() }
+        let provider = BookloreProvider(connection: connection)
+        session.providerConnections[connection.id] = provider
+        var book = Book(id: "124", title: "Audiobook", source: .booklore, mediaType: .audiobook, providerId: connection.id, libraryId: "1")
+        book.duration = 100
+        book.currentTime = 70
+        session.appState.ensureBookInMemory(book)
+        session.engine.library.resetProgressToBeginning(for: book)
+        #expect(session.appState.bookInMemory(uniqueId: book.uniqueId)?.currentTime == 0)
+        #expect(session.bookEdits.status(for: book, kind: .readStatus) == .localReset)
+        await session.bookEdits.flush()
+        #expect(server.writes.isEmpty)
+        #expect(server.progressByFile == [501: 70])
+        await provider.retire()
+        await profile.tearDown()
     }
 
     @Test(.timeLimit(.minutes(1))) func resumedReadingSendsStatusWithoutZeroingProgress() async throws {
@@ -329,8 +328,7 @@ struct BookloreReadStatusEditTests {
         let provider = BookloreProvider(connection: ServerConnection(name: "Grimmory", url: "http://127.0.0.1:\(port)", type: .booklore, token: "token"))
         defer { Task { await provider.retire() } }
         let book = Book(id: "124", title: "Book", source: .booklore, mediaType: .ebook, providerId: provider.connection.id, libraryId: "1")
-        let target = try await provider.prepareReadReset(for: book)
-        #expect(try await provider.resetReadStatus(for: book, target: target, isCurrent: { true }, resumedStatus: { .reading }))
+        try await provider.updateReadStatus(for: book, rawStatus: "READING")
         #expect(server.writes.map(\.path) == ["/api/v1/books/status"])
         #expect(server.writes.first?.body.contains(#""status":"READING""#) == true)
         #expect(server.progressByFile == [501: 70])

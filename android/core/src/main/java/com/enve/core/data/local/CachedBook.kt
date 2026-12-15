@@ -447,11 +447,11 @@ interface BookCacheDao {
         UPDATE book_cache
         SET readProgress = 0, epubProgress = 0, epubLocator = NULL, currentTime = 0,
             isFinished = 0, hideFromContinue = 0, inProgress = 0,
-            serverReadStatus = 'UNREAD', lastReadTime = :observedAt
+            serverReadStatus = 'UNREAD', lastReadTime = :cutoff
         WHERE cacheKey = :cacheKey AND source = 'GRIMMORY' AND mediaType = 'EBOOK'
-            AND lastReadTime <= :knownThrough
+            AND lastReadTime <= :cutoff
     """)
-    suspend fun resetGrimmoryEbookReadState(cacheKey: String, observedAt: Long, knownThrough: Long)
+    suspend fun resetGrimmoryEbookReadState(cacheKey: String, cutoff: Long)
 
     @Query("""
         UPDATE book_cache

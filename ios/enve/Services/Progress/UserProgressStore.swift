@@ -384,7 +384,7 @@ final class UserProgressStore {
             if hasTextPosition {
                 updated.ebookProgress = 0
             }
-            if book.source == .booklore { updated.serverReadStatus = "UNREAD" }
+            if !pushToProvider, book.source == .booklore { updated.serverReadStatus = "UNREAD" }
         }
         if let resetBook {
             library.hot.insert(resetBook)
@@ -468,17 +468,20 @@ final class UserProgressStore {
         let newFinished = !book.isFinished
         let hasTextPosition = book.mediaType == .ebook || book.hasEPUB3MediaOverlay
 
+        let keepPosition = newFinished && !pushToProvider && book.source == .booklore && book.mediaType == .ebook
+        let fraction = keepPosition ? book.grimmoryFinishPosition : (newFinished ? 1.0 : 0.0)
         let progress = UserMediaProgress(
             id: UUID().uuidString,
             libraryItemId: book.id,
             providerId: book.providerId,
             episodeId: nil,
             currentTime: newFinished ? (book.duration ?? 0) : 0,
-            progress: newFinished ? 1.0 : 0.0,
+            progress: fraction,
             isFinished: newFinished,
             duration: book.duration ?? 0,
             lastUpdate: observedAt,
-            ebookProgress: hasTextPosition ? (newFinished ? 1 : 0) : nil
+            ebookProgress: hasTextPosition ? fraction : nil,
+            epubLocator: keepPosition ? book.epubLocator : nil
         )
 
         update(progress, preserveEbookPosition: newFinished || book.source != .booklore || book.mediaType != .ebook)
@@ -669,5 +672,12 @@ final class UserProgressStore {
             return
         }
         applyUserProgressMap(decoded)
+    }
+}
+
+extension Book {
+    var grimmoryFinishPosition: Double {
+        guard let epubLocator, !epubLocator.isEmpty else { return 1 }
+        return Self.progressFromEbookLocator(epubLocator) ?? canonicalEbookProgress
     }
 }

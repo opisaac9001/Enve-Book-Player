@@ -117,9 +117,7 @@ internal fun LegacyBookloreBookDto.toBookDetailDto(): BookDetailDto {
         epubProgress = epubProgress,
         pdfProgress = pdfProgress,
         cbxProgress = cbxProgress,
-        koreaderProgress = koreaderProgress?.let {
-            GrimmoryKoreaderProgressDto(percentage = koreaderFraction, progress = it.progress)
-        },
+        koreaderProgress = koreaderFraction?.let { GrimmoryKoreaderProgressDto(percentage = it) },
         coverUpdatedOn = metadata?.coverUpdatedOn,
         audiobookCoverUpdatedOn = metadata?.audiobookCoverUpdatedOn,
     )

@@ -10,10 +10,7 @@ import com.enve.core.data.model.AnnotationStyle
 import com.enve.core.data.model.ReaderAnnotation
 import com.enve.app.data.remote.GrimmoryApi
 import com.enve.app.data.remote.dto.*
-import com.enve.app.data.repository.GrimmoryEbookResetAssessment
 import com.enve.app.data.repository.GrimmoryRepository
-import com.enve.app.data.repository.describeEbookResetTarget
-import com.enve.app.data.repository.resetEbookReadStatus
 import com.enve.app.data.repository.grimmory.grimmoryServerBookId
 import com.enve.core.data.sync.AcceptedAnnotation
 import com.enve.core.data.sync.AnnotationsPushResult
@@ -221,17 +218,6 @@ class GrimmoryProviderAdapter @Inject constructor(
 
     override suspend fun updateBookStatus(bookId: String, status: String): Result<Unit> =
         repository.updateBookStatus(bookId, status)
-
-    internal suspend fun describeEbookResetTarget(book: Book, preferredFileId: String?): Result<GrimmoryEbookResetAssessment> =
-        api.describeEbookResetTarget(book, preferredFileId)
-
-    internal suspend fun resetEbookReadStatus(
-        book: Book,
-        targetFileId: String,
-        baselineRevision: String,
-        newerLocalProgress: suspend () -> Float?,
-        isCurrent: suspend () -> Boolean,
-    ): Result<Unit> = api.resetEbookReadStatus(book, targetFileId, baselineRevision, newerLocalProgress, isCurrent)
 
     override suspend fun updatePersonalRating(bookId: String, rating: Int): Result<Unit> =
         repository.updateBookRating(bookId, rating)

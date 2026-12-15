@@ -5,6 +5,10 @@ import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ProviderConnection
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -120,36 +124,40 @@ class PendingBookMutationStoreTest {
     }
 
     @Test
-    fun resetTargetBaselineAndFailureReasonSurviveRelaunch(): Unit = runBlocking {
+    fun localOnlyEditIsSavedAlreadyParkedAndSurvivesRelaunch(): Unit = runBlocking {
         val store = PendingBookMutationStore(file)
-        val identity = identity(kind = PendingBookMutationKind.READ_STATUS)
-        val queued = store.enqueue(identity, "UNREAD", now = 10L, targetFileId = "501", baselineRevision = "fixture-revision")!!
-        store.recordFailure(identity, queued.revision, PendingBookMutationFailure.REJECTED, now = 20L, reason = "Held")
+        val identity = identity(kind = PendingBookMutationKind.READ_STATUS).copy(source = "GRIMMORY")
+        val rating = store.enqueue(identity(), "4", now = 5L)!!
+        store.enqueue(identity, "UNREAD", now = 10L, localOnlyReason = "Kept here")!!
 
-        val restored = PendingBookMutationStore(file).find(identity)!!
-        assertEquals("501", restored.targetFileId)
-        assertEquals("fixture-revision", restored.baselineRevision)
-        assertEquals("Held", restored.failureReason)
+        val legacy = Json.parseToJsonElement(file.readText()).jsonObject.getValue("mutations").jsonArray
+        assertEquals(1, legacy.size)
+        assertEquals("RATING", legacy.single().jsonObject.getValue("kind").jsonPrimitive.content)
+        val relaunched = PendingBookMutationStore(file)
+        assertEquals(rating, relaunched.find(identity()))
+        val restored = relaunched.find(identity)!!
+        assertEquals(PendingBookMutationFailure.LOCAL_ONLY, restored.failure)
+        assertEquals("Kept here", restored.failureReason)
+        assertEquals(10L, restored.lastAttemptAt)
 
-        val replacement = store.enqueue(identity, "UNREAD", now = 30L)!!
-        assertNull(replacement.targetFileId)
-        assertNull(replacement.baselineRevision)
+        val replacement = store.enqueue(identity, "READ", now = 30L)!!
+        assertNull(replacement.failure)
         assertNull(replacement.failureReason)
     }
 
     @Test
-    fun legacySnapshotWithoutResetFieldsStillLoads(): Unit = runBlocking {
+    fun snapshotWithRetiredResetFieldsStillLoads(): Unit = runBlocking {
         file.parentFile!!.mkdirs()
         file.writeText(
             """{"nextRevision":2,"mutations":[{"source":"GRIMMORY","connectionKey":"c","accountKey":"a",""" +
-                """"bookId":"42","kind":"READ_STATUS","value":"UNREAD","revision":1,"createdAt":5}]}""",
+                """"bookId":"42","kind":"READ_STATUS","value":"UNREAD","revision":1,"createdAt":5,""" +
+                """"targetFileId":"501","baselineRevision":"fixture"}]}""",
         )
 
         val restored = PendingBookMutationStore(file).mutations.value.single()
         assertEquals("UNREAD", restored.value)
-        assertNull(restored.targetFileId)
-        assertNull(restored.baselineRevision)
-        assertNull(restored.failureReason)
+        assertEquals(PendingBookMutationFailure.LOCAL_ONLY, restored.failure)
+        assertTrue(Json.parseToJsonElement(file.readText()).jsonObject.getValue("mutations").jsonArray.isEmpty())
     }
 
     @Test

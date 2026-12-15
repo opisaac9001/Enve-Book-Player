@@ -11,6 +11,7 @@ enum PendingBookEditDisposition {
 }
 
 enum PendingBookEditStatus: Equatable {
+    case localReset
     case sending
     case waiting
     case retrying(message: String)
@@ -28,18 +29,15 @@ final class ProviderPendingBookEditTransport: PendingBookEditTransporting {
     private let providerResolver: any LibraryProviderResolving
     private let bookLookup: (String) async -> Book?
     private let serialQueue: PerBookSerialQueue
-    private let pendingSync: PendingSyncQueueStore
 
     init(
         providerResolver: any LibraryProviderResolving,
         bookLookup: @escaping (String) async -> Book?,
-        serialQueue: PerBookSerialQueue,
-        pendingSync: PendingSyncQueueStore
+        serialQueue: PerBookSerialQueue
     ) {
         self.providerResolver = providerResolver
         self.bookLookup = bookLookup
         self.serialQueue = serialQueue
-        self.pendingSync = pendingSync
     }
 
     func send(_ edit: PendingBookEdit, isCurrent: @escaping @MainActor () -> Bool) async throws -> PendingBookEditDisposition {
@@ -65,19 +63,8 @@ final class ProviderPendingBookEditTransport: PendingBookEditTransporting {
                         return
                     }
                     try await statuses.updateReadStatus(for: book, rawStatus: rawStatus)
-                case .grimmoryReset(let target):
-                    guard let grimmory = provider as? BookloreProvider else {
-                        result = .success(.obsolete)
-                        return
-                    }
-                    let delivered = try await grimmory.resetReadStatus(for: book, target: target, isCurrent: isCurrent) {
-                        let latest = await self.bookLookup(edit.key.uniqueId)
-                        return self.newerReadingStatus(than: edit, book: latest ?? book)
-                    }
-                    if !delivered {
-                        result = .success(.unavailable)
-                        return
-                    }
+                case .grimmoryReset:
+                    return
                 }
                 result = .success(.delivered)
             } catch {
@@ -85,19 +72,6 @@ final class ProviderPendingBookEditTransport: PendingBookEditTransporting {
             }
         }
         return try result.get()
-    }
-
-    private func newerReadingStatus(than edit: PendingBookEdit, book: Book) -> BookloreProvider.GrimmoryReadStatus? {
-        if let pending = pendingSync.entries[book.stableId],
-            pending.updatedAt > edit.editedAt,
-            (pending.progress ?? 0) > 0 || pending.locator != nil || pending.position > 0 || pending.isFinished == true
-        {
-            return pending.isFinished == true ? .read : .reading
-        }
-        guard book.lastUpdate.timeIntervalSince1970 > edit.editedAt,
-            book.canonicalEbookProgress > 0 || book.epubLocator != nil || book.currentTime > 0 || book.isFinished
-        else { return nil }
-        return book.isFinished ? .read : .reading
     }
 }
 
@@ -134,6 +108,11 @@ final class PendingBookEditQueue {
         self.connection = connection
         self.isEnabled = isEnabled
         self.now = now
+        for edit in store.entries.values where edit.value == .readStatus("UNREAD") {
+            if connection(edit.key.connectionId)?.type == .booklore {
+                store.enqueue(.grimmoryReset, key: edit.key, at: Date(timeIntervalSince1970: edit.editedAt))
+            }
+        }
     }
 
     func key(for book: Book, kind: PendingBookEditKind) -> PendingBookEditKey? {
@@ -158,6 +137,7 @@ final class PendingBookEditQueue {
 
     func status(for book: Book, kind: PendingBookEditKind) -> PendingBookEditStatus? {
         guard let edit = pendingEdit(for: book, kind: kind) else { return nil }
+        if edit.value == .grimmoryReset { return .localReset }
         if sending.contains(edit.revision) { return .sending }
         guard let failure = edit.lastFailure else { return .waiting }
         switch failure.category {
@@ -174,7 +154,8 @@ final class PendingBookEditQueue {
         if let observedAt, let pending = store.entry(for: key), pending.editedAt > observedAt.timeIntervalSince1970 {
             return nil
         }
-        return store.enqueue(value, key: key, at: observedAt ?? now())
+        let localReset = value == .readStatus("UNREAD") && book.source == .booklore
+        return store.enqueue(localReset ? .grimmoryReset : value, key: key, at: observedAt ?? now())
     }
 
     func retry(_ book: Book, kind: PendingBookEditKind) async {
@@ -284,10 +265,6 @@ final class PendingBookEditQueue {
 
     private func record(_ error: any Error, for edit: PendingBookEdit) {
         if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
-        if let resetError = error as? GrimmoryReadResetError {
-            store.suspend(edit, failure: failure(.rejected, resetError.localizedDescription))
-            return
-        }
         let status = Self.httpStatus(from: error)
         if case .unauthorized = error as? ProviderError {
             store.suspend(edit, failure: failure(.authentication, "The server needs you to sign in again."))

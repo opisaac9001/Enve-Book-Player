@@ -58,17 +58,21 @@ class BookEditSyncTest {
     }
 
     @Test
-    fun heldEditShowsItsSpecificReason() {
-        val reason = "This book has multiple Grimmory files that share reading progress, so the reset was kept on this device."
+    fun localOnlyEditExplainsItselfAndCanOnlyBeDiscarded() {
+        val reason = "Unread on this device only. Grimmory keeps its saved position and status."
         val status = bookEditSyncStatus(
-            mutation(PendingBookMutationFailure.REJECTED).copy(failureReason = reason),
+            mutation(PendingBookMutationFailure.LOCAL_ONLY).copy(failureReason = reason),
             "Grimmory",
         )
 
-        assertTrue(status.isError)
-        assertTrue(status.canRetry)
+        assertFalse(status.isError)
+        assertFalse(status.canRetry)
         assertTrue(status.canDiscard)
-        assertEquals("Not synced. $reason", status.message)
+        assertEquals(reason, status.message)
+        assertEquals(
+            "Saved on this device only. Grimmory was not changed.",
+            bookEditSyncStatus(mutation(PendingBookMutationFailure.LOCAL_ONLY), "Grimmory").message,
+        )
     }
 
     @Test

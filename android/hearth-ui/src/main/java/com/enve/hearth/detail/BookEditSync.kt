@@ -26,17 +26,21 @@ internal fun bookEditSyncStatus(mutation: PendingBookMutation, sourceName: Strin
             canDiscard = false,
         )
         PendingBookMutationFailure.AUTH -> BookEditSyncStatus(
-            message = mutation.failureReason?.let { "Not synced. $it" }
-                ?: "Not synced. Sign in to $sourceName again, then retry.",
+            message = "Not synced. Sign in to $sourceName again, then retry.",
             isError = true,
             canRetry = true,
             canDiscard = true,
         )
         PendingBookMutationFailure.REJECTED -> BookEditSyncStatus(
-            message = mutation.failureReason?.let { "Not synced. $it" }
-                ?: "Not synced. $sourceName refused this change.",
+            message = "Not synced. $sourceName refused this change.",
             isError = true,
             canRetry = true,
+            canDiscard = true,
+        )
+        PendingBookMutationFailure.LOCAL_ONLY -> BookEditSyncStatus(
+            message = mutation.failureReason ?: "Saved on this device only. $sourceName was not changed.",
+            isError = false,
+            canRetry = false,
             canDiscard = true,
         )
         PendingBookMutationFailure.UNAVAILABLE -> BookEditSyncStatus(

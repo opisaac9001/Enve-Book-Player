@@ -122,9 +122,10 @@ final class ReaderInitialLocationResolver {
         }
         let freshlyReset = freshestBook.source == .booklore && freshestBook.serverReadStatus == "UNREAD"
             && freshestBook.canonicalEbookProgress == 0 && freshestBook.epubLocator == nil
-        if !freshlyReset, ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
+        if ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
             observedAt: request.bridge?.observedAt,
-            bookLastUpdate: freshestBook.lastUpdate
+            bookLastUpdate: freshestBook.lastUpdate,
+            afterReset: freshlyReset
         ),
             let bridgeLocatorJSON = request.bridge?.locatorJSON,
             let bridgeLocator = try? Locator(jsonString: bridgeLocatorJSON)
@@ -132,6 +133,9 @@ final class ReaderInitialLocationResolver {
             return ReaderInitialLocation(locator: bridgeLocator, locatorJSON: bridgeLocatorJSON)
         }
 
+        if freshlyReset {
+            return ReaderInitialLocation(locator: nil, locatorJSON: nil)
+        }
         let preferred = await preferredLocation(in: request.publication, epubFileURL: request.epubFileURL)
         let latestBook = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
         guard !request.usesMediaOverlayPosition,
@@ -227,6 +231,10 @@ final class ReaderInitialLocationResolver {
         let isReadAloudLike = freshestBook.hasEPUB3MediaOverlay || readAloud.hasMediaOverlay
         let rawLocator = freshestBook.epubLocator.flatMap { $0.isEmpty ? nil : $0 }
         let parsed = rawLocator.flatMap { try? Locator(jsonString: $0) }
+
+        if !isReadAloudLike, freshestBook.source == .booklore, freshestBook.isFinished, let parsed {
+            return parsed
+        }
 
         if !isReadAloudLike, let rawLocator, let parsed,
             await isPreparedPassageLocator(rawLocator, for: freshestBook, epubFileURL: epubFileURL)

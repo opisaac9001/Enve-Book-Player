@@ -1,12 +1,12 @@
 package com.enve.app.data.sync
 
 import com.enve.core.data.local.CachedBook
+import com.enve.core.data.local.GRIMMORY_LOCAL_RESET_REASON
 import com.enve.core.data.local.PendingBookMutation
 import com.enve.core.data.local.PendingBookMutationFailure
 import com.enve.core.data.local.PendingBookMutationIdentity
 import com.enve.core.data.local.PendingBookMutationKind
 import com.enve.core.data.local.PendingBookMutationStore
-import com.enve.core.data.local.PendingProgressPush
 import com.enve.core.data.local.forCurrentAccounts
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
@@ -27,30 +27,12 @@ enum class PendingBookMutationTrigger { SUBMIT, MANUAL, START, FOREGROUND, NETWO
 
 enum class PendingBookMutationTarget { READY, UNAVAILABLE, NEEDS_SIGN_IN }
 
-sealed interface PendingBookMutationPreflight {
-    data class Proceed(
-        val targetFileId: String? = null,
-        val baselineRevision: String? = null,
-    ) : PendingBookMutationPreflight
-
-    data class Park(
-        val failure: PendingBookMutationFailure,
-        val reason: String,
-        val applyLocally: Boolean = false,
-    ) : PendingBookMutationPreflight
-}
-
-class BookMutationHeldException(message: String) : Exception(message)
-
 interface PendingBookMutationTransport {
     val syncEnabled: Boolean
 
     fun accountKey(book: Book): String
 
     fun target(mutation: PendingBookMutation): PendingBookMutationTarget
-
-    suspend fun preflight(book: Book, kind: PendingBookMutationKind, value: String): PendingBookMutationPreflight =
-        PendingBookMutationPreflight.Proceed()
 
     suspend fun applyLocally(book: Book, kind: PendingBookMutationKind, value: String, observedAt: Long)
 
@@ -60,21 +42,8 @@ interface PendingBookMutationTransport {
 internal val Book.hasGrimmoryEbookReadStatus: Boolean
     get() = source == BookSource.GRIMMORY && mediaType == AppMediaType.EBOOK
 
-internal fun PendingBookMutation.newerEbookProgress(book: CachedBook, checkpoint: PendingProgressPush?): Float? {
-    val cached = (book.lastReadTime > createdAt &&
-        (book.readProgress > 0f || (book.epubProgress ?: 0f) > 0f || book.epubLocator != null || book.isFinished))
-    val staged = checkpoint != null && checkpoint.mediaType == AppMediaType.EBOOK.name &&
-        checkpoint.createdAt > createdAt && (checkpoint.percentage > 0f || checkpoint.isFinished)
-    if (!cached && !staged) return null
-    return maxOf(
-        if (cached) {
-            if (book.isFinished) 1f else maxOf(book.readProgress, book.epubProgress ?: 0f)
-        } else 0f,
-        if (staged) {
-            if (checkpoint.isFinished) 1f else checkpoint.percentage
-        } else 0f,
-    )
-}
+internal fun Book.isGrimmoryLocalReset(kind: PendingBookMutationKind, value: String): Boolean =
+    hasGrimmoryEbookReadStatus && kind == PendingBookMutationKind.READ_STATUS && value == "UNREAD"
 
 internal object PendingBookMutationPolicy {
     const val MAX_AUTOMATIC_ATTEMPTS = 8
@@ -84,7 +53,6 @@ internal object PendingBookMutationPolicy {
     private val finishedStatuses = setOf("READ", "SKIMMED", "COMPLETED", "FINISHED")
 
     fun classify(error: Throwable): PendingBookMutationFailure = when (error) {
-        is BookMutationHeldException -> PendingBookMutationFailure.REJECTED
         is ProviderMutationException -> classify(error.httpStatus)
         is retrofit2.HttpException -> classify(error.code())
         is IOException -> PendingBookMutationFailure.TRANSIENT
@@ -105,12 +73,13 @@ internal object PendingBookMutationPolicy {
     }
 
     fun isDue(mutation: PendingBookMutation, trigger: PendingBookMutationTrigger, now: Long): Boolean {
+        if (mutation.failure == PendingBookMutationFailure.LOCAL_ONLY) return false
         if (trigger == PendingBookMutationTrigger.SUBMIT || trigger == PendingBookMutationTrigger.MANUAL) return true
         val sinceLastAttempt = now - mutation.lastAttemptAt
         return when (mutation.failure) {
             null -> true
             PendingBookMutationFailure.UNAVAILABLE -> true
-            PendingBookMutationFailure.REJECTED -> false
+            PendingBookMutationFailure.REJECTED, PendingBookMutationFailure.LOCAL_ONLY -> false
             PendingBookMutationFailure.AUTH ->
                 trigger != PendingBookMutationTrigger.NETWORK &&
                     mutation.attempts < MAX_AUTOMATIC_ATTEMPTS && sinceLastAttempt >= AUTH_RETRY_MS
@@ -126,6 +95,7 @@ internal object PendingBookMutationPolicy {
         PendingBookMutationFailure.AUTH -> BookEditOutcome.NEEDS_SIGN_IN
         PendingBookMutationFailure.REJECTED -> BookEditOutcome.REJECTED
         PendingBookMutationFailure.UNAVAILABLE -> BookEditOutcome.UNAVAILABLE
+        PendingBookMutationFailure.LOCAL_ONLY -> BookEditOutcome.LOCAL_ONLY
     }
 
     fun isFinishedStatus(status: String): Boolean = status.uppercase() in finishedStatuses
@@ -146,9 +116,13 @@ internal fun CachedBook.preservingPendingEdits(
         row = row.copy(personalRating = rating)
     }
     mine.firstOrNull { it.kind == PendingBookMutationKind.READ_STATUS }?.let { status ->
-        if (existing != null && source == BookSource.GRIMMORY.name && mediaType == AppMediaType.EBOOK.name &&
-            status.value == "UNREAD"
-        ) {
+        if (mediaType == AppMediaType.EBOOK.name && status.isGrimmoryUnread) {
+            if (lastReadTime > maxOf(status.createdAt, existing?.lastReadTime ?: 0L)) return row
+            if (existing == null) return row.copy(
+                readProgress = 0f, epubProgress = 0f, epubLocator = null, currentTime = 0L,
+                lastReadTime = status.createdAt, serverReadStatus = status.value, isFinished = false,
+                hideFromContinue = false, inProgress = false,
+            )
             row = row.copy(
                 readProgress = existing.readProgress,
                 epubProgress = existing.epubProgress,
@@ -189,13 +163,10 @@ class PendingBookMutationReplay internal constructor(
         this(store, transport, System::currentTimeMillis)
 
     private val mutex = Mutex()
+    private val localEdits = Mutex()
 
     suspend fun submit(book: Book, kind: PendingBookMutationKind, value: String): BookEditOutcome {
         val observedAt = clock()
-        if (!transport.syncEnabled) {
-            transport.applyLocally(book, kind, value, observedAt)
-            return BookEditOutcome.LOCAL_ONLY
-        }
         val identity = PendingBookMutationIdentity(
             source = book.source.name,
             connectionKey = book.connectionId.orEmpty(),
@@ -203,19 +174,20 @@ class PendingBookMutationReplay internal constructor(
             bookId = book.id,
             kind = kind,
         )
-        when (val preflight = transport.preflight(book, kind, value)) {
-            is PendingBookMutationPreflight.Proceed -> {
-                store.enqueue(identity, value, observedAt, preflight.targetFileId, preflight.baselineRevision)
-                    ?: return BookEditOutcome.NOT_SAVED
+        val localOnly = book.isGrimmoryLocalReset(kind, value)
+        localEdits.withLock {
+            if (!transport.syncEnabled && !localOnly) {
                 transport.applyLocally(book, kind, value, observedAt)
-                replay(PendingBookMutationTrigger.SUBMIT, identity)
+                store.find(identity)?.takeIf { it.failure == PendingBookMutationFailure.LOCAL_ONLY }?.let {
+                    store.acknowledge(identity, it.revision)
+                }
+                return BookEditOutcome.LOCAL_ONLY
             }
-            is PendingBookMutationPreflight.Park -> {
-                val parked = store.enqueue(identity, value, observedAt) ?: return BookEditOutcome.NOT_SAVED
-                if (preflight.applyLocally) transport.applyLocally(book, kind, value, observedAt)
-                store.recordFailure(identity, parked.revision, preflight.failure, clock(), preflight.reason)
-            }
+            store.enqueue(identity, value, observedAt, GRIMMORY_LOCAL_RESET_REASON.takeIf { localOnly })
+                ?: return BookEditOutcome.NOT_SAVED
+            transport.applyLocally(book, kind, value, observedAt)
         }
+        if (!localOnly) replay(PendingBookMutationTrigger.SUBMIT, identity)
         return PendingBookMutationPolicy.outcome(store.find(identity))
     }
 
@@ -267,7 +239,6 @@ class PendingBookMutationReplay internal constructor(
                             PendingBookMutationTarget.READY -> PendingBookMutationPolicy.classify(error)
                         },
                         clock(),
-                        (error as? BookMutationHeldException)?.message,
                     )
                 }
             }
