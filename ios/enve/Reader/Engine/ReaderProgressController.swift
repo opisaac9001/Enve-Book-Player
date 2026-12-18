@@ -164,6 +164,7 @@ final class ReaderProgressController {
     private let readAloud: ReaderReadAloudController
 
     private var hydrateTask: Task<String?, Never>?
+    private var hydratedResetAt: Date?
     private var hydrationApplyTask: Task<Void, Never>?
     private(set) var hasResolvedInitialHydration = false
     private var initialEPUBLocationAtOpen: Locator?
@@ -232,6 +233,7 @@ final class ReaderProgressController {
 
     func beginHydration() {
         hasResolvedInitialHydration = false
+        hydratedResetAt = nil
         hydrateTask = Task { await hydrateServerPositionIfNeeded() }
     }
 
@@ -240,7 +242,7 @@ final class ReaderProgressController {
             let fileURL = host?.progressPublicationFileURL,
             fileURL.isFileURL, FileManager.default.fileExists(atPath: fileURL.path) {
             switch state {
-            case .readyEPUB, .readyFoliate: completeInitialHydration()
+            case .readyEPUB: completeInitialHydration()
             default: break
             }
         }
@@ -262,6 +264,7 @@ final class ReaderProgressController {
         #endif
         guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook",
               let provider = providerResolver.provider(for: target.providerId),
+            !profileSession.pendingBookEdits.hasGrimmoryReset(for: target, connection: provider.connection),
             provider.syncCapability.contains(.pullProgress)
         else { return nil }
         if book.isStorytellerReadAloud,
@@ -276,9 +279,20 @@ final class ReaderProgressController {
         guard profileSession.serverSyncEnabled else { return nil }
         guard profileSession.pendingSync.entries[book.stableId]?.domainRaw != "ebook" else { return nil }
         guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook" else { return nil }
+        guard !profileSession.pendingBookEdits.hasGrimmoryReset(for: target, connection: provider.connection) else { return nil }
         let serverProgress = result.progress
         let serverLocator = result.locator
         let serverDate = result.updatedAt ?? .distantPast
+        if target.source == .enveLibrary, serverProgress == 0, serverLocator == nil, let timestamp = result.updatedAt {
+            guard !hasReaderActivitySinceOpen, !userNavigatedEPUBBeforeHydration,
+                await profileSession.sync.applyLibraryReset(for: book, domain: .ebook, at: timestamp)
+            else { return nil }
+            guard !hasReaderActivitySinceOpen, !userNavigatedEPUBBeforeHydration else { return nil }
+            hydratedResetAt = timestamp
+            currentProgress = 0
+            includeUnmovedPosition(progression: 0, locatorJSON: nil)
+            return nil
+        }
         let sourceName = provider.connection.name.isEmpty
             ? provider.connection.type.rawValue
             : provider.connection.name
@@ -419,7 +433,7 @@ final class ReaderProgressController {
 
     private func applyHydratedServerPositionWhenReady() async {
         defer { completeInitialHydration() }
-        let serverLocatorJSON = await hydrateTask?.value
+        var serverLocatorJSON = await hydrateTask?.value
         guard profileSession.serverSyncEnabled else { return }
 
         for _ in 0..<50 {
@@ -436,6 +450,12 @@ final class ReaderProgressController {
             host.progressRestorePDFPage(page)
             return
         }
+        if let hydratedResetAt, let start = await host?.progressPublication?.locate(progression: 0) {
+            guard !hasReaderActivitySinceOpen, let current = libraryCache.bookInMemory(uniqueId: book.uniqueId),
+                current.lastUpdate == hydratedResetAt, current.epubLocator == nil, current.canonicalEbookProgress == 0
+            else { return }
+            serverLocatorJSON = try? start.jsonString()
+        }
         guard let serverLocatorJSON, let adapter = engineAdapter else { return }
         let usesMediaOverlayPosition = book.hasEPUB3MediaOverlay || readAloud.hasMediaOverlay
 
@@ -451,42 +471,41 @@ final class ReaderProgressController {
             return
         }
 
-        let targetJSON: String?
         var fallbackProgression = EpubLocationBridge.totalProgression(from: serverLocatorJSON)
-        if !usesMediaOverlayPosition,
-            adapter.kind == .foliate,
-            EpubLocationBridge.canStoreAlongsidePercentageSync(serverLocatorJSON)
-        {
-            targetJSON = serverLocatorJSON
-        } else {
-            let serverLocator = try? Locator(jsonString: serverLocatorJSON)
-            let targetLocator: Locator
-            if usesMediaOverlayPosition {
-                guard let publication = host?.progressPublication,
-                    let resolved = await readAloud.resolvedInitialLocation(
-                        rawLocator: serverLocatorJSON,
-                        parsed: serverLocator,
-                        publication: publication
-                    )
-                else {
-                    AppLogger.sync.warning(
-                        "Rejected hydrated EPUB3 media-overlay position bookDiagnosticID=\(bookDiagnosticID)"
-                    )
-                    return
-                }
-                targetLocator = resolved
-                fallbackProgression = nil
-            } else if let serverLocator, EpubLocationBridge.canRestoreDirectly(serverLocatorJSON) {
-                targetLocator = serverLocator
-            } else {
-                let serverProgression = EpubLocationBridge.totalProgression(from: serverLocatorJSON)
-                    ?? serverLocator?.locations.progression ?? 0
-                guard let location = host?.progressLocatorAtOrBefore(progression: serverProgression) ?? serverLocator else { return }
-                targetLocator = location
-                fallbackProgression = serverProgression
+        let serverLocator = try? Locator(jsonString: serverLocatorJSON)
+        let targetLocator: Locator
+        if usesMediaOverlayPosition {
+            guard let publication = host?.progressPublication,
+                let resolved = await readAloud.resolvedInitialLocation(
+                    rawLocator: serverLocatorJSON,
+                    parsed: serverLocator,
+                    publication: publication
+                )
+            else {
+                AppLogger.sync.warning(
+                    "Rejected hydrated EPUB3 media-overlay position bookDiagnosticID=\(bookDiagnosticID)"
+                )
+                return
             }
-            targetJSON = try? targetLocator.jsonString()
+            targetLocator = resolved
+            fallbackProgression = nil
+        } else if book.source == .enveLibrary,
+            let resolved = await ReaderInitialLocationResolver.libraryReadiumLocator(
+                serverLocatorJSON, progress: fallbackProgression ?? book.canonicalEbookProgress,
+                publication: host?.progressPublication
+            )
+        {
+            targetLocator = resolved
+        } else if let serverLocator, EpubLocationBridge.canRestoreDirectly(serverLocatorJSON) {
+            targetLocator = serverLocator
+        } else {
+            let serverProgression = EpubLocationBridge.totalProgression(from: serverLocatorJSON)
+                ?? serverLocator?.locations.progression ?? 0
+            guard let location = host?.progressLocatorAtOrBefore(progression: serverProgression) ?? serverLocator else { return }
+            targetLocator = location
+            fallbackProgression = serverProgression
         }
+        let targetJSON = try? targetLocator.jsonString()
         // Resolving a media-overlay target awaits; the reader may have been paged meanwhile.
         guard profileSession.serverSyncEnabled, !readerMovedSinceOpen() else { return }
         bridgeSession?.setRestoreTarget(
@@ -500,6 +519,9 @@ final class ReaderProgressController {
                 "Selected reader could not apply hydrated server position bookDiagnosticID=\(bookDiagnosticID)"
             )
             return
+        }
+        if hydratedResetAt != nil, !hasReaderActivitySinceOpen, !userNavigatedEPUBBeforeHydration {
+            currentProgress = 0
         }
         AppLogger.sync.debug("Applied hydrated server position bookDiagnosticID=\(bookDiagnosticID)")
     }
@@ -544,7 +566,7 @@ final class ReaderProgressController {
 
     private var awaitsReaderActivity: Bool {
         switch state {
-        case .readyEPUB, .readyFoliate: !hasReaderActivitySinceOpen
+        case .readyEPUB: !hasReaderActivitySinceOpen
         default: false
         }
     }
@@ -692,7 +714,7 @@ final class ReaderProgressController {
                 guard let self = self else { return }
 
                 let current = self.observedProgression ?? self.currentProgress ?? 0
-                if self.locatorProgress.shouldSkipAutoSave(currentProgress: current) {
+                if self.book.source != .enveLibrary, self.locatorProgress.shouldSkipAutoSave(currentProgress: current) {
                     return
                 }
                 _ = await self.engineAdapter?.flushPosition()
@@ -700,7 +722,7 @@ final class ReaderProgressController {
 
                 if let progress = self.observedProgression ?? self.currentProgress {
                     await self.profileSession.readingStats.recordTick(
-                        bookId: self.book.id,
+                        bookId: self.book.stableId,
                         positionProgression: progress,
                         isReading: true,
                         location: self.host?.progressSectionTitle
@@ -737,8 +759,6 @@ final class ReaderProgressController {
             guard !Task.isCancelled, let self, self.hasResolvedInitialHydration else { return }
             if case .readyEPUB(let navigator) = self.state {
                 _ = await self.readAloud.captureVisibleOverlayPosition(in: navigator)
-            } else if case .readyFoliate = self.state {
-                _ = await self.engineAdapter?.flushPosition()
             }
             self.saveProgress()
         }
@@ -759,8 +779,6 @@ final class ReaderProgressController {
         await readAloud.waitForOverlayTimelineIfPreparing()
         if case .readyEPUB(let navigator) = state {
             _ = await readAloud.captureVisibleOverlayPosition(in: navigator)
-        } else if case .readyFoliate = state {
-            _ = await engineAdapter?.flushPosition()
         }
         saveProgress()
     }

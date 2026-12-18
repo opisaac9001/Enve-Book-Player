@@ -16,14 +16,14 @@ struct DetailBookOrbitShelves: View {
         Group {
             switch state {
             case .loading:
-                note("Asking BookOrbit for related books…", color: hearth.textTertiary)
+                note("Looking for related books…", color: hearth.textTertiary)
             case .unavailable:
                 EmptyView()
             case .failed(let message):
                 note(message, color: hearth.statusError)
             case .ready:
                 if isEmpty {
-                    note("BookOrbit has nothing to suggest for this book yet.", color: hearth.textTertiary)
+                    note("No related books yet.", color: hearth.textTertiary)
                 } else {
                     VStack(alignment: .leading, spacing: 26) {
                         if includesSeries, !series.isEmpty {
@@ -48,7 +48,7 @@ struct DetailBookOrbitShelves: View {
 
     private func note(_ text: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ShelfHeader(title: "BookOrbit")
+            ShelfHeader(title: "From your server")
             Text(text)
                 .font(.hearthCaption)
                 .foregroundStyle(color)

@@ -89,6 +89,13 @@ public class PlayerViewModel {
     var sleepTimerRemainingSeconds: TimeInterval = 0
     var isFadingOut = false
     var bookmarks: [Bookmark] = []
+    private(set) var practice: PlayerPracticeSession?
+    private(set) var previewOrigin: TimeInterval?
+    private(set) var browse: PlayerBrowseState?
+    private(set) var heldPosition: TimeInterval?
+    @ObservationIgnored private let listeningStore = PlayerListeningStore.shared
+    @ObservationIgnored private var previewResumesPlayback = false
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
     var preferences: UserPreferences {
         didSet { preferencesSubject.send(preferences) }
     }
@@ -225,6 +232,8 @@ public class PlayerViewModel {
     func retire() async {
         guard !isRetired else { return }
         isRetired = true
+        endPractice()
+        endPreview(restoring: true)
         restorationTask?.cancel()
         remoteSyncTask?.cancel()
         chapterSleepTimerTask?.cancel()
@@ -243,8 +252,22 @@ public class PlayerViewModel {
             .receive(on: RunLoop.main)
             .sink { [weak self] snapshot in
                 guard let self else { return }
-                let previousBookId = self.playbackSnapshot.currentBook?.stableId
+                let previous = self.playbackSnapshot
+                let previousBookId = previous.currentBook?.stableId
                 self.playbackSnapshot = snapshot
+                if previous.isPlaying, snapshot.isPlaying, !snapshot.isLoading, !previous.isLoading,
+                   let book = snapshot.currentBook, book.stableId == previousBookId,
+                   self.practice == nil, self.previewOrigin == nil, self.duration > 0,
+                   !book.isPodcastEpisode, ClubReadingStop.isAvailable(to: self.profileSession),
+                   let stop = ClubReadingStopStore.shared.stop(for: book.stableId, profileID: self.profileSession.profile.id),
+                   stop.pausesPlayback,
+                   ClubReadingStop.reached(previous: previous.position, current: snapshot.position, stop: stop.fraction * self.duration) {
+                    self.playbackController.pause()
+                    #if os(iOS)
+                    PlatformHaptics.impact(.medium)
+                    UIAccessibility.post(notification: .announcement, argument: "Paused at your club stopping point")
+                    #endif
+                }
                 if let book = snapshot.currentBook, book.stableId != previousBookId {
                     self.handlePlaybackBookChange(book: book)
                 }
@@ -424,6 +447,16 @@ public class PlayerViewModel {
             .store(in: &cancellables)
 
         progressSubject
+            .receive(on: RunLoop.main)
+            .sink { [weak self] time in
+                guard let self, self.previewOrigin == nil, let practice = self.practice, practice.repeating,
+                      self.playbackSnapshot.currentBook?.stableId == practice.bookStableId,
+                      let target = practice.wrappedPosition(for: time) else { return }
+                self.playbackController.seek(to: target)
+            }
+            .store(in: &cancellables)
+
+        progressSubject
             .debounce(for: .seconds(5), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 self?.saveProgress()
@@ -491,7 +524,16 @@ public class PlayerViewModel {
     }
 
     private func handlePlaybackBookChange(book: Book) {
+        if let practice, practice.bookStableId != book.stableId {
+            self.practice = nil
+        }
+        endPreview(restoring: false)
+        browse = nil
+        heldPosition = listeningStore.heldPosition(for: book.stableId, profileID: profileSession.profile.id)
         bookmarks = mergedBookmarks(for: book)
+        if book.source == .enveLibrary, profileSession.serverSyncEnabled {
+            Task { await syncBookOrbitBookmarks(book: book) }
+        }
         currentBookWasRestored = false
         restoredBook = nil
         restoredProgress = 0
@@ -567,6 +609,192 @@ public class PlayerViewModel {
 
     private func noteUserDrivenPlayback() {
         userDrivenBookId = playbackSnapshot.currentBook?.stableId
+    }
+
+    private var protectedPosition: TimeInterval {
+        practice?.entryPosition ?? previewOrigin ?? progress
+    }
+
+    func beginPractice() {
+        guard practice == nil, isPlaybackLoaded, let book = playbackSnapshot.currentBook else { return }
+        let start = previewOrigin ?? progress
+        let playing = previewOrigin == nil ? isPlaying : previewResumesPlayback
+        endPreview(restoring: true)
+        browse = nil
+        practice = PlayerPracticeSession(
+            bookStableId: book.stableId,
+            entryPosition: start,
+            entrySpeed: playbackSpeed,
+            rate: playbackSpeed,
+            wasPlaying: playing
+        )
+    }
+
+    func markPracticeStart(narration: PlayerNarrationMap? = nil) {
+        practice?.markStart(narration?.sentence(at: progress)?.start ?? progress)
+    }
+
+    func markPracticeEnd(narration: PlayerNarrationMap? = nil) {
+        practice?.markEnd(narration?.sentence(at: progress)?.end ?? progress)
+    }
+
+    func setPracticeLoop(_ span: ClosedRange<TimeInterval>) {
+        practice?.markStart(span.lowerBound)
+        practice?.markEnd(span.upperBound)
+    }
+
+    func setPracticeRate(_ rate: Double) {
+        guard practice != nil else { return }
+        let clamped = min(max(rate, Double(AppConstants.Playback.minSpeed)), Double(AppConstants.Playback.maxSpeed))
+        practice?.rate = clamped
+        playbackController.setPlaybackRate(clamped)
+    }
+
+    func playPracticeLoop() {
+        guard let practice, let loop = practice.loop else { return }
+        self.practice?.repeating = true
+        playbackController.setPlaybackRate(practice.rate)
+        playbackController.seek(to: loop.lowerBound)
+        playbackController.play()
+    }
+
+    func practiceSkip(forward: Bool, step: PlayerSkipStep, narration: PlayerNarrationMap?) {
+        guard isPlaybackLoaded else { return }
+        let boundaries = step == .chapter ? chapterList().map(\.start) : narration?.boundaries(for: step) ?? []
+        let target = PlayerSkipStep.target(from: progress, forward: forward, step: step, boundaries: boundaries, duration: duration)
+        if practice == nil {
+            seek(to: target)
+        } else {
+            playbackController.seek(to: target)
+        }
+    }
+
+    func endPractice() {
+        guard let session = practice else { return }
+        practice = nil
+        guard playbackSnapshot.currentBook?.stableId == session.bookStableId else { return }
+        if !session.wasPlaying { playbackController.pause() }
+        playbackController.setPlaybackRate(session.entrySpeed)
+        seek(to: session.entryPosition)
+    }
+
+    func previewResume(at position: TimeInterval) {
+        guard practice == nil, isPlaybackLoaded else { return }
+        previewTask?.cancel()
+        if previewOrigin == nil {
+            previewOrigin = progress
+            previewResumesPlayback = isPlaying
+        }
+        playbackController.seek(to: position)
+        playbackController.play()
+        previewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.endPreview(restoring: true)
+        }
+    }
+
+    func endPreview(restoring: Bool) {
+        previewTask?.cancel()
+        previewTask = nil
+        guard let origin = previewOrigin else { return }
+        previewOrigin = nil
+        guard restoring else { return }
+        if !previewResumesPlayback { playbackController.pause() }
+        playbackController.seek(to: origin)
+    }
+
+    func resume(from position: TimeInterval) {
+        endPreview(restoring: false)
+        seek(to: position)
+        playbackController.play()
+    }
+
+    func resumeOptions(narration: PlayerNarrationMap? = nil, now: Date = Date()) -> (choices: [PlayerResumeChoice], sleep: PlayerSleepRecovery?) {
+        guard let book = activeBook else { return ([], nil) }
+        let stored = profileSession.bookProgress.loadProgress(for: book)
+        let sleep = PlayerResumePlanner.sleepRecovery(
+            state: profileSession.playerState.loadSleepTimer(),
+            bookIds: [book.id, book.stableId],
+            bookmarks: bookmarks,
+            sleepStarts: listeningStore.sleepStarts(for: book.stableId, profileID: profileSession.profile.id)
+        )
+        let saved = previewOrigin ?? stored?.progress ?? activePlaybackTime
+        let choices = PlayerResumePlanner.choices(
+            savedPosition: saved,
+            lastListened: stored.map { Date(timeIntervalSince1970: $0.lastUpdated) },
+            now: now,
+            chapters: chapterList(),
+            sleep: sleep,
+            lastParagraph: narration?.lastCompletedParagraph(before: saved)
+        )
+        return (choices, sleep)
+    }
+
+    func browseTimeline(to position: TimeInterval) {
+        guard practice == nil, isPlaybackLoaded, let book = playbackSnapshot.currentBook else { return }
+        let target = duration > 0 ? min(max(position, 0), duration) : max(position, 0)
+        if browse?.bookStableId == book.stableId {
+            browse?.position = target
+            return
+        }
+        let createsHold = heldPosition == nil
+        if createsHold { setHeldPosition(progress) }
+        browse = PlayerBrowseState(bookStableId: book.stableId, position: target, createdHold: createsHold)
+    }
+
+    func followAudio() {
+        guard let browse else { return }
+        self.browse = nil
+        if browse.createdHold { setHeldPosition(nil) }
+    }
+
+    func catchUpToAudio() {
+        browse = nil
+        setHeldPosition(nil)
+    }
+
+    func returnToHeld() {
+        guard let held = heldPosition else { return }
+        browse = nil
+        setHeldPosition(nil)
+        seek(to: held)
+    }
+
+    func playFromBrowse() {
+        guard let browse else { return }
+        self.browse = nil
+        seek(to: browse.position)
+        playbackController.play()
+    }
+
+    func markBrowsePracticeStart() {
+        guard let position = browse?.position else { return }
+        browse?.practiceStart = position
+    }
+
+    @discardableResult
+    func practiceBrowsedSpan() -> Bool {
+        guard let browse, let span = browse.practiceSpan else { return false }
+        if browse.createdHold { setHeldPosition(nil) }
+        beginPractice()
+        setPracticeLoop(span)
+        return practice?.loop != nil
+    }
+
+    func holdPlace() {
+        setHeldPosition(progress)
+    }
+
+    func clearHeldPlace() {
+        if browse?.createdHold == true { browse = nil }
+        setHeldPosition(nil)
+    }
+
+    private func setHeldPosition(_ position: TimeInterval?) {
+        heldPosition = position
+        guard let book = activeBook else { return }
+        listeningStore.setHeldPosition(position, for: book.stableId, profileID: profileSession.profile.id)
     }
 
     func setPlaybackSpeed(_ speed: Double) {
@@ -725,16 +953,18 @@ public class PlayerViewModel {
 
         chapters = book.chapters ?? []
         currentChapter = activeChapter(at: activePlaybackTime, book: book)
+        heldPosition = listeningStore.heldPosition(for: book.stableId, profileID: profileSession.profile.id)
     }
 
     private func syncBookOrbitBookmarks(book: Book) async {
-        guard book.source == .bookOrbit,
-            let provider = providerConnections.provider(for: book.providerId) as? BookOrbitProvider
+        guard book.source.usesLibraryAPI,
+            let provider = providerConnections.provider(for: book.providerId) as? LibraryServiceProvider
         else { return }
         guard profileSession.isOwner else { return }
-        _ = await BookOrbitReaderArtifactSync.shared.sync(book: book, provider: provider)
+        _ = await profileSession.bookOrbitArtifacts.sync(book: book, provider: provider)
         let merged = profileSession.readerArtifacts.loadBookmarks(bookId: book.stableId)
-        await MainActor.run { bookmarks = merged }
+        guard activeBook?.stableId == book.stableId else { return }
+        bookmarks = merged
     }
 
     @discardableResult
@@ -794,8 +1024,8 @@ public class PlayerViewModel {
                 }
             }
         }
-        if book.source == .bookOrbit {
-            if profileSession.isOwner { BookOrbitReaderArtifactSync.shared.enqueueBookmarkUpsert(book: book, localId: newBookmark.id) }
+        if book.source.usesLibraryAPI {
+            if profileSession.isOwner { profileSession.bookOrbitArtifacts.enqueueBookmarkUpsert(book: book, localId: newBookmark.id) }
             Task { await syncBookOrbitBookmarks(book: book) }
         }
 
@@ -837,8 +1067,12 @@ public class PlayerViewModel {
                 }
             }
         }
-        if let book = activeBook, book.source == .bookOrbit, let remoteID = bookmark.remoteID {
-            if profileSession.isOwner { BookOrbitReaderArtifactSync.shared.enqueueBookmarkDelete(book: book, remoteId: remoteID) }
+        if let book = activeBook, book.source.usesLibraryAPI, profileSession.isOwner {
+            if book.source == .enveLibrary, let id = UUID(uuidString: bookmark.id) {
+                profileSession.bookOrbitArtifacts.enqueueAudioBookmarkDelete(book: book, clientId: id)
+            } else if let remoteID = bookmark.remoteID {
+                profileSession.bookOrbitArtifacts.enqueueBookmarkDelete(book: book, remoteId: remoteID)
+            }
             Task { await syncBookOrbitBookmarks(book: book) }
         }
     }
@@ -886,8 +1120,8 @@ public class PlayerViewModel {
                 }
             }
         }
-        if let book = activeBook, book.source == .bookOrbit {
-            if profileSession.isOwner { BookOrbitReaderArtifactSync.shared.enqueueBookmarkUpsert(book: book, localId: updatedBookmark.id) }
+        if let book = activeBook, book.source.usesLibraryAPI {
+            if profileSession.isOwner { profileSession.bookOrbitArtifacts.enqueueBookmarkUpsert(book: book, localId: updatedBookmark.id) }
             Task { await syncBookOrbitBookmarks(book: book) }
         }
     }
@@ -956,6 +1190,7 @@ public class PlayerViewModel {
         let wallClockSeconds = chapterTimerRemainingWallClockSeconds(target: targetPosition)
         sleepTimerRemainingSeconds = wallClockSeconds
         sleepTimer = Date().addingTimeInterval(wallClockSeconds)
+        recordSleepStart()
         startChapterSleepTimerTask()
         AppLogger.player.info(
             "[SleepTimer] Starting end-of-\(label)-chapter timer: target=\(targetPosition)s, progress=\(self.progress)s, speed=\(self.playbackSpeed)x, wallClock=\(wallClockSeconds)s"
@@ -1030,6 +1265,12 @@ public class PlayerViewModel {
         state.timerStartedDate = Date()
         state.lastDurationMinutes = minutes
         profileSession.playerState.saveSleepTimer(state)
+        recordSleepStart()
+    }
+
+    private func recordSleepStart() {
+        guard let book = activeBook else { return }
+        listeningStore.recordSleepStart(at: activePlaybackTime, for: book.stableId, profileID: profileSession.profile.id)
     }
 
     func stopSleepTimer() {
@@ -1131,7 +1372,7 @@ public class PlayerViewModel {
         guard preferences.autoSyncProgress else { return }
 
         guard !sessionService.ownsABSSession(for: currentBook) else { return }
-        progressService.startProgressSync(currentBook: currentBook, isPlaying: isPlaying) { [weak self] in self?.progress ?? 0 }
+        progressService.startProgressSync(currentBook: currentBook, isPlaying: isPlaying) { [weak self] in self?.protectedPosition ?? 0 }
     }
 
     private func stopProgressSync() {
@@ -1164,7 +1405,7 @@ public class PlayerViewModel {
     private func syncABSSessionListening() async {
         let pending = sessionService.pendingTimeListened
         let delivered = await sessionService.syncABSSession(
-            for: currentBook, progress: progress, duration: duration, timeListened: pending
+            for: currentBook, progress: protectedPosition, duration: duration, timeListened: pending
         )
         if delivered {
             sessionService.pendingTimeListened = max(0, sessionService.pendingTimeListened - pending)
@@ -1219,7 +1460,7 @@ public class PlayerViewModel {
     }
 
     private func saveProgress() {
-        guard !activePlaybackOwnsProgressPersistence else { return }
+        guard !activePlaybackOwnsProgressPersistence, practice == nil, previewOrigin == nil else { return }
         guard let book = playbackSnapshot.currentBook, book.stableId == userDrivenBookId,
             progress > 0, duration > 0
         else { return }

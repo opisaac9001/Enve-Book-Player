@@ -28,6 +28,7 @@ final class ReaderOpenCoordinator {
     @ObservationIgnored private let linkedProgress: LinkedBookProgressCoordinator
     @ObservationIgnored private let present: (Book) -> Void
     @ObservationIgnored private let pullRemoteProgress: (Book) async -> Void
+    @ObservationIgnored private let localProgressWait: TimeInterval
     @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var requestedBookID: String?
     @ObservationIgnored private var preparedAsset: (bookID: String, owner: String)?
@@ -40,12 +41,14 @@ final class ReaderOpenCoordinator {
         linkedProgress: LinkedBookProgressCoordinator = .shared,
         present: ((Book) -> Void)? = nil,
         profileSession: ProfileSession = .owner,
-        pullRemoteProgress: ((Book) async -> Void)? = nil
+        pullRemoteProgress: ((Book) async -> Void)? = nil,
+        localProgressWait: TimeInterval = 0.25
     ) {
         self.profileSession = profileSession
         self.appState = appState
         self.downloads = downloads
         self.linkedProgress = linkedProgress
+        self.localProgressWait = localProgressWait
         self.pullRemoteProgress = pullRemoteProgress ?? { [unowned profileSession] book in
             guard profileSession.isOwner, profileSession.serverSyncEnabled, !profileSession.isRetired,
                 KOReaderSyncService.shared.config.autoSyncEnabled
@@ -72,13 +75,15 @@ final class ReaderOpenCoordinator {
         cancelCurrentRequest(removeActivity: true, preservingPreparedBookID: book.uniqueId)
         self.readingSequence = readingSequence?.contains(book.uniqueId) == true ? readingSequence : nil
 
-        guard requiresPreparation(book) else {
+        let hasLocalFile = downloads.existingReaderAsset(for: book)?.isFileURL == true
+        guard requiresPreparation(book, hasLocalFile: hasLocalFile) else {
             requestedBookID = book.uniqueId
             requestTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let resolved = await self.resolveLinkedProgress(
                     for: book,
-                    requestedLocator: requestedLocator
+                    requestedLocator: requestedLocator,
+                    hasLocalFile: hasLocalFile
                 )
                 guard !Task.isCancelled, self.requestedBookID == book.uniqueId else { return }
                 self.present(resolved)
@@ -184,14 +189,14 @@ final class ReaderOpenCoordinator {
         }
     }
 
-    private func requiresPreparation(_ book: Book) -> Bool {
+    private func requiresPreparation(_ book: Book, hasLocalFile: Bool) -> Bool {
         if book.source == .local || book.isComic || book.isReadAloudBook {
             return false
         }
         if appState.providerConnections.capability(ServerPageProvider.self, for: book)?.canStreamPages(for: book) == true {
             return false
         }
-        if downloads.existingReaderAsset(for: book) != nil {
+        if hasLocalFile {
             return false
         }
         if GrimmoryEpubStreaming.isEligible(book) {
@@ -205,7 +210,8 @@ final class ReaderOpenCoordinator {
 
     private func resolveLinkedProgress(
         for book: Book,
-        requestedLocator: String?
+        requestedLocator: String?,
+        hasLocalFile: Bool = false
     ) async -> Book {
         if let requestedLocator {
             var requested = book
@@ -250,7 +256,13 @@ final class ReaderOpenCoordinator {
             return requested
         }
 
-        await pullRemoteProgress(book)
+        if hasLocalFile, book.mediaType == .ebook, !book.isComic, !book.hasEPUB3MediaOverlay {
+            _ = try? await PlaybackStartupDeadline.run(seconds: localProgressWait) { [pullRemoteProgress] in
+                await pullRemoteProgress(book)
+            }
+        } else {
+            await pullRemoteProgress(book)
+        }
         guard !Task.isCancelled, !profileSession.isRetired else { return book }
         await linkedProgress.reconcilePair(for: book)
         if let current = appState.bookInMemory(uniqueId: book.uniqueId) {

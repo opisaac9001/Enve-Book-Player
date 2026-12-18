@@ -37,6 +37,70 @@ final class WebStoryImportUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The observatory")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The atlas")).firstMatch.exists)
         record(app, name: "Imported web story in reader contents")
+        let profiles = app.buttons["reader-presets-button"].firstMatch
+        XCTAssertTrue(profiles.waitForExistence(timeout: 5))
+        profiles.tap()
+        XCTAssertTrue(app.textFields["reader-presets-name"].firstMatch.waitForExistence(timeout: 10))
+        record(app, name: "Reading profiles")
+    }
+
+    @MainActor
+    func testMarkdownPreviewAllowsMergingChapters() {
+        let app = launchImport()
+        let paste = app.buttons["web-import-text"].firstMatch
+        reveal(paste, in: app)
+        paste.tap()
+        let markdown = app.buttons["Markdown"].firstMatch
+        XCTAssertTrue(markdown.waitForExistence(timeout: 5))
+        markdown.tap()
+        let editor = app.textViews["text-import-editor"].firstMatch
+        editor.tap()
+        editor.typeText("# River\n\n## One\nNorth bank.\n\n## Two\nSouth bank.")
+        let preview = app.buttons["text-import-preview"].firstMatch
+        if !preview.isHittable { app.swipeUp() }
+        preview.tap()
+        let merge = app.buttons["Merge chapter 2 into the previous chapter"].firstMatch
+        XCTAssertTrue(merge.waitForExistence(timeout: 10))
+        if !merge.isHittable { app.swipeUp() }
+        merge.tap()
+        XCTAssertTrue(merge.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["text-import-confirm"].firstMatch.exists)
+        record(app, name: "Merged Markdown chapters")
+    }
+
+    @MainActor
+    func testEditorSplitsAndReordersChaptersBeforeImport() {
+        let app = launchImport()
+        let paste = app.buttons["web-import-text"].firstMatch
+        reveal(paste, in: app)
+        paste.tap()
+        let editor = app.textViews["text-import-editor"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("Harbor lights.\n\nThe tide turned at dusk.")
+        let preview = app.buttons["text-import-preview"].firstMatch
+        if !preview.isHittable { app.swipeUp() }
+        preview.tap()
+        let edit = app.buttons["Edit chapter 1"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        let split = app.buttons["text-import-split"].firstMatch
+        XCTAssertTrue(split.waitForExistence(timeout: 5))
+        split.tap()
+        let point = app.buttons["Start the new chapter at: The tide turned at dusk."].firstMatch
+        XCTAssertTrue(point.waitForExistence(timeout: 5))
+        point.tap()
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "2 of 2 chapters")).firstMatch.waitForExistence(timeout: 5))
+        let down = app.buttons["Move chapter 1 down"].firstMatch
+        if !down.isHittable { app.swipeUp() }
+        down.tap()
+        XCTAssertTrue(app.buttons["Move chapter 2 down"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Move chapter 2 down"].firstMatch.isEnabled)
+        let destination = app.segmentedControls["text-import-destination"].buttons["Existing book"].firstMatch
+        if !destination.isHittable { app.swipeUp() }
+        XCTAssertTrue(destination.exists)
+        record(app, name: "Split and reordered chapters in the import editor")
     }
 
     @MainActor
@@ -93,17 +157,20 @@ final class WebStoryImportUITests: XCTestCase {
         let success = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "1 book added to your library.")).firstMatch
         XCTAssertTrue(success.waitForExistence(timeout: 45))
         app.buttons["Done"].firstMatch.tap()
-        openBook(named: "New Life as a Max Level Archmage", in: app)
+        let environment = ProcessInfo.processInfo.environment
+        let title = environment["ENVE_WEB_IMPORT_LIVE_TITLE"] ?? "New Life as a Max Level Archmage"
+        let chapterTitle = environment["ENVE_WEB_IMPORT_LIVE_CHAPTER"] ?? "1 - Vivisari"
+        openBook(named: title, in: app)
         let contents = app.buttons["Contents"].firstMatch
         if !contents.isHittable {
             app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
         }
         XCTAssertTrue(contents.waitForExistence(timeout: 10))
         contents.tap()
-        let chapter = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "1 - Vivisari")).firstMatch
+        let chapter = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", chapterTitle)).firstMatch
         XCTAssertTrue(chapter.waitForExistence(timeout: 30))
         chapter.tap()
-        XCTAssertTrue(app.webViews.staticTexts["1 - Vivisari"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.webViews.staticTexts[chapterTitle].firstMatch.waitForExistence(timeout: 20))
         record(app, name: "Live Royal Road chapter opened in Enve")
     }
 
@@ -148,8 +215,17 @@ final class WebStoryImportUITests: XCTestCase {
     @MainActor
     private func openBook(named title: String, in app: XCUIApplication) {
         let library = app.scrollViews["library-screen"].firstMatch
-        let book = library.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
-        XCTAssertTrue(book.waitForExistence(timeout: 20))
+        let book = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        if !book.waitForExistence(timeout: 3) {
+            let search = app.buttons["Search the library"].firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            search.tap()
+            let field = app.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText(title + "\n")
+        }
+        XCTAssertTrue(book.waitForExistence(timeout: 40))
         for _ in 0..<10 where !book.isHittable || book.frame.maxY > app.windows.firstMatch.frame.height * 0.75 {
             library.swipeUp()
         }
@@ -176,7 +252,7 @@ final class WebStoryImportUITests: XCTestCase {
         ] + arguments
         app.launch()
         let add = app.buttons["Add books"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 40))
+        XCTAssertTrue(add.waitForExistence(timeout: 75))
         add.tap()
         app.buttons["Import from link"].tap()
         XCTAssertTrue(app.textFields["web-import-url"].waitForExistence(timeout: 10))

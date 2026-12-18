@@ -8,6 +8,7 @@ struct JournalReadingStatsScreen: View {
     @Environment(JournalReadingStatsModel.self) private var model
     @State private var loaded = false
     @State private var countsByPages = false
+    @State private var goalLedger = ReadingGoalLedger()
 
     var body: some View {
         ScrollView {
@@ -15,10 +16,7 @@ struct JournalReadingStatsScreen: View {
                 JournalScreenHeader(overline: "The reading ledger", title: "Reading")
 
                 if loaded {
-                    JournalReadingGoalCard(
-                        store: (profileSession ?? .owner).readingGoal,
-                        dailySeconds: model.snapshot.dailySecondsRead
-                    )
+                    JournalReadingGoalCard(store: (profileSession ?? .owner).readingGoal, ledger: goalLedger)
                 }
 
                 if !loaded {
@@ -49,6 +47,9 @@ struct JournalReadingStatsScreen: View {
         .task {
             await model.refresh()
             loaded = true
+        }
+        .task(id: model.snapshot.dailySecondsRead) {
+            goalLedger = await ReadingGoalLedger.load(session: profileSession ?? .owner)
         }
         .onAppear { model.startLiveUpdates() }
         .onDisappear { model.stopLiveUpdates() }

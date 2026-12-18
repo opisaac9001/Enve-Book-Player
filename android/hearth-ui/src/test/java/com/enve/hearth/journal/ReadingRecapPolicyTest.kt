@@ -269,7 +269,7 @@ class ReadingRecapPolicyTest {
                 "Most time with: The Fifth Season",
                 "Top author: N. K. Jemisin",
             ).joinToString("\n"),
-            ReadingRecapFormat.shareText(recap, Locale.US),
+            ReadingRecapFormat.shareText(recap, Locale.US, emptyList()),
         )
     }
 

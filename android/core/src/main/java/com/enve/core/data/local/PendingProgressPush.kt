@@ -10,7 +10,7 @@ import com.enve.core.data.model.BookSource
 
 @Entity(
     tableName = "pending_progress_push",
-    primaryKeys = ["source", "connectionKey", "bookId"],
+    primaryKeys = ["source", "connectionKey", "bookId", "mediaType"],
 )
 data class PendingProgressPush(
     val bookId: String,
@@ -36,15 +36,15 @@ interface PendingProgressPushDao {
     @Query("SELECT * FROM pending_progress_push ORDER BY createdAt ASC")
     suspend fun getAll(): List<PendingProgressPush>
 
-    @Query("SELECT * FROM pending_progress_push WHERE bookId = :bookId AND source = :source AND connectionKey = :connectionKey LIMIT 1")
-    suspend fun get(bookId: String, source: String, connectionKey: String): PendingProgressPush?
+    @Query("SELECT * FROM pending_progress_push WHERE bookId = :bookId AND source = :source AND connectionKey = :connectionKey AND mediaType = :mediaType LIMIT 1")
+    suspend fun get(bookId: String, source: String, connectionKey: String, mediaType: String): PendingProgressPush?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: PendingProgressPush)
 
     @androidx.room.Transaction
     suspend fun upsertUnlessNewer(item: PendingProgressPush) {
-        val current = get(item.bookId, item.source, item.connectionKey)
+        val current = get(item.bookId, item.source, item.connectionKey, item.mediaType)
         if (current == null || current.createdAt <= item.createdAt) upsert(item)
     }
 

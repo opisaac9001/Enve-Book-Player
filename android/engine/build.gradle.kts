@@ -133,6 +133,7 @@ dependencies {
     implementation(project(":local"))
     implementation(project(":plex"))
     implementation(project(":bookorbit"))
+    implementation(project(":envelibrary"))
     implementation(project(":silo"))
 
     implementation("org.nanohttpd:nanohttpd:2.3.1")

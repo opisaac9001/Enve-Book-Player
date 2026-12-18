@@ -393,6 +393,7 @@ struct JournalSessionRow: View {
         case .plex: "Plex"
         case .jellyfin: "Jellyfin"
         case .hardcover: "Hardcover"
+        case .enveLibrary: "Enve Library"
         case .bookOrbit: "BookOrbit"
         }
     }

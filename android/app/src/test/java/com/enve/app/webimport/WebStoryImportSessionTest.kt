@@ -91,7 +91,7 @@ class WebStoryImportSessionTest {
         session.preview(local("/index.html"))
         awaitReady(session)
 
-        session.import(WebStoryScope.WHOLE_STORY) { commits.incrementAndGet() }
+        session.import(WebStoryScope.WHOLE_STORY) { "book-${commits.incrementAndGet()}" }
         withTimeout(10_000) { stalled.await() }
         session.cancel()
 
@@ -111,7 +111,7 @@ class WebStoryImportSessionTest {
         session.preview(local("/index.html"))
         awaitReady(session)
 
-        session.import(WebStoryScope.WHOLE_STORY) { commits.incrementAndGet() }
+        session.import(WebStoryScope.WHOLE_STORY) { "book-${commits.incrementAndGet()}" }
         val failed = withTimeout(10_000) {
             session.state.first { it is WebStoryImportUiState.Ready && it.error != null }
         } as WebStoryImportUiState.Ready
@@ -128,7 +128,7 @@ class WebStoryImportSessionTest {
         session.preview(local("/index.html"))
         awaitReady(session)
 
-        session.import(WebStoryScope.WHOLE_STORY) { file -> file.copyTo(File(library, "book.epub")) }
+        session.import(WebStoryScope.WHOLE_STORY) { file -> file.copyTo(File(library, "book.epub")).name }
         val saved = withTimeout(10_000) { session.state.first { it is WebStoryImportUiState.Saved } } as WebStoryImportUiState.Saved
         assertEquals(2, saved.chapters)
         assertTrue(epubEntries(File(library, "book.epub")).text("OEBPS/chapter-0002.xhtml").contains("Chapter 22."))
@@ -144,7 +144,7 @@ class WebStoryImportSessionTest {
         val ready = awaitReady(session)
         assertTrue(ready.preview is WebStoryPreview.Page)
 
-        session.import(WebStoryScope.WHOLE_STORY) { file -> file.copyTo(File(library, "page.epub")) }
+        session.import(WebStoryScope.WHOLE_STORY) { file -> file.copyTo(File(library, "page.epub")).name }
         withTimeout(10_000) { session.state.first { it is WebStoryImportUiState.Saved } }
         assertTrue(epubEntries(File(library, "page.epub")).text("OEBPS/chapter-0001.xhtml").contains("Signed-in text."))
         assertEquals(0, server.requestCount)

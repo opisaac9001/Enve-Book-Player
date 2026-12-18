@@ -9,6 +9,7 @@ struct SyncSnapshot: Sendable {
     let lastUpdate: Date
     let isFinished: Bool
     let source: String
+    var isExplicitReset = false
 }
 
 func freshestEbookProgressBook(captured: Book, cached: Book?) -> Book {
@@ -32,7 +33,7 @@ final class PerBookSerialQueue {
         for task in tasks { await task.value }
     }
 
-    func enqueue(bookId: String, operation: @escaping () async -> Void) async {
+    func enqueue(bookId: String, cancelWithCaller: Bool = false, operation: @escaping () async -> Void) async {
         guard !isRetired else { return }
         let prior = active[bookId]
         let token = UUID()
@@ -44,7 +45,11 @@ final class PerBookSerialQueue {
         }
         active[bookId] = task
         tokens[bookId] = token
-        await task.value
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            if cancelWithCaller { task.cancel() }
+        }
         if tokens[bookId] == token {
             active[bookId] = nil
             tokens[bookId] = nil
@@ -101,6 +106,9 @@ final class SyncCoordinator {
         self.serialQueue = serialQueue
         pendingSyncFlusher.onValidationFailure = { [weak self] bookId, message in
             self?.emit(.pushFailed(bookId: bookId, error: message, retryable: false))
+        }
+        pendingSyncFlusher.onSupersededPosition = { [weak self] position in
+            _ = await self?.applyLibraryPosition(position)
         }
         pendingSyncFlusher.onDownloadedConflict = { [weak self] stableId, serverPosition in
             guard let self, !self.isRetired else { return }
@@ -246,6 +254,7 @@ final class SyncCoordinator {
                 duration: duration,
                 updatedAt: book.lastUpdate.timeIntervalSince1970,
                 domainRaw: domain.usesEbookProgress ? "ebook" : "audiobook",
+                ebookFileID: book.source == .enveLibrary && domain == .ebook ? book.audioFileIno : nil,
                 progress: progress,
                 locator: locator,
                 isFinished: isFinished,
@@ -411,10 +420,23 @@ final class SyncCoordinator {
         domain: ProgressSyncDomain,
         excludingProvider: Bool = false
     ) async {
-        guard allowsServerSync else { return }
+        let generation = profileSession.pendingBookEdits.resetGeneration
+        func hasPendingReset() -> Bool {
+            guard let provider = profileSession.appState.getProvider(book.providerId) else { return false }
+            return profileSession.pendingBookEdits.hasGrimmoryReset(for: book, connection: provider.connection, since: generation)
+        }
+        guard allowsServerSync, !hasPendingReset() else { return }
         let bookId = book.stableId
 
         emit(.pullStarted(bookId: bookId))
+
+        func canContinuePull() -> Bool {
+            guard allowsServerSync, !hasPendingReset() else {
+                emit(.pullCompleted(bookId: bookId, applied: false))
+                return false
+            }
+            return true
+        }
 
         if book.isStorytellerReadAloud && domain.usesEbookProgress {
             do {
@@ -426,9 +448,9 @@ final class SyncCoordinator {
                     emit(.pullCompleted(bookId: bookId, applied: false))
                     return
                 }
-                guard allowsServerSync else { return }
-                await applySnapshot(snapshot, to: book, usesEbookProgress: true)
-                emit(.pullCompleted(bookId: bookId, applied: true))
+                guard canContinuePull() else { return }
+                let applied = await applySnapshot(snapshot, to: book, usesEbookProgress: true)
+                emit(.pullCompleted(bookId: bookId, applied: applied))
             } catch {
                 emit(.pullFailed(bookId: bookId, error: error.localizedDescription))
             }
@@ -442,7 +464,10 @@ final class SyncCoordinator {
         #if os(iOS)
         if !excludingProvider, domain.usesEbookProgress, profileSession.progress.syncProgressToServer,
            let target = await profileSession.engine.grimmoryUploads.linkedBook(for: book) {
-            guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook" else { return }
+            guard profileSession.pendingSync.entries[target.stableId]?.domainRaw != "ebook" else {
+                emit(.pullCompleted(bookId: bookId, applied: false))
+                return
+            }
             if let sink = profileSession.registry.sinks(applicableTo: target, domain: domain)
                 .first(where: { $0.id == ProviderSyncSink.identifier }),
                let snapshot = try? await sink.pull(book: target, domain: domain) {
@@ -451,7 +476,7 @@ final class SyncCoordinator {
         }
         #endif
         for sink in sinks {
-            guard allowsServerSync else { return }
+            guard canContinuePull() else { return }
             do {
                 if let snap = try await sink.pull(book: book, domain: domain) {
                     snapshots.append(snap)
@@ -462,7 +487,7 @@ final class SyncCoordinator {
             }
         }
 
-        guard allowsServerSync else { return }
+        guard canContinuePull() else { return }
         guard let snapshot = pickFreshest(snapshots) else {
             emit(.pullCompleted(bookId: bookId, applied: false))
             return
@@ -471,6 +496,11 @@ final class SyncCoordinator {
         let localProgress: Double
         let localDate: Date
         let usesEbookProgress = domain.usesEbookProgress
+        if snapshot.isExplicitReset {
+            let applied = await applyLibraryReset(for: book, domain: domain, at: snapshot.lastUpdate)
+            emit(.pullCompleted(bookId: bookId, applied: applied))
+            return
+        }
         if usesEbookProgress {
             localProgress = book.canonicalEbookProgress
             localDate = book.lastUpdate
@@ -498,8 +528,8 @@ final class SyncCoordinator {
             AppLogger.sync.info(
                 "[SyncCoordinator] Pulling \(snapshot.source) progress (\(Int(snapshot.progress * 100))%) for bookDiagnosticID=\(DiagnosticLogSanitizer.identifier(for: book.stableId))"
             )
-            await applySnapshot(snapshot, to: book, usesEbookProgress: usesEbookProgress)
-            emit(.pullCompleted(bookId: bookId, applied: true))
+            let applied = await applySnapshot(snapshot, to: book, usesEbookProgress: usesEbookProgress)
+            emit(.pullCompleted(bookId: bookId, applied: applied))
         case .push:
             AppLogger.sync.info(
                 "[SyncCoordinator] Local newer, pushing (\(Int(localProgress * 100))%) for bookDiagnosticID=\(DiagnosticLogSanitizer.identifier(for: book.stableId))"
@@ -524,8 +554,8 @@ final class SyncCoordinator {
                 AppLogger.sync.info(
                     "[SyncCoordinator] Confirmed intentional \(snapshot.source) rewind for bookDiagnosticID=\(DiagnosticLogSanitizer.identifier(for: book.stableId))"
                 )
-                await applySnapshot(snapshot, to: book, usesEbookProgress: usesEbookProgress)
-                emit(.pullCompleted(bookId: bookId, applied: true))
+                let applied = await applySnapshot(snapshot, to: book, usesEbookProgress: usesEbookProgress)
+                emit(.pullCompleted(bookId: bookId, applied: applied))
             case .echo, .dismissed:
                 emit(.pullCompleted(bookId: bookId, applied: false))
             case .notRewind, .unconfirmed:
@@ -617,6 +647,12 @@ final class SyncCoordinator {
         forceImmediate: Bool = false
     ) async {
         guard allowsServerSync else { return }
+        var book = book
+        if book.source == .enveLibrary, let saved = profileSession.bookProgress.loadProgress(for: book),
+            abs(saved.progress - position) < 1
+        {
+            book.lastUpdate = Date(timeIntervalSince1970: saved.lastUpdated)
+        }
         let duration = book.duration ?? 0
         let update = ProgressUpdate(
             book: book,
@@ -779,18 +815,26 @@ final class SyncCoordinator {
         if snapshots.count == 1 { return first }
         let dates = snapshots.map { $0.lastUpdate }
         let span = (dates.max() ?? Date()).timeIntervalSince(dates.min() ?? Date())
-        if span < 2 {
+        if span < 2, !snapshots.contains(where: { $0.isExplicitReset }) {
             return snapshots.max { $0.progress < $1.progress }
         }
         return snapshots.max { $0.lastUpdate < $1.lastUpdate }
     }
 
+    @discardableResult
     func applySnapshot(
         _ snapshot: SyncSnapshot,
         to book: Book,
         usesEbookProgress: Bool
-    ) async {
-        guard !isRetired, profileSession.appState.bookInMemory(stableId: book.stableId) != nil else { return }
+    ) async -> Bool {
+        guard !isRetired, profileSession.appState.bookInMemory(stableId: book.stableId) != nil else { return false }
+        let edits = profileSession.pendingBookEdits
+        let generation = edits.resetGeneration
+        func resetInvalidatedSnapshot() -> Bool {
+            guard book.source == .booklore, let provider = profileSession.appState.getProvider(book.providerId) else { return false }
+            return edits.hasGrimmoryReset(for: book, connection: provider.connection, since: generation)
+        }
+        guard !resetInvalidatedSnapshot() else { return false }
         if usesEbookProgress {
             #if os(iOS)
             let clearsMissingLocator = book.source == .booklore || !profileSession.engine.grimmoryUploads.connectedCopies(of: book).isEmpty
@@ -814,7 +858,7 @@ final class SyncCoordinator {
                     resolvedLocator = loc
                 }
             }
-            guard !isRetired else { return }
+            guard !isRetired, !resetInvalidatedSnapshot() else { return false }
             let narratedAudioTime = EpubLocationBridge.narratedAudioTime(from: resolvedLocator)
             let updatedBook = profileSession.appState.mutateBook(stableId: book.stableId) { updated in
                 updated.ebookProgress = snapshot.progress
@@ -906,6 +950,7 @@ final class SyncCoordinator {
                 )
             }
         }
+        return true
     }
 
     private func performPush(
@@ -956,6 +1001,14 @@ final class SyncCoordinator {
         // Until the user picks a side, pushing would overwrite the position they may still choose.
         if update.domain.usesEbookProgress, profileSession.ebookConflicts.contains(stableId: bookId) { return }
 
+        let edits = profileSession.bookEdits
+        let reset = book.source == .booklore ? edits.pendingEdit(for: book, kind: .readStatus) : nil
+        if let reset, reset.value == .grimmoryReset {
+            guard book.lastUpdate.timeIntervalSince1970 > reset.editedAt,
+                update.progress > 0 || update.positionSeconds > 0 || update.isFinished
+            else { return }
+        }
+
         let sinks = profileSession.registry.sinks(applicableTo: book, domain: update.domain)
             .filter { !providerOnly || $0.id == ProviderSyncSink.identifier }
         let providerSink = sinks.first { $0.id == ProviderSyncSink.identifier }
@@ -971,7 +1024,15 @@ final class SyncCoordinator {
             guard let self, self.allowsServerSync,
                 pendingSync.downloadedProgressResolution(for: bookId) == resolution
             else { return }
+            if book.source == .booklore,
+                edits.pendingEdit(for: book, kind: .readStatus)?.revision != reset?.revision,
+                edits.status(for: book, kind: .readStatus) == .localReset
+            {
+                self.emit(.pushCompleted(bookId: bookId), recordsHistory: false)
+                return
+            }
             var providerSucceeded = false
+            let pendingAtSend = pendingSync.entries[bookId]
             var providerError: Error?
             var anySinkSucceeded = false
 
@@ -993,6 +1054,7 @@ final class SyncCoordinator {
                 } catch {
                     if sink.id == ProviderSyncSink.identifier {
                         providerError = error
+                        if error is LibraryProgressSuperseded { break }
                     } else {
                         AppLogger.sync.error(
                             "[SyncCoordinator] Sink '\(sink.id)' push failed for bookDiagnosticID=\(DiagnosticLogSanitizer.identifier(for: book.stableId)): \(error.localizedDescription)"
@@ -1002,7 +1064,7 @@ final class SyncCoordinator {
             }
 
             guard self.allowsServerSync else { return }
-            if anySinkSucceeded {
+            if anySinkSucceeded, !(providerError is LibraryProgressSuperseded) {
                 profileSession.rewindTracker.recordOutboundWrite(
                     key: RemoteProgressWriteKey(book: book, domain: update.domain),
                     progress: update.progress,
@@ -1012,7 +1074,20 @@ final class SyncCoordinator {
             }
 
             guard pendingSync.downloadedProgressResolution(for: bookId) == resolution else { return }
-            if let conflict = providerError as? DownloadedProgressConflict {
+            if let superseded = providerError as? LibraryProgressSuperseded {
+                if let position = superseded.position, position.domain == update.domain,
+                    position.submitted.stableId == bookId, pendingSync.entries[bookId] == pendingAtSend
+                {
+                    await self.applyLibraryPosition(position)
+                }
+                if let pending = pendingSync.entries[bookId], pending.domain == update.domain,
+                    pending.updatedAt <= book.lastUpdate.timeIntervalSince1970,
+                    pending == pendingAtSend
+                {
+                    pendingSync.remove(stableId: bookId)
+                }
+                emit(.pushFailed(bookId: bookId, error: superseded.localizedDescription, retryable: false))
+            } else if let conflict = providerError as? DownloadedProgressConflict {
                 enqueuePendingSync(
                     book: book, position: update.positionSeconds, duration: book.duration ?? 0,
                     serverItemId: book.partKey ?? book.id, isFinished: update.isFinished
@@ -1044,6 +1119,9 @@ final class SyncCoordinator {
                     )
                 }
             } else if hasProviderSync && providerSucceeded {
+                if let reset, reset.value == .grimmoryReset {
+                    edits.store.acknowledge(reset)
+                }
                 if let pending = pendingSync.entries[bookId],
                     pending.domain == update.domain,
                     pending.updatedAt <= book.lastUpdate.timeIntervalSince1970
@@ -1059,6 +1137,61 @@ final class SyncCoordinator {
                 self.emit(.pushCompleted(bookId: bookId), recordsHistory: false)
             }
         }
+    }
+
+    func applyLibraryReset(for book: Book, domain: ProgressSyncDomain, at timestamp: Date) async -> Bool {
+        guard book.source == .enveLibrary, book.mediaType == (domain.usesEbookProgress ? .ebook : .audiobook),
+            timestamp >= book.lastUpdate, profileSession.pendingSync.entries[book.stableId] == nil
+        else { return false }
+        return await applyLibraryPosition(
+            .init(submitted: book, fileID: book.audioFileIno, progress: 0, locator: nil, updatedAt: timestamp,
+                isReset: true, duration: domain.usesEbookProgress ? 0 : book.duration ?? 0),
+            knownThrough: timestamp
+        )
+    }
+
+    @discardableResult
+    private func applyLibraryPosition(_ position: LibraryProgressSuperseded.Position, knownThrough: Date? = nil) async -> Bool {
+        let submitted = position.submitted
+        let cutoff = knownThrough ?? submitted.lastUpdate
+        let stableID = submitted.stableId
+        let pending = profileSession.pendingSync.entries[stableID]
+        if let pending, pending.domain != position.domain || pending.updatedAt > cutoff.timeIntervalSince1970 { return false }
+
+        func unchanged(_ book: Book) -> Bool {
+            book.stableId == stableID && book.providerId == submitted.providerId && book.source == .enveLibrary
+                && book.audioFileIno == position.fileID && book.matchesLibraryFiles(of: submitted)
+                && book.lastUpdate.timeIntervalSince1970 <= cutoff.timeIntervalSince1970
+        }
+
+        guard allowsServerSync, let stored = await profileSession.bookStore.book(stableId: stableID),
+            allowsServerSync, profileSession.pendingSync.entries[stableID] == pending, unchanged(stored)
+        else { return false }
+        let current = profileSession.appState.bookInMemory(stableId: stableID) ?? stored
+        guard unchanged(current) else { return false }
+        if let local = profileSession.progress.progress(forUniqueId: current.uniqueId),
+            local.lastUpdate > cutoff
+        { return false }
+
+        if position.domain == .audiobook, let cached = profileSession.bookProgress.loadProgress(for: current),
+            cached.lastUpdated > cutoff.timeIntervalSince1970
+        { return false }
+
+        let reset = position.isReset
+        let finished = position.progress >= Book.finishedProgressThreshold
+        let progress = UserMediaProgress(
+            id: "\(current.source.rawValue)-\(current.id)", libraryItemId: current.id,
+            providerId: current.providerId, episodeId: nil, currentTime: position.positionSeconds,
+            progress: position.progress, isFinished: finished, duration: position.duration,
+            lastUpdate: position.updatedAt,
+            ebookProgress: position.domain == .ebook ? position.progress : nil, epubLocator: position.locator
+        )
+        let status = reset ? "UNREAD" : (finished ? "READ" : "READING")
+        await profileSession.progress.applyAuthoritativeServerActivity(
+            [(progress, current, !reset && current.hideFromContinue, position.locator, status)],
+            knownThrough: cutoff
+        )
+        return true
     }
 
     private func buildProgressUpdate(

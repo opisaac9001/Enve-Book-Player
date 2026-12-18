@@ -25,6 +25,7 @@ import com.enve.app.ui.screens.loadOrExtractComicPages
 import com.enve.app.ui.screens.readComicArchiveDirection
 import com.enve.app.ui.screens.pageIndexFromProgress
 import com.enve.app.ui.screens.commandReaderPage
+import com.enve.app.ui.screens.libraryReaderPage
 import com.enve.app.ui.screens.parseSavedPage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -409,7 +410,7 @@ class ComicReaderViewModel @Inject constructor(
         val current = _state.value
         if (bookId.isNotBlank() && current.pages.isNotEmpty() && movedSinceOpen) {
             val progress = comicReadProgress(current.currentPage, current.pages.size, pageEntries)
-            val locator = buildPageLocator(format, current.currentPage)
+            val locator = buildPageLocator(format, current.currentPage, bookSource)
             val now = System.currentTimeMillis()
             bookCacheDao.updateUnifiedProgress(bookId, bookConnectionId, progress, -1L, locator, now)
             if (aggregatorRepository.serverSyncEnabled) database.pendingProgressPushDao().upsert(com.enve.core.data.local.PendingProgressPush(
@@ -430,7 +431,7 @@ class ComicReaderViewModel @Inject constructor(
         if (bookId.isBlank() || current.pages.isEmpty() || !movedSinceOpen) return
         val totalPages = current.pages.size
         val percentage = comicReadProgress(current.currentPage, totalPages, pageEntries)
-        val locator = buildPageLocator(format, current.currentPage)
+        val locator = buildPageLocator(format, current.currentPage, bookSource)
         viewModelScope.launch {
             try {
                 if (bookConnectionId == null && bookSource == BookSource.GRIMMORY) {
@@ -458,27 +459,33 @@ class ComicReaderViewModel @Inject constructor(
 
         val fromArgs = parseSavedPage(argsLocator, format).coerceAtLeast(0)
         val cached = bookCacheDao.getByIdAndConnection(bookId, bookConnectionId)
-            ?: bookCacheDao.getById(bookId)
-        val pending = database.pendingProgressPushDao().get(bookId, bookSource.name, bookConnectionId.orEmpty())
+            ?: if (bookSource == BookSource.ENVE_LIBRARY) null else bookCacheDao.getById(bookId)
+        val pending = database.pendingProgressPushDao().get(bookId, bookSource.name, bookConnectionId.orEmpty(), "EBOOK")
         commandReaderPage(cached, pending, format, lastIndex + 1, currentBookKey(), bookSource.name, bookConnectionId)?.let { return it }
         val fromLocal = cached?.epubLocator
             ?.let { parseSavedPage(it, format).coerceAtLeast(0) }
             ?: 0
         val fromLocalProgress = cached?.let { pageIndexFromProgress(it.epubProgress ?: it.readProgress, lastIndex + 1) } ?: 0
         val localPage = maxOf(fromArgs, fromLocal, fromLocalProgress).coerceIn(0, lastIndex)
-        if (!includeServer) return localPage
+        if (!includeServer) return if (bookSource == BookSource.ENVE_LIBRARY) {
+            libraryReaderPage(format, lastIndex + 1, cached, argsLocator, null)
+        } else localPage
         val serverSnapshot = try {
             val stub = Book(
                 id = bookId,
                 title = "",
                 source = bookSource,
                 connectionId = bookConnectionId,
+                epubLocator = cached?.epubLocator ?: argsLocator,
             )
             aggregatorRepository.fetchEbookProgress(stub).getOrNull()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
             null
+        }
+        if (bookSource == BookSource.ENVE_LIBRARY) {
+            return libraryReaderPage(format, lastIndex + 1, cached, argsLocator, serverSnapshot)
         }
         val fromServer = serverSnapshot?.locatorJson
             ?.let { parseSavedPage(it, format).coerceAtLeast(0) }

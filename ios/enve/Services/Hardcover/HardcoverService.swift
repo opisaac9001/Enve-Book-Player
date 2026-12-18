@@ -2,7 +2,9 @@ import Foundation
 import Logging
 
 public final class HardcoverService: Sendable {
-    public static let shared = HardcoverService()
+    public static let shared = HardcoverService(tokenProvider: {
+        HardcoverSyncService.hasProfileAccess ? SettingsManager.shared.hardcoverApiKey : nil
+    })
 
     private let baseURL = URL(string: "https://api.hardcover.app/v1/graphql")!
     private let userIdCache = UserIdCache()
@@ -861,7 +863,7 @@ public final class HardcoverService: Sendable {
         }
     }
 
-    private func performQuery<T: Decodable>(
+    func performQuery<T: Decodable>(
         _ query: String,
         variables: [String: Any]? = nil
     ) async throws -> T {
@@ -993,6 +995,133 @@ public final class HardcoverService: Sendable {
             },
             authors: authorsFinal
         )
+    }
+}
+
+extension HardcoverService {
+    func transferBooks() async throws -> [HardcoverTransferBook] {
+        let account = try transferAccount()
+        let userId = try await cachedUserId()
+        try ensureTransferAccount(account)
+        let userBooks = try await transferPages(HardcoverTransferQuery.userBooks, account: account) {
+            (page: HardcoverTransferPayload.UserBooksPage) in try page.rows()
+        }
+        let reads = try await transferPages(HardcoverTransferQuery.reads, variables: ["userId": userId], account: account) {
+            (page: HardcoverTransferPayload.ReadsPage) in page.userBookReads
+        }
+        let listBooks = try await transferPages(HardcoverTransferQuery.listBooks, variables: ["userId": userId], account: account) {
+            (page: HardcoverTransferPayload.ListBooksPage) in page.listBooks
+        }
+        return HardcoverTransferCatalog.books(userBooks: userBooks, reads: reads, listBooks: listBooks)
+    }
+
+    func transferBook(id: Int) async throws -> HardcoverTransferBook? {
+        let account = try transferAccount()
+        let userId = try await cachedUserId()
+        let snapshot: HardcoverTransferPayload.Snapshot = try await performQuery(
+            HardcoverTransferQuery.single, variables: ["bookId": id, "userId": userId]
+        )
+        try ensureTransferAccount(account)
+        guard let owner = snapshot.me.first else { throw HardcoverError.invalidResponse }
+        return HardcoverTransferCatalog.books(
+            userBooks: owner.userBooks.filter { $0.bookId == id },
+            reads: snapshot.userBookReads,
+            listBooks: snapshot.listBooks.filter { $0.bookId == id }
+        ).first { $0.id == id }
+    }
+
+    func transferRating(userBookId: Int, rating: Double) async throws {
+        guard rating.isFinite, (0.5...5).contains(rating) else { throw HardcoverTransferError.invalidValue }
+        let response: HardcoverTransferPayload.UserBookWrite = try await performQuery(
+            HardcoverTransferQuery.updateUserBook, variables: ["id": userBookId, "object": ["rating": rating]]
+        )
+        try response.confirmed(id: userBookId) { $0.rating.map { abs($0 - rating) < 0.001 } ?? false }
+    }
+
+    // Hardcover has no per-review visibility, so the entry is made private together with the review.
+    func transferReview(userBookId: Int, review: String) async throws {
+        guard !review.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw HardcoverTransferError.invalidValue }
+        let object: [String: Any] = ["review_markdown": review, "privacy_setting_id": Self.privatePrivacySetting]
+        let response: HardcoverTransferPayload.UserBookWrite = try await performQuery(
+            HardcoverTransferQuery.updateUserBook, variables: ["id": userBookId, "object": object]
+        )
+        try response.confirmed(id: userBookId) { $0.privacySettingId == Self.privatePrivacySetting && $0.reviewMarkdown == review }
+    }
+
+    func transferStatus(id: Int, status: Int) async throws {
+        guard HardcoverReadingStatus(rawValue: status) != nil else { throw HardcoverTransferError.invalidStatus }
+        let account = try transferAccount()
+        let target: HardcoverTransferPayload.StatusTarget = try await performQuery(
+            HardcoverTransferQuery.statusTarget, variables: ["bookId": id]
+        )
+        try ensureTransferAccount(account)
+        guard let owner = target.me.first else { throw HardcoverError.invalidResponse }
+        let response: HardcoverTransferPayload.UserBookWrite
+        if let existing = owner.userBooks.first {
+            guard existing.statusId != status else { return }
+            response = try await performQuery(
+                HardcoverTransferQuery.updateUserBook, variables: ["id": existing.id, "object": ["status_id": status]]
+            )
+            try response.confirmed(id: existing.id) { $0.statusId == status }
+        } else {
+            let today = HardcoverDateFormatter.todayString()
+            let object: [String: Any] = ["book_id": id, "status_id": status, "date_added": today, "user_date": today]
+            response = try await performQuery(HardcoverTransferQuery.insertUserBook, variables: ["object": object])
+            try response.confirmed(id: nil) { $0.statusId == status }
+        }
+    }
+
+    func transferProgress(id: Int, editionId: Int, progress: Double) async throws {
+        guard progress.isFinite, (0...1).contains(progress) else { throw HardcoverTransferError.invalidValue }
+        let account = try transferAccount()
+        let target: HardcoverTransferPayload.ProgressTarget = try await performQuery(
+            HardcoverTransferQuery.progressTarget, variables: ["bookId": id, "editionId": editionId]
+        )
+        try ensureTransferAccount(account)
+        let plan = try HardcoverTransferProgressPlan(bookId: id, editionId: editionId, progress: progress, target: target)
+        let response: HardcoverTransferPayload.ReadWrite
+        if let readId = plan.readId {
+            response = try await performQuery(HardcoverTransferQuery.updateRead, variables: ["id": readId, "object": plan.readInput])
+        } else {
+            var input = plan.readInput
+            input["started_at"] = HardcoverDateFormatter.todayString()
+            response = try await performQuery(
+                HardcoverTransferQuery.insertRead, variables: ["userBookId": plan.userBookId, "object": input]
+            )
+        }
+        try response.confirm(plan)
+    }
+
+    private static let privatePrivacySetting = 3
+
+    private func transferAccount() throws -> String {
+        guard let token = tokenProvider(), !token.isEmpty else { throw HardcoverError.noApiKey }
+        return token
+    }
+
+    private func ensureTransferAccount(_ token: String) throws {
+        guard tokenProvider() == token else { throw CancellationError() }
+    }
+
+    private func transferPages<Page: Decodable, Row>(
+        _ query: String,
+        variables: [String: Any] = [:],
+        account: String,
+        rows: (Page) throws -> [Row]
+    ) async throws -> [Row] {
+        var collected: [Row] = []
+        var offset = 0
+        while true {
+            var pageVariables = variables
+            pageVariables["limit"] = HardcoverTransferQuery.pageSize
+            pageVariables["offset"] = offset
+            let page: Page = try await performQuery(query, variables: pageVariables)
+            try ensureTransferAccount(account)
+            let pageRows = try rows(page)
+            collected += pageRows
+            guard pageRows.count == HardcoverTransferQuery.pageSize else { return collected }
+            offset += pageRows.count
+        }
     }
 }
 

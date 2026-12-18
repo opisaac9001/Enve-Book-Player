@@ -3,11 +3,13 @@ import SwiftUI
 
 enum HearthClubDestination: Identifiable {
     case all, club(ClubOrigin, String)
+    case library(LibraryClubSource, Int)
 
     var id: String {
         switch self {
         case .all: "all"
         case .club(let origin, let id): origin.id + "|" + id
+        case .library(let source, let id): source.id.uuidString + "|" + String(id)
         }
     }
 }
@@ -27,7 +29,10 @@ struct HearthClubBooks: View {
 
     var body: some View {
         let stores = connections.signedInStores
-        if !stores.isEmpty {
+        let sources = LibraryClubSource.available(in: session)
+        if !sources.isEmpty {
+            LibraryClubShelf(sources: sources, session: session, revision: connections.agendaRevision, open: open)
+        } else if !stores.isEmpty {
             let current = stores.flatMap { store in
                 store.clubSummaries.filter { $0.currentTitle != nil }.map { Entry(store: store, club: $0) }
             }
@@ -149,6 +154,8 @@ struct HearthClubSheet: View {
         switch destination {
         case .all:
             ClubsHomeScreen(connections: connections, session: session)
+        case .library(let source, let clubID):
+            ClubsHomeScreen(connections: connections, session: session, initialSource: source, initialClubID: clubID)
         case .club(let origin, let id):
             NavigationStack {
                 if let store = connections.store(for: origin), let account = store.account {

@@ -12,7 +12,7 @@ struct RejectedContentScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
+            overline: "Books & metadata",
             title: "Rejected content",
             subtitle: store.entries.isEmpty ? nil : "\(store.entries.count) item\(store.entries.count == 1 ? "" : "s") could not be imported."
         ) {

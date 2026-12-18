@@ -3,6 +3,7 @@ import SwiftUI
 struct JournalServicesScreen: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.mantelInset) private var mantelInset
+    @Environment(\.profileSession) private var profileSession
 
     @Environment(JournalHubModel.self) private var model
     @State private var loaded = false
@@ -18,6 +19,15 @@ struct JournalServicesScreen: View {
                     JournalLoadingNote(text: "Calling on the services…")
                 } else {
                     sourcePicker
+                    if let profileSession {
+                        ForEach(profileSession.providerConnections.connections.filter {
+                            $0.type == .enveLibrary && $0.isConnected && !$0.isArchived
+                        }) { connection in
+                            if let provider = profileSession.providerConnections.provider(for: connection.id) as? EnveLibraryProvider {
+                                EnveLibraryReadingGoalCard(provider: provider, sourceName: connection.name)
+                            }
+                        }
+                    }
                     if model.isLoading {
                         JournalLoadingNote(text: "Still hearing from your servers…")
                     }
@@ -84,7 +94,7 @@ struct JournalServicesScreen: View {
             }
             if BookOrbitAccess.isAvailable {
                 Divider()
-                Button("BookOrbit") { showingBookOrbit = true }
+                Button("Server insights") { showingBookOrbit = true }
             }
         } label: {
             HStack(spacing: 8) {

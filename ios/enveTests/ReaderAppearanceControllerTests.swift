@@ -44,7 +44,7 @@ struct ReaderAppearanceControllerTests {
         #expect(controller.preferredColorScheme == nil)
     }
 
-    @Test func pendingAppearanceChangesPersistOnlyTheLatestValue() {
+    @Test func appearancePersistsImmediatelyWhileRenderingOnlyTheLatestValue() {
         var persisted: [ClassicReaderAppearance] = []
         var applied: [ClassicReaderAppearance] = []
         let controller = ReaderAppearanceController(
@@ -56,10 +56,11 @@ struct ReaderAppearanceControllerTests {
 
         controller.appearance.fontSize = 1.1
         controller.appearance.fontSize = 1.2
+        #expect(persisted.map(\.fontSize) == [1.1, 1.2])
+        #expect(applied.isEmpty)
         controller.flushPendingUpdate()
 
-        #expect(persisted.count == 1)
-        #expect(persisted.last?.fontSize == 1.2)
+        #expect(persisted.count == 2)
         #expect(applied.count == 1)
         #expect(applied.last?.fontSize == 1.2)
     }

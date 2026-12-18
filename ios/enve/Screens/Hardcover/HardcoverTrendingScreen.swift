@@ -70,6 +70,7 @@ struct HardcoverTrendingScreen: View {
                             .foregroundStyle(hearth.text)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
+                        HardcoverAvailabilityBadge(bookID: book.id)
                         if let author = book.author {
                             Text(author)
                                 .font(.hearthCaption)

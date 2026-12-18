@@ -85,7 +85,7 @@ final class RecentlyPlayedSyncService: RecentlyPlayedSyncing {
         let progressBackends = providerConnections.allBackends().filter {
             $0.enabled && $0.type == .audiobookshelf
         }
-        let strategyConnectionCount = [ProviderType.booklore, .storyteller, .bookOrbit, .komga, .silo, .jellyfin, .emby, .plex, .kavita, .opds]
+        let strategyConnectionCount = [ProviderType.booklore, .storyteller, .enveLibrary, .bookOrbit, .komga, .silo, .jellyfin, .emby, .plex, .kavita, .opds]
             .reduce(0) { $0 + providerConnections.activeConnections(of: $1).count }
 
         guard !progressBackends.isEmpty || strategyConnectionCount > 0 else {

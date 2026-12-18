@@ -6,6 +6,147 @@ final class ReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testSearchOpensAtReadingPosition() throws {
+        let app = try launchReader(startNarration: false)
+        let search = app.buttons["Search"].firstMatch
+        if !search.isHittable {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        let field = app.textFields["Find in this book…"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("narrator\n")
+        let toggle = app.switches["Hide unread"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Your place'")).firstMatch.waitForExistence(timeout: 12))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        attachScreenshot(app, name: "search-hide-unread")
+    }
+
+    @MainActor
+    func testCopyChapterRangeFromContents() throws {
+        let app = try launchReader(startNarration: false)
+        openContents(app)
+        app.buttons["Copy chapters"].firstMatch.tap()
+        let whole = app.switches["Whole book"].firstMatch
+        XCTAssertTrue(whole.waitForExistence(timeout: 5))
+        whole.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "From,")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Copy text"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Copied to clipboard."].firstMatch.waitForExistence(timeout: 10))
+        attachScreenshot(app, name: "copy-chapters")
+    }
+
+    @MainActor
+    func testBilingualReadingFromCurrentPage() throws {
+        guard #available(iOS 18, *) else { throw XCTSkip("Translation sessions require iOS 18") }
+        let app = try launchReader(startNarration: false)
+        openReaderMenu(app)
+        let bilingual = app.buttons["Bilingual reading"].firstMatch
+        XCTAssertTrue(bilingual.waitForExistence(timeout: 5))
+        bilingual.tap()
+        XCTAssertTrue(app.buttons["Next page"].firstMatch.waitForExistence(timeout: 8))
+        let passage = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Edge selection remains"))
+        XCTAssertTrue(passage.firstMatch.waitForExistence(timeout: 10))
+        attachScreenshot(app, name: "bilingual-current-page")
+        app.buttons["Language packs"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 5))
+        attachScreenshot(app, name: "language-packs")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Previous page"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testTranslationVisibilitySurvivesRelaunch() throws {
+        guard #available(iOS 18, *) else { throw XCTSkip("Translation sessions require iOS 18") }
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+
+        func openBilingualReader() {
+            let more = app.buttons["More"].firstMatch
+            XCTAssertTrue(more.waitForExistence(timeout: 45))
+            more.tap()
+            let bilingual = app.buttons["Bilingual reading"].firstMatch
+            XCTAssertTrue(bilingual.waitForExistence(timeout: 5))
+            bilingual.tap()
+            XCTAssertTrue(app.buttons["Next page"].firstMatch.waitForExistence(timeout: 8))
+        }
+
+        openBilingualReader()
+        let hide = app.buttons["Hide translations"].firstMatch
+        let show = app.buttons["Show translations"].firstMatch
+        let wasVisible = hide.exists
+        let restore = wasVisible ? show : hide
+        (wasVisible ? hide : show).tap()
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        openBilingualReader()
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        restore.tap()
+    }
+
+    @MainActor
+    func testReaderWithoutTranslationSupport() throws {
+        try verifyLegacyReaderTranslation(selectionOnly: false)
+    }
+
+    @MainActor
+    func testReaderWithSelectionTranslationOnly() throws {
+        guard #available(iOS 17.4, *) else { throw XCTSkip("Selection translation requires iOS 17.4") }
+        try verifyLegacyReaderTranslation(selectionOnly: true)
+    }
+
+    @MainActor
+    private func verifyLegacyReaderTranslation(selectionOnly: Bool) throws {
+        let mode = selectionOnly ? "selection" : "none"
+        let app = try launchReader(startNarration: false, arguments: ["--reader-translation=\(mode)"])
+        openReaderMenu(app)
+        XCTAssertTrue(app.buttons["Read to me"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Bilingual reading"].firstMatch.exists)
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)).tap()
+        dismissReaderControls(app)
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).press(forDuration: 1)
+        let actions = app.buttons["More annotation styles"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        XCTAssertTrue(app.buttons["Search Wikipedia"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["Translate"].firstMatch.exists, selectionOnly)
+        XCTAssertFalse(app.buttons["Bilingual reading"].firstMatch.exists)
+        attachScreenshot(app, name: "selection-\(mode)")
+    }
+
+    @MainActor
+    func testVocabularyExplainsBilingualReadingRequirement() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-imagineScreen", "vocabulary", "--reader-translation=selection"]
+        app.launch()
+        let settings = app.buttons["Vocabulary settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 40))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["Study settings"].firstMatch.waitForExistence(timeout: 8))
+        app.swipeUp()
+        let guidance = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Bilingual reading and language packs require iOS 18")).firstMatch
+        XCTAssertTrue(guidance.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Language packs"].firstMatch.exists)
+        attachScreenshot(app, name: "bilingual-version-requirement")
+    }
+
+    @MainActor
+    private func openReaderMenu(_ app: XCUIApplication) {
+        dismissReaderControls(app)
+        let more = app.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForNonExistence(timeout: 10))
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+    }
+
+    @MainActor
     func testLibraryReaderBookmarksAndNotesPersistAfterRestart() throws {
         guard ProcessInfo.processInfo.environment["ENVE_LIBRARY_READER_UI"] == "1" else {
             throw XCTSkip("Requires a dedicated simulator with the imported reader-interaction fixture")
@@ -313,7 +454,7 @@ final class ReaderInteractionUITests: XCTestCase {
         let window = app.windows.firstMatch
         let appearance = app.buttons["Appearance"].firstMatch
         // Checking `exists` while the opening chrome is fading out races its auto-hide.
-        waitForInitialChromeToHide(app)
+        dismissReaderControls(app)
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
         XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         appearance.tap()
@@ -371,7 +512,8 @@ final class ReaderInteractionUITests: XCTestCase {
         let app = try launchReader(startNarration: false, fixtureName: "reader-scrolling")
         let window = app.windows.firstMatch
         let appearance = app.buttons["Appearance"].firstMatch
-        XCTAssertTrue(app.buttons["Contents"].firstMatch.waitForNonExistence(timeout: 10))
+        dismissReaderControls(app)
+        XCTAssertFalse(app.buttons["Contents"].firstMatch.exists)
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         appearance.tap()
@@ -445,7 +587,8 @@ final class ReaderInteractionUITests: XCTestCase {
         // The elapsed-time bound assumes 1x; speed persists across launches and other tests change it.
         let app = try launchReader(startNarration: false, fixtureName: "reader-navigation", arguments: ["-readAloud.speed", "1"])
         let window = app.windows.firstMatch
-        XCTAssertTrue(app.buttons["Contents"].firstMatch.waitForNonExistence(timeout: 10))
+        dismissReaderControls(app)
+        XCTAssertFalse(app.buttons["Contents"].firstMatch.exists)
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
         app.buttons["Appearance"].firstMatch.tap()
         let mode = app.buttons[scrolled ? "Scrolled" : "Paged"].firstMatch
@@ -573,7 +716,8 @@ final class ReaderInteractionUITests: XCTestCase {
     @MainActor
     func testReadAloudPageTurnPreferencePersistsAfterReopening() throws {
         let app = try launchReader(startNarration: false)
-        XCTAssertTrue(app.buttons["Contents"].firstMatch.waitForNonExistence(timeout: 10))
+        dismissReaderControls(app)
+        XCTAssertFalse(app.buttons["Contents"].firstMatch.exists)
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let more = app.buttons["More"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 5))
@@ -800,10 +944,7 @@ final class ReaderInteractionUITests: XCTestCase {
         let window = app.windows.firstMatch
         let progress = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
         let center = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-        // The first tap cancels the initial auto-hide timer. Then explicitly show
-        // chrome regardless of whether that tap began with it visible or hidden.
-        center.tap()
-        if !progress.waitForExistence(timeout: 2) { center.tap() }
+        if !progress.exists { center.tap() }
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         let initialPosition = progress.value as? String
         XCTAssertNotNil(initialPosition)
@@ -918,7 +1059,7 @@ final class ReaderInteractionUITests: XCTestCase {
             "-bookIntelligence.librarianBackend", "server",
             "-bookIntelligence.librarianServerURL", "invalid://unconfigured"
         ])
-        waitForInitialChromeToHide(app)
+        dismissReaderControls(app)
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
 
         let librarian = app.buttons["Reader.Librarian"].firstMatch
@@ -937,10 +1078,7 @@ final class ReaderInteractionUITests: XCTestCase {
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).press(forDuration: 1)
         let toolbar = app.descendants(matching: .any)["reader-annotation-toolbar"].firstMatch
         XCTAssertTrue(toolbar.waitForExistence(timeout: 5))
-        var labels = ["Yellow highlight", "Highlight colors", "Note", "Copy", "Define", "More annotation styles"]
-        if app.windows.firstMatch.frame.width >= 370 {
-            labels.append("Who is this?")
-        }
+        let labels = ["Yellow highlight", "Highlight colors", "Note", "Share", "Define", "More annotation styles"]
         var frames: [CGRect] = []
         for label in labels {
             let control = toolbar.descendants(matching: .any)[label].firstMatch
@@ -955,12 +1093,44 @@ final class ReaderInteractionUITests: XCTestCase {
                 XCTAssertFalse(frame.insetBy(dx: 0.5, dy: 0.5).intersects(other), "Annotation controls overlap")
             }
         }
+        toolbar.descendants(matching: .any)["More annotation styles"].firstMatch.tap()
+        let copy = app.buttons["Copy"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        let librarian = app.buttons["Who is this?"].firstMatch
+        if librarian.exists { XCTAssertTrue(librarian.isHittable) }
+        copy.tap()
+        XCTAssertTrue(toolbar.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testHighlightUndoRedoInReader() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).press(forDuration: 1)
+        let mark = app.buttons["Yellow highlight"].firstMatch
+        XCTAssertTrue(mark.waitForExistence(timeout: 6))
+        mark.tap()
+        let undo = app.buttons["Undo mark"].firstMatch
+        if !undo.waitForExistence(timeout: 2) {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        }
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        undo.tap()
+        let redo = app.buttons["Redo mark"].firstMatch
+        XCTAssertTrue(redo.isEnabled)
+        XCTAssertFalse(undo.isEnabled)
+        redo.tap()
+        XCTAssertTrue(undo.isEnabled)
+        XCTAssertFalse(redo.isEnabled)
+        attachScreenshot(app, name: "markup-history")
+        undo.tap()
     }
 
     @MainActor
     func testReadiumNoteReferencesOpenTheFootnoteSheet() throws {
         let app = try launchReader(startNarration: false, fixtureName: "reader-footnotes")
-        waitForInitialChromeToHide(app)
+        dismissReaderControls(app)
 
         for (reference, body) in [("[1]", "Role footnote body text."), ("[2]", "Endnote body text.")] {
             let link = app.webViews.links[reference].firstMatch
@@ -981,51 +1151,368 @@ final class ReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    func testFoliateNoteReferenceAndInternalLinkKeepAWayBack() throws {
-        let app = try launchReader(startNarration: false, fixtureName: "reader-footnotes", arguments: ["--reader-engine=foliate"])
-        waitForInitialChromeToHide(app)
-        let link = app.webViews.links["[1]"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 10))
-        link.tap()
-        let close = app.webViews.buttons["Close footnote"].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "The note popup needs an accessible close button")
-        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
-        XCTAssertFalse(
-            app.descendants(matching: .any)["reader-progress-slider"].waitForExistence(timeout: 1.5),
-            "Tapping a note reference must not also toggle the reader chrome"
-        )
-        attachScreenshot(app, name: "foliate-footnote")
-        close.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
-        app.terminate()
-        try verifyInternalLinkReturn(arguments: ["--reader-engine=foliate"])
+    private func launchCurlReader() throws -> XCUIApplication {
+        let appearance = Data(#"{"pageTurnAnimation":"curl","scrollEnabled":false}"#.utf8)
+        let hex = appearance.map { String(format: "%02x", $0) }.joined()
+        return try launchReader(startNarration: false, arguments: ["-enve.ebookReaderAppearance.v2", "<\(hex)>"])
     }
 
     @MainActor
-    func testFoliateOpenDyslexicOverridesPublisherFonts() throws {
-        let app = try launchReader(
-            startNarration: false,
-            fixtureName: "reader-footnotes",
-            arguments: ["--reader-engine=foliate", "--probe-reader-font"]
-        )
-        let probe = app.descendants(matching: .any)["reader-font-probe"].firstMatch
-        let finished = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == true AND NOT (label == %@)", "pending"),
-            object: probe
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 20), .completed)
-        let result = probe.label
-        let components = result.split(separator: "|", omittingEmptySubsequences: false)
-        XCTAssertEqual(components.count, 2, result)
-        let family = components.first.map { $0.replacingOccurrences(of: "\"", with: "") }
-        XCTAssertTrue(family?.hasPrefix("Enve OpenDyslexic,") == true, "Publisher inline font won: \(result)")
-        XCTAssertTrue(components.last?.contains("loaded") == true, "The bundled OpenDyslexic face did not load: \(result)")
+    func testEpubCurlTracksAngledDragsAcrossThePage() throws {
+        let app = try launchCurlReader()
+        defer { app.terminate() }
+        let progress = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        let window = app.windows.firstMatch
+        let atStart = NSPredicate(format: "value ENDSWITH %@", " · 0%")
+        XCTAssertTrue(atStart.evaluate(with: progress))
+
+        let middle = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: -4, dy: 170)))
+        XCTAssertTrue(atStart.evaluate(with: progress))
+
+        // A slow drag of one third of the page should turn even with no release velocity.
+        for (from, to, returns) in [
+            (CGVector(dx: 0.67, dy: 0.36), CGVector(dx: 0.34, dy: 0.51), false),
+            (CGVector(dx: 0.12, dy: 0.68), CGVector(dx: 0.45, dy: 0.53), true),
+        ] {
+            window.coordinate(withNormalizedOffset: from).press(
+                forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: to),
+                withVelocity: .slow, thenHoldForDuration: 0.35
+            )
+            let expected = returns ? atStart : NSCompoundPredicate(notPredicateWithSubpredicate: atStart)
+            let settled = XCTNSPredicateExpectation(predicate: expected, object: progress)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
+        }
+
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Yellow highlight"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testEpubCurlReturnsToTheOriginalPage() throws {
+        let app = try launchCurlReader()
+        defer { app.terminate() }
+        let progress = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        let window = app.windows.firstMatch
+        let right = window.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.69))
+        let left = window.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.61))
+        // The time remaining can appear after the first turn, even at the original position.
+        let atStart = NSPredicate(format: "value ENDSWITH %@", " · 0%")
+        XCTAssertTrue(atStart.evaluate(with: progress))
+        right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0.1)
+        let changed = XCTNSPredicateExpectation(predicate: NSCompoundPredicate(notPredicateWithSubpredicate: atStart), object: progress)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        left.press(forDuration: 0.05, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0.1)
+        let restored = XCTNSPredicateExpectation(predicate: atStart, object: progress)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
+
+        right.tap()
+        let tapped = XCTNSPredicateExpectation(predicate: NSCompoundPredicate(notPredicateWithSubpredicate: atStart), object: progress)
+        XCTAssertEqual(XCTWaiter.wait(for: [tapped], timeout: 5), .completed)
+        left.press(forDuration: 0.05, thenDragTo: right, withVelocity: .fast, thenHoldForDuration: 0)
+        let swipedBack = XCTNSPredicateExpectation(predicate: atStart, object: progress)
+        XCTAssertEqual(XCTWaiter.wait(for: [swipedBack], timeout: 5), .completed)
+        app.buttons["More"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Practice book"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testAmbienceSettingsSurviveRelaunchWithoutPlaying() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+        let rain = app.buttons["reader-ambience-rainfall"].firstMatch
+        let fire = app.buttons["reader-ambience-fireplace"].firstMatch
+        let volume = app.sliders["Ambience volume"].firstMatch
+        let sheet = app.scrollViews.containing(.button, identifier: "Paged").firstMatch
+
+        func showAmbience() {
+            let appearance = app.buttons["Appearance"].firstMatch
+            XCTAssertTrue(appearance.waitForExistence(timeout: 45))
+            appearance.tap()
+            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+            for _ in 0..<20 {
+                if rain.isHittable { break }
+                sheet.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(rain.isHittable)
+        }
+
+        showAmbience()
+        let choice = rain.value as? String == "Selected" ? fire : rain
+        choice.tap()
+        XCTAssertEqual(choice.value as? String, "Selected")
+        XCTAssertTrue(volume.waitForExistence(timeout: 5))
+        if !volume.isHittable { sheet.swipeUp(velocity: .slow) }
+        XCTAssertTrue(volume.isHittable)
+        let original = volume.normalizedSliderPosition
+        let thumb = volume.coordinate(withNormalizedOffset: CGVector(dx: CGFloat(original), dy: 0.5))
+        let target = volume.coordinate(withNormalizedOffset: CGVector(dx: original < 0.5 ? 0.65 : 0.25, dy: 0.5))
+        thumb.press(forDuration: 0.1, thenDragTo: target)
+        let level = volume.normalizedSliderPosition
+        XCTAssertGreaterThan(abs(level - original), 0.1)
+        app.terminate()
+        app.launch()
+        showAmbience()
+        XCTAssertEqual(choice.value as? String, "Selected")
+        XCTAssertEqual(volume.normalizedSliderPosition, level, accuracy: 0.01)
+        XCTAssertTrue(app.buttons["reader-ambience-play"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["reader-ambience-stop"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testReviewHighlightFromContents() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).press(forDuration: 1)
+        let mark = app.buttons["Yellow highlight"].firstMatch
+        XCTAssertTrue(mark.waitForExistence(timeout: 6))
+        mark.tap()
+        XCTAssertTrue(mark.waitForNonExistence(timeout: 5))
+        openContents(app)
+        app.buttons["Notes"].firstMatch.tap()
+        let review = app.buttons["Review highlights"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertEqual(review.value as? String, "1 due")
+        review.tap()
+        let good = app.buttons["Good"].firstMatch
+        XCTAssertTrue(good.waitForExistence(timeout: 5))
+        attachScreenshot(app, name: "highlight-review")
+        good.tap()
+        XCTAssertTrue(app.staticTexts["You reviewed 1 highlight."].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(good.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(review.value as? String, "0 due")
+    }
+
+    @MainActor
+    func testTypesettingControls() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+        let appearance = app.buttons["Appearance"].firstMatch
+        XCTAssertTrue(appearance.waitForExistence(timeout: 8))
+        appearance.tap()
+        let typesetting = app.buttons["Typesetting and chapter headings"].firstMatch
+        XCTAssertTrue(typesetting.waitForExistence(timeout: 6))
+        typesetting.tap()
+        let alignment = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Optical alignment")).firstMatch
+        XCTAssertTrue(alignment.waitForExistence(timeout: 5))
+        let original = try XCTUnwrap(alignment.value as? String)
+        let control = alignment.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))
+        control.tap()
+        XCTAssertNotEqual(alignment.value as? String, original)
+        attachScreenshot(app, name: "typesetting")
+        control.tap()
+        XCTAssertEqual(alignment.value as? String, original)
+    }
+
+    @MainActor
+    func testReadingEnvironmentAndToolbarControls() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+        let appearance = app.buttons["Appearance"].firstMatch
+        XCTAssertTrue(appearance.waitForExistence(timeout: 8))
+        appearance.press(forDuration: 0.75)
+        let controls = app.buttons["Reading controls"].firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 5))
+        controls.tap()
+        let earlier = app.buttons["Move Appearance earlier"].firstMatch
+        XCTAssertTrue(earlier.waitForExistence(timeout: 6))
+        earlier.tap()
+        XCTAssertFalse(earlier.isEnabled)
+        app.buttons["Move Appearance later"].firstMatch.tap()
+        XCTAssertTrue(earlier.isEnabled)
+        attachScreenshot(app, name: "toolbar-and-zones")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(controls.waitForNonExistence(timeout: 5))
+        appearance.tap()
+        let entry = app.buttons["reader-environment-entry"].firstMatch
+        let sheet = app.scrollViews.containing(.button, identifier: "Paged").firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        if !entry.isHittable { sheet.swipeUp(velocity: .slow) }
+        entry.tap()
+        let bedtime = app.buttons["reader-environment-bedtime"].firstMatch
+        XCTAssertTrue(bedtime.waitForExistence(timeout: 5))
+        bedtime.tap()
+        XCTAssertTrue(bedtime.isSelected)
+        attachScreenshot(app, name: "reading-environments")
+        let none = app.buttons["reader-environment-none"].firstMatch
+        none.tap()
+        XCTAssertTrue(none.isSelected)
+    }
+
+    @MainActor
+    func testReadingJourneyAndMarkup() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+        let contents = app.buttons["Contents"].firstMatch
+        XCTAssertTrue(contents.waitForExistence(timeout: 6))
+        contents.press(forDuration: 0.75)
+        let journey = app.buttons["Reading journey"].firstMatch
+        XCTAssertTrue(journey.waitForExistence(timeout: 5))
+        journey.tap()
+        let hold = app.buttons["Hold this page"].firstMatch
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        hold.tap()
+        let release = app.buttons["Release held place"].firstMatch
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        attachScreenshot(app, name: "reading-journey")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 45))
+        app.buttons["More"].firstMatch.tap()
+        XCTAssertTrue(journey.waitForExistence(timeout: 5))
+        journey.tap()
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        release.tap()
+        XCTAssertTrue(app.buttons["Undo"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        openReaderMenu(app)
+        let markup = app.buttons["Markup settings"].firstMatch
+        XCTAssertTrue(markup.waitForExistence(timeout: 5))
+        markup.tap()
+        let toggle = app.switches["Highlight when selection settles"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        let original = toggle.value as? String
+        let switchControl = toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))
+        switchControl.tap()
+        XCTAssertNotEqual(toggle.value as? String, original)
+        switchControl.tap()
+        XCTAssertEqual(toggle.value as? String, original)
+        attachScreenshot(app, name: "markup-settings")
+    }
+
+    @MainActor
+    func testBionicReadingSurvivesRelaunch() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+        let toggle = app.switches["Bionic reading"].firstMatch
+        let sheet = app.scrollViews.containing(.button, identifier: "Paged").firstMatch
+
+        func showBionicReading() {
+            let appearance = app.buttons["Appearance"].firstMatch
+            XCTAssertTrue(appearance.waitForExistence(timeout: 45))
+            appearance.tap()
+            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+            if sheet.frame.height < app.frame.height * 0.7 {
+                let handle = sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01))
+                handle.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+            }
+            for _ in 0..<8 {
+                if toggle.isHittable { return }
+                let start = sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.78))
+                let end = sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.38))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+            }
+            XCTAssertTrue(toggle.isHittable)
+        }
+
+        showBionicReading()
+        let original = try XCTUnwrap(toggle.value as? String)
+        for expected in [original == "1" ? "0" : "1", original] {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            XCTAssertEqual(toggle.value as? String, expected)
+            app.terminate()
+            app.launch()
+            showBionicReading()
+            XCTAssertEqual(toggle.value as? String, expected)
+        }
+    }
+
+    @MainActor
+    func testReaderSettingsSurviveRelaunch() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+
+        var expectedSize: String?
+        var restoreSize: String?
+        func showPageTurns(afterRelaunch: Bool = false) throws {
+            let appearance = app.buttons["Appearance"].firstMatch
+            XCTAssertTrue(appearance.waitForExistence(timeout: 45))
+            appearance.tap()
+            let paged = app.buttons["Paged"].firstMatch
+            let sheet = app.scrollViews.containing(.button, identifier: "Paged").firstMatch
+            XCTAssertTrue(paged.waitForExistence(timeout: 5))
+            let size = sheet.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]{2,3}%")).firstMatch
+            XCTAssertTrue(size.waitForExistence(timeout: 5))
+            if let expectedSize {
+                XCTAssertEqual(size.label, expectedSize)
+            }
+            if !afterRelaunch || restoreSize != nil {
+                let original = size.label
+                let increase = try XCTUnwrap(Int(original.dropLast())) <= 150
+                let change = restoreSize ?? (increase ? "Larger text" : "Smaller text")
+                let step = app.buttons[change].firstMatch
+                if !step.isHittable { sheet.swipeUp(velocity: .slow) }
+                step.tap()
+                XCTAssertNotEqual(size.label, original)
+                expectedSize = size.label
+                restoreSize = afterRelaunch ? nil : (increase ? "Smaller text" : "Larger text")
+            }
+            for _ in 0..<8 {
+                if paged.isHittable { break }
+                sheet.swipeUp(velocity: .slow)
+            }
+            if afterRelaunch {
+                XCTAssertEqual(paged.value as? String, "Selected")
+            } else if paged.value as? String != "Selected" {
+                paged.tap()
+            }
+            let curl = app.buttons["reader-page-turn-curl"].firstMatch
+            if !curl.isHittable { sheet.swipeUp(velocity: .slow) }
+            XCTAssertTrue(curl.isHittable)
+        }
+
+        try showPageTurns()
+        let curl = app.buttons["reader-page-turn-curl"].firstMatch
+        let standard = app.buttons["reader-page-turn-standard"].firstMatch
+        let startedWithCurl = curl.value as? String == "Selected"
+        for choice in startedWithCurl ? [standard, curl] : [curl, standard] {
+            choice.tap()
+            XCTAssertEqual(choice.value as? String, "Selected")
+            app.terminate()
+            app.launch()
+            try showPageTurns(afterRelaunch: true)
+            XCTAssertEqual(choice.value as? String, "Selected", "The reader must reopen with the last page turn choice")
+        }
+    }
+
+    @MainActor
+    func testCurlPreviewTurnsBothWaysWithoutLeavingAppearance() throws {
+        let app = try launchReader(startNarration: false)
+        defer { app.terminate() }
+        let appearance = app.buttons["Appearance"].firstMatch
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        appearance.tap()
+        let sheet = app.scrollViews.containing(.button, identifier: "Paged").firstMatch
+        let curl = app.buttons["reader-turn-sampler-curl"].firstMatch
+        for _ in 0..<8 {
+            if curl.isHittable { break }
+            sheet.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(curl.isHittable)
+        curl.tap()
+        let first = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Curl sample, page 1 of 3")
+        ).firstMatch
+        let second = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Curl sample, page 2 of 3")
+        ).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.swipeRight()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(curl.exists)
     }
 
     @MainActor
     func testTogglingChromeDoesNotReflowReadiumPage() throws {
         let app = try launchReader(startNarration: false)
-        waitForInitialChromeToHide(app)
+        dismissReaderControls(app)
         let passage = app.webViews.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "Edge selection remains on this page")
         ).firstMatch
@@ -1035,7 +1522,16 @@ final class ReaderInteractionUITests: XCTestCase {
         let progress = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
         center.tap()
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
-        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertFalse(progress.waitForNonExistence(timeout: 7))
+        let more = app.buttons["Reader.MoreMenu"].firstMatch
+        more.tap()
+        let practice = app.buttons["Practice book"].firstMatch
+        XCTAssertTrue(practice.waitForExistence(timeout: 5))
+        XCTAssertFalse(practice.waitForNonExistence(timeout: 7))
+        attachScreenshot(app, name: "epub-menu-stays-open")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.19)).tap()
+        XCTAssertTrue(practice.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(progress.exists)
         attachScreenshot(app, name: "chrome-shown")
         XCTAssertEqual(passage.frame.minY, restingTop, accuracy: 1, "Showing chrome reflowed the page")
         center.tap()
@@ -1047,7 +1543,7 @@ final class ReaderInteractionUITests: XCTestCase {
     @MainActor
     private func verifyInternalLinkReturn(arguments: [String]) throws {
         let app = try launchReader(startNarration: false, fixtureName: "reader-footnotes", arguments: arguments)
-        waitForInitialChromeToHide(app)
+        dismissReaderControls(app)
         let jump = app.webViews.links["Jump to the appendix"].firstMatch
         XCTAssertTrue(jump.waitForExistence(timeout: 10))
         jump.tap()
@@ -1067,10 +1563,11 @@ final class ReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    private func waitForInitialChromeToHide(_ app: XCUIApplication) {
+    private func dismissReaderControls(_ app: XCUIApplication) {
         let progress = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
         if progress.exists {
-            XCTAssertTrue(progress.waitForNonExistence(timeout: 10))
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+            XCTAssertTrue(progress.waitForNonExistence(timeout: 5))
         }
     }
 
@@ -1091,7 +1588,8 @@ final class ReaderInteractionUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@", "Edge selection remains on this page")
         ).firstMatch
         XCTAssertTrue(passage.waitForExistence(timeout: 30))
-        XCTAssertTrue(app.buttons["Contents"].firstMatch.waitForNonExistence(timeout: 10))
+        dismissReaderControls(app)
+        XCTAssertFalse(app.buttons["Contents"].firstMatch.exists)
     }
 
     @MainActor
@@ -1164,7 +1662,8 @@ final class ReaderInteractionUITests: XCTestCase {
         close.tap()
         visibleReadButton(in: app).tap()
         XCTAssertTrue(app.descendants(matching: .any)["reader-screen"].waitForExistence(timeout: 30))
-        XCTAssertTrue(app.buttons["Contents"].firstMatch.waitForNonExistence(timeout: 10))
+        dismissReaderControls(app)
+        XCTAssertFalse(app.buttons["Contents"].firstMatch.exists)
     }
 
     @MainActor

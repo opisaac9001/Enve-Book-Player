@@ -115,7 +115,9 @@ class PlaybackOpenProgressResolver internal constructor(
                     val start = remoteStartSeconds(remote.positionMs, remote.percentage, book.duration)
                     if (mirrorPlaybackCheckpoint(checkpointOrder, book.uniqueKey, checkpoint, automaticSequence,
                             isEnabled = { syncIsEnabled() }) {
-                            writeRemoteCheckpoint(it, remote.percentage, start)
+                            if (book.source == BookSource.ENVE_LIBRARY && remote.isReset) {
+                                bookCache.resolveEnveAudioConflict(it, null, remote)
+                            } else writeRemoteCheckpoint(it, remote.percentage, start)
                         }) start else latestLocalStart(book)
                 }
             }
@@ -187,7 +189,7 @@ class PlaybackOpenProgressResolver internal constructor(
 
     private suspend fun readLocalCheckpoint(book: Book): Pair<CachedBook?, Boolean> = checkpointOrder.serialized {
         val first = bookCache.getByCacheKey(book.uniqueKey)
-        val hasPending = pending.get(book.id, book.source.name, book.connectionId.orEmpty()) != null
+        val hasPending = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), "AUDIOBOOK") != null
         val checkpoint = if (hasPending) bookCache.getByCacheKey(book.uniqueKey) else first
         checkpoint to hasPending
     }

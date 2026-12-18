@@ -237,7 +237,7 @@ struct ClubCopyPicker: View {
             }
             .navigationTitle(read == nil ? "Choose a Book" : "Choose Your Copy")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Title or author")
+            .hearthSearch(text: $search, prompt: "Title or author", aboveMantel: false)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }

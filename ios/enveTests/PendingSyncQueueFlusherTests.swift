@@ -29,8 +29,9 @@ private final class PendingSyncTransportStub: PendingSyncTransporting {
 
 @MainActor
 private final class PendingSyncProviderResolverStub: LibraryProviderResolving {
-    func provider(for providerId: UUID) -> LibraryProvider? { nil }
-    func provider(for book: Book) -> LibraryProvider? { nil }
+    var resolved: LibraryProvider?
+    func provider(for providerId: UUID) -> LibraryProvider? { resolved }
+    func provider(for book: Book) -> LibraryProvider? { resolved }
 }
 
 @MainActor
@@ -81,6 +82,256 @@ struct PendingSyncQueueFlusherTests {
         #expect(try await transport.push(stableId: "remote", entry: remote) == .retain)
         #expect(try await transport.push(stableId: "local", entry: local) == .remove)
         #expect(requestedStableIds == ["remote", "local"])
+    }
+
+    private func librarySync(_ session: ProfileSession, provider: LibraryServiceProvider) -> (SyncCoordinator, PendingSyncQueueFlusher) {
+        let resolver = PendingSyncProviderResolverStub()
+        resolver.resolved = provider
+        let transport = ProviderPendingSyncTransport(
+            providerResolver: resolver, storytellerPositions: { .shared },
+            bookLookup: { await session.bookStore.book(stableId: $0) }, pendingSync: session.pendingSync
+        )
+        let flusher = PendingSyncQueueFlusher(store: session.pendingSync, transport: transport)
+        let coordinator = SyncCoordinator(
+            providerResolver: resolver, pendingSyncFlusher: flusher,
+            recentlyPlayedSync: PendingSyncRecentlyPlayedStub(), profileSession: session
+        )
+        session.registry.register(sink: ProviderSyncSink(
+            providerResolver: resolver, storytellerPositions: { .shared }, pendingSync: session.pendingSync
+        ))
+        return (coordinator, flusher)
+    }
+
+    enum QueuedAudio: CaseIterable {
+        case reset, newerRemote, newerLocal, staleReset, malformedReset, mismatchedManifest
+    }
+
+    @Test(arguments: QueuedAudio.allCases)
+    func queuedAudioReconcilesOnlyConfirmedConflicts(_ outcome: QueuedAudio) async throws {
+        let manifest = BookOrbitFixtureProtocol.Reply(status: 200, json: """
+            {"revision":"v1","totalDurationMs":180000,"chapters":[],"assets":[
+              {"assetId":"B","sequence":2,"format":"mp3","durationMs":120000},
+              {"assetId":"A","sequence":1,"format":"mp3","durationMs":60000}]}
+            """)
+        var script: [BookOrbitFixtureProtocol.Reply] = [manifest, .init(status: 204, json: "")]
+        if outcome == .newerRemote || outcome == .mismatchedManifest {
+            script += [.init(status: 409, json: "{}"), manifest, .init(status: 200, json: """
+                {"assetId":"B","positionMs":12000,"percentage":40,"revision":3,
+                 "manifestRevision":"\(outcome == .mismatchedManifest ? "other" : "v1")","capturedAt":"2026-01-01T12:00:06.000Z"}
+                """)]
+        } else {
+            let stamp = switch outcome {
+            case .staleReset: "2026-01-01T12:00:04.999Z"
+            case .malformedReset: "not-a-date"
+            default: "2026-01-01T12:00:05.000Z"
+            }
+            script.append(.init(status: 409, json: """
+                {"errorCode":"PLAYBACK_RESET","errorMeta":{"resetAt":"\(stamp)"}}
+                """))
+        }
+        let server = EnveLibraryFixtureServer(script)
+        defer { server.close() }
+        let profile = try SyncTestProfile()
+        let session = profile.session
+        let (coordinator, flusher) = librarySync(session, provider: server.provider)
+        let providerID = server.provider.connection.id
+        let submittedAt = Date(timeIntervalSince1970: 1_767_268_805)
+        let audio = Book(id: "41", title: "Audio", duration: 180, source: .enveLibrary, currentTime: 60,
+            lastUpdate: submittedAt, providerId: providerID)
+        let text = Book(id: "41_ebook_412", title: "Text", source: .enveLibrary, audioFileIno: "412",
+            mediaType: .ebook, epubLocator: "reader", ebookProgress: 0.4, lastUpdate: submittedAt, providerId: providerID)
+        await session.bookStore.upsertBooks([audio, text])
+        session.appState.hotCache.insert(audio)
+        session.bookProgress.saveProgress(for: audio, progress: 60, duration: 180, at: submittedAt)
+        coordinator.enqueuePendingSync(book: audio, position: 60, duration: 180, serverItemId: audio.id)
+        if outcome == .newerLocal {
+            session.bookProgress.saveProgress(for: audio, progress: 81, duration: 180, at: submittedAt.addingTimeInterval(1))
+        }
+        await flusher.flush()
+        await flusher.flush()
+
+        #expect(server.requests.filter { $0.httpMethod == "PUT" }.count == 1)
+        let stored = try #require(await session.bookStore.book(stableId: audio.stableId))
+        let visible = try #require(session.appState.bookInMemory(stableId: audio.stableId))
+        let cached = try #require(session.bookProgress.loadProgress(for: audio))
+        switch outcome {
+        case .reset, .newerRemote:
+            #expect(session.pendingSync.isEmpty)
+            let seconds = outcome == .reset ? 0.0 : 72.0
+            #expect(stored.currentTime == seconds)
+            #expect(visible.currentTime == seconds)
+            #expect(cached.progress == seconds)
+            #expect(stored.serverReadStatus == (outcome == .reset ? "UNREAD" : "READING"))
+            #expect(stored.lastUpdate == submittedAt.addingTimeInterval(outcome == .reset ? 0 : 1))
+        case .newerLocal:
+            #expect(session.pendingSync.isEmpty)
+            #expect(cached.progress == 81)
+            #expect(stored.currentTime == 60)
+        case .staleReset, .malformedReset, .mismatchedManifest:
+            #expect(session.pendingSync.entries[audio.stableId]?.retryCount == 1)
+            #expect(stored.currentTime == 60)
+            #expect(cached.progress == 60)
+        }
+        let companion = try #require(await session.bookStore.book(stableId: text.stableId))
+        #expect(companion.epubLocator == "reader")
+        #expect(companion.ebookProgress == 0.4)
+        await coordinator.retire()
+        await profile.tearDown()
+    }
+
+    @Test(arguments: [true, false])
+    func datedListeningResetHonorsANewerLocalEdit(localMoved: Bool) async throws {
+        let server = EnveLibraryFixtureServer([.init(status: 204, json: "", headers: [
+            "X-Enve-Playback-Reset-At": "2026-01-01T12:00:05.500Z"
+        ])])
+        defer { server.close() }
+        let profile = try SyncTestProfile()
+        let session = profile.session
+        let (coordinator, _) = librarySync(session, provider: server.provider)
+        let timestamp = Date(timeIntervalSince1970: 1_767_268_805)
+        let audio = Book(id: "41", title: "Audio", duration: 180, source: .enveLibrary, currentTime: 60,
+            lastUpdate: timestamp, providerId: server.provider.connection.id)
+        await session.bookStore.upsertBooks([audio])
+        session.appState.hotCache.insert(audio)
+        session.bookProgress.saveProgress(for: audio, progress: localMoved ? 81 : 60, duration: 180,
+            at: timestamp.addingTimeInterval(localMoved ? 1 : 0))
+        await coordinator.pullOnOpen(book: audio, domain: .audiobook)
+
+        #expect(server.requests.map(\.httpMethod) == ["GET"])
+        let stored = try #require(await session.bookStore.book(stableId: audio.stableId))
+        let cached = try #require(session.bookProgress.loadProgress(for: audio))
+        #expect(stored.currentTime == (localMoved ? 60 : 0))
+        #expect(cached.progress == (localMoved ? 81 : 0))
+        #expect(stored.lastUpdate == timestamp.addingTimeInterval(localMoved ? 0 : 0.5))
+        if !localMoved { #expect(stored.serverReadStatus == "UNREAD") }
+        await coordinator.retire()
+        await profile.tearDown()
+    }
+
+    @Test(arguments: [true, false])
+    func datedReadingResetHonorsANewerLocalEdit(localMoved: Bool) async throws {
+        let server = EnveLibraryFixtureServer([.init(status: 200, json: """
+            {"items":[{"fileId":412,"percentage":0,"updatedAt":null,"resetAt":"2026-01-01T12:00:05.500Z"}]}
+            """)])
+        defer { server.close() }
+        let profile = try SyncTestProfile()
+        let session = profile.session
+        let (coordinator, _) = librarySync(session, provider: server.provider)
+        let timestamp = Date(timeIntervalSince1970: 1_767_268_805)
+        let book = Book(id: "41_ebook_412", title: "Text", source: .enveLibrary, audioFileIno: "412",
+            mediaType: .ebook, epubLocator: "reader", ebookProgress: 0.4,
+            lastUpdate: timestamp, providerId: server.provider.connection.id)
+        var current = book
+        if localMoved {
+            current.lastUpdate = timestamp.addingTimeInterval(1)
+            current.epubLocator = "later"
+            current.ebookProgress = 0.6
+        }
+        await session.bookStore.upsertBooks([current])
+        session.appState.hotCache.insert(current)
+        await coordinator.pullOnOpen(book: book, domain: .ebook)
+
+        #expect(server.requests.map(\.httpMethod) == ["GET"])
+        let stored = try #require(await session.bookStore.book(stableId: book.stableId))
+        let visible = try #require(session.appState.bookInMemory(stableId: book.stableId))
+        #expect(stored.ebookProgress == (localMoved ? 0.6 : 0))
+        #expect(stored.epubLocator == (localMoved ? "later" : nil))
+        #expect(visible.epubLocator == stored.epubLocator)
+        #expect(stored.lastUpdate == timestamp.addingTimeInterval(localMoved ? 1 : 0.5))
+        if !localMoved { #expect(stored.serverReadStatus == "UNREAD") }
+        await coordinator.retire()
+        await profile.tearDown()
+    }
+
+    enum SupersededReading: CaseIterable {
+        case newerOnServer, reset, newerOnDevice, otherFile
+    }
+
+    @Test(arguments: SupersededReading.allCases)
+    func supersededReadingReplacesOnlyTheRejectedEdition(_ outcome: SupersededReading) async throws {
+        let remote = outcome == .reset
+            ? #"{"fileId":412,"percentage":0,"updatedAt":null,"text":{"cfi":null,"page":null,"updatedAt":null}}"#
+            : """
+              {"fileId":\(outcome == .otherFile ? 413 : 412),"percentage":23,"updatedAt":"2026-01-01T12:01:00Z",
+               "text":{"cfi":"epubcfi(/6/4!/4/2/1:0)","updatedAt":"2026-01-01T12:01:00Z"}}
+              """
+        let server = EnveLibraryFixtureServer([.init(
+            status: 200,
+            json: #"{"results":[{"fileId":412,"status":"superseded","progress":\#(remote)}]}"#
+        )])
+        defer { server.close() }
+        let fixture = try SyncTestProfile()
+        let session = fixture.session
+        let submittedAt = Date(timeIntervalSince1970: 1_767_268_800)
+        let providerID = server.provider.connection.id
+        let audio = Book(id: "41", title: "Audio", duration: 18, source: .enveLibrary,
+            currentTime: 10, lastUpdate: submittedAt, providerId: providerID)
+        let book = Book(id: "41_ebook_412", title: "Text", source: .enveLibrary, audioFileIno: "412",
+            mediaType: .ebook, ebookFormat: "epub", epubLocator: "previous", ebookProgress: 0.7,
+            lastUpdate: submittedAt, providerId: providerID)
+        await session.bookStore.upsertBooks([book, audio])
+        var visible = book
+        if outcome == .newerOnDevice {
+            visible.lastUpdate = submittedAt.addingTimeInterval(1)
+            visible.ebookProgress = 0.75
+            visible.epubLocator = "newer page"
+        }
+        session.appState.hotCache.insert(visible)
+        let (coordinator, flusher) = librarySync(session, provider: server.provider)
+        coordinator.enqueuePendingSync(
+            book: book, position: 0, duration: 0, serverItemId: "41", domain: .ebook,
+            progress: book.ebookProgress, locator: book.epubLocator
+        )
+        #expect(session.pendingSync.entries[book.stableId]?.ebookFileID == "412")
+        await flusher.flush()
+        await flusher.flush()
+
+        #expect(server.requests.count == 1)
+        #expect(session.pendingSync.isEmpty)
+        let local = try #require(session.appState.bookInMemory(stableId: book.stableId))
+        let stored = try #require(await session.bookStore.book(stableId: book.stableId))
+        switch outcome {
+        case .newerOnServer:
+            #expect(local.ebookProgress == 0.23)
+            #expect(EpubLocationBridge.epubCFI(from: local.epubLocator) == "epubcfi(/6/4!/4/2/1:0)")
+            #expect(stored.epubLocator == local.epubLocator)
+            #expect(stored.lastUpdate == submittedAt.addingTimeInterval(60))
+        case .reset:
+            #expect(local.ebookProgress == 0)
+            #expect(local.epubLocator == nil)
+            #expect(stored.ebookProgress == 0)
+            #expect(stored.epubLocator == nil)
+            #expect(stored.serverReadStatus == "UNREAD")
+        case .newerOnDevice, .otherFile:
+            #expect(local.epubLocator == visible.epubLocator)
+            #expect(local.ebookProgress == visible.ebookProgress)
+            #expect(stored.epubLocator == book.epubLocator)
+        }
+        let savedAudio = try #require(await session.bookStore.book(stableId: audio.stableId))
+        #expect(savedAudio.currentTime == 10)
+        await coordinator.retire()
+        await fixture.tearDown()
+    }
+
+    @Test func queuedReadingNeverFollowsAChangedFileOrANewerLocalEdit() async throws {
+        let server = EnveLibraryFixtureServer([])
+        defer { server.close() }
+        let resolver = PendingSyncProviderResolverStub()
+        resolver.resolved = server.provider
+        let book = Book(id: "41", title: "New edition", source: .enveLibrary, audioFileIno: "413",
+            mediaType: .ebook, ebookProgress: 0.6, lastUpdate: Date(timeIntervalSince1970: 30), providerId: server.provider.connection.id)
+        let transport = ProviderPendingSyncTransport(
+            providerResolver: resolver, storytellerPositions: { .shared }, bookLookup: { _ in book }
+        )
+        for (file, stamp) in [("412", 30.0), ("413", 29.0)] {
+            let queued = PendingServerSync(
+                stableId: book.stableId, sourceRaw: book.source.rawValue, backendId: book.backendId,
+                serverItemId: book.id, position: 0, duration: 0, updatedAt: stamp, domainRaw: "ebook",
+                ebookFileID: file, progress: 0.5
+            )
+            #expect(try await transport.push(stableId: book.stableId, entry: queued) == .remove)
+        }
+        #expect(server.requests.isEmpty)
     }
 
     @Test func flushesReadyEntriesOnceInStableOrder() async {

@@ -15,6 +15,7 @@ enum ProviderType: String, Codable, CaseIterable {
     case kavita
     case opds
     case storyteller
+    case enveLibrary = "envelibrary"
     case bookOrbit = "bookorbit"
     case silo
     case oneDrive = "onedrive"
@@ -56,6 +57,8 @@ enum ProviderType: String, Codable, CaseIterable {
         try container.encode(rawValue)
     }
 
+    var usesLibraryAPI: Bool { self == .enveLibrary || self == .bookOrbit }
+
     var iconName: String {
         switch self {
         case .audiobookshelf: return "books.vertical"
@@ -72,6 +75,7 @@ enum ProviderType: String, Codable, CaseIterable {
         case .kavita: return "text.book.closed"
         case .opds: return "antenna.radiowaves.left.and.right"
         case .storyteller: return "text.book.closed.fill"
+        case .enveLibrary: return "books.vertical.fill"
         case .bookOrbit: return "circle.hexagongrid.fill"
         case .silo: return "server.rack"
         case .oneDrive: return "cloud.fill"
@@ -93,6 +97,7 @@ enum ProviderType: String, Codable, CaseIterable {
         case .torbox: return "TorBoxLogo"
         case .premiumize: return "PremiumizeLogo"
         case .realdebrid: return "RealDebridLogo"
+        case .enveLibrary: return "EnveLibraryLogo"
         case .bookOrbit: return "BookOrbitLogo"
         case .silo: return "SiloLogo"
         case .oneDrive: return nil

@@ -119,6 +119,8 @@ final class LibraryModel {
     private(set) var downloadedBookIds: Set<String> = []
     private var downloadedAudioStorageKeys: Set<String> = []
     @ObservationIgnored private var offlineBooks: [Book] = []
+    private var offlineGaps: [String: String] = [:]
+    private(set) var fullyOfflineOnly: Bool
     private(set) var hasLoaded = false
     private(set) var isPagedMode = false
 
@@ -195,6 +197,7 @@ final class LibraryModel {
     private static let sortDescriptorsKey = "imagine.library.sortDescriptors"
     private static let sourceKey = "imagine.library.source"
     private static let advancedFiltersKey = "imagine.library.advancedFilters"
+    private static let fullyOfflineKey = "imagine.library.fullyOfflineOnly"
 
     private enum LibraryPagingMode {
         case none
@@ -252,6 +255,7 @@ final class LibraryModel {
         self.profileSession = profileSession
         let defaults = profileSession?.defaults ?? .standard
         selectedStatus = LibraryStatusFilter(rawValue: defaults.string(forKey: Self.statusKey) ?? "") ?? .all
+        fullyOfflineOnly = defaults.bool(forKey: Self.fullyOfflineKey)
         let sourceFilter = LibrarySourceFilter(rawValue: defaults.string(forKey: Self.sourceKey) ?? "")
         let media = LibraryMediaFilter(rawValue: defaults.string(forKey: Self.sourceMediaKey(sourceFilter)) ?? "")
             ?? LibraryMediaFilter(rawValue: defaults.string(forKey: Self.mediaKey) ?? "") ?? .all
@@ -497,12 +501,59 @@ final class LibraryModel {
     }
 
     var hasAdditionalDownloadFilters: Bool {
-        sourceFilter != .all || media != .all || advancedFilters.isActive
+        sourceFilter != .all || media != .all || advancedFilters.isActive || fullyOfflineOnly
     }
 
     func clearAdditionalDownloadFilters() {
+        if fullyOfflineOnly { toggleFullyOfflineOnly() }
         setAdvancedFilters(.empty)
         focus(status: .downloaded, media: .all, source: .all)
+    }
+
+    func offlineGap(for book: Book) -> String? {
+        status == .downloaded ? offlineGaps[book.uniqueId] : nil
+    }
+
+    func toggleFullyOfflineOnly() {
+        fullyOfflineOnly.toggle()
+        defaults.set(fullyOfflineOnly, forKey: Self.fullyOfflineKey)
+        scheduleReload()
+    }
+
+    private func offlineReadinessGaps(in books: [Book]) async -> [String: String] {
+        let session = profileSession ?? .owner
+        let store = session.bookStore
+        let downloads = (profileSession?.engine ?? EnveEngine.shared).downloads
+        var companions: [String: String] = [:]
+        for link in await store.allLinks() {
+            companions[link.ebookStableId] = link.audiobookStableId
+            companions[link.audiobookStableId] = link.ebookStableId
+        }
+        func missingTracks(_ book: Book) -> Int {
+            guard book.mediaType == .audiobook, book.source != .local else { return 0 }
+            return LibraryOfflineReadiness.missingTrackCount(
+                expectedTracks: book.audioTracks?.count,
+                foundFiles: session.localStorage.localAudiobookFilesIfExists(for: book)?.count ?? 0
+            )
+        }
+        var gaps: [String: String] = [:]
+        for book in books {
+            var companion: Book?
+            if let companionId = book.linkedAudiobookStableId ?? companions[book.stableId] {
+                companion = await store.book(stableId: companionId)
+            }
+            let companionDownloaded = companion.map { downloads.isLibraryDownloaded($0) } ?? false
+            let readiness = LibraryOfflineReadiness.evaluate(
+                book: book,
+                isDownloaded: true,
+                missingTracks: missingTracks(book),
+                companion: companion,
+                companionDownloaded: companionDownloaded,
+                companionMissingTracks: companionDownloaded ? companion.map(missingTracks) ?? 0 : 0
+            )
+            if let explanation = readiness.explanation { gaps[book.uniqueId] = explanation }
+        }
+        return gaps
     }
 
     func toggleGenre(_ genre: String) {
@@ -1004,9 +1055,12 @@ final class LibraryModel {
             }
             let downloadedEbooks = await library.downloadedEbooks(limit: max(totalLibraryCount, 1))
             let downloadedAudio = query.status == .downloaded ? await library.downloadedAudiobooks(storageKeys: audioKeys) : []
+            let offline = query.status == .downloaded ? downloadedEbooks + downloadedAudio : []
+            let gaps = await offlineReadinessGaps(in: offline)
             guard gen == generation else { return }
             downloadedBookIds = Set(downloadedEbooks.map(\.uniqueId))
-            offlineBooks = query.status == .downloaded ? downloadedEbooks + downloadedAudio : []
+            offlineGaps = gaps
+            offlineBooks = fullyOfflineOnly ? offline.filter { gaps[$0.uniqueId] == nil } : offline
         }
         downloadedAudioStorageKeys = audioKeys
 

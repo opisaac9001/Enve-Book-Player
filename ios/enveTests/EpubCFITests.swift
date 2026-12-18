@@ -65,6 +65,44 @@ struct EpubCFITests {
         #expect(cfi(for: afterEmoji, in: document) == "epubcfi(/6/4[c1]!/4/2[ch1]/6/1:8)")
     }
 
+    @Test(arguments: [false, true])
+    func repeatedParagraphsFollowChapterProgression(withContext: Bool) throws {
+        let paragraphs = String(repeating: "<p>Repeated paragraph with a familiar ending.</p>", count: 80)
+        let document = try document("<html><head/><body><h1>Winter Atlas</h1>\(paragraphs)</body></html>")
+        var text = ["highlight": "Repeated paragraph"]
+        if withContext {
+            text["before"] = "familiar ending."
+            text["after"] = "with a familiar ending."
+        }
+        for (progression, step) in [(0.2, 36), (0.6, 100)] {
+            let locator: [String: Any] = [
+                "text": text,
+                "locations": ["progression": progression, "totalProgression": 0.9],
+            ]
+            #expect(cfi(for: locator, in: document) == "epubcfi(/6/4[c1]!/4/\(step)/1:0)")
+        }
+    }
+
+    @Test func exactTextAndSurroundingContextOutrankEstimatedProgression() throws {
+        let document = try document("""
+            <html><head/><body><p>red: The same passage. left</p><p>red: The same passage. right</p>\
+            <p>tan: The same passage. right</p><p>The only passage.</p></body></html>
+            """)
+        for progression in [0.0, 1.0] {
+            let locator: [String: Any] = [
+                "text": ["before": "red:", "highlight": "The same passage.", "after": "right"],
+                "locations": ["progression": progression],
+            ]
+            #expect(cfi(for: locator, in: document) == "epubcfi(/6/4[c1]!/4/4/1:5)")
+        }
+
+        let unique: [String: Any] = [
+            "text": ["highlight": "The only passage.", "before": "unmatched"],
+            "locations": ["progression": 0.0],
+        ]
+        #expect(cfi(for: unique, in: document) == "epubcfi(/6/4[c1]!/4/8/1:0)")
+    }
+
     @Test func textSplitByACommentStaysOneChunk() throws {
         let document = try document()
         let tail: [String: Any] = ["text": ["highlight": "Tail run."], "locations": [:]]

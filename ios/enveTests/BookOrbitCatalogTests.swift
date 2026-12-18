@@ -83,6 +83,70 @@ nonisolated private final class BookOrbitCatalogProtocol: URLProtocol, @unchecke
 
 @MainActor
 struct BookOrbitCatalogTests {
+    @Test(arguments: [true, false], [true, false])
+    func catalogResumeHonorsServerOffset(native: Bool, beyondLimit: Bool) async throws {
+        let lastPage = native ? 5_000 : 250
+        let page = beyondLimit ? lastPage + 1 : lastPage
+        let total = page * 200 + 1
+        let cards = (1...200).map { #"{"id":\#($0),"title":"Book \#($0)"}"# }.joined(separator: ",")
+        let first = #"{"items":[\#(cards)],"total":\#(total),"page":0,"size":200}"#
+        let last = #"{"items":[{"id":\#(total),"title":"Last"}],"total":\#(total),"page":\#(page),"size":200}"#
+        let fixture = LibraryFixtureServer<LibraryServiceProvider>([
+            .init(status: 200, json: first), .init(status: 200, json: first), .init(status: 200, json: last)
+        ], native: native)
+        defer { fixture.close() }
+        let provider = fixture.provider
+        let start = try await provider.makeCatalogBatchSource(libraryId: "2", resumeAfter: nil, expectedSnapshotIdentifier: nil)
+        let resumed = try await provider.makeCatalogBatchSource(
+            libraryId: "2", resumeAfter: String(page), expectedSnapshotIdentifier: start.snapshotIdentifier
+        )
+        try #require(resumed.resumed)
+        if beyondLimit {
+            await #expect(throws: ProviderError.self) { _ = try await resumed.next() }
+            #expect(fixture.requests.count == 2)
+            return
+        }
+        let batch = try #require(try await resumed.next())
+        #expect(batch.completesSnapshot)
+        #expect(batch.loadedSoFar == total)
+        #expect(batch.books.map(\.id) == [String(total)])
+        try #require(fixture.requests.count == 3)
+        #expect(fixture.requests[2].httpMethod == "POST")
+        #expect(fixture.requests[2].url?.path == "/api/v1/libraries/2/books")
+        let body = try fixture.jsonBody(2)
+        #expect(body["pagination"] as? [String: Int] == ["page": page, "size": 200])
+    }
+
+    @Test(arguments: [true, false])
+    func personalRatingUsesTheSelectedServerContract(native: Bool) async throws {
+        let fixture = LibraryFixtureServer<LibraryServiceProvider>([.init(status: native ? 200 : 204, json: native ? #"{"id":41,"rating":4}"# : "")], native: native)
+        defer { fixture.close() }
+        let provider = fixture.provider
+        let book = Book(id: "41_ebook_412", title: "Atlas", providerId: provider.connection.id,
+                        source: native ? .enveLibrary : .bookOrbit)
+        try await provider.updatePersonalRating(for: book, rating: 4)
+        try #require(fixture.requests.count == 1)
+        #expect(fixture.requests[0].httpMethod == (native ? "PATCH" : "POST"))
+        #expect(fixture.requests[0].url?.path == (native ? "/api/v1/books/41/personal-rating" : "/api/v1/books/bulk-set-rating"))
+        let body = try fixture.jsonBody(0)
+        #expect(body["rating"] as? Int == 4)
+        #expect(body["bookIds"] as? [Int] == (native ? nil : [41]))
+    }
+
+    @Test func lockedPersonalRatingSurfacesTheConflict() async throws {
+        let fixture = EnveLibraryFixtureServer([.init(status: 409, json: #"{"message":"Rating is locked"}"#)])
+        defer { fixture.close() }
+        let provider = fixture.provider
+        let book = Book(id: "41", title: "Atlas", providerId: provider.connection.id, source: .enveLibrary)
+        do {
+            try await provider.updatePersonalRating(for: book, rating: 2)
+            Issue.record("A locked rating was accepted")
+        } catch ProviderError.serverError(let message) {
+            #expect(message == "Rating is locked")
+        }
+        #expect(fixture.requests.map(\.url?.path) == ["/api/v1/books/41/personal-rating"])
+    }
+
     @Test func playerTimelinePreservesFileIdentityForProgress() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [BookOrbitCatalogProtocol.self]

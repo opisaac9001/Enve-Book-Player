@@ -5,7 +5,6 @@ import android.os.Bundle
 import androidx.core.net.toUri
 import com.enve.app.ui.screens.EbookReaderActivity
 import com.enve.core.data.model.BookSource
-import com.enve.core.reader.ReaderEngineKind
 import java.io.File
 
 class ReaderFixtureActivity : Activity() {
@@ -15,9 +14,6 @@ class ReaderFixtureActivity : Activity() {
         val filename = intent.getStringExtra("filename") ?: return finish()
         val file = File(getExternalFilesDir(null), filename)
         if (!file.isFile) return finish()
-        val engine = intent.getStringExtra("engine")
-            ?.let { runCatching { ReaderEngineKind.valueOf(it) }.getOrNull() }
-            ?: ReaderEngineKind.READIUM
 
         startActivity(
             EbookReaderActivity.createIntent(
@@ -29,7 +25,6 @@ class ReaderFixtureActivity : Activity() {
                 bookFormat = "EPUB",
                 epubLocator = null,
                 epubProgress = 0f,
-                readerEngine = engine,
             ),
         )
         finish()

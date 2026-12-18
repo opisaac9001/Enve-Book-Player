@@ -320,6 +320,11 @@ extension BookloreProvider {
         )
     }
 
+    func cachedGrimmoryEbookResource(for book: Book) -> GrimmoryEbookResource? {
+        let format = BookloreBookMapper.normalizedEbookFormat(book.ebookFormat) ?? "primary"
+        return cachedEbookResources["\(book.id):\(format)"]
+    }
+
     func cacheGrimmoryResource(
         _ resource: GrimmoryEbookResource,
         for book: Book
@@ -364,14 +369,14 @@ extension BookloreProvider {
 
         if let cached = ebooks.cachedEbook(forBookId: cacheIdentifier) {
             if expectedExtension == nil || cached.pathExtension.lowercased() == expectedExtension {
-                AppLogger.network.info("Using cached ebook for \(book.title) (\(book.id))")
+                AppLogger.network.info("Using cached ebook")
                 onProgress?(1)
                 return cached
             }
             try? ebooks.deleteRemoteEbookArtifacts(forBookId: cacheIdentifier)
         }
 
-        AppLogger.network.info("Downloading ebook: \(book.title) (\(book.id))")
+        AppLogger.network.info("Downloading ebook")
         let downloadPath: String
         if let resource {
             downloadPath =
@@ -392,7 +397,7 @@ extension BookloreProvider {
             resource?.fileName
             .map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
             ?? book.title.replacingOccurrences(of: "/", with: "-")
-        AppLogger.network.info("Downloaded ebook: \(book.title) (\(ext), \(localURL.lastPathComponent))")
+        AppLogger.network.info("Downloaded ebook (\(ext))")
         let cachedURL = try ebooks.cacheRemoteEbook(
             tempURL: localURL,
             preferredFilename: "\(safeTitle).\(ext)",

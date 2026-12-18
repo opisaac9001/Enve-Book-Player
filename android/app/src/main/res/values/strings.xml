@@ -1,6 +1,10 @@
 <resources>
     <string name="widget_book_player_label">Your Hearth</string>
     <string name="widget_book_player_description">Continue reading or listening, or light a new fire</string>
+    <string name="widget_cover_label">Book Cover</string>
+    <string name="widget_cover_description">One cover to play, pause, or open. Follows your current book or one you pin</string>
+    <string name="widget_shelf_label">Bookshelf</string>
+    <string name="widget_shelf_description">Covers of the books you are reading and listening to, or ones you choose</string>
     <string name="app_name">Enve</string>
     <string name="loading_percent">%1$d%%</string>
     <string name="download_notification_channel_name">Downloads</string>

@@ -1,7 +1,9 @@
 package com.enve.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
@@ -45,6 +48,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.Alignment
@@ -83,6 +87,7 @@ import com.enve.app.ui.theme.eink
 import com.enve.app.ui.theme.rememberAdaptiveMetrics
 import com.enve.app.ui.theme.scaled
 import com.enve.app.viewmodel.HardcoverHubViewModel
+import com.enve.app.viewmodel.HardcoverReconciliationViewModel
 import kotlin.math.roundToInt
 
 private val HearthRed = Color(0xFFB3453E)
@@ -97,9 +102,34 @@ fun HardcoverHubScreen(
     val metrics = rememberAdaptiveMetrics()
     val dividerColor = colors.separator.copy(alpha = 0.3f)
     val uriHandler = LocalUriHandler.current
+    val compare: HardcoverReconciliationViewModel = profileViewModel()
+    val comparison by compare.state.collectAsState()
+    val available = remember(state.matches, comparison.scan, comparison.rejected) {
+        val scan = comparison.scan
+        buildSet {
+            if (scan == null) {
+                state.matches.forEach { add(it.hardcoverBookId) }
+            } else {
+                scan.candidates.forEachIndexed { index, candidate ->
+                    val id = candidate.remoteId ?: scan.snapshots[index].hardcoverBookId ?: return@forEachIndexed
+                    if ("${candidate.key}:*" !in comparison.rejected && "${candidate.key}:$id" !in comparison.rejected) add(id)
+                }
+            }
+        }
+    }
     var showSetup by rememberSaveable { mutableStateOf(false) }
+    var showCompare by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { viewModel.load() }
+    LaunchedEffect(Unit) {
+        viewModel.load()
+        compare.onForeground(force = false)
+    }
+    BackHandler(enabled = showCompare) { showCompare = false }
+
+    if (showCompare) {
+        HardcoverReconciliationScreen(onBack = { showCompare = false })
+        return
+    }
 
     SettingsScreenLayout(animatedBackground = EnveTheme.dynamicBackgroundEnabled) {
         Column(
@@ -125,7 +155,13 @@ fun HardcoverHubScreen(
                 )
                 Spacer(Modifier.weight(1f))
                 if (state.hasToken) {
-                    TextButton(onClick = viewModel::load, enabled = !state.isLoading) {
+                    TextButton(
+                        onClick = {
+                            viewModel.load()
+                            compare.onForeground(force = true)
+                        },
+                        enabled = !state.isLoading,
+                    ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Refresh")
@@ -164,13 +200,18 @@ fun HardcoverHubScreen(
                 }
             }
 
+            HardcoverCompareEntryCard(connected = state.hasToken, onOpen = { showCompare = true })
+
             if (!state.hasToken) {
                 HardcoverTokenCard(state.tokenInput, state.isSavingToken, viewModel::updateTokenInput, viewModel::saveToken)
             } else {
                 HardcoverAccountCard(
                     username = state.profile?.username.orEmpty(),
                     isLoading = state.isLoading,
-                    onDisconnect = viewModel::disconnect,
+                    onDisconnect = {
+                        viewModel.disconnect()
+                        compare.accountChanged()
+                    },
                 )
 
                 HardcoverSyncSection(
@@ -279,6 +320,7 @@ fun HardcoverHubScreen(
                         state.searchResults.take(8).forEachIndexed { index, book ->
                             HardcoverSearchRow(
                                 book,
+                                available = book.id in available,
                                 onAdd = { viewModel.addToLibrary(book) },
                                 onStart = { viewModel.addToLibrary(book, startReading = true) },
                                 onLink = { viewModel.beginLink(book) },
@@ -299,7 +341,7 @@ fun HardcoverHubScreen(
                     )
                 }
 
-                HardcoverLibrarySection(state.library)
+                HardcoverLibrarySection(state.library, available)
                 state.listsError?.let { HardcoverSectionError("Lists", it) }
                 if (state.listsError == null) HardcoverListsSection(state.lists)
                 state.activityError?.let { HardcoverSectionError("Activity", it) }
@@ -393,6 +435,39 @@ private fun HardcoverTokenCard(
 }
 
 @Composable
+private fun HardcoverCompareEntryCard(connected: Boolean, onOpen: () -> Unit) {
+    val colors = EnveTheme.colors
+    val metrics = rememberAdaptiveMetrics()
+    SettingsCard(modifier = Modifier.padding(horizontal = DS.Spacing.LG.scaled(metrics))) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpen)
+                .padding(DS.Spacing.LG.scaled(metrics)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HardcoverIcon(Icons.AutoMirrored.Filled.CompareArrows, size = 44.dp.scaled(metrics))
+            Spacer(Modifier.width(DS.Spacing.MD.scaled(metrics)))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Compare Libraries",
+                    color = colors.primaryText,
+                    fontSize = DS.FontSize.Body.scaled(metrics),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (connected) "Preview status, rating, and progress differences, then choose what to sync."
+                    else "Connect Hardcover below to scan and compare your libraries.",
+                    color = colors.secondaryText,
+                    fontSize = DS.FontSize.Caption.scaled(metrics),
+                )
+            }
+            TextButton(onClick = onOpen) { Text("Open") }
+        }
+    }
+}
+
+@Composable
 private fun HardcoverAccountCard(
     username: String,
     isLoading: Boolean,
@@ -430,7 +505,7 @@ private fun HardcoverAccountCard(
 }
 
 @Composable
-private fun HardcoverLibrarySection(books: List<HardcoverLibraryBook>) {
+private fun HardcoverLibrarySection(books: List<HardcoverLibraryBook>, available: Set<Int>) {
     val colors = EnveTheme.colors
     val metrics = rememberAdaptiveMetrics()
     SettingsCard(modifier = Modifier.padding(horizontal = DS.Spacing.LG.scaled(metrics))) {
@@ -439,7 +514,7 @@ private fun HardcoverLibrarySection(books: List<HardcoverLibraryBook>) {
             EmptyHardcoverText("No Hardcover library books returned.")
         } else {
             books.take(8).forEachIndexed { index, book ->
-                HardcoverLibraryRow(book)
+                HardcoverLibraryRow(book, book.bookId in available)
                 if (index < books.take(8).lastIndex) HorizontalDivider(color = colors.separator.copy(alpha = 0.3f))
             }
         }
@@ -610,6 +685,7 @@ private fun HardcoverLinkSection(
 @Composable
 private fun HardcoverSearchRow(
     book: HardcoverBookResult,
+    available: Boolean,
     onAdd: () -> Unit,
     onStart: () -> Unit,
     onLink: () -> Unit,
@@ -617,7 +693,7 @@ private fun HardcoverSearchRow(
     HardcoverBookRow(
         coverUrl = book.coverUrl,
         title = book.title,
-        subtitle = listOfNotNull(book.author, book.releaseYear?.toString()).joinToString(" • "),
+        subtitle = listOfNotNull(book.author, book.releaseYear?.toString(), "In your library".takeIf { available }).joinToString(" • "),
         trailing = {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Button(
@@ -638,12 +714,12 @@ private fun HardcoverSearchRow(
 }
 
 @Composable
-private fun HardcoverLibraryRow(book: HardcoverLibraryBook) {
+private fun HardcoverLibraryRow(book: HardcoverLibraryBook, available: Boolean) {
     val progressPct = (book.progress * 100f).roundToInt().takeIf { it > 0 }
     HardcoverBookRow(
         coverUrl = book.coverUrl,
         title = book.title,
-        subtitle = listOfNotNull(book.author, book.statusLabel, progressPct?.let { "$it%" }).joinToString(" • "),
+        subtitle = listOfNotNull(book.author, book.statusLabel, progressPct?.let { "$it%" }, "In your library".takeIf { available }).joinToString(" • "),
         trailing = {
             if (book.statusId == 3) {
                 Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EnveTheme.colors.accent)

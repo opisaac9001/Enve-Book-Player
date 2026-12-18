@@ -18,7 +18,6 @@ import com.enve.core.data.local.ProfileStorageLocations
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
-import com.enve.core.reader.ReaderEngineKind
 import com.enve.local.LocalLibraryRepository
 import dagger.hilt.android.EntryPointAccessors
 import java.io.File
@@ -36,8 +35,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import com.enve.app.ui.screens.reader.ReaderEngineNavigator
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -78,12 +75,12 @@ class Azw3SupportTest {
     }
 
     @Test
-    fun azw3OpensDirectlyInFoliateAndRestoresPositionWithoutAnEpub() = verifyDirectAzw3(BookSource.LOCAL)
+    fun azw3OpensInReadiumAndRestoresPosition() = verifyAzw3(BookSource.LOCAL)
 
     @Test
-    fun grimmoryDownloadsAzw3AndOpensItDirectlyInFoliate() = verifyDirectAzw3(BookSource.GRIMMORY)
+    fun grimmoryDownloadsAzw3AndOpensItInReadium() = verifyAzw3(BookSource.GRIMMORY)
 
-    private fun verifyDirectAzw3(bookSource: BookSource) = runBlocking {
+    private fun verifyAzw3(bookSource: BookSource) = runBlocking {
         val fixturePath = InstrumentationRegistry.getArguments().getString("kindleFixturePath")
         assumeTrue(fixturePath != null)
         val staged = File(requireNotNull(fixturePath)).canonicalFile
@@ -139,7 +136,7 @@ class Azw3SupportTest {
             context, id, bookSource, connectionId = connectionId, title = "AZW3 verification", author = "libmobi fixture",
             bookFormat = "AZW3",
             epubLocator = """{"href":"OEBPS/chapter_0000.xhtml","locations":{"totalProgression":0.25,"progression":0.25}}""",
-            epubProgress = 0.25f, readerEngine = ReaderEngineKind.READIUM,
+            epubProgress = 0.25f,
         )
         try {
             if (connectionId != null && socket != null) {
@@ -154,37 +151,31 @@ class Azw3SupportTest {
             var savedProgress = 0.0
             repeat(2) { opening ->
                 ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
-                    var navigator: ReaderEngineNavigator? = null
+                    var navigator: EpubNavigatorFragment? = null
                     lateinit var viewModel: ReaderViewModel
                     withTimeout(60_000) {
                         while (navigator == null) {
                             scenario.onActivity { activity ->
-                                val ready = EbookReaderActivity::class.java.getDeclaredField("foliateReady")
-                                    .apply { isAccessible = true }.getBoolean(activity)
-                                if (ready) {
-                                    navigator = EbookReaderActivity::class.java.getDeclaredField("foliateEngine")
-                                        .apply { isAccessible = true }.get(activity) as ReaderEngineNavigator
-                                }
-                                assertTrue(activity.supportFragmentManager.fragments.none { it is EpubNavigatorFragment })
+                                navigator = activity.supportFragmentManager.fragments
+                                    .filterIsInstance<EpubNavigatorFragment>()
+                                    .firstOrNull { it.isResumed }
                                 viewModel = ViewModelProvider(activity)[ReaderViewModel::class.java]
                             }
                             delay(100)
                         }
                     }
                     val reader = checkNotNull(navigator)
-                    assertEquals(ReaderEngineKind.FOLIATE, reader.kind)
                     withTimeout(15_000) {
-                        while (reader.currentLocator == null) delay(100)
+                        while (reader.currentLocator.value.locations.totalProgression == null) delay(100)
                     }
-                    assertFalse("AZW3 must not be converted to EPUB", normalized.exists())
                     if (opening == 0) {
-                        assertTrue(checkNotNull(reader.currentLocator?.locations?.totalProgression) >= 0.1)
-                        val before = reader.currentLocator
+                        assertTrue(checkNotNull(reader.currentLocator.value.locations.totalProgression) >= 0.1)
+                        val before = reader.currentLocator.value
                         withContext(Dispatchers.Main) { viewModel.pageForward() }
                         withTimeout(15_000) {
-                            while (reader.currentLocator == before) delay(100)
+                            while (reader.currentLocator.value == before) delay(100)
                         }
-                        savedProgress = checkNotNull(reader.currentLocator?.locations?.totalProgression)
+                        savedProgress = checkNotNull(reader.currentLocator.value.locations.totalProgression)
                         assertTrue(savedProgress > 0.0)
                         InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot().let { screenshot ->
                             File(context.cacheDir, "azw3-reader-verification.png").outputStream().use {
@@ -193,8 +184,8 @@ class Azw3SupportTest {
                             screenshot.recycle()
                         }
                     } else {
-                        assertNotNull(reader.currentLocator?.locations?.totalProgression)
-                        assertEquals(savedProgress, reader.currentLocator!!.locations.totalProgression!!, 0.05)
+                        assertNotNull(reader.currentLocator.value.locations.totalProgression)
+                        assertEquals(savedProgress, reader.currentLocator.value.locations.totalProgression!!, 0.05)
                     }
                     delay(1_000)
                 }

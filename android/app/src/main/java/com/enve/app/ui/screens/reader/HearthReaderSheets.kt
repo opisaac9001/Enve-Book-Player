@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -44,18 +45,25 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Spellcheck
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -67,6 +75,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -87,11 +96,19 @@ import com.enve.app.data.reader.ReaderProgressDisplay
 import com.enve.app.data.reader.ReaderTheme
 import androidx.compose.foundation.layout.widthIn
 import com.enve.app.data.reader.ReaderPreferences
+import com.enve.app.readium.MAX_NARRATOR_BUFFER
+import com.enve.app.readium.MAX_SPEECH_PAUSE_MS
+import com.enve.app.readium.ReadBackSleep
 import com.enve.app.readium.narrator.NarratorPack
 import com.enve.app.viewmodel.ReaderNarratorPackState
+import com.enve.app.viewmodel.ReaderSearchListItem
+import com.enve.app.viewmodel.ReaderSearchPositionRelation
+import com.enve.app.viewmodel.ReaderSearchResult
 import com.enve.app.viewmodel.ReaderSearchState
 import com.enve.app.viewmodel.ReaderUiState
 import com.enve.app.viewmodel.ReaderViewModel
+import com.enve.app.viewmodel.buildReaderSearchPresentation
+import com.enve.app.viewmodel.hiddenSearchMatchesSummary
 import com.enve.core.data.local.ReaderPageTurnStyle
 import com.enve.core.data.model.AnnotationKind
 import com.enve.core.data.model.AnnotationStyle
@@ -111,6 +128,10 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HearthReaderSheets(
+    dictionaries: com.enve.app.data.vocab.InstalledDictionariesStore,
+    vocabulary: com.enve.app.data.repository.VocabRepository,
+    bookId: String,
+    onPractice: (com.enve.core.data.model.VocabEntry) -> Unit,
     vm: ReaderViewModel,
     state: ReaderUiState,
     pageTurnStyle: ReaderPageTurnStyle,
@@ -126,7 +147,12 @@ fun HearthReaderSheets(
     }
     if (state.showAppearanceSheet) {
         ModalBottomSheet(onDismissRequest = { vm.showAppearance(false) }, shape = sheetShape, containerColor = palette.bgElevated) {
-            AppearanceSheet(vm, state, customFonts, pageTurnStyle, onPageTurnStyleChange)
+            var showingStudio by rememberSaveable { mutableStateOf(false) }
+            if (showingStudio) {
+                ReaderStudioControls(vm, state, onBack = { showingStudio = false })
+            } else {
+                AppearanceSheet(vm, state, customFonts, pageTurnStyle, onPageTurnStyleChange, onStudio = { showingStudio = true })
+            }
         }
     }
     if (state.showTocSheet) {
@@ -156,7 +182,39 @@ fun HearthReaderSheets(
     }
     state.definition?.let { definition ->
         ModalBottomSheet(onDismissRequest = vm::dismissDefinition, shape = sheetShape, containerColor = palette.bgElevated) {
-            ReaderDefineSheet(definition, onSaveWord = vm::saveDefinedWord)
+            val words = remember(vocabulary, bookId) {
+                vocabulary.all.map { entries -> entries.filter { it.bookStableId == bookId } }
+            }
+            ReaderDefineSheet(
+                definition,
+                dictionaries = dictionaries.dictionaries.collectAsStateWithLifecycle().value.map { it.displayName },
+                recentWords = words.collectAsStateWithLifecycle(emptyList()).value,
+                onPractice = onPractice,
+                onSaveWord = vm::saveDefinedWord,
+                onExplainInContext = vm::explainInContext,
+                onKeepDefinition = vm::keepDefinition,
+            )
+        }
+        definition.consentEndpoint?.let { endpoint ->
+            AlertDialog(
+                onDismissRequest = vm::dismissExplainConsent,
+                title = { Text("Send to your AI server?", style = hearthDisplay(20.sp), color = palette.text) },
+                text = {
+                    Text(
+                        "Enve will send “${definition.term}” and its sentence to $endpoint for this explanation.",
+                        style = HearthText.Body,
+                        color = palette.textSecondary,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = vm::confirmExplainConsent) { Text("Allow and send", color = palette.ember) }
+                },
+                dismissButton = {
+                    TextButton(onClick = vm::dismissExplainConsent) { Text("Cancel", color = palette.textSecondary) }
+                },
+                containerColor = palette.bgElevated,
+                shape = if (Hearth.eink.sharpCorners) androidx.compose.ui.graphics.RectangleShape else AlertDialogDefaults.shape,
+            )
         }
     }
     if (state.showAnnotationDialog) {
@@ -218,6 +276,12 @@ private fun ReaderSpeechControls(vm: ReaderViewModel, state: ReaderUiState, onVo
         if (playback.preparing && playback.playing) {
             Text("Preparing speech…", style = HearthText.Caption, color = palette.textSecondary, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
+        if (playback.active) {
+            if (state.liveReadAlongAvailable && playback.spoken != null) {
+                QuietButton("Listen from this passage", onClick = vm::listenFromSpeech, modifier = Modifier.fillMaxWidth())
+            }
+            ReadBackSleepChips(playback.sleep, vm::setTtsSleep)
+        }
         var pace by remember(state.prefs.ttsSpeed) { mutableFloatStateOf(state.prefs.ttsSpeed) }
         Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
             Row(Modifier.fillMaxWidth()) {
@@ -239,6 +303,26 @@ private fun ReaderSpeechControls(vm: ReaderViewModel, state: ReaderUiState, onVo
                 ),
                 modifier = Modifier.semantics { contentDescription = "Pace" },
             )
+            Text("Each voice engine keeps its own pace.", style = HearthText.Caption, color = palette.textSecondary)
+        }
+        val tuning by vm.readBackTuning.collectAsStateWithLifecycle()
+        SpeechTuningSlider("Pause after sentences", tuning.sentencePauseMs, 0..MAX_SPEECH_PAUSE_MS, SPEECH_PAUSE_STEP_MS, ::formatSpeechPause, vm::setSentencePause)
+        SpeechTuningSlider("Pause at ellipses", tuning.ellipsisPauseMs, 0..MAX_SPEECH_PAUSE_MS, SPEECH_PAUSE_STEP_MS, ::formatSpeechPause, vm::setEllipsisPause)
+        val presets by vm.readerPresets.collectAsStateWithLifecycle()
+        HearthToggleRow("Skip author's notes", presets.skipAuthorNotes, vm::setSkipAuthorNotes)
+        if (state.ttsNarratorPack in listOf(NarratorPack.POCKET, NarratorPack.PHONON, NarratorPack.WOOF)) {
+            HearthToggleRow("Keep natural pitch", tuning.preservesPitch) { vm.setPreservesPitch(it) }
+        }
+        if (state.ttsNarratorPack != null) {
+            SpeechTuningSlider(
+                "Narrator buffer",
+                tuning.narratorBuffer,
+                1..MAX_NARRATOR_BUFFER,
+                1,
+                { if (it == 1) "1 passage" else "$it passages" },
+                vm::setNarratorBuffer,
+                help = "Preparing more passages ahead avoids gaps on slower phones but uses more memory.",
+            )
         }
         Row(
             Modifier.fillMaxWidth().clip(cardShape).background(palette.bg).border(1.dp, palette.hairline, cardShape)
@@ -254,11 +338,99 @@ private fun ReaderSpeechControls(vm: ReaderViewModel, state: ReaderUiState, onVo
             }
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = palette.textTertiary)
         }
+        if (!playback.active) {
+            QuietButton("Hear this voice", onClick = vm::previewVoice, modifier = Modifier.fillMaxWidth())
+        }
+        Row(
+            Modifier.fillMaxWidth().clip(cardShape).background(palette.bg).border(1.dp, palette.hairline, cardShape)
+                .clickable(role = Role.Button, onClickLabel = "Edit pronunciations") { vm.showPronunciations(true) }
+                .padding(horizontal = Hearth.Spacing.L, vertical = Hearth.Spacing.M),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Spellcheck, null, tint = palette.ember, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(Hearth.Spacing.M))
+            Column(Modifier.weight(1f)) {
+                Text("Pronunciations", style = HearthText.Label, color = palette.text)
+                Text("Names, places and abbreviations", style = HearthText.Caption, color = palette.textSecondary)
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = palette.textTertiary)
+        }
         if (playback.active) {
             QuietButton("Stop reading", onClick = { vm.stopTts(); vm.showTtsSheet(false) }, modifier = Modifier.fillMaxWidth())
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReadBackSleepChips(sleep: ReadBackSleep?, onSelect: (ReadBackSleep?) -> Unit) {
+    val palette = Hearth.palette
+    val options = listOf<Pair<String, ReadBackSleep?>>(
+        "Off" to null,
+        "This paragraph" to ReadBackSleep.Paragraph,
+        "This chapter" to ReadBackSleep.Chapters(1),
+        "2 chapters" to ReadBackSleep.Chapters(2),
+        "3 chapters" to ReadBackSleep.Chapters(3),
+        "4 chapters" to ReadBackSleep.Chapters(4),
+        "5 chapters" to ReadBackSleep.Chapters(5),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
+        Text("Stop after", style = HearthText.Label, color = palette.text)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+            verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+        ) {
+            options.forEach { (label, option) ->
+                HearthChip(label, selected = sleep == option, onClick = { onSelect(option) })
+            }
+        }
+        val chapters = sleep as? ReadBackSleep.Chapters
+        if (chapters != null && chapters.remaining > 1) {
+            Text("${chapters.remaining} chapters left before stopping", style = HearthText.Caption, color = palette.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun SpeechTuningSlider(
+    label: String,
+    value: Int,
+    range: IntRange,
+    step: Int,
+    display: (Int) -> String,
+    onChange: (Int) -> Unit,
+    help: String? = null,
+) {
+    val palette = Hearth.palette
+    var current by remember(value) { mutableIntStateOf(value) }
+    Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(label, style = HearthText.Label, color = palette.text, modifier = Modifier.weight(1f))
+            Text(display(current), style = HearthText.Label, color = palette.textSecondary)
+        }
+        androidx.compose.material3.Slider(
+            value = current.toFloat(),
+            onValueChange = { current = (it / step).roundToInt() * step },
+            onValueChangeFinished = { if (current != value) onChange(current) },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            steps = (range.last - range.first) / step - 1,
+            colors = androidx.compose.material3.SliderDefaults.colors(
+                thumbColor = palette.ember,
+                activeTrackColor = palette.ember,
+                inactiveTrackColor = palette.hairline,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent,
+            ),
+            modifier = Modifier.semantics { contentDescription = label },
+        )
+        help?.let { Text(it, style = HearthText.Caption, color = palette.textSecondary) }
+    }
+}
+
+private const val SPEECH_PAUSE_STEP_MS = 100
+
+private fun formatSpeechPause(ms: Int): String =
+    if (ms == 0) "Natural" else "%.1f s".format(java.util.Locale.getDefault(), ms / 1_000f)
 
 @Composable
 private fun SpeechGlyph(
@@ -718,14 +890,19 @@ private fun AppearanceSheet(
     customFonts: List<CustomFont>,
     pageTurnStyle: ReaderPageTurnStyle,
     onPageTurnStyleChange: (ReaderPageTurnStyle) -> Unit,
+    onStudio: () -> Unit,
 ) {
     val palette = Hearth.palette
     val prefs = state.prefs
     val haptics = rememberReaderHaptics()
+    val cardShape = RoundedCornerShape(if (Hearth.eink.sharpCorners) 0.dp else Hearth.Radius.Card)
+    val scenePreview = rememberReaderScenePreviewState(vm)
     val update: (ReaderPreferences) -> Unit = { next ->
         if (next != prefs) haptics.tick()
+        scenePreview.settle()
         vm.updatePreferences(next)
     }
+    ReaderScenePreviewBar(scenePreview)
     Column(
         Modifier
             .fillMaxWidth()
@@ -736,11 +913,31 @@ private fun AppearanceSheet(
     ) {
         Overline("Theme")
         Row(horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
-            ThemeCard("Paper", ReaderTheme.LIGHT, Color(0xFFFAF7F2), Color(0xFF231F1B), prefs.theme) { update(prefs.copy(theme = it)) }
-            ThemeCard("Sepia", ReaderTheme.SEPIA, Color(0xFFEDD9B4), Color(0xFF4A3F30), prefs.theme) { update(prefs.copy(theme = it)) }
-            ThemeCard("Ink", ReaderTheme.DARK, Color(0xFF191512), Color(0xFFF0E9DC), prefs.theme) { update(prefs.copy(theme = it)) }
-            ThemeCard("Black", ReaderTheme.OLED, Color.Black, Color(0xFFF0E9DC), prefs.theme) { update(prefs.copy(theme = it)) }
+            val selectTheme: (ReaderTheme) -> Unit = { update(prefs.copy(theme = it, studio = prefs.studio.copy(customTheme = null))) }
+            val builtInTheme = prefs.theme.takeIf { prefs.studio.customTheme == null }
+            ThemeCard("Paper", ReaderTheme.LIGHT, Color(0xFFFAF7F2), Color(0xFF231F1B), builtInTheme, selectTheme)
+            ThemeCard("Sepia", ReaderTheme.SEPIA, Color(0xFFEDD9B4), Color(0xFF4A3F30), builtInTheme, selectTheme)
+            ThemeCard("Ink", ReaderTheme.DARK, Color(0xFF191512), Color(0xFFF0E9DC), builtInTheme, selectTheme)
+            ThemeCard("Black", ReaderTheme.OLED, Color.Black, Color(0xFFF0E9DC), builtInTheme, selectTheme)
         }
+        Row(
+            Modifier.fillMaxWidth().clip(cardShape).background(palette.bg).border(1.dp, palette.hairline, cardShape)
+                .clickable(role = Role.Button, onClickLabel = "Open Reader Studio", onClick = onStudio)
+                .padding(horizontal = Hearth.Spacing.L, vertical = Hearth.Spacing.M),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Reader Studio", style = HearthText.Label, color = palette.text)
+                Text(
+                    prefs.studio.customTheme?.let { "Theme: ${it.name}" } ?: "Themes, controls, font candidates, focus tools and lessons",
+                    style = HearthText.Caption,
+                    color = palette.textSecondary,
+                )
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = palette.textTertiary)
+        }
+
+        ReaderScenesSection(vm, state, scenePreview)
 
         AppearanceSection("Text")
         Stepper("Text size", "${(prefs.fontSize * 100).roundToInt()}%",
@@ -772,6 +969,7 @@ private fun AppearanceSheet(
                 ) { update(prefs.copy(font = font, customFontName = null)) }
             }
         }
+        ReaderTypographySampler(state, scenePreview)
 
         AppearanceSection("Layout")
         Row(horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
@@ -819,10 +1017,19 @@ private fun AppearanceSheet(
             }
             if (pageTurnStyle == ReaderPageTurnStyle.CURL) {
                 Text(
-                    "Curls when you tap an edge or press a page key. Swipes keep the standard motion. Off in scrolled layout, on e-ink, and with reduced motion.",
+                    "Curls when you tap an edge, press a page key or drag the page. Let go early or flick back to cancel. Off in scrolled layout, on e-ink, and with reduced motion.",
                     style = HearthText.Caption,
                     color = palette.textSecondary,
                 )
+            }
+        }
+        ReaderTurnSampler(pageTurnStyle, prefs.scroll) { sample ->
+            when (sample) {
+                ReaderTurnSample.SCROLL -> update(prefs.copy(scroll = true))
+                ReaderTurnSample.SLIDE, ReaderTurnSample.CURL -> {
+                    onPageTurnStyleChange(if (sample == ReaderTurnSample.CURL) ReaderPageTurnStyle.CURL else ReaderPageTurnStyle.STANDARD)
+                    update(prefs.copy(scroll = false, animatedPageTurns = true))
+                }
             }
         }
         HearthToggleRow("Volume buttons turn pages", prefs.volumeButtonNavigation) { update(prefs.copy(volumeButtonNavigation = it)) }
@@ -892,7 +1099,7 @@ private fun TypefaceCard(
 }
 
 @Composable
-private fun readerFontFamily(font: ReaderFont): androidx.compose.ui.text.font.FontFamily? {
+internal fun readerFontFamily(font: ReaderFont): androidx.compose.ui.text.font.FontFamily? {
     val assets = LocalContext.current.assets
     return remember(font) {
         fun asset(name: String) = runCatching {
@@ -917,11 +1124,23 @@ private fun spacingLabel(value: Float, unit: String): String =
     if (value < 0.005f) "None" else "${trimmedNumber(value, 2)}$unit"
 
 @Composable
-private fun ThemeCard(label: String, theme: ReaderTheme, bg: Color, fg: Color, current: ReaderTheme, onSelect: (ReaderTheme) -> Unit) {
+private fun ThemeCard(label: String, theme: ReaderTheme, bg: Color, fg: Color, current: ReaderTheme?, onSelect: (ReaderTheme) -> Unit) {
     val palette = Hearth.palette
     val selected = theme == current
+    val reveal = LocalPaperReveal.current
+    var center by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     Column(
-        modifier = Modifier.selectable(selected = selected, role = Role.RadioButton) { onSelect(theme) },
+        modifier = Modifier.onGloballyPositioned { layout ->
+            val position = layout.positionOnScreen()
+            if (position.x.isFinite() && position.y.isFinite()) {
+                center = position + androidx.compose.ui.geometry.Offset(layout.size.width / 2f, layout.size.height / 2f)
+            }
+        }.selectable(selected = selected, role = Role.RadioButton) {
+            if (!selected) {
+                center?.let { reveal?.invoke(it) }
+                onSelect(theme)
+            }
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -937,7 +1156,7 @@ private fun ThemeCard(label: String, theme: ReaderTheme, bg: Color, fg: Color, c
 }
 
 @Composable
-private fun Stepper(label: String, value: String, onDec: () -> Unit, onInc: () -> Unit) {
+internal fun Stepper(label: String, value: String, onDec: () -> Unit, onInc: () -> Unit) {
     val palette = Hearth.palette
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = HearthText.Body, color = palette.text)
@@ -964,12 +1183,29 @@ private fun StepperButton(symbol: String, description: String, onClick: () -> Un
 
 @Composable
 private fun ContentsSheet(vm: ReaderViewModel, state: ReaderUiState) {
+    val unread = LocalUnreadChapters.current
     val palette = Hearth.palette
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     val normalizedQuery = query.trim().lowercase()
     val clubsAccount by vm.clubsFacade.account.collectAsStateWithLifecycle()
     val clubCopies by vm.clubsFacade.copies.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val host = remember(context) {
+        generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<com.enve.app.ui.screens.EbookReaderActivity>().firstOrNull()
+    }
+    val account = host?.readerClubAccount()
+    val copyKey = vm.bookClubCopyKey
+    var libraryPassage by remember(account, copyKey) { mutableStateOf<ReaderAnnotation?>(null) }
+    val passage = libraryPassage
+    if (host != null && account != null && passage != null && passage.canShareWithLibrary(account.id, copyKey)) {
+        com.enve.hearth.clubs.LibrarySharePassage(
+            vm.clubsFacade.library, account, passage.bookId.toInt(), passage.selectedText,
+            active = { host.acceptsClubSharing() && vm.bookClubCopyKey == copyKey },
+            close = { libraryPassage = null },
+        )
+    }
     var sharedAnnotation by remember { mutableStateOf<ReaderAnnotation?>(null) }
     sharedAnnotation?.let { annotation ->
         val chapter = state.tocEntries.firstOrNull { it.id == annotation.chapterId }?.title
@@ -1031,6 +1267,9 @@ private fun ContentsSheet(vm: ReaderViewModel, state: ReaderUiState) {
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (chapterPath(e.href) in unread) {
+                                Text("New", style = HearthText.Caption, color = palette.ember)
+                            }
                             state.tocPageCounts[e.id]?.let { count ->
                                 val label = if (count.pages == 1) "1 page" else "${count.pages} pages"
                                 Text(
@@ -1065,8 +1304,12 @@ private fun ContentsSheet(vm: ReaderViewModel, state: ReaderUiState) {
                         AnnotationRow(
                             a = a,
                             dot = highlightColorHex(a.colorHex)?.let(::parseHexColor) ?: EmberAccent,
-                            onShare = if (clubsAccount != null && vm.bookClubCopyKey in clubCopies.values && a.selectedText.isNotBlank())
-                                ({ sharedAnnotation = a }) else null,
+                            onShare = when {
+                                account != null && a.canShareWithLibrary(account.id, copyKey) -> ({ libraryPassage = a })
+                                clubsAccount != null && copyKey in clubCopies.values && a.selectedText.isNotBlank() &&
+                                    host?.acceptsClubSharing() == true -> ({ sharedAnnotation = a })
+                                else -> null
+                            },
                             onOpen = { vm.seekToAnnotation(a); vm.showToc(false) },
                             onEdit = { vm.showDecorationPopover(a.id); vm.showToc(false) },
                             onDelete = { vm.deleteAnnotation(a) },
@@ -1120,16 +1363,30 @@ private fun ReaderAnnotation.matchesAnnotationQuery(query: String): Boolean {
         colorHex.contains(query, ignoreCase = true)
 }
 
+private val SEARCH_SNIPPET_WHITESPACE = Regex("\\s+")
+
 @Composable
 private fun SearchSheet(vm: ReaderViewModel, search: ReaderSearchState) {
     val palette = Hearth.palette
     val shape = RoundedCornerShape(Hearth.Radius.Inner)
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val presentation = remember(search.results, search.readingPosition, search.hideUnread) {
+        buildReaderSearchPresentation(search.results, search.readingPosition, search.hideUnread)
+    }
+    val listState = rememberLazyListState()
+    var lastScrolledKey by remember { mutableStateOf<Any?>(null) }
+    val scrollKey = Triple(search.searchGeneration, search.hideUnread, search.readingPosition)
     LaunchedEffect(Unit) {
         if (search.query.isEmpty()) {
             focus.requestFocus()
             keyboard?.show()
+        }
+    }
+    LaunchedEffect(scrollKey, search.loading, presentation.items.size) {
+        if (!search.loading && presentation.items.isNotEmpty() && lastScrolledKey != scrollKey) {
+            lastScrolledKey = scrollKey
+            listState.scrollToItem(presentation.initialScrollIndex.coerceIn(0, presentation.items.lastIndex))
         }
     }
     Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = Hearth.Spacing.XL).padding(bottom = Hearth.Spacing.XXL), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
@@ -1169,23 +1426,70 @@ private fun SearchSheet(vm: ReaderViewModel, search: ReaderSearchState) {
                 color = palette.textSecondary,
             )
         }
-        search.status?.let { Text(it, style = HearthText.Caption, color = palette.textSecondary) }
+        HearthToggleRow("Hide unread", search.hideUnread, vm::updateSearchHideUnread)
+        if (search.hideUnread) {
+            Text(
+                "Hides matches ahead of your place or with unknown position.",
+                style = HearthText.Caption,
+                color = palette.textSecondary,
+            )
+        }
+        val statusText = when {
+            search.loading -> search.status
+            search.hasMore && search.hideUnread ->
+                if (presentation.visibleResultCount > 0) {
+                    "Showing ${presentation.visibleResultCount} before your place from first ${search.results.size} matches"
+                } else {
+                    "Searched first ${search.results.size} matches"
+                }
+            else -> search.status
+        }
+        statusText?.let { Text(it, style = HearthText.Caption, color = palette.textSecondary) }
         search.error?.let { Text(it, style = HearthText.Caption, color = palette.statusError) }
-        LazyColumn(Modifier.heightIn(max = 400.dp).weight(1f, fill = false)) {
-            items(search.results, key = { it.id }) { r ->
-                Column(
-                    Modifier.fillMaxWidth().clickable { vm.seekToSearchResult(r); vm.showSearch(false) }.padding(vertical = Hearth.Spacing.M),
-                ) {
-                    Overline(r.title)
-                    val text = r.locator.text
-                    val emphasized = androidx.compose.ui.text.buildAnnotatedString {
-                        append(text.before.orEmpty().replace(Regex("\\s+"), " ").takeLast(70))
-                        withStyle(SpanStyle(color = palette.ember, fontWeight = FontWeight.SemiBold)) {
-                            append(text.highlight.orEmpty().replace(Regex("\\s+"), " "))
-                        }
-                        append(text.after.orEmpty().replace(Regex("\\s+"), " ").take(90))
+        HearthChip("Search all downloaded books", selected = false, onClick = vm::showLibrarySearch)
+        if (!search.loading && search.error == null && search.results.isNotEmpty() && presentation.items.isEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
+                Text("No matches before your place.", style = HearthText.Body, color = palette.textSecondary)
+                hiddenSearchMatchesSummary(
+                    hiddenAheadCount = presentation.hiddenAheadCount,
+                    hiddenUnknownCount = presentation.hiddenUnknownCount,
+                    hasReadingPosition = search.readingPosition != null,
+                )?.let { summary ->
+                    Text(summary, style = HearthText.Caption, color = palette.textSecondary)
+                }
+            }
+        }
+        LazyColumn(Modifier.heightIn(max = 400.dp).weight(1f, fill = false), state = listState) {
+            items(presentation.items, key = { it.key }) { item ->
+                when (item) {
+                    is ReaderSearchListItem.PlaceDivider -> SearchPlaceDivider(
+                        detail = item.detail,
+                        hiddenSummary = if (search.hideUnread) {
+                            hiddenSearchMatchesSummary(
+                                hiddenAheadCount = presentation.hiddenAheadCount,
+                                hiddenUnknownCount = presentation.hiddenUnknownCount,
+                                hasReadingPosition = search.readingPosition != null,
+                            )
+                        } else {
+                            null
+                        },
+                        hideUnread = search.hideUnread,
+                    )
+                    is ReaderSearchListItem.SectionHeader -> Box(
+                        Modifier.fillMaxWidth()
+                            .padding(top = Hearth.Spacing.M, bottom = Hearth.Spacing.XS)
+                            .semantics { heading() },
+                    ) {
+                        Overline(item.title)
                     }
-                    Text(emphasized, style = HearthText.Body, color = palette.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    is ReaderSearchListItem.Result -> SearchResultRow(
+                        result = item.result,
+                        showPositionBadge = search.readingPosition != null,
+                        onClick = {
+                            vm.seekToSearchResult(item.result)
+                            vm.showSearch(false)
+                        },
+                    )
                 }
             }
             if (search.hasMore && !search.loading) {
@@ -1194,6 +1498,106 @@ private fun SearchSheet(vm: ReaderViewModel, search: ReaderSearchState) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SearchPlaceDivider(
+    detail: String?,
+    hiddenSummary: String?,
+    hideUnread: Boolean,
+) {
+    val palette = Hearth.palette
+    val lineColor = if (Hearth.eink.sharpCorners) palette.hairline else palette.ember.copy(alpha = 0.45f)
+    val description = buildString {
+        append("Your place")
+        if (!detail.isNullOrBlank()) append(", ").append(detail)
+        if (!hiddenSummary.isNullOrBlank()) {
+            append(". ").append(hiddenSummary)
+        } else if (!hideUnread) {
+            append(". Matches above are before your place. Matches below are ahead.")
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(vertical = Hearth.Spacing.M)
+            .semantics(mergeDescendants = true) {
+                heading()
+                contentDescription = description
+            },
+        verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+        ) {
+            Box(Modifier.weight(1f).height(1.dp).background(lineColor))
+            Text(
+                text = if (detail.isNullOrBlank()) "Your place" else "Your place · $detail",
+                style = HearthText.Caption.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.ember,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 240.dp),
+            )
+            Box(Modifier.weight(1f).height(1.dp).background(lineColor))
+        }
+        hiddenSummary?.let { summary ->
+            Text(
+                text = summary,
+                style = HearthText.Caption,
+                color = palette.textSecondary,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchResultRow(
+    result: ReaderSearchResult,
+    showPositionBadge: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = Hearth.palette
+    Column(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = Hearth.Spacing.M),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+        ) {
+            Box(Modifier.weight(1f)) {
+                Overline(result.title)
+            }
+            if (showPositionBadge) {
+                val (label, accessibilityLabel, color) = when (result.position) {
+                    ReaderSearchPositionRelation.BEFORE_OR_AT ->
+                        Triple("Before", "Before your place", palette.textSecondary)
+                    ReaderSearchPositionRelation.AHEAD ->
+                        Triple("Ahead", "Ahead of your place", palette.ember)
+                    ReaderSearchPositionRelation.UNKNOWN ->
+                        Triple("Unknown", "Position unknown", palette.textTertiary)
+                }
+                Text(
+                    text = label,
+                    style = HearthText.Caption,
+                    color = color,
+                    modifier = Modifier.semantics { contentDescription = accessibilityLabel },
+                )
+            }
+        }
+        val text = result.locator.text
+        val emphasized = androidx.compose.ui.text.buildAnnotatedString {
+            append(text.before.orEmpty().replace(SEARCH_SNIPPET_WHITESPACE, " ").takeLast(70))
+            withStyle(SpanStyle(color = palette.ember, fontWeight = FontWeight.SemiBold)) {
+                append(text.highlight.orEmpty().replace(SEARCH_SNIPPET_WHITESPACE, " "))
+            }
+            append(text.after.orEmpty().replace(SEARCH_SNIPPET_WHITESPACE, " ").take(90))
+        }
+        Text(emphasized, style = HearthText.Body, color = palette.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 

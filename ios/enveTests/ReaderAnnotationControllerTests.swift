@@ -225,7 +225,8 @@ struct ReaderAnnotationControllerTests {
             book: makeReaderTestBook(),
             store: store,
             sync: sync,
-            persistVocab: { _ in }
+            persistVocab: { _ in },
+            fillDefinition: { _, _ in }
         )
         controller.locationProvider = { ReaderArtifactLocation(position: 0.4, locator: nil, chapterTitle: nil) }
         store.persistedBookmarks = [Bookmark(bookId: "stable-1", position: 0.1, title: "Persisted", mediaType: .ebook)]
@@ -256,7 +257,8 @@ struct ReaderAnnotationControllerTests {
             book: makeReaderTestBook(),
             store: store,
             sync: sync,
-            persistVocab: { _ in }
+            persistVocab: { _ in },
+            fillDefinition: { _, _ in }
         )
         let bookmark = Bookmark(bookId: "stable-1", position: 0.25, title: "Local", mediaType: .ebook)
         let annotation = ReaderAnnotation(
@@ -321,6 +323,11 @@ private final class Harness {
             store: store,
             sync: sync,
             persistVocab: { [weak self] in self?.persistedVocab.append($0) },
+            fillDefinition: { [weak self] id, definition in
+                guard var entry = self?.persistedVocab.first(where: { $0.id == id }) else { return }
+                entry.definitionSnapshot = definition
+                self?.persistedVocab.append(entry)
+            },
             defineWord: { word, _ in word == "loquacious" ? "talkative" : nil }
         )
         controller.locationProvider = { [weak self] in self?.location }

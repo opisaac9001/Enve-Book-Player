@@ -6,6 +6,30 @@ final class ReaderTTSControlsUITests: XCTestCase {
     }
 
     @MainActor
+    func testBookPronunciationEditor() throws {
+        let app = try launchSpeakingReader()
+        app.buttons["Voice and speed"].firstMatch.tap()
+        let button = app.buttons["Pronunciations"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.tap()
+        let find = app.buttons["pronunciation-find-names"].firstMatch
+        XCTAssertTrue(find.waitForExistence(timeout: 5))
+        find.tap()
+        XCTAssertTrue(find.waitForNonExistence(timeout: 15))
+        let written = app.textFields["As written"].firstMatch
+        XCTAssertTrue(written.waitForExistence(timeout: 5))
+        written.tap()
+        written.typeText("Dr.")
+        let spoken = app.textFields["Say as"].firstMatch
+        spoken.tap()
+        spoken.typeText("Doctor")
+        app.buttons["Add rule"].firstMatch.tap()
+        app.swipeUp()
+        XCTAssertTrue(app.switches["Enable pronunciation for Dr."].firstMatch.waitForExistence(timeout: 5))
+        attachScreenshot(app, name: "book-pronunciations")
+    }
+
+    @MainActor
     func testCenterTapRestoresReaderControlsDuringSpeech() throws {
         let app = try launchSpeakingReader()
         let center = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
@@ -180,9 +204,6 @@ final class ReaderTTSControlsUITests: XCTestCase {
             "-imagineFixture", "reader-tts-controls-\(UUID().uuidString).epub",
             "--exercise-tts-play", "-ebookTTS.engine", "apple", "-ebookTTS.rate", "1",
         ]
-        if let renderer = ProcessInfo.processInfo.environment["ENVE_READER_ENGINE"] {
-            app.launchArguments.append("--reader-engine=\(renderer)")
-        }
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["reader-screen"].waitForExistence(timeout: 30))
         let pause = app.buttons["Pause reading aloud"].firstMatch

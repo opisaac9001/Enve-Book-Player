@@ -18,7 +18,12 @@ import com.enve.app.ui.screens.ProgressConflictDialog
 import com.enve.app.ui.screens.buildPageLocator
 import com.enve.app.ui.theme.AppTheme
 import com.enve.app.ui.theme.EnveTheme
+import com.enve.core.data.local.StartupReopenFormat
+import com.enve.core.data.local.StartupReopenStore
+import com.enve.core.data.local.StartupReopenTarget
+import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ReaderAnnotation
 import com.enve.engine.theme.HearthThemeMode
 import com.enve.hearth.design.EmberAccent
@@ -35,10 +40,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.enve.core.listeningposition.ListeningPositionLink
 import dagger.hilt.android.AndroidEntryPoint
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.enve.app.webimport.WebStoryProfileUpdates
+import com.enve.app.webimport.StoryArchiveLookup
+import com.enve.app.webimport.StoryUpdatesShelf
+import com.enve.app.data.fileimport.WebStoryFollowStore
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -69,6 +83,7 @@ class MainActivity : ComponentActivity() {
     private val openPlayerFromWidget = kotlinx.coroutines.flow.MutableStateFlow(false)
     private val positionLinkMessage = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     private val clubInvite = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    private val setupLink = kotlinx.coroutines.flow.MutableStateFlow<com.enve.app.onboarding.SetupLink?>(null)
     private val readerShortcut = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     private val incomingFiles = kotlinx.coroutines.flow.MutableStateFlow<List<android.net.Uri>>(emptyList())
     private val pageKeys = com.enve.hearth.shell.HearthPageKeys()
@@ -79,6 +94,8 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var profileLifecycle: com.enve.app.profiles.ProfileLifecycleRegistry
 
+    private var startupReopenEligible = false
+    private var startupReopenStarted = false
     private var skipNextResumeRefresh: Boolean = true
     private var lastRefreshAtMs: Long = 0L
 
@@ -97,6 +114,12 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) readPositionLinkIntent(intent)
         if (savedInstanceState == null) readClubInvite(intent)
         else clubInvite.value = savedInstanceState.getString("clubs_invite")
+        if (savedInstanceState == null) {
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) readSetupLink(intent)
+        } else {
+            setupLink.value = savedInstanceState.getString("setup_link")
+                ?.let { name -> com.enve.app.onboarding.SetupLink.entries.firstOrNull { it.name == name } }
+        }
         incomingFiles.value = if (savedInstanceState == null) {
             if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
                 com.enve.app.cloud.IncomingBookIntent.files(intent, "$packageName.fileprovider")
@@ -104,6 +127,10 @@ class MainActivity : ComponentActivity() {
         } else {
             savedInstanceState.getStringArrayList("incoming_books").orEmpty().map(android.net.Uri::parse)
         }
+        startupReopenEligible = savedInstanceState == null && !startupReopenConsidered &&
+            intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && intent.data == null &&
+            !launchHasOtherDestination()
+        startupReopenConsidered = true
 
         lifecycleScope.launch {
             profiles.initialize()
@@ -148,6 +175,11 @@ class MainActivity : ComponentActivity() {
                 return@setContent
             }
             key(runtime.generation) {
+                LaunchedEffect(runtime) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        WebStoryProfileUpdates.onForeground(runtime)
+                    }
+                }
                 val sharedFiles by incomingFiles.collectAsState()
                 LaunchedEffect(runtime.generation, sharedFiles) {
                     if (sharedFiles.isNotEmpty()) {
@@ -187,6 +219,9 @@ class MainActivity : ComponentActivity() {
                     if (runtime.component.preferences().autoSyncOnLaunch.first()) runtime.component.recentlyPlayedSyncService().syncOnLaunch()
                 }
                 CompositionLocalProvider(
+                    com.enve.hearth.shell.LocalBookInsights provides { book, close ->
+                        com.enve.app.insights.InsightsScreen(runtime.component, book, close)
+                    },
                     com.enve.hearth.shell.LocalProfileViewModelFactory provides host.factory,
                     androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner provides host,
                 ) {
@@ -237,8 +272,32 @@ class MainActivity : ComponentActivity() {
                 }
                 readerShortcut.value = null
             }
+            val startupReopen = remember(runtime.generation) {
+                StartupReopenStore(runtime.component.resources().profilePreferences.enve)
+            }
+            LaunchedEffect(host) {
+                if (!startupReopenEligible || startupReopenStarted) return@LaunchedEffect
+                startupReopenStarted = true
+                reopenLastBook(
+                    host = host,
+                    store = startupReopen,
+                    superseded = { classicInitialRoute != null || libraryShortcutRequest || downloadedBookRequest != null },
+                    showPlayer = { openPlayerFromWidget.value = true },
+                    showDetail = { downloadedBookRequest = it },
+                )
+            }
 
             var resumeHearthInSettings by remember { mutableStateOf(false) }
+            var serviceLoginRequest by remember { mutableStateOf<com.enve.app.onboarding.SetupLink?>(null) }
+            val setupRequest by setupLink.collectAsState()
+            LaunchedEffect(setupRequest, runtime.generation) {
+                val link = setupRequest ?: return@LaunchedEffect
+                setupLink.value = null
+                val role = profileState.profiles.firstOrNull { it.id == runtime.profileId }?.role
+                if (role == com.enve.core.data.local.FamilyProfileRole.CHILD) return@LaunchedEffect
+                serviceLoginRequest = link
+                if (classicInitialRoute == null) classicInitialRoute = Routes.QUICK_CONNECT
+            }
             val hearthState = rememberSaveableStateHolder()
             if (classicInitialRoute == null) {
                 val widgetPlayerRequest by openPlayerFromWidget.collectAsState()
@@ -248,6 +307,9 @@ class MainActivity : ComponentActivity() {
                 val clubs = remember(runtime.generation, profileRole) {
                     if (profileRole == com.enve.core.data.local.FamilyProfileRole.CHILD) null else runtime.component.clubs()
                 }
+                val storyStore = remember(runtime.generation) { WebStoryFollowStore.of(runtime.component.storageLocations()) }
+                val storyArchive = remember(runtime.generation) { StoryArchiveLookup.of(runtime.component.storageLocations()) }
+                val followed by storyStore.follows.collectAsStateWithLifecycle()
                 hearthState.SaveableStateProvider("hearth") {
                     HearthRoot(
                         imageLoader = runtime.component.imageLoader(),
@@ -261,7 +323,7 @@ class MainActivity : ComponentActivity() {
                         positionLinkRequest = positionLinkRequest,
                         onPositionLinkConsumed = { positionLinkMessage.value = null },
                         clubs = clubs,
-                        clubBooks = if (clubs?.available == true) runtime.component.library().allBooks else null,
+                        clubBooks = clubs?.let { runtime.component.library().allBooks },
                         clubInviteRequest = clubInviteRequest,
                         onClubInviteConsumed = { clubInvite.value = null },
                         onOpenEbookPassage = { book, query -> openReader(book, searchQuery = query) },
@@ -318,6 +380,9 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         onTrySampleBook = { openSampleBook() },
+                        storyUpdates = if (followed.any { it.updatedAt != null || it.pendingPosts.isNotEmpty() || it.newChapters > 0 }) {
+                            { StoryUpdatesShelf(storyStore, storyArchive) }
+                        } else null,
                         onOpenSettingsDestination = { destination ->
                             classicInitialRoute = destination.toRoute()
                             resumeHearthInSettings = true
@@ -337,8 +402,10 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         onOpenEbook = { book -> openReader(book) },
+                        onOpenNotebook = { book -> openReader(book, notebook = true) },
                         onOpenAnnotation = { book, annotation -> openReader(book, annotation) },
                         pageKeys = pageKeys,
+                        startupReopen = startupReopen,
                     )
                 }
             } else {
@@ -358,6 +425,8 @@ class MainActivity : ComponentActivity() {
                             profilesFacade = profiles,
                             initialRoute = classicInitialRoute,
                             onExitInitialRoute = { classicInitialRoute = null },
+                            serviceLoginRoute = serviceLoginRequest?.let { Routes.serviceLogin(source = it.source, prefillUrl = it.serverUrl) },
+                            onServiceLoginRouteConsumed = { serviceLoginRequest = null },
                             onOpenDownloadedBook = { book ->
                                 downloadedBookRequest = book
                                 resumeHearthInSettings = false
@@ -401,11 +470,11 @@ class MainActivity : ComponentActivity() {
         HearthSettingsDestination.AudioEffects -> Routes.AUDIO_EFFECTS
     }
 
-    private fun openReader(book: Book, annotation: ReaderAnnotation? = null, searchQuery: String? = null) {
+    private fun openReader(book: Book, annotation: ReaderAnnotation? = null, searchQuery: String? = null, notebook: Boolean = false) {
         val host = runtimeHost ?: return
         if (!host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)) return
         host.takeReaderOpenJob()
-        host.readerOpenJob = lifecycleScope.launch { launchReader(host, book, annotation, searchQuery) }
+        host.readerOpenJob = lifecycleScope.launch { launchReader(host, book, annotation, searchQuery, notebook) }
     }
 
     private fun openSampleBook() {
@@ -427,7 +496,61 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun launchReader(host: RuntimeHost, book: Book, annotation: ReaderAnnotation? = null, searchQuery: String? = null) {
+    private fun launchHasOtherDestination(): Boolean =
+        openPlayerFromWidget.value || positionLinkMessage.value != null || clubInvite.value != null || setupLink.value != null ||
+            readerShortcut.value != null || incomingFiles.value.isNotEmpty()
+
+    private suspend fun reopenLastBook(
+        host: RuntimeHost,
+        store: StartupReopenStore,
+        superseded: () -> Boolean,
+        showPlayer: () -> Unit,
+        showDetail: (Book) -> Unit,
+    ) {
+        if (!store.enabled.first()) return
+        val component = host.runtime.component
+        val key = component.lastOpenedBookStore().lastOpenedBookKey.first() ?: return
+        val library = component.library()
+        val lastOpened = library.bookByKeyFlow(key).first() ?: return
+        val format = store.format.first()
+        val readingEnabled = component.preferencesFacade().readingEnabled.first()
+        val canRead: (Book) -> Boolean = { book ->
+            readingEnabled && StartupReopenStore.usesReader(book) && (book.source == BookSource.LOCAL || book.isDownloaded)
+        }
+        val lastOpenedIsPreferred = format == StartupReopenFormat.LAST_USED ||
+            (format == StartupReopenFormat.EBOOK) == StartupReopenStore.usesReader(lastOpened)
+        val counterpart = when {
+            lastOpenedIsPreferred && canRead(lastOpened) -> null
+            lastOpened.mediaType == AppMediaType.EBOOK -> library.linkedAudiobook(lastOpened)
+            lastOpened.mediaType == AppMediaType.AUDIOBOOK -> library.linkedEbook(lastOpened)
+            else -> null
+        }
+        val playback = component.playback()
+        val needsSession = listOfNotNull(lastOpened, counterpart).any { !StartupReopenStore.usesReader(it) }
+        val nowPlaying = if (needsSession) {
+            withTimeoutOrNull(1_500) { playback.nowPlaying.first { it != null } }
+        } else null
+        if (!startupReopenEligible || launchHasOtherDestination() || superseded() || host.readerOpenJob != null ||
+            playback.transport.value.isPlaying || runtimeHost !== host ||
+            !host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value) ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        ) return
+        val target = StartupReopenStore.target(lastOpened, counterpart, format, canRead) { it.uniqueKey == nowPlaying?.bookKey }
+            ?: return
+        if (!store.beginAttempt(target.book.uniqueKey)) return
+        try {
+            when (target) {
+                is StartupReopenTarget.Reader -> openReader(target.book)
+                is StartupReopenTarget.Player -> showPlayer()
+                is StartupReopenTarget.Detail -> showDetail(target.book)
+            }
+            delay(10_000)
+        } finally {
+            withContext(NonCancellable) { store.finishAttempt() }
+        }
+    }
+
+    private suspend fun launchReader(host: RuntimeHost, book: Book, annotation: ReaderAnnotation? = null, searchQuery: String? = null, notebook: Boolean = false) {
         val resolved = if (book.readerFormat() == null) {
             try {
                 host.runtime.component.library().bookDetail(book) ?: book
@@ -477,6 +600,7 @@ class MainActivity : ComponentActivity() {
                         ?: resolved.readProgress,
                     lastReadTime = resolved.lastReadTime,
                     searchQuery = searchQuery,
+                    openNotebook = notebook,
                 )
             },
         )
@@ -492,6 +616,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
         pageKeys.dispatch(event.keyCode, event.action, event.repeatCount) || super.dispatchKeyEvent(event)
 
@@ -515,10 +640,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        startupReopenEligible = false
         handleAuthCallbackIntent(intent)
         readWidgetIntent(intent)
         readPositionLinkIntent(intent)
         readClubInvite(intent)
+        readSetupLink(intent)
         com.enve.app.cloud.IncomingBookIntent.files(intent, "$packageName.fileprovider")
             .takeIf { it.isNotEmpty() }?.let { incomingFiles.value = it }
         com.enve.app.automation.ReaderShortcuts.request(this, intent)
@@ -528,6 +655,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("reader_shortcut", readerShortcut.value)
         outState.putString("clubs_invite", clubInvite.value)
+        outState.putString("setup_link", setupLink.value?.name)
         outState.putStringArrayList("incoming_books", ArrayList(incomingFiles.value.map(android.net.Uri::toString)))
         super.onSaveInstanceState(outState)
     }
@@ -544,12 +672,18 @@ class MainActivity : ComponentActivity() {
         if (code.matches(Regex("[A-HJ-NP-Z2-9]{10}"))) clubInvite.value = code
     }
 
+    private fun readSetupLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        intent.dataString?.let(com.enve.app.onboarding.SetupLink::parse)?.let { setupLink.value = it }
+    }
+
     private fun readPositionLinkIntent(intent: Intent?) {
         intent?.dataString?.let(ListeningPositionLink::message)?.let { positionLinkMessage.value = it }
     }
 
     companion object {
         const val EXTRA_OPEN_PLAYER = "widget_open_player"
+        private var startupReopenConsidered = false
     }
 
     private fun handleAuthCallbackIntent(intent: Intent?) {

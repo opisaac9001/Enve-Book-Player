@@ -5,7 +5,6 @@ struct CollectionDetailScreen: View {
 
     @Environment(EnveEngine.self) private var engine
     @Environment(\.hearth) private var hearth
-    @Environment(\.mantelInset) private var mantelInset
 
     @State private var books: [Book] = []
     @State private var query = ""
@@ -36,9 +35,6 @@ struct CollectionDetailScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     header
-
-                    CollectionsSearchField(text: $query)
-                        .padding(.horizontal, 24)
 
                     if !loaded {
                         HStack(spacing: 10) {
@@ -81,10 +77,11 @@ struct CollectionDetailScreen: View {
                     }
                 }
                 .padding(.top, 8)
-                .padding(.bottom, mantelInset + 16)
+                .padding(.bottom, 16)
             }
             .scrollIndicators(.hidden)
         }
+        .hearthSearch(text: $query, prompt: "Find a story\u{2026}")
         .background(HearthBackground())
         .toolbarBackground(.hidden, for: .navigationBar)
         .hearthBackBar()
@@ -121,7 +118,7 @@ struct CollectionDetailScreen: View {
             }
             Button("Cancel", role: .cancel) { pendingRemoval = nil }
         } message: {
-            Text("Remove \"\(pendingRemoval?.title ?? "this book")\" from \"\(current.name)\" on BookOrbit?")
+            Text("Remove \"\(pendingRemoval?.title ?? "this book")\" from \"\(current.name)\" on the server?")
         }
         .alert(
             "Collection",
@@ -242,7 +239,6 @@ struct CollectionsSmartDetailScreen: View {
 
     @Environment(EnveEngine.self) private var engine
     @Environment(\.hearth) private var hearth
-    @Environment(\.mantelInset) private var mantelInset
 
     @State private var matched: [Book] = []
     @State private var query = ""
@@ -268,9 +264,6 @@ struct CollectionsSmartDetailScreen: View {
                 VStack(alignment: .leading, spacing: 28) {
                     header
 
-                    CollectionsSearchField(text: $query)
-                        .padding(.horizontal, 24)
-
                     if !loaded {
                         HStack(spacing: 10) {
                             ProgressView()
@@ -290,10 +283,11 @@ struct CollectionsSmartDetailScreen: View {
                     }
                 }
                 .padding(.top, 8)
-                .padding(.bottom, mantelInset + 16)
+                .padding(.bottom, 16)
             }
             .scrollIndicators(.hidden)
         }
+        .hearthSearch(text: $query, prompt: "Find a story\u{2026}")
         .background(HearthBackground())
         .toolbarBackground(.hidden, for: .navigationBar)
         .task(id: BookQuery.matching(collectionId: current.id, payload: current)) {
@@ -373,42 +367,4 @@ func collectionsBookGrid(
         }
     }
     .padding(.horizontal, 24)
-}
-
-struct CollectionsSearchField: View {
-    @Binding var text: String
-    @Environment(\.hearth) private var hearth
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14))
-                .foregroundStyle(hearth.textTertiary)
-            TextField("Find a story\u{2026}", text: $text)
-                .font(.hearthBody)
-                .foregroundStyle(hearth.text)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.hearthUI(14))
-                        .foregroundStyle(hearth.textTertiary)
-                }
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(hearth.bgElevated)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(hearth.hairline, lineWidth: 1)
-                }
-        }
-    }
 }

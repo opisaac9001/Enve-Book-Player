@@ -199,7 +199,7 @@ extension BookloreProvider {
                 )
             }
         } else {
-            AppLogger.network.warning("[Booklore] Enriching '\(book.title)': detail fetch failed")
+            AppLogger.network.warning("Booklore audiobook detail request failed")
         }
 
         if let info = try? await playbackClient.fetchInfo(
@@ -207,7 +207,7 @@ extension BookloreProvider {
         ) {
             enriched = mergeListedAudiobook(enriched, with: info)
         } else {
-            AppLogger.network.warning("[Booklore] Enriching '\(book.title)': info fetch failed - duration may be unset")
+            AppLogger.network.warning("Booklore audiobook metadata request failed")
         }
 
         if let fraction = detailProgressFraction, fraction > 0,

@@ -19,7 +19,7 @@ struct AppearanceScreen: View {
     private var session: ProfileSession { profileSession ?? .owner }
 
     var body: some View {
-        SettingsScaffold(overline: "Playback & experience", title: "Appearance") {
+        SettingsScaffold(overline: "Appearance & navigation", title: "Appearance") {
             SourcesCard {
                 Overline("Theme")
                 HStack(spacing: 10) {

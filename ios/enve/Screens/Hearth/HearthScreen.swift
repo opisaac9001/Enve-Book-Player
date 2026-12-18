@@ -40,6 +40,10 @@ struct HearthScreen: View {
     @State private var showFilesImport = false
     @State private var showProfiles = false
     @State private var sectionOrder: [UserPreferences.HomeSection]
+    @State private var heroCounterpartId: String?
+    @State private var linkedEditions: [String: Book] = [:]
+    @State private var readingGoal: ReadingGoalProgress?
+    @Namespace private var coverNamespace
 
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -54,6 +58,10 @@ struct HearthScreen: View {
             .font(.hearthUI(22, weight: .medium))
             .foregroundStyle(hearth.ember)
             .frame(width: 44, height: 44)
+    }
+
+    private var shouldRefreshFeed: Bool {
+        isActive && appState.presentation.selectedEbookForDetail == nil
     }
 
     private var lastOpened: LastOpenedBookStore { profileSession.lastOpened }
@@ -83,11 +91,14 @@ struct HearthScreen: View {
                                 .contextMenu { markUnreadButton(for: hero) }
                                 .padding(.horizontal, 24)
                         }
+                        if let readingGoal {
+                            HearthGoalRing(progress: readingGoal, tint: heroTint)
+                                .padding(.horizontal, 24)
+                        }
                         HearthPulse(
                             activeCount: activeBookCount,
                             downloadedCount: downloaded.count,
                             freshCount: fresh.count,
-                            progress: progressFraction(for: hero),
                             tint: heroTint
                         )
                         .padding(.horizontal, 24)
@@ -97,6 +108,7 @@ struct HearthScreen: View {
                     }
 
                     #if os(iOS)
+                    StoryUpdatesShelf(session: profileSession)
                     if let clubs = profileSession.clubs {
                         HearthClubBooks(connections: clubs, session: profileSession) { clubDestination = $0 }
                     }
@@ -111,6 +123,7 @@ struct HearthScreen: View {
                 .padding(.top, 8)
                 .padding(.bottom, mantelInset + 16)
             }
+            .environment(\.coverTransitionNamespace, coverNamespace)
             .scrollIndicators(.hidden)
             .refreshable {
                 await engine.sync.manualSync()
@@ -158,8 +171,8 @@ struct HearthScreen: View {
                 .hearthPresentationBackground()
         }
         .background(HearthBackground())
-        .task(id: "\(isActive):\(lastOpened.openedAt?.timeIntervalSince1970 ?? 0)") {
-            guard isActive else { return }
+        .task(id: "\(shouldRefreshFeed):\(lastOpened.openedAt?.timeIntervalSince1970 ?? 0)") {
+            guard shouldRefreshFeed else { return }
             // Subscribe before the first load so imports finishing during it still trigger a reload.
             let changes = engine.library.libraryChanges()
             rediscoverRefreshDate = nil
@@ -176,8 +189,8 @@ struct HearthScreen: View {
                 }
             }
         }
-        .task(id: isActive) {
-            guard isActive else { return }
+        .task(id: shouldRefreshFeed) {
+            guard shouldRefreshFeed else { return }
             for await _ in AppRefreshEvents.stream(names: [.bookProgressDidChange], debounce: .milliseconds(500)) {
                 await load(rediscovering: false)
             }
@@ -246,7 +259,7 @@ struct HearthScreen: View {
                     ShelfHeader(title: "Continue Reading", actionTitle: "See all") {
                         seeAll = HearthSeeAll(title: "Continue Reading", kind: .reading)
                     }
-                    HearthContinueCarousel(books: shelfReading, sourceLabel: sourceLabel) { book in
+                    HearthContinueCarousel(books: shelfReading, sourceLabel: sourceLabel, linkedEdition: { linkedEditions[$0.stableId] }) { book in
                         shelfMenu(for: book, dismissable: true)
                     }
                 }
@@ -257,7 +270,7 @@ struct HearthScreen: View {
                     ShelfHeader(title: "Continue Listening", actionTitle: "See all") {
                         seeAll = HearthSeeAll(title: "Continue Listening", kind: .listening)
                     }
-                    HearthContinueCarousel(books: shelfListening, sourceLabel: sourceLabel) { book in
+                    HearthContinueCarousel(books: shelfListening, sourceLabel: sourceLabel, linkedEdition: { linkedEditions[$0.stableId] }) { book in
                         shelfMenu(for: book, dismissable: true)
                     }
                 }
@@ -268,7 +281,7 @@ struct HearthScreen: View {
                     ShelfHeader(title: "Recently Added", actionTitle: "See all") {
                         seeAll = HearthSeeAll(title: "Recently Added", kind: .fresh)
                     }
-                    shelf(books: shelfFresh)
+                    shelf(books: shelfFresh, scope: "fresh")
                 }
             }
         case .rediscover:
@@ -281,7 +294,7 @@ struct HearthScreen: View {
             if !downloaded.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     ShelfHeader(title: "On this device", actionTitle: "See all") { showDownloadedLibrary() }
-                    shelf(books: downloaded)
+                    shelf(books: downloaded, scope: "downloaded")
                 }
             }
         case .doorways:
@@ -367,14 +380,28 @@ struct HearthScreen: View {
             .first(where: profileSession.preferences.includesLibraryBook)
     }
 
+    private var heroEditionIds: Set<String> {
+        guard let hero else { return [] }
+        return Set([hero.stableId, heroCounterpartId].compactMap { $0 })
+    }
+
     private var shelfReading: [Book] {
-        guard let hero else { return reading }
-        return reading.filter { $0.stableId != hero.stableId }
+        let excluded = heroEditionIds.union(pairedIntoOtherShelf)
+        return reading.filter { !excluded.contains($0.stableId) }
     }
 
     private var shelfListening: [Book] {
-        guard let hero else { return listening }
-        return listening.filter { $0.stableId != hero.stableId }
+        let excluded = heroEditionIds.union(pairedIntoOtherShelf)
+        return listening.filter { !excluded.contains($0.stableId) }
+    }
+
+    // Linked editions on both continue shelves appear once, as a paired card on whichever shelf comes first.
+    private var pairedIntoOtherShelf: Set<String> {
+        guard let readingIndex = sectionOrder.firstIndex(of: .continueReading),
+            let listeningIndex = sectionOrder.firstIndex(of: .continueListening)
+        else { return [] }
+        let kept = readingIndex < listeningIndex ? reading : listening
+        return Set(kept.compactMap { linkedEditions[$0.stableId]?.stableId })
     }
 
     private var shelfFresh: [Book] {
@@ -386,20 +413,19 @@ struct HearthScreen: View {
         Set((reading + listening).map(\.stableId)).count
     }
 
-    private func progressFraction(for book: Book) -> Double {
-        engine.playback.progressFraction(for: book)
-    }
-
-    private func shelf(books: [Book]) -> some View {
+    private func shelf(books: [Book], scope: String = "shelf") -> some View {
         let shelfRatio = books.map(\.hearthCoverRatio).max() ?? 1
         return ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 16) {
                 ForEach(books, id: \.stableId) { book in
+                    let transitionID = "hearth-\(scope)|\(book.stableId)"
                     NavigationLink {
                         BookDetailScreen(book: book)
+                            .coverTransitionDestination(transitionID)
                     } label: {
                         VStack(alignment: .center, spacing: 16) {
                             ShelfCoverCell(book: book, width: 96, cellRatio: shelfRatio, showsProgress: false)
+                                .coverTransitionSource(transitionID)
                             VStack(alignment: .center, spacing: 2) {
                                 Text(book.title)
                                     .font(.hearthDisplay(13, weight: .medium))
@@ -418,7 +444,7 @@ struct HearthScreen: View {
                             .frame(width: 96, alignment: .center)
                         }
                     }
-                    .buttonStyle(PressableStyle())
+                    .buttonStyle(CoverLiftStyle())
                     .contextMenu {
                         shelfMenu(for: book, dismissable: false)
                     }
@@ -438,26 +464,55 @@ struct HearthScreen: View {
 
     @ViewBuilder
     private func shelfMenu(for book: Book, dismissable: Bool) -> some View {
-        if dismissable {
-            Button("Hide from Hearth", systemImage: "minus.circle") {
-                dismissFromShelf(book)
+        let plan = quickActionPlan(for: book)
+        Section {
+            if plan.canUseOffline || plan.offersServerActions {
+                openButton(for: book)
+            }
+            if let linked = linkedEditions[book.stableId] {
+                let linkedPlan = quickActionPlan(for: linked)
+                if linkedPlan.canUseOffline || linkedPlan.offersServerActions {
+                    openButton(for: linked)
+                }
+            }
+            if dismissable {
+                Button("Hide from Hearth", systemImage: "minus.circle") {
+                    dismissFromShelf(book)
+                }
             }
         }
-        Button(
-            book.isFinished ? "Mark Unfinished" : "Mark Finished",
-            systemImage: book.isFinished ? "circle" : "checkmark.circle"
-        ) {
-            toggleFinished(book)
-        }
-        if hasProgress(book) {
-            Button("Reset Progress", systemImage: "arrow.counterclockwise") {
-                resetProgress(book)
+        Section {
+            if let notice = plan.serverNotice {
+                Text(notice)
             }
+            Button(
+                book.isFinished ? "Mark Unfinished" : "Mark Finished",
+                systemImage: book.isFinished ? "circle" : "checkmark.circle"
+            ) {
+                toggleFinished(book)
+            }
+            if hasProgress(book) {
+                Button("Reset Progress", systemImage: "arrow.counterclockwise") {
+                    resetProgress(book)
+                }
+            }
+            markUnreadButton(for: book)
         }
-        markUnreadButton(for: book)
+    }
+
+    private func openButton(for book: Book) -> some View {
         Button(book.mediaType == .ebook ? "Read" : "Listen", systemImage: book.mediaType == .ebook ? "book" : "play") {
             engine.playback.play(book)
         }
+    }
+
+    private func quickActionPlan(for book: Book) -> LibraryQuickActionPlan {
+        LibraryQuickActionPlan.make(
+            book: book,
+            isDownloaded: engine.downloads.isLibraryDownloaded(book),
+            isConnectionReachable: engine.downloads.isNetworkAvailable
+                && !engine.library.unreachableCatalogProviderIds(for: .connection(book.providerId)).contains(book.providerId)
+        )
     }
 
     @ViewBuilder
@@ -582,12 +637,16 @@ struct HearthScreen: View {
         .accessibilityIdentifier("hearth-offline-banner")
     }
 
-    private func dismissFromShelf(_ book: Book) {
-        profileSession.dismissedShelves.insert(stableId: book.stableId)
+    private func dismissFromShelf(_ book: Book, includingLinked: Bool = true) {
+        let linked = includingLinked ? linkedEditions[book.stableId]?.stableId : nil
+        let ids = Set([book.stableId, linked].compactMap { $0 })
+        for id in ids {
+            profileSession.dismissedShelves.insert(stableId: id)
+        }
         withAnimation(reduceMotion ? nil : .snappy) {
-            reading.removeAll { $0.stableId == book.stableId }
-            listening.removeAll { $0.stableId == book.stableId }
-            rediscover.removeAll { $0.id == book.stableId }
+            reading.removeAll { ids.contains($0.stableId) }
+            listening.removeAll { ids.contains($0.stableId) }
+            rediscover.removeAll { ids.contains($0.id) }
         }
         PlatformHaptics.impact(.light)
     }
@@ -601,7 +660,7 @@ struct HearthScreen: View {
 
     private func resetProgress(_ book: Book) {
         engine.library.resetProgressToBeginning(for: book)
-        dismissFromShelf(book)
+        dismissFromShelf(book, includingLinked: false)
         Task { await load() }
     }
 
@@ -710,8 +769,20 @@ struct HearthScreen: View {
             currentStableId: hero?.stableId
         )
         guard !Task.isCancelled else { return }
+        let feedReading = profileSession.preferences.readingEnabled ? feed.reading : []
+        let listeningById = Dictionary(feed.listening.map { ($0.stableId, $0) }, uniquingKeysWith: { first, _ in first })
+        var pairs: [String: Book] = [:]
+        for book in feedReading where book.mediaType == .ebook {
+            guard let other = await engine.library.linkedCounterpart(for: book),
+                let audiobook = listeningById[other.stableId]
+            else { continue }
+            pairs[book.stableId] = audiobook
+            pairs[audiobook.stableId] = book
+        }
+        guard !Task.isCancelled else { return }
+        linkedEditions = pairs
         listening = feed.listening
-        reading = profileSession.preferences.readingEnabled ? feed.reading : []
+        reading = feedReading
         fresh = feed.fresh.filter(profileSession.preferences.includesLibraryBook)
         downloaded = feed.downloaded.filter(profileSession.preferences.includesLibraryBook)
         loaded = true
@@ -750,6 +821,22 @@ struct HearthScreen: View {
 
         if let hero {
             heroTint = await profileSession.ambientColors.resolve(for: hero)
+            var counterpart: Book?
+            if hero.mediaType != .podcast {
+                counterpart = await engine.library.linkedCounterpart(for: hero)
+            }
+            guard !Task.isCancelled else { return }
+            heroCounterpartId = counterpart?.stableId
+        } else {
+            heroCounterpartId = nil
+        }
+        let goalStore = profileSession.readingGoal
+        if goalStore.targetMinutes != nil, profileSession.preferences.readingEnabled {
+            let ledger = await ReadingGoalLedger.load(session: profileSession)
+            guard !Task.isCancelled else { return }
+            readingGoal = goalStore.progress(ledger: ledger)
+        } else {
+            readingGoal = nil
         }
     }
 
@@ -829,11 +916,14 @@ private struct HearthRediscoverShelf<MenuItems: View>: View {
 
     private func cell(_ pick: RediscoverPick) -> some View {
         let book = pick.book
+        let transitionID = "hearth-rediscover|\(book.stableId)"
         return NavigationLink {
             BookDetailScreen(book: book)
+                .coverTransitionDestination(transitionID)
         } label: {
             VStack(alignment: .center, spacing: 14) {
                 ShelfCoverCell(book: book, width: coverWidth, cellRatio: shelfRatio, showsProgress: pick.reason != .waiting)
+                    .coverTransitionSource(transitionID)
                 VStack(alignment: .center, spacing: 6) {
                     reasonLabel(pick.reason)
                     Text(book.title)
@@ -851,7 +941,7 @@ private struct HearthRediscoverShelf<MenuItems: View>: View {
                 .frame(width: coverWidth)
             }
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(CoverLiftStyle())
         .contextMenu { menu(book) }
         .accessibilityLabel(accessibilityLabel(for: pick))
         .accessibilityHint("Opens book details")
@@ -906,6 +996,7 @@ private extension Book.BookSource {
         case .kavita: "Kavita"
         case .opds: "OPDS"
         case .storyteller: "Storyteller"
+        case .enveLibrary: "Enve Library"
         case .bookOrbit: "BookOrbit"
         case .silo: "Silo"
         case .oneDrive: "OneDrive"
@@ -933,41 +1024,95 @@ private struct HearthSourceBadge: View {
     }
 }
 
+private struct HearthGoalRing: View {
+    let progress: ReadingGoalProgress
+    let tint: Color
+
+    @Environment(\.hearth) private var hearth
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var ringSize: CGFloat = 46
+
+    private var heading: String {
+        let period = switch progress.period {
+        case .day: "Daily"
+        case .week: "Weekly"
+        case .month: "Monthly"
+        }
+        return period + " " + progress.activity.rawValue + " goal"
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .stroke(hearth.hairline, lineWidth: 5)
+                Circle()
+                    .trim(from: 0, to: progress.fraction)
+                    .stroke(progress.isComplete ? hearth.statusOK : tint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.5), value: progress.fraction)
+                Text("\(progress.completedMinutes)")
+                    .font(.hearthUI(13, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(hearth.text)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(width: ringSize, height: ringSize)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Overline(heading, color: hearth.textTertiary)
+                Text("\(progress.completedMinutes) of \(progress.targetMinutes) min")
+                    .font(.hearthDisplay(17, weight: .semibold))
+                    .foregroundStyle(hearth.text)
+                    .monospacedDigit()
+                Text(progress.isComplete ? "Goal met" : "\(progress.remainingMinutes) min to go")
+                    .font(.hearthUI(12, weight: .medium))
+                    .foregroundStyle(progress.isComplete ? hearth.statusOK : hearth.textSecondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 12)
+        .background {
+            RoundedRectangle(cornerRadius: Hearth.radiusCard, style: .continuous)
+                .fill(hearth.bgElevated.opacity(0.82))
+                .hearthOutlined(RoundedRectangle(cornerRadius: Hearth.radiusCard, style: .continuous), raised: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(heading)
+        .accessibilityValue(
+            progress.isComplete
+                ? "\(progress.completedMinutes) of \(progress.targetMinutes) minutes, goal met"
+                : "\(progress.completedMinutes) of \(progress.targetMinutes) minutes, \(progress.remainingMinutes) minutes to go"
+        )
+    }
+}
+
 struct HearthPulse: View {
     let activeCount: Int
     let downloadedCount: Int
     let freshCount: Int
-    let progress: Double
     let tint: Color
 
     @Environment(\.hearth) private var hearth
 
-    private let columns = Array(repeating: GridItem(.flexible(minimum: 58), spacing: 8), count: 4)
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 58), spacing: 8), count: 3)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 8) {
-                Image(systemName: "sparkle.magnifyingglass")
+                Image(systemName: "books.vertical.fill")
                     .font(.hearthUI(12, weight: .semibold))
                     .foregroundStyle(tint)
                     .accessibilityHidden(true)
                 Overline("Today's stack", color: hearth.textTertiary)
-                Spacer(minLength: 8)
-                Text("\(progressPercent)% current")
-                    .font(.hearthUI(11, weight: .semibold))
-                    .foregroundStyle(tint)
             }
 
             LazyVGrid(columns: columns, spacing: 8) {
                 HearthPulseStat(icon: "flame", value: capped(activeCount, at: 32), label: "Continue", tint: tint)
                 HearthPulseStat(icon: "arrow.down.circle", value: capped(downloadedCount, at: 16), label: "Saved", tint: hearth.statusOK)
                 HearthPulseStat(icon: "sparkles", value: capped(freshCount, at: 12), label: "Added", tint: hearth.ember)
-                HearthPulseStat(
-                    icon: progress >= 0.98 ? "checkmark.seal.fill" : "chart.line.uptrend.xyaxis",
-                    value: "\(progressPercent)%",
-                    label: "Current",
-                    tint: tint
-                )
             }
         }
         .padding(15)
@@ -977,10 +1122,6 @@ struct HearthPulse: View {
                 .hearthOutlined(RoundedRectangle(cornerRadius: Hearth.radiusCard, style: .continuous), raised: true)
         }
         .accessibilityElement(children: .contain)
-    }
-
-    private var progressPercent: Int {
-        Int((min(max(progress, 0), 1) * 100).rounded())
     }
 
     private func capped(_ value: Int, at cap: Int) -> String {

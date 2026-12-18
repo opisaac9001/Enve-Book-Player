@@ -123,6 +123,7 @@ struct ComicReaderBridge: View {
     let oneHandedZoom: Bool
     let backgroundColor: ComicBackgroundColor
     let spreadEnabled: Bool
+    var flatReference = false
     let onVisiblePageChange: (Int) -> Void
     let onTap: (CGPoint, CGSize) -> Void
 
@@ -148,6 +149,7 @@ struct ComicReaderBridge: View {
                 zoomEnabled: zoomEnabled,
                 oneHandedZoom: oneHandedZoom,
                 spreadEnabled: spreadEnabled,
+                flatReference: flatReference,
                 onLayoutChange: onVisiblePageChange,
                 onTap: onTap
             )
@@ -164,6 +166,7 @@ private struct ComicPagedReader: UIViewControllerRepresentable {
     let zoomEnabled: Bool
     let oneHandedZoom: Bool
     let spreadEnabled: Bool
+    let flatReference: Bool
     let onLayoutChange: (Int) -> Void
     let onTap: (CGPoint, CGSize) -> Void
 
@@ -179,6 +182,7 @@ private struct ComicPagedReader: UIViewControllerRepresentable {
             zoomEnabled: zoomEnabled,
             oneHandedZoom: oneHandedZoom,
             spreadEnabled: spreadEnabled,
+            flatReference: flatReference,
             onTap: onTap
         )
         let coordinator = context.coordinator
@@ -198,10 +202,11 @@ private struct ComicPagedReader: UIViewControllerRepresentable {
             backgroundColor: backgroundColor.uiColor,
             isRTL: layout == .rightToLeft,
             spreadEnabled: spreadEnabled,
+            flatReference: flatReference,
             onTap: onTap
         )
         if vc.currentIndex != currentPageIndex {
-            vc.navigateTo(index: currentPageIndex, animated: true)
+            vc.navigateTo(index: currentPageIndex, animated: !flatReference)
         }
     }
 
@@ -221,6 +226,8 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
     private var zoomEnabled: Bool
     private var oneHandedZoom: Bool
     private var spreadEnabled: Bool
+    private var flatReference: Bool
+    private var referenceZoom: ReaderReferenceZoom?
     private var isLandscape = false
     private var onTap: (CGPoint, CGSize) -> Void
     var pageChangeHandler: ((Int) -> Void)?
@@ -239,6 +246,7 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         zoomEnabled: Bool,
         oneHandedZoom: Bool,
         spreadEnabled: Bool,
+        flatReference: Bool,
         onTap: @escaping (CGPoint, CGSize) -> Void
     ) {
         self.pages = pages
@@ -249,6 +257,7 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         self.zoomEnabled = zoomEnabled
         self.oneHandedZoom = oneHandedZoom
         self.spreadEnabled = spreadEnabled
+        self.flatReference = flatReference
         self.onTap = onTap
         super.init(nibName: nil, bundle: nil)
     }
@@ -329,6 +338,7 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         backgroundColor: UIColor,
         isRTL: Bool,
         spreadEnabled: Bool,
+        flatReference: Bool,
         onTap: @escaping (CGPoint, CGSize) -> Void
     ) {
         let rtlChanged = self.isRTL != isRTL
@@ -338,6 +348,7 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         self.bgColor = backgroundColor
         self.isRTL = isRTL
         self.spreadEnabled = spreadEnabled
+        self.flatReference = flatReference
         self.onTap = onTap
 
         view.backgroundColor = bgColor
@@ -393,6 +404,10 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         }
         vc.edgePageHandler = { [weak self] edge in
             self?.turnPage(from: edge)
+        }
+        vc.carriedZoom = flatReference ? referenceZoom : nil
+        vc.zoomReportHandler = { [weak self] zoom in
+            self?.referenceZoom = zoom
         }
         return vc
     }
@@ -467,7 +482,7 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         )
         guard targetIndex != currentIndex else { return }
         setPageSwipeEnabled(true)
-        navigateTo(index: targetIndex, animated: true)
+        navigateTo(index: targetIndex, animated: !flatReference)
         pageChangeHandler?(currentIndex)
     }
 
@@ -804,6 +819,9 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
     private var onTap: (CGPoint, CGSize) -> Void
     var zoomChangeHandler: ((Bool) -> Void)?
     var edgePageHandler: ((ComicHorizontalEdge) -> Void)?
+    // Reapplied on every fit until the reader zooms or pans this page themselves.
+    var carriedZoom: ReaderReferenceZoom?
+    var zoomReportHandler: ((ReaderReferenceZoom) -> Void)?
 
     private var oneHandedZoomGesture: UILongPressGestureRecognizer?
     private var oneHandedZoomStartY: CGFloat = 0
@@ -944,6 +962,34 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
         scrollView.zoomScale = 1.0
 
         centerImage()
+        applyCarriedZoom(to: imageSize)
+    }
+
+    private func applyCarriedZoom(to imageSize: CGSize) {
+        guard zoomEnabled, let carried = carriedZoom?.carried(to: imageSize) else { return }
+        scrollView.zoomScale = min(carried.scale, scrollView.maximumZoomScale)
+        centerImage()
+        let inset = scrollView.contentInset
+        scrollView.contentOffset = carried.contentOffset(
+            contentSize: scrollView.contentSize,
+            viewport: scrollView.bounds.size,
+            leading: CGPoint(x: inset.left, y: inset.top),
+            trailing: CGPoint(x: inset.right, y: inset.bottom)
+        )
+        zoomChangeHandler?(scrollView.zoomScale > scrollView.minimumZoomScale + 0.01)
+    }
+
+    private func reportZoom() {
+        guard let image = imageView.image else { return }
+        zoomReportHandler?(ReaderReferenceZoom(
+            scale: scrollView.zoomScale / max(scrollView.minimumZoomScale, .ulpOfOne),
+            anchor: ReaderReferenceZoom.anchor(
+                contentOffset: scrollView.contentOffset,
+                viewport: scrollView.bounds.size,
+                contentSize: scrollView.contentSize
+            ),
+            pageSize: image.size
+        ))
     }
 
     private func centerImage() {
@@ -970,15 +1016,26 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         let isZoomed = scale > scrollView.minimumZoomScale + 0.01
         zoomChangeHandler?(isZoomed)
+        reportZoom()
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        carriedZoom = nil
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        carriedZoom = nil
         edgePagingTracker.begin(in: scrollView, contentWidth: imageView.bounds.width)
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { reportZoom() }
         guard let edge = edgePagingTracker.end(in: scrollView) else { return }
         edgePageHandler?(edge)
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        reportZoom()
     }
 
     @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
@@ -1054,6 +1111,8 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
             centerImage()
             let isZoomed = finalScale > scrollView.minimumZoomScale + 0.01
             zoomChangeHandler?(isZoomed)
+            carriedZoom = nil
+            reportZoom()
 
         default:
             break

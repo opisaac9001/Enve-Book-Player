@@ -56,6 +56,17 @@ struct ServerProbe {
     }
 
     private func identify(_ base: String) async -> DetectedServer? {
+        if let apiBase = URL(string: base)?.appendingPathComponent("api/v1"),
+            let identity = try? await EnveLibrarySession(apiBase: apiBase, session: session, headers: nil).discover(timeout: 4)
+        {
+            return DetectedServer(
+                providerType: .enveLibrary,
+                displayName: identity.product,
+                normalizedURL: base,
+                oidcEnabled: false,
+                recommendedAuth: .usernamePassword
+            )
+        }
 
         async let abs = fingerprintAudiobookshelf(base)
         async let grimmory = fingerprintGrimmory(base)

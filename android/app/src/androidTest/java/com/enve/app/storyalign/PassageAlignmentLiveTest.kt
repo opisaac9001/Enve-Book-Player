@@ -20,7 +20,6 @@ import com.enve.app.viewmodel.ReaderUiState
 import com.enve.app.viewmodel.ReaderViewModel
 import com.enve.app.playback.AutoMediaBrowserHelper
 import com.enve.core.data.local.toCachedBook
-import com.enve.core.reader.ReaderEngineKind
 import dagger.hilt.android.EntryPointAccessors
 import com.enve.app.playback.PlaybackState
 import com.enve.app.storyalign.audio.AudioWindowDecoder
@@ -90,7 +89,7 @@ class PassageAlignmentLiveTest {
                 component.audioPlayback().state.first { isLinkedAudiobook(it) && it.isReady && !it.isPlaying }
             }.currentPositionMs
             val intent = EbookReaderActivity.createIntent(context, ebook.id, BookSource.LOCAL, title = ebook.title,
-                author = "Fixture", bookFormat = "EPUB", epubLocator = null, epubProgress = 0f, readerEngine = ReaderEngineKind.READIUM)
+                author = "Fixture", bookFormat = "EPUB", epubLocator = null, epubProgress = 0f)
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 lateinit var model: ReaderViewModel
                 scenario.onActivity { activity -> model = ViewModelProvider(activity)[ReaderViewModel::class.java] }

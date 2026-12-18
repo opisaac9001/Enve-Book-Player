@@ -29,6 +29,7 @@ import com.enve.app.data.repository.grimmory.isGrimmoryAudioType
 import com.enve.app.data.repository.grimmory.isGrimmoryEbookType
 import com.enve.app.data.repository.grimmory.shouldUseLegacyGrimmoryCatalog
 import com.enve.app.data.repository.grimmory.toGrimmoryWireStatus
+import com.enve.app.data.repository.grimmory.withLibraryBookCounts
 import com.enve.core.data.util.runSuspendCatching
 import com.enve.core.data.util.titleFromPrimaryFileName
 import kotlinx.coroutines.CancellationException
@@ -79,11 +80,7 @@ class GrimmoryAppRepository @Inject constructor(
                 return Result.success(cached)
             }
         }
-        val result = getLibrariesUncached(connectionId)
-        result.getOrNull()?.let { libraries ->
-            cache.write(key, json.encodeToString(ListSerializer(GrimmoryLibrary.serializer()), libraries))
-        }
-        return result
+        return getLibrariesUncached(connectionId, cacheKey = key)
     }
 
     suspend fun getBooksPage(
@@ -194,10 +191,12 @@ class GrimmoryAppRepository @Inject constructor(
         )
     }
 
-    private suspend fun getLibrariesUncached(connectionId: String): Result<List<GrimmoryLibrary>> = withConnection(connectionId) {
+    private suspend fun getLibrariesUncached(connectionId: String, cacheKey: String? = null): Result<List<GrimmoryLibrary>> = withConnection(connectionId) {
         val resp = api.getLibraries()
         if (!resp.isSuccessful) return@withConnection Result.failure(Exception("HTTP ${resp.code()}"))
-        Result.success(resp.body().orEmpty().mapNotNull { dto ->
+        val raw = resp.body().orEmpty()
+        val libraries = if (cacheKey == null) raw else api.withLibraryBookCounts(raw)
+        val result = libraries.mapNotNull { dto ->
             val numericId = dto.id.toLongOrNull() ?: return@mapNotNull null
             GrimmoryLibrary(
                 id = numericId,
@@ -206,7 +205,11 @@ class GrimmoryAppRepository @Inject constructor(
                 allowedFormats = dto.allowedFormats.orEmpty(),
                 paths = emptyList(),
             )
-        })
+        }
+        if (cacheKey != null && libraries.all { it.bookCount != null }) {
+            cache.write(cacheKey, json.encodeToString(ListSerializer(GrimmoryLibrary.serializer()), result))
+        }
+        Result.success(result)
     }
 
     private suspend fun browse(

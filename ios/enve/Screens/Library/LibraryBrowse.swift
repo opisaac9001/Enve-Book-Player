@@ -39,6 +39,8 @@ struct LibraryBookGrid: View {
                     onHide: onHide,
                     onOpen: onOpen
                 )
+                .id(book.uniqueId)
+                .libraryShelfAnchor(book.uniqueId)
                 .onAppear { onBookAppear?(book) }
             }
         }
@@ -61,6 +63,7 @@ struct LibraryBookCell: View {
 
     @Environment(\.hearth) private var hearth
     @Environment(EnveEngine.self) private var engine
+    @Environment(\.libraryShelfContinuity) private var shelfContinuity
     @State private var confirmDelete = false
 
     var body: some View {
@@ -74,7 +77,7 @@ struct LibraryBookCell: View {
             .buttonStyle(PressableStyle())
         } else {
             opener
-                .buttonStyle(PressableStyle())
+                .buttonStyle(CoverLiftStyle())
                 .contextMenu {
                     LibraryBookContextMenu(
                         book: book,
@@ -93,21 +96,29 @@ struct LibraryBookCell: View {
         }
     }
 
+    private var transitionID: String { "library|\(book.uniqueId)" }
+
     @ViewBuilder
     private var opener: some View {
         if let onOpen {
             Button {
+                shelfContinuity?.open(book.uniqueId)
                 onOpen(book, workRef)
             } label: {
                 cover
             }
         } else {
             NavigationLink {
-                if let workRef {
-                    WorkHubScreen(workKey: workRef.key, seed: book)
-                } else {
-                    BookDetailScreen(book: book)
+                Group {
+                    if let workRef {
+                        WorkHubScreen(workKey: workRef.key, seed: book)
+                    } else {
+                        BookDetailScreen(book: book)
+                    }
                 }
+                .coverTransitionDestination(transitionID)
+                .onAppear { shelfContinuity?.open(book.uniqueId) }
+                .environment(\.libraryShelfContinuity, nil)
             } label: {
                 cover
             }
@@ -130,6 +141,7 @@ struct LibraryBookCell: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             CoverTile(book: book, width: artworkWidth, showsProgress: true)
+                .coverTransitionSource(transitionID)
                 .overlay(alignment: .topLeading) {
                     if isSelecting {
                         LibrarySelectionCircle(isSelected: isSelected)

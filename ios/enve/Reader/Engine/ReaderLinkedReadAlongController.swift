@@ -45,6 +45,7 @@ final class ReaderLinkedReadAlongController {
 
     enum ListenResult: Equatable {
         case started
+        case preview(Locator, TimeInterval, String)
         case notSpoken
         case ambiguous
         case noMatch(String)
@@ -61,6 +62,28 @@ final class ReaderLinkedReadAlongController {
     /// True while following turns the page, so the reader does not mistake that relocation for browsing.
     private(set) var isMovingPage = false
     var onChange: (() -> Void)?
+
+    var liveReadingProgress: Double? {
+        guard isFollowRequested, let highlighted else { return nil }
+        return EpubLocationBridge.totalProgression(from: highlighted.locatorJSON)
+    }
+
+    func playChapterStart(index: Int, expectedTime: TimeInterval, audiobookID: String) async {
+        guard !isRetired, let audio = linkedAudiobook, audio.stableId == audiobookID,
+              await isStillLinked(audio), !isRetired, !Task.isCancelled,
+              linkedAudiobook?.stableId == audiobookID,
+              profileSession.playback.linker.audiobookTimeForEbookChapter(index, ebook: currentBook) == expectedTime
+        else { return }
+        listenRequest = nil
+        transportRequest = nil
+        narrationWillStart()
+        if playback.currentBook?.stableId == audiobookID, playback.snapshot.isLoaded, !playback.snapshot.isLoading {
+            playback.seek(to: expectedTime)
+            if !playback.isPlaying { playback.play() }
+        } else {
+            startAudiobookAtPosition(audio, expectedTime)
+        }
+    }
 
     private let book: Book
     private let profileSession: ProfileSession
@@ -486,12 +509,13 @@ final class ReaderLinkedReadAlongController {
 
     /// Reading→listening at the tapped or first visible sentence. Text that is not narrated or not confidently matched
     /// never moves playback or either saved position.
-    func listenFromHere(at point: CGPoint? = nil) async -> ListenResult {
+    func listenFromHere(at point: CGPoint? = nil, spoken: Locator? = nil, preview: Bool = false) async -> ListenResult {
         let request = UUID()
         listenRequest = request
         func isCurrent() -> Bool { listenRequest == request && !isRetired && !Task.isCancelled }
         guard let audiobook = linkedAudiobook, let adapter = adapter() else { return .noMatch("Enve could not read the visible text.") }
-        let locator = await adapter.ttsLocator(at: point)
+        let locator: Locator?
+        if let spoken { locator = spoken } else { locator = await adapter.ttsLocator(at: point) }
         guard isCurrent() else { return .cancelled }
         guard let locator, let quote = locator.text.highlight, !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .noMatch("Enve could not read the visible text.")
@@ -530,6 +554,7 @@ final class ReaderLinkedReadAlongController {
                 return true
             }
             guard await ownsLink() else { return .cancelled }
+            if preview { return .preview(locator, time, audiobook.stableId) }
             let snapshot = playback.snapshot
             if snapshot.currentBook?.stableId == audiobook.stableId, snapshot.isLoaded, !snapshot.isLoading {
                 narrationWillStart()
@@ -720,6 +745,7 @@ final class ReaderLinkedReadAlongController {
             checked.words = mapping.words.flatMap { PassageWordTiming.validated($0, in: mapping.text, start: mapping.start, end: mapping.end) }
             highlightedSource = mapping
             highlighted = checked
+            if status == .browsing { onChange?() }
             setWord(nil)
         }
         guard status == .following, followedKey != mapping.key, isVisible(since: contextEpoch), let adapter = adapter() else { return }
@@ -736,6 +762,7 @@ final class ReaderLinkedReadAlongController {
         setWord(nil)
         highlighted = nil
         highlightedSource = nil
+        if status == .browsing { onChange?() }
         decorate(nil)
     }
 

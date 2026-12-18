@@ -2,9 +2,9 @@ package com.enve.hearth.shell
 
 import androidx.activity.compose.BackHandler
 import com.enve.core.data.playback.CastBlockedSignal
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,18 +38,31 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.enve.hearth.shell.profileViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.ImageLoader
+import com.enve.core.data.local.StartupReopenStore
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.ReaderAnnotation
+import com.enve.hearth.design.CoverFlightLayout
+import com.enve.hearth.design.CoverFlightOrigin
+import com.enve.hearth.design.LocalCoverFlightOrigin
+import com.enve.hearth.design.CoverFlightStage
+import com.enve.hearth.design.CoverFlightTarget
 import com.enve.hearth.design.EmberAccent
 import com.enve.hearth.design.Hearth
+import com.enve.hearth.design.bookCoverFlightKey
+import com.enve.hearth.design.playerCoverFlightKey
 import com.enve.hearth.design.HearthEink
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.HearthTheme
@@ -104,16 +118,19 @@ fun HearthRoot(
     onBookRequestConsumed: () -> Unit = {},
     onOpenEbook: (Book) -> Unit = {},
     onOpenEbookPassage: (Book, String) -> Unit = { book, _ -> onOpenEbook(book) },
+    onOpenNotebook: ((Book) -> Unit)? = null,
     onOpenAnnotation: (Book, ReaderAnnotation) -> Unit = { book, _ -> onOpenEbook(book) },
     onAskLibrarian: (Book) -> Unit = {},
     onManageSources: () -> Unit = {},
     onImportFile: (() -> Unit)? = null,
     onTrySampleBook: (() -> Unit)? = null,
+    storyUpdates: (@Composable () -> Unit)? = null,
     onOpenSettingsDestination: (HearthSettingsDestination) -> Unit = {},
     onOpdsAuthorize: (connectionId: String, methodType: String, authorizeUrl: String) -> Unit = { _, _, _ -> },
     playerTopAction: @Composable () -> Unit = {},
     playerOverlay: @Composable () -> Unit = {},
     pageKeys: HearthPageKeys? = null,
+    startupReopen: StartupReopenStore? = null,
 ) {
     val vm: HearthShellViewModel = profileViewModel()
     val mode by vm.themeMode.collectAsStateWithLifecycle()
@@ -132,6 +149,8 @@ fun HearthRoot(
     val activeDownloads by vm.activeDownloads.collectAsStateWithLifecycle()
     val retryableDownloadFailures by vm.retryableDownloadFailures.collectAsStateWithLifecycle()
     val readingEnabled by vm.readingEnabled.collectAsStateWithLifecycle()
+    val clubAccounts = clubs?.library?.accounts?.collectAsStateWithLifecycle(initialValue = emptyList())?.value.orEmpty()
+    val clubsEnabled = clubs?.available == true || clubAccounts.isNotEmpty()
 
     HearthTheme(
         mode = mode,
@@ -159,7 +178,7 @@ fun HearthRoot(
             var tab by rememberSaveable { mutableStateOf(HearthTab.HEARTH) }
             var startupTabApplied by rememberSaveable { mutableStateOf(false) }
             var showPlayer by rememberSaveable { mutableStateOf(false) }
-            var showClubs by rememberSaveable { mutableStateOf(false) }
+            var showClubs by remember(clubs) { mutableStateOf(false) }
             var clubCode by rememberSaveable { mutableStateOf<String?>(null) }
             var clubBook by remember { mutableStateOf<Book?>(null) }
             var clubThread by remember { mutableStateOf<ClubThreadTarget?>(null) }
@@ -177,6 +196,9 @@ fun HearthRoot(
                 clubCode = null
                 clubBook = null
                 clubThread = null
+            }
+            LaunchedEffect(clubsEnabled) {
+                if (!clubsEnabled) closeClubs()
             }
             var showSettings by rememberSaveable { mutableStateOf(initialShowSettings) }
             var settingsStartInSources by rememberSaveable { mutableStateOf(false) }
@@ -199,6 +221,11 @@ fun HearthRoot(
             var bookOrbitTool by rememberSaveable { mutableStateOf<BookOrbitTool?>(null) }
             var bookOrbitAccountId by rememberSaveable { mutableStateOf<String?>(null) }
             var detailBook by remember { mutableStateOf<Book?>(null) }
+            var coverFlightKey by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(detailBook?.uniqueKey) {
+                val opened = detailBook?.uniqueKey
+                if (opened != null && opened != coverFlightKey) coverFlightKey = null
+            }
             var episodeBook by remember { mutableStateOf<Book?>(null) }
             var castBlockedTitle by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(showLibraryRequest) {
@@ -272,12 +299,16 @@ fun HearthRoot(
                     onPlayerRequestConsumed()
                 }
             }
-            val listPaneWidth = HearthPanes.listPaneWidth(
-                with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() },
-            )
+            val windowSize = LocalWindowInfo.current.containerSize
+            val windowWidth = with(LocalDensity.current) { windowSize.width.toDp() }
+            val windowHeight = with(LocalDensity.current) { windowSize.height.toDp() }
+            val listPaneWidth = HearthPanes.listPaneWidth(windowWidth)
+            val shelfPaneWidth = HearthShelfPane.shelfWidth(windowWidth, windowHeight)
             val smartScopesOpen = bookOrbitTool == BookOrbitTool.SMART_SCOPES
-            val detailInPane = listPaneWidth != null &&
-                (smartScopesOpen || (tab == HearthTab.LIBRARY && bookOrbitTool == null))
+            val homeInPane = shelfPaneWidth != null && tab == HearthTab.HEARTH && bookOrbitTool == null
+            val detailInPane = homeInPane || (listPaneWidth != null &&
+                (smartScopesOpen || (tab == HearthTab.LIBRARY && bookOrbitTool == null)))
+            val settingsInPane = homeInPane && showSettings
             LaunchedEffect(nowPlaying, showPlayer, pendingPlayerBookId) {
                 val pending = pendingPlayerBookId
                 if (nowPlaying == null && pending == null) showPlayer = false
@@ -351,8 +382,15 @@ fun HearthRoot(
                 mantelBook
             }
             val selectBook: (Book) -> Unit = {
+                coverFlightKey = null
+                if (settingsInPane) showSettings = false
                 if (it.mediaType == AppMediaType.PODCAST && it.episodeId != null) episodeBook = it
                 else detailBook = it
+            }
+            val launchCoverFlight: (String) -> Unit = { bookKey ->
+                coverFlightKey = bookKey.takeIf { key ->
+                    !detailInPane && detailBook?.let { it.uniqueKey == key && !it.isPodcastShow } == true
+                }
             }
             val jumpToAnnotation: (Book, ReaderAnnotation) -> Unit = { book, annotation ->
                 if (annotation.opensInPlayer) {
@@ -403,12 +441,13 @@ fun HearthRoot(
                         onOpenBook = { detailBook = it },
                         onAskLibrarian = onAskLibrarian,
                         onOpenAnnotation = jumpToAnnotation,
-                        onStartClub = if (clubs?.available == true) ({ book ->
+                        onOpenNotebook = onOpenNotebook,
+                        onStartClub = if (clubsEnabled) ({ book ->
                             clubThread = null
                             clubBook = book
                             showClubs = true
                         }) else null,
-                        clubs = clubs?.takeIf { it.available },
+                        clubs = clubs?.takeIf { clubsEnabled },
                         onOpenClubThread = { target ->
                             clubBook = null
                             clubThread = target
@@ -419,6 +458,23 @@ fun HearthRoot(
             }
             val paneBook = detailBook
             val paneDetail: (@Composable () -> Unit)? = if (paneBook == null) null else { { detailContent(paneBook) } }
+            val settingsContent: @Composable () -> Unit = {
+                HearthSettingsScreen(
+                    onBack = { showSettings = false },
+                    onManageSources = onManageSources,
+                    onOpenDestination = onOpenSettingsDestination,
+                    onOpdsAuthorize = onOpdsAuthorize,
+                    onOpenBookOrbitTool = openBookOrbitTool,
+                    startInSources = settingsStartInSources,
+                    startConnectionId = settingsStartConnectionId,
+                    startupReopen = startupReopen,
+                )
+            }
+            val homePane: (@Composable () -> Unit)? = when {
+                !homeInPane -> null
+                settingsInPane -> settingsContent
+                else -> paneDetail
+            }
 
             val einkOn = einkState.active
             val view = androidx.compose.ui.platform.LocalView.current
@@ -436,13 +492,33 @@ fun HearthRoot(
             ) {
                 if (einkOn) vm.requestEinkRefresh(view)
             }
-            val motionDisabled = einkOn || reduceMotion
-            val enterT = if (motionDisabled) androidx.compose.animation.EnterTransition.None else slideInVertically { it }
-            val exitT = if (motionDisabled) androidx.compose.animation.ExitTransition.None else slideOutVertically { it }
+            val motion = HearthMotion.of(einkOn, reduceMotion)
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val enterT = motion.deeperEnter(rtl)
+            val exitT = motion.deeperExit(rtl)
+            val playerVisible = showPlayer && nowPlaying != null &&
+                (pendingPlayerBookId == null || nowPlaying?.bookId == pendingPlayerBookId)
+            val flightOpenBookKey = detailBook?.uniqueKey?.takeIf { it == coverFlightKey && !detailInPane }
+            val currentLaunchCoverFlight by rememberUpdatedState(launchCoverFlight)
+            val coverFlightOrigin = remember(flightOpenBookKey) {
+                CoverFlightOrigin(flightOpenBookKey) { currentLaunchCoverFlight(it) }
+            }
 
+            CoverFlightLayout(enabled = motion.carriesCovers) {
             Box(Modifier.fillMaxSize().background(palette.bg)) {
-                when (tab) {
-                    HearthTab.HEARTH -> HearthHomeScreen(
+                AnimatedContent(
+                    targetState = tab,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = { motion.fadeEnter() togetherWith motion.fadeExit() },
+                    label = "hearthTab",
+                ) { shownTab ->
+                when (shownTab) {
+                    HearthTab.HEARTH -> HearthListDetail(
+                        listWidth = shelfPaneWidth,
+                        detail = homePane,
+                    ) {
+                    CompositionLocalProvider(LocalCoverFlightOrigin provides coverFlightOrigin) {
+                    HearthHomeScreen(
                         onOpenProfiles = onOpenProfiles,
                         profileName = profileName,
                         isPlaying = transport.isPlaying && lastOpenedIsActiveAudio,
@@ -458,7 +534,18 @@ fun HearthRoot(
                         onOpenSource = openSourceSettings,
                         onImportFile = onImportFile,
                         onTrySampleBook = onTrySampleBook,
+                        clubLibrary = if (showClubs) null else clubs?.library,
+                        clubAccounts = clubAccounts,
+                        onOpenClub = { target ->
+                            clubBook = null
+                            clubCode = null
+                            clubThread = target
+                            showClubs = true
+                        },
+                        storyUpdates = storyUpdates,
                     )
+                    }
+                    }
                     HearthTab.LIBRARY -> HearthListDetail(
                         listWidth = listPaneWidth,
                         detail = paneDetail.takeIf { bookOrbitTool == null },
@@ -468,14 +555,18 @@ fun HearthRoot(
                             listVisible = (detailBook == null || detailInPane) && episodeBook == null &&
                                 !(showClubs || showPlayer || showSettings || showCompletionCenter || showInsights || showRecaps ||
                                     showStatsHub || showSleepInsights || bookOrbitOverlayVisible),
-                            onSelectBook = selectBook,
+                            openBookKey = flightOpenBookKey,
+                            onSelectBook = { book ->
+                                selectBook(book)
+                                launchCoverFlight(book.uniqueKey)
+                            },
                             onPlayBook = playBook,
                             onListenBook = listenBook,
                             onPlaybackStarted = { showPlayer = true },
                             onAddSource = onManageSources,
                             onOpenSettings = openSettings,
                             onOpenBookOrbitTool = { tool -> openBookOrbitTool(tool, null) },
-                            onOpenClubs = if (clubs?.available == true) ({ showClubs = true }) else null,
+                            onOpenClubs = if (clubsEnabled) ({ showClubs = true }) else null,
                         )
                     }
                     HearthTab.PODCASTS -> PodcastsScreen(
@@ -484,14 +575,17 @@ fun HearthRoot(
                         onPlay = listenBook,
                     )
                     HearthTab.JOURNAL -> HearthJournalScreen(
+                        onOpenNotebook = onOpenNotebook?.takeIf { readingEnabled },
                         onSelectBook = selectBook,
                         onOpenCompletions = { showCompletionCenter = true },
                         onOpenInsights = { showInsights = true },
                         onOpenRecaps = { showRecaps = true },
                         onOpenStatsHub = { showStatsHub = true },
+                        onOpenVocabulary = { onOpenSettingsDestination(HearthSettingsDestination.Vocabulary) },
                         onOpenSleep = { showSleepInsights = true },
                         onOpenSettings = openSettings,
                     )
+                }
                 }
                 Column(
                     Modifier
@@ -509,6 +603,7 @@ fun HearthRoot(
                         selected = tab,
                         onSelect = {
                             if (detailInPane) detailBook = null
+                            if (settingsInPane) showSettings = false
                             tab = it
                         },
                         lastOpenedBook = mantelDisplayBook,
@@ -518,6 +613,7 @@ fun HearthRoot(
                         onOpenItem = openMantelItem,
                         onItemAction = activateMantelItem,
                         showItemShortcut = showDockBookShortcut,
+                        playerOpen = playerVisible,
                     )
                 }
 
@@ -542,6 +638,18 @@ fun HearthRoot(
                     exit = exitT,
                 ) {
                     HearthReadingRecapScreen(
+                        onOpenAnnotation = { book, annotation ->
+                            showRecaps = false
+                            jumpToAnnotation(book, annotation)
+                        },
+                        onOpenWord = { book, entry ->
+                            showRecaps = false
+                            when {
+                                !readingEnabled -> detailBook = book
+                                !entry.locator.isNullOrBlank() -> onOpenEbook(book.copy(epubLocator = entry.locator))
+                                else -> onOpenEbookPassage(book, entry.word)
+                            }
+                        },
                         onBack = { showRecaps = false },
                         onSelectBook = {
                             showRecaps = false
@@ -627,12 +735,15 @@ fun HearthRoot(
                     )
                 }
 
-                AnimatedVisibility(
-                    visible = detailBook != null && !detailInPane,
-                    enter = enterT,
-                    exit = exitT,
-                ) {
-                    detailBook?.let { b -> detailContent(b) }
+                AnimatedContent(
+                    targetState = detailBook.takeIf { !detailInPane },
+                    contentKey = { it != null },
+                    transitionSpec = { motion.fadeEnter() togetherWith motion.fadeExit() using null },
+                    label = "bookDetail",
+                ) { shownBook ->
+                    if (shownBook != null) {
+                        CoverFlightStage(this, coverFlightKey?.let(::bookCoverFlightKey)) { detailContent(shownBook) }
+                    }
                 }
 
                 AnimatedVisibility(
@@ -650,39 +761,42 @@ fun HearthRoot(
                 }
 
                 AnimatedVisibility(
-                    visible = showSettings,
+                    visible = showSettings && !settingsInPane,
                     enter = enterT,
                     exit = exitT,
                 ) {
-                    HearthSettingsScreen(
-                        onBack = { showSettings = false },
-                        onManageSources = onManageSources,
-                        onOpenDestination = onOpenSettingsDestination,
-                        onOpdsAuthorize = onOpdsAuthorize,
-                        onOpenBookOrbitTool = openBookOrbitTool,
-                        startInSources = settingsStartInSources,
-                        startConnectionId = settingsStartConnectionId,
-                    )
+                    settingsContent()
                 }
 
                 AnimatedVisibility(
-                    visible = showPlayer && nowPlaying != null && (pendingPlayerBookId == null || nowPlaying?.bookId == pendingPlayerBookId),
-                    enter = enterT,
-                    exit = exitT,
+                    visible = playerVisible,
+                    enter = motion.playerEnter(),
+                    exit = motion.playerExit(),
                 ) {
-                    PlayerScreen(
-                        onDismiss = {
-                            showPlayer = false
-                            pendingPlayerBookId = null
-                        },
-                        topAction = playerTopAction,
-                    )
+                    val playing = nowPlaying
+                    val playerFlightKey = playing?.bookKey?.let(::playerCoverFlightKey)
+                    CoverFlightStage(this, playerFlightKey) {
+                        CoverFlightTarget(playerFlightKey, playing?.coverUrl, playing?.title) {
+                            PlayerScreen(
+                                clubs = clubs?.takeIf { clubsEnabled },
+                                onDismiss = {
+                                    showPlayer = false
+                                    pendingPlayerBookId = null
+                                },
+                                topAction = playerTopAction,
+                            )
+                        }
+                    }
                 }
 
-                if (showClubs && clubs?.available == true && clubBooks != null) {
+                if (showClubs && clubsEnabled && clubs != null && clubBooks != null) {
                     com.enve.hearth.clubs.BookClubsScreen(
-                        clubs = clubs, inventory = clubBooks, invitation = clubCode, firstBook = clubBook,
+                        clubs = clubs, accounts = clubAccounts, inventory = clubBooks, invitation = clubCode, firstBook = clubBook,
                         thread = clubThread,
+                        onRead = if (readingEnabled) ({ copy ->
+                            closeClubs()
+                            onOpenEbook(copy)
+                        }) else null,
                         onClose = closeClubs,
                         onFindPassage = { book, query ->
                             closeClubs()
@@ -709,31 +823,29 @@ fun HearthRoot(
                 val playbackNotice by vm.playbackNotice.collectAsStateWithLifecycle()
                 val startingBook by vm.startingBook.collectAsStateWithLifecycle()
                 val startingTitle = startingBook?.takeIf { nowPlaying?.bookKey != it.uniqueKey }?.title
-                playbackNotice?.let { msg ->
-                    LaunchedEffect(msg) {
+                LaunchedEffect(playbackNotice) {
+                    if (playbackNotice != null) {
                         kotlinx.coroutines.delay(4000)
                         vm.dismissPlaybackNotice()
                     }
-                    NoticeCapsule(
-                        msg,
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = LocalMantelInset.current + Hearth.Spacing.S),
-                    )
                 }
-                if (playbackNotice == null && startingTitle != null) {
-                    NoticeCapsule(
-                        "Starting $startingTitle…",
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = LocalMantelInset.current + Hearth.Spacing.S),
-                        busy = true,
-                    )
+                val shellNotice = playbackNotice?.let { ShellNotice(it, busy = false) }
+                    ?: startingTitle?.let { ShellNotice("Starting $it…", busy = true) }
+                CalmEntrance(
+                    shellNotice,
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = LocalMantelInset.current + Hearth.Spacing.S),
+                ) { notice ->
+                    NoticeCapsule(notice.text, busy = notice.busy)
                 }
+            }
             }
         }
     }
 }
+
+private data class ShellNotice(val text: String, val busy: Boolean)
 
 private fun HearthStartTab.toHearthTab(): HearthTab = when (this) {
     HearthStartTab.HEARTH -> HearthTab.HEARTH
@@ -748,6 +860,7 @@ private fun NoticeCapsule(text: String, modifier: Modifier = Modifier, busy: Boo
     val shape = if (Hearth.eink.sharpCorners) RectangleShape else RoundedCornerShape(999.dp)
     Row(
         modifier
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = 32.dp)
             .clip(shape)
             .background(palette.bgElevated)

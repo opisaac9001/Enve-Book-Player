@@ -207,10 +207,11 @@ object EpubCfi {
 
         val index = document.textIndex()
         val text = locator.optObject("text")
+        val progression = locations.optDouble("progression")
         text?.optString("highlight")?.let { highlight ->
-            index.point(highlight, text.optString("before"))?.let { return it }
+            index.point(highlight, text.optString("before"), text.optString("after"), progression)?.let { return it }
         }
-        return index.point(fraction = locations.optDouble("progression") ?: 0.0)
+        return index.point(fraction = progression ?: 0.0)
     }
 
     fun readiumLocator(
@@ -761,30 +762,40 @@ class EpubTextIndex(body: EpubXhtmlDocument.Node?) {
     fun point(fraction: Double): EpubCfi.Point? =
         point(kotlin.math.floor(fraction.coerceIn(0.0, 1.0) * length).toInt())
 
-    fun point(quote: String, before: String?): EpubCfi.Point? {
+    fun point(quote: String, before: String?, after: String?, progression: Double?): EpubCfi.Point? {
         val needle = quote.filterNot(::isWhitespace)
         if (needle.length < 8) return null
         val haystack = StringBuilder()
-        val rawOffsets = ArrayList<Int>()
+        val rawOffsets = IntArray(length)
         for (offset in 0 until length) {
             val unit = units[offset]
             if (isWhitespace(unit)) continue
+            rawOffsets[haystack.length] = offset
             haystack.append(unit)
-            rawOffsets += offset
         }
         if (haystack.length < needle.length) return null
-        val context = before.orEmpty().filterNot(::isWhitespace)
-
-        var firstMatch: Int? = null
+        val prefix = before.orEmpty().filterNot(::isWhitespace)
+        val suffix = after.orEmpty().filterNot(::isWhitespace)
+        val target = progression?.takeIf { it in 0.0..1.0 }?.times(length)
+        var bestOffset: Int? = null
+        var bestScore = -1
+        var bestDistance = Double.POSITIVE_INFINITY
         var start = haystack.indexOf(needle)
         while (start >= 0) {
-            if (firstMatch == null) firstMatch = start
-            if (context.isEmpty() || (start >= context.length && haystack.regionMatches(start - context.length, context, 0, context.length))) {
-                return point(rawOffsets[start])
+            var score = 0
+            if (start >= prefix.length && haystack.regionMatches(start - prefix.length, prefix, 0, prefix.length)) score++
+            if (haystack.regionMatches(start + needle.length, suffix, 0, suffix.length)) score++
+            val offset = rawOffsets[start]
+            val distance = target?.let { kotlin.math.abs(it - offset) } ?: 0.0
+            if (score > bestScore || score == bestScore && distance < bestDistance) {
+                bestOffset = offset
+                bestScore = score
+                bestDistance = distance
             }
+            if (score == 2 && (target == null || offset >= target)) break
             start = haystack.indexOf(needle, start + 1)
         }
-        return firstMatch?.let { point(rawOffsets[it]) }
+        return bestOffset?.let { point(it) }
     }
 
     fun quote(offset: Int): Pair<String, String>? {

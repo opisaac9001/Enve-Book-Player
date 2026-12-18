@@ -101,7 +101,6 @@ final class DownloadPlanRegistry {
             for: .audiobookshelf
         )
         register(JellyfinDownloadPlanProvider(), for: .jellyfin)
-        register(EmbyDownloadPlanProvider(), for: .emby)
         register(WebDAVDownloadPlanProvider(id: "webdav"), for: .webdav)
         register(WebDAVDownloadPlanProvider(id: "torbox"), for: .torbox)
         register(audioProvider(id: "realdebrid") { try await $0.downloadFromRealDebrid(task: $1, book: $2) }, for: .realdebrid)
@@ -140,7 +139,7 @@ final class DownloadPlanRegistry {
             },
             for: .storyteller
         )
-        for source in [Book.BookSource.bookOrbit, .silo] {
+        for source in [Book.BookSource.enveLibrary, .bookOrbit, .silo, .emby] {
             register(
                 mediaAwareProvider(id: source.rawValue) { service, task, book in
                     if book.mediaType == .ebook {

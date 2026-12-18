@@ -117,7 +117,7 @@ fun BookOrbitBookDropScreen(
             )
         } else {
             BookOrbitScreen(
-                overline = "BookOrbit",
+                overline = accounts.serverLabel(accountId),
                 title = "Book Drop",
                 accounts = accounts,
                 selectedAccountId = accountId,
@@ -144,12 +144,12 @@ fun BookOrbitBookDropScreen(
                     when (state.phase) {
                         BookOrbitBookDropPhase.LOADING -> BookOrbitLoadingBlock()
                         BookOrbitBookDropPhase.NO_ACCOUNT -> BookOrbitPlaceholder(
-                            headline = "No BookOrbit account",
-                            body = "Add a BookOrbit source to review the files waiting in its Book Drop.",
+                            headline = "No library account",
+                            body = "Connect your library server to review the files waiting in its Book Drop.",
                         )
                         BookOrbitBookDropPhase.DENIED -> BookOrbitPlaceholder(
                             headline = "Book Drop isn't open to this account",
-                            body = "BookOrbit calls this the Library Dock. This account doesn't have the Library Dock permission, so nothing can be listed or imported. Ask the server admin to grant it.",
+                            body = "Ask your server administrator for Library Dock permission to list and import files.",
                             onRetry = vm::retry,
                         )
                         BookOrbitBookDropPhase.FAILED -> {
@@ -209,7 +209,7 @@ fun BookOrbitBookDropScreen(
         AlertDialog(
             onDismissRequest = { pendingDiscard = null },
             title = { Text(if (ids.size == 1) "Discard this file?" else "Discard ${ids.size} files?") },
-            text = { Text("BookOrbit deletes discarded files from its Book Drop. They aren't added to any library and this can't be undone.") },
+            text = { Text("Your server deletes discarded files from Book Drop. They aren't added to any library and this can't be undone.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -271,7 +271,7 @@ private fun ColumnScope.BookDropInbox(
 ) {
     val palette = Hearth.palette
     val busyLabel = when (state.busy) {
-        BookOrbitBookDropBusy.IMPORTING -> "Uploading the file to BookOrbit…"
+        BookOrbitBookDropBusy.IMPORTING -> "Uploading the file to your server…"
         BookOrbitBookDropBusy.SAVING -> "Saving changes…"
         BookOrbitBookDropBusy.APPLYING -> "Applying fetched details…"
         BookOrbitBookDropBusy.APPROVING -> "Adding to the library…"
@@ -299,7 +299,7 @@ private fun ColumnScope.BookDropInbox(
     }
     if (!state.canApprove) {
         Text(
-            "This account can stage and review files. Adding them to a library needs BookOrbit's Upload books permission.",
+            "This account can stage and review files. Adding them to a library requires the Upload books permission.",
             style = HearthText.Caption,
             color = palette.statusWarn,
             modifier = Modifier.padding(horizontal = Hearth.Spacing.XL, vertical = Hearth.Spacing.XS),
@@ -632,7 +632,7 @@ private fun BookDropReview(
                 }
             }
 
-            BookOrbitCard("Details", caption = if (item.edited) "Includes your edits" else "What BookOrbit will file this as") {
+            BookOrbitCard("Details", caption = if (item.edited) "Includes your edits" else "Details used for import") {
                 ReviewField("Title", form.title, "bookorbit-bookdrop-field-title") { form = form.copy(title = it) }
                 ReviewField("Subtitle", form.subtitle, "bookorbit-bookdrop-field-subtitle") { form = form.copy(subtitle = it) }
                 ReviewField("Authors, separated by commas", form.authors, "bookorbit-bookdrop-field-authors") { form = form.copy(authors = it) }
@@ -664,10 +664,10 @@ private fun BookDropReview(
                 ) { form = form.copy(description = it) }
             }
 
-            BookOrbitCard("Fetched details", caption = "Looked up by BookOrbit") {
+            BookOrbitCard("Fetched details", caption = "Found by your server") {
                 val fetched = item.fetched
                 if (fetched == null) {
-                    Text("BookOrbit hasn't found any details for this file.", style = HearthText.Body, color = palette.textSecondary)
+                    Text("Your server hasn't found any details for this file.", style = HearthText.Body, color = palette.textSecondary)
                 } else {
                     MetadataSummary(fetched)
                     OutlinedButton(
@@ -677,7 +677,7 @@ private fun BookDropReview(
                     ) { Text(if (busy == BookOrbitBookDropBusy.APPLYING) "Applying…" else "Use fetched details") }
                     if (item.edited) {
                         Text(
-                            "BookOrbit keeps details you've edited by hand, so applying may leave this file unchanged.",
+                            "Your server keeps details you've edited by hand, so applying may leave this file unchanged.",
                             style = HearthText.Caption,
                             color = palette.textTertiary,
                         )
@@ -760,8 +760,8 @@ private fun BookDropReview(
             if (!approvable) {
                 Text(
                     when {
-                        !canApprove -> "Adding to a library needs BookOrbit's Upload books permission."
-                        item.status != BookOrbitBookDropStatus.READY -> "BookOrbit can add this file once it has finished processing without errors."
+                        !canApprove -> "Adding to a library requires the Upload books permission."
+                        item.status != BookOrbitBookDropStatus.READY -> "Your server can add this file once it has finished processing without errors."
                         !form.hasDestination -> "Choose a library and folder first."
                         else -> "Fix the highlighted fields first."
                     },
@@ -882,7 +882,7 @@ private fun ApprovalDialog(approval: BookOrbitBookDropApproval, onDismiss: () ->
             ) {
                 if (problems.isEmpty()) {
                     Text(
-                        if (approval.total == 0) "BookOrbit found nothing it could add." else "Every selected file is now in its library.",
+                        if (approval.total == 0) "Your server found nothing it could add." else "Every selected file is now in its library.",
                         color = palette.textSecondary,
                     )
                 } else {
@@ -896,7 +896,7 @@ private fun ApprovalDialog(approval: BookOrbitBookDropApproval, onDismiss: () ->
                             Text(
                                 when {
                                     result.duplicate -> result.message ?: "The library already holds this book."
-                                    else -> result.message ?: "BookOrbit gave no reason."
+                                    else -> result.message ?: "The server gave no reason."
                                 },
                                 style = HearthText.Caption,
                                 color = if (result.duplicate) palette.statusWarn else palette.statusError,

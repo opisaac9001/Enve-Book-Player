@@ -5,6 +5,10 @@ import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ProviderConnection
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -117,6 +121,60 @@ class PendingBookMutationStoreTest {
         val replacement = store.enqueue(identity(), "5", now = 3L)!!
         assertNull(replacement.failure)
         assertEquals(0, replacement.attempts)
+    }
+
+    @Test
+    fun futureServerVersionKeepsItsOriginalObservationAcrossResetAndRestart(): Unit = runBlocking {
+        val store = PendingBookMutationStore(file)
+        val key = identity(kind = PendingBookMutationKind.READ_STATUS).copy(source = "GRIMMORY")
+        assertEquals(900L, store.grimmoryObservationTime(key, 2_000L, 900L))
+        val reset = checkNotNull(store.enqueue(key, "UNREAD", 1_000L, GRIMMORY_LOCAL_RESET_REASON, 1_000L))
+        assertTrue(store.finishLocalReset(reset))
+        val reopened = PendingBookMutationStore(file)
+        assertEquals(900L, reopened.grimmoryObservationTime(key, 2_000L, 1_100L))
+        assertEquals(900L, reopened.grimmoryObservationTime(key, 2_000L, 2_100L))
+        assertEquals(2_200L, reopened.grimmoryObservationTime(key, 2_300L, 2_200L))
+        assertEquals(2_210L, reopened.grimmoryObservationTime(key.copy(bookId = "other"), 2_300L, 2_210L))
+        val newer = checkNotNull(reopened.enqueue(key, "READ", 2_240L))
+        assertFalse(reopened.finishLocalReset(reset))
+        assertEquals(newer, reopened.find(key))
+    }
+
+    @Test
+    fun localOnlyEditIsSavedAlreadyParkedAndSurvivesRelaunch(): Unit = runBlocking {
+        val store = PendingBookMutationStore(file)
+        val identity = identity(kind = PendingBookMutationKind.READ_STATUS).copy(source = "GRIMMORY")
+        val rating = store.enqueue(identity(), "4", now = 5L)!!
+        store.enqueue(identity, "UNREAD", now = 10L, localOnlyReason = "Kept here")!!
+
+        val legacy = Json.parseToJsonElement(file.readText()).jsonObject.getValue("mutations").jsonArray
+        assertEquals(1, legacy.size)
+        assertEquals("RATING", legacy.single().jsonObject.getValue("kind").jsonPrimitive.content)
+        val relaunched = PendingBookMutationStore(file)
+        assertEquals(rating, relaunched.find(identity()))
+        val restored = relaunched.find(identity)!!
+        assertEquals(PendingBookMutationFailure.LOCAL_ONLY, restored.failure)
+        assertEquals("Kept here", restored.failureReason)
+        assertEquals(10L, restored.lastAttemptAt)
+
+        val replacement = store.enqueue(identity, "READ", now = 30L)!!
+        assertNull(replacement.failure)
+        assertNull(replacement.failureReason)
+    }
+
+    @Test
+    fun snapshotWithRetiredResetFieldsStillLoads(): Unit = runBlocking {
+        file.parentFile!!.mkdirs()
+        file.writeText(
+            """{"nextRevision":2,"mutations":[{"source":"GRIMMORY","connectionKey":"c","accountKey":"a",""" +
+                """"bookId":"42","kind":"READ_STATUS","value":"UNREAD","revision":1,"createdAt":5,""" +
+                """"targetFileId":"501","baselineRevision":"fixture"}]}""",
+        )
+
+        val restored = PendingBookMutationStore(file).mutations.value.single()
+        assertEquals("UNREAD", restored.value)
+        assertEquals(PendingBookMutationFailure.LOCAL_ONLY, restored.failure)
+        assertTrue(Json.parseToJsonElement(file.readText()).jsonObject.getValue("mutations").jsonArray.isEmpty())
     }
 
     @Test

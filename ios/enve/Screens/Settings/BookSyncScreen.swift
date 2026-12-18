@@ -26,8 +26,8 @@ struct BookSyncScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
-            title: "Book sync",
+            overline: "Books & metadata",
+            title: "Pair ebook & audio",
             subtitle: "Read and listen to the same story, picking up where the other left off."
         ) {
             if !loaded {

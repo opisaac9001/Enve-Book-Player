@@ -32,7 +32,7 @@ struct BookOrbitCollectionEditor: View {
         NavigationStack {
             Form {
                 if collection == nil, connections.count > 1 {
-                    Picker("BookOrbit server", selection: $connectionId) {
+                    Picker("Library server", selection: $connectionId) {
                         ForEach(connections) { connection in
                             Text(connection.name).tag(connection.id)
                         }
@@ -53,11 +53,11 @@ struct BookOrbitCollectionEditor: View {
                             confirmDelete = true
                         }
                     } footer: {
-                        Text("This permanently deletes the collection from BookOrbit. The books themselves are not deleted.")
+                        Text("This permanently deletes the collection from the server. The books themselves are not deleted.")
                     }
                 }
             }
-            .navigationTitle(collection == nil ? "New BookOrbit collection" : "Edit collection")
+            .navigationTitle(collection == nil ? "New server collection" : "Edit collection")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -76,10 +76,10 @@ struct BookOrbitCollectionEditor: View {
                 Button("Delete", role: .destructive) { delete() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This permanently deletes \"\(name)\" from BookOrbit. Books in the collection remain in the library.")
+                Text("This permanently deletes \"\(name)\" from the server. Books in the collection remain in the library.")
             }
             .alert(
-                "BookOrbit collection",
+                "Server collection",
                 isPresented: Binding(
                     get: { errorMessage != nil },
                     set: { if !$0 { errorMessage = nil } }
@@ -151,7 +151,7 @@ struct BookOrbitMembershipSheet: View {
                     ContentUnavailableView(
                         "No editable collections",
                         systemImage: "books.vertical",
-                        description: Text("Create a collection on BookOrbit to organize your books here.")
+                        description: Text("Create a collection on the server to organize your books here.")
                     )
                 } else {
                     ForEach(memberships) { membership in
@@ -173,7 +173,7 @@ struct BookOrbitMembershipSheet: View {
                     }
                 }
             }
-            .navigationTitle("BookOrbit collections")
+            .navigationTitle("Server collections")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -196,10 +196,10 @@ struct BookOrbitMembershipSheet: View {
                 }
                 Button("Cancel", role: .cancel) { pendingRemoval = nil }
             } message: {
-                Text("Remove \"\(book.title)\" from \"\(pendingRemoval?.collection.name ?? "this collection")\" on BookOrbit?")
+                Text("Remove \"\(book.title)\" from \"\(pendingRemoval?.collection.name ?? "this collection")\" on the server?")
             }
             .alert(
-                "BookOrbit collections",
+                "Server collections",
                 isPresented: Binding(
                     get: { errorMessage != nil },
                     set: { if !$0 { errorMessage = nil } }

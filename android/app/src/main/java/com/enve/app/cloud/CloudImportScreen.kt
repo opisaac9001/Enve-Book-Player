@@ -78,6 +78,11 @@ fun CloudImportScreen(
     onCancelImport: () -> Unit,
     onImportLink: (String) -> Unit,
     onDismissMessage: () -> Unit,
+    onPreviewShelves: () -> Unit,
+    onDismissShelfPreview: () -> Unit,
+    onOrganizeChange: (Boolean) -> Unit,
+    onToggleShelf: (String) -> Unit,
+    onImportShelfPreview: () -> Unit,
 ) {
     val colors = EnveTheme.colors
     val eink = EnveTheme.eink
@@ -157,16 +162,23 @@ fun CloudImportScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onRefresh, enabled = !state.loading) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = colors.accent)
+                if (state.shelfPreview == null) {
+                    TextButton(onClick = onPreviewShelves, enabled = !state.loading && !importing) {
+                        Text("Preview shelves", color = if (state.loading || importing) colors.tertiaryText else actionColor)
+                    }
+                    IconButton(onClick = onRefresh, enabled = !state.loading) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = if (eink.monochrome) colors.primaryText else colors.accent)
+                    }
                 }
             }
         }
-        if (state.truncated) Notice("Showing the first entries only. Open a smaller folder to see everything.", horizontal)
-        if (state.providerStillLoading) Notice("${service.displayName} is still fetching this folder. Refresh in a moment.", horizontal)
+        val shelfPreview = state.shelfPreview
+        if (shelfPreview == null && state.truncated) Notice("Showing the first entries only. Open a smaller folder to see everything.", horizontal)
+        if (shelfPreview == null && state.providerStillLoading) Notice("${service.displayName} is still fetching this folder. Refresh in a moment.", horizontal)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
+                shelfPreview != null -> ShelfPreviewList(shelfPreview, onOrganizeChange, onToggleShelf)
                 state.loading && state.entries.isEmpty() -> CircularProgressIndicator(
                     color = colors.accent,
                     modifier = Modifier.align(Alignment.Center),
@@ -193,6 +205,8 @@ fun CloudImportScreen(
         val progress = state.progress
         if (progress != null) {
             ImportProgressCard(progress, onCancelImport, horizontal)
+        } else if (shelfPreview != null) {
+            ShelfPreviewBar(shelfPreview, state.grouping, state.loading, onGroupingChange, onDismissShelfPreview, onImportShelfPreview, horizontal)
         } else if (state.entries.any { it.isImportable }) {
             SelectionBar(state, onSelectAll, onClearSelection, onGroupingChange, onImport, horizontal)
         }
@@ -375,27 +389,7 @@ private fun SelectionBar(
             modifier = Modifier.padding(DS.Spacing.MD.scaled(metrics)),
             verticalArrangement = Arrangement.spacedBy(DS.Spacing.SM.scaled(metrics)),
         ) {
-            if (state.selectedAudioCount > 1) {
-                Text("Audio files", color = colors.secondaryText, fontSize = DS.FontSize.Caption.scaled(metrics))
-                Row(horizontalArrangement = Arrangement.spacedBy(DS.Spacing.SM.scaled(metrics))) {
-                    listOf(
-                        AudioGrouping.AUTOMATIC to "Automatic",
-                        AudioGrouping.SINGLE_BOOK to "One audiobook",
-                        AudioGrouping.SEPARATE to "Separate",
-                    ).forEach { (grouping, label) ->
-                        FilterChip(
-                            selected = state.grouping == grouping,
-                            onClick = { onGroupingChange(grouping) },
-                            label = { Text(label, fontSize = DS.FontSize.Caption.scaled(metrics)) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = if (eink.suppressGradients) colors.secondaryBackground else colors.accent.copy(alpha = 0.18f),
-                                selectedLabelColor = colors.primaryText,
-                                labelColor = colors.secondaryText,
-                            ),
-                        )
-                    }
-                }
-            }
+            if (state.selectedAudioCount > 1) GroupingChips(state.grouping, onGroupingChange)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = if (count == 0) onSelectAll else onClearSelection) {
                     Text(if (count == 0) "Select all" else "Clear", color = colors.secondaryText)
@@ -409,6 +403,32 @@ private fun SelectionBar(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun GroupingChips(grouping: AudioGrouping, onGroupingChange: (AudioGrouping) -> Unit) {
+    val colors = EnveTheme.colors
+    val eink = EnveTheme.eink
+    val metrics = rememberAdaptiveMetrics()
+    Text("Audio files", color = colors.secondaryText, fontSize = DS.FontSize.Caption.scaled(metrics))
+    Row(horizontalArrangement = Arrangement.spacedBy(DS.Spacing.SM.scaled(metrics))) {
+        listOf(
+            AudioGrouping.AUTOMATIC to "Automatic",
+            AudioGrouping.SINGLE_BOOK to "One audiobook",
+            AudioGrouping.SEPARATE to "Separate",
+        ).forEach { (option, label) ->
+            FilterChip(
+                selected = grouping == option,
+                onClick = { onGroupingChange(option) },
+                label = { Text(label, fontSize = DS.FontSize.Caption.scaled(metrics)) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = if (eink.suppressGradients) colors.secondaryBackground else colors.accent.copy(alpha = 0.18f),
+                    selectedLabelColor = colors.primaryText,
+                    labelColor = colors.secondaryText,
+                ),
+            )
         }
     }
 }

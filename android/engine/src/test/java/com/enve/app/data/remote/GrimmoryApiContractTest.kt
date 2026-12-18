@@ -1,5 +1,8 @@
 package com.enve.app.data.remote
 
+import com.enve.app.data.remote.dto.LibraryDto
+import com.enve.app.data.remote.dto.ShelfDto
+import com.enve.app.data.repository.grimmory.withLibraryBookCounts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +23,38 @@ import retrofit2.http.PUT
 
 class GrimmoryApiContractTest {
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun shelvesDecodeNumbersAndStringsWithoutLosingCounts() {
+        val shelves = json.decodeFromString<List<ShelfDto>>(
+            """[{"id":12,"name":"Now","bookCount":0},{"id":"34","name":"Next","bookCount":8}]""",
+        )
+        assertEquals(listOf("12", "34"), shelves.map { it.id })
+        assertEquals(listOf(0, 8), shelves.map { it.bookCount })
+    }
+
+    @Test
+    fun onlyMissingCountsRequireAFilteredPage() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val api = Retrofit.Builder().baseUrl(server.url("/"))
+                .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+                .build().create(GrimmoryApi::class.java)
+            val libraries = listOf(LibraryDto("7", "A", 0), LibraryDto("13", "B"), LibraryDto("19", "C", 3))
+            server.enqueue(MockResponse().setBody("""{"content":[{"id":2}],"page":{"totalElements":73}}"""))
+            assertEquals(listOf(0, 73, 3), api.withLibraryBookCounts(libraries).map { it.bookCount })
+            assertEquals(1, server.requestCount)
+            val request = server.takeRequest().requestUrl!!
+            assertEquals("/api/v1/books/page", request.encodedPath)
+            assertEquals("library:13", request.queryParameter("facet"))
+            assertEquals("0", request.queryParameter("page"))
+            assertEquals("1", request.queryParameter("size"))
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertEquals(libraries, api.withLibraryBookCounts(libraries))
+            server.enqueue(MockResponse().setBody("""{"page":{"totalElements":-1}}"""))
+            assertEquals(libraries, api.withLibraryBookCounts(libraries))
+        }
+    }
 
     @Test
     fun malformedBrowsePagesCannotBecomeEmptyCatalogs() {

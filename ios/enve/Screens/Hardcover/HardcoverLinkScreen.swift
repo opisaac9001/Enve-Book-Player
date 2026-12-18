@@ -3,7 +3,6 @@ import SwiftUI
 struct HardcoverLinkScreen: View {
     @Environment(AppState.self) private var appState
     @Environment(\.hearth) private var hearth
-    @Environment(\.mantelInset) private var mantelInset
 
     @State private var matches: [HardcoverBookMatch] = []
     @State private var query = ""
@@ -29,9 +28,10 @@ struct HardcoverLinkScreen: View {
                 }
             }
             .padding(.top, 8)
-            .padding(.bottom, mantelInset + 16)
+            .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
+        .hearthSearch(text: $query, prompt: "Search your library…")
         .background(HearthBackground())
         .toolbar(.hidden, for: .navigationBar)
         .hearthInteractiveBack()
@@ -97,8 +97,6 @@ struct HardcoverLinkScreen: View {
     private var linkAnother: some View {
         VStack(alignment: .leading, spacing: 14) {
             ShelfHeader(title: "Link another")
-            HardcoverSearchField(text: $query, placeholder: "Search your library…")
-                .padding(.horizontal, 24)
 
             if candidates.isEmpty {
                 Text("Nothing by that name here.")

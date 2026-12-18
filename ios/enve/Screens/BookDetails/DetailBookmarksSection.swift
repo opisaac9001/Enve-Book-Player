@@ -67,22 +67,6 @@ struct DetailBookmarksSection: View {
                     .padding(.vertical, 1)
                 }
 
-                TextField("Search marks", text: $query)
-                    .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
-                    .font(.hearthUI(15))
-                    .foregroundStyle(hearth.text)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background {
-                        RoundedRectangle(cornerRadius: Hearth.radiusCard, style: .continuous)
-                            .fill(hearth.bgElevated)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Hearth.radiusCard, style: .continuous)
-                                    .strokeBorder(hearth.hairline, lineWidth: 1)
-                            )
-                    }
-
                 if totalCount == 0 {
                     emptyText("Bookmarks, highlights, and notes from the reader or player will appear here.")
                 } else if marks.isEmpty {
@@ -96,6 +80,7 @@ struct DetailBookmarksSection: View {
                 }
             }
             .padding(.horizontal, 24)
+            if totalCount > 0 { HearthSearchControl(text: $query, prompt: "Search marks") }
         }
         .task(id: book.stableId) { load() }
     }

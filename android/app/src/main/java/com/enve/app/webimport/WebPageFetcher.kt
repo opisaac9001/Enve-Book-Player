@@ -53,9 +53,17 @@ internal sealed interface WebFetched {
     val url: HttpUrl
 
     class Html(override val url: HttpUrl, val document: Document) : WebFetched
+    class Feed(override val url: HttpUrl, val xml: String) : WebFetched
     class Text(override val url: HttpUrl, val text: String) : WebFetched
     class Ebook(override val url: HttpUrl, val file: File, val format: WebStoryFileFormat) : WebFetched
 }
+
+internal sealed interface WebFeedFetch {
+    data object NotModified : WebFeedFetch
+    class Body(val url: HttpUrl, val xml: String, val etag: String?) : WebFeedFetch
+}
+
+internal class WebImage(val format: WebStoryImageFormat, val bytes: ByteArray)
 
 internal class WebPageFetcher(
     private val client: OkHttpClient,
@@ -69,28 +77,70 @@ internal class WebPageFetcher(
     suspend fun fetchEntry(url: HttpUrl, budget: WebFetchBudget, downloadDir: File): WebFetched =
         fetch(url, budget, origin = null, downloadDir = downloadDir)
 
-    private suspend fun fetch(start: HttpUrl, budget: WebFetchBudget, origin: HttpUrl?, downloadDir: File?): WebFetched {
+    suspend fun fetchFeed(url: HttpUrl, budget: WebFetchBudget, origin: HttpUrl?, etag: String?): WebFeedFetch {
+        val headers = buildMap {
+            put("Accept", FEED_ACCEPT)
+            etag?.let { put("If-None-Match", it) }
+        }
+        return follow(url, budget, origin, headers) { response ->
+            if (response.code == 304 && etag != null) return@follow WebFeedFetch.NotModified
+            ensureSuccess(response)
+            val body = response.body ?: throw WebStoryImportException(Reason.FEED_UNREADABLE)
+            val type = body.contentType()
+            if (type != null && !type.isFeed()) throw WebStoryImportException(Reason.FEED_UNREADABLE)
+            val text = readBounded(body, budget).toString(type?.charset() ?: Charsets.UTF_8)
+            WebFeedFetch.Body(response.request.url, text, response.header("ETag")?.takeIf { it.length <= MAX_ETAG_LENGTH })
+        }
+    }
+
+    suspend fun fetchImage(url: HttpUrl, budget: WebFetchBudget, maxBytes: Long): WebImage =
+        follow(url, budget, origin = null, mapOf("Accept" to IMAGE_ACCEPT)) { response ->
+            ensureSuccess(response)
+            val body = response.body ?: throw WebStoryImportException(Reason.UNSUPPORTED)
+            val output = ByteArrayOutputStream()
+            copyBounded(body, output, maxBytes, budget)
+            val bytes = output.toByteArray()
+            val format = WebStoryImageFormat.detect(bytes.copyOf(minOf(bytes.size, WebStoryImageFormat.HEADER_LENGTH)))
+                ?: throw WebStoryImportException(Reason.UNSUPPORTED)
+            WebImage(format, bytes)
+        }
+
+    private suspend fun fetch(start: HttpUrl, budget: WebFetchBudget, origin: HttpUrl?, downloadDir: File?): WebFetched =
+        follow(start, budget, origin, emptyMap()) { response ->
+            ensureSuccess(response)
+            read(response, budget, downloadDir)
+        }
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T : Any> follow(
+        start: HttpUrl,
+        budget: WebFetchBudget,
+        origin: HttpUrl?,
+        headers: Map<String, String>,
+        handle: suspend (Response) -> T,
+    ): T {
         var url = start
         repeat(limits.maxRedirects + 1) {
             if (origin != null && !WebStoryUrls.sameOrigin(origin, url)) throw WebStoryImportException(Reason.OFF_ORIGIN)
             budget.countResponse()
-            val outcome: Any = execute(url) { response ->
+            val outcome: Any = execute(url, headers) { response ->
                 if (response.isRedirect) {
                     response.header("Location")?.let { response.request.url.resolve(it) }
                         ?.let(WebStoryUrls::withoutFragment)
                         ?: throw WebStoryImportException(Reason.UNSUPPORTED)
                 } else {
-                    ensureSuccess(response)
-                    read(response, budget, downloadDir)
+                    Handled(handle(response))
                 }
             }
             when (outcome) {
-                is WebFetched -> return outcome
+                is Handled<*> -> return outcome.value as T
                 is HttpUrl -> url = outcome
             }
         }
         throw WebStoryImportException(Reason.SERVER_ERROR)
     }
+
+    private class Handled<T>(val value: T)
 
     private suspend fun read(response: Response, budget: WebFetchBudget, downloadDir: File?): WebFetched {
         val body = response.body ?: throw WebStoryImportException(Reason.NO_CONTENT)
@@ -103,6 +153,8 @@ internal class WebPageFetcher(
                 val bytes = readBounded(body, budget)
                 WebFetched.Html(url, Jsoup.parse(ByteArrayInputStream(bytes), type?.charset()?.name(), url.toString()))
             }
+            type.isFeed() && downloadDir != null ->
+                WebFetched.Feed(url, readBounded(body, budget).toString(type.charset() ?: Charsets.UTF_8))
             type.type == "text" && type.subtype == "plain" && downloadDir != null ->
                 WebFetched.Text(url, readBounded(body, budget).toString(type.charset() ?: Charsets.UTF_8))
             else -> throw WebStoryImportException(Reason.UNSUPPORTED)
@@ -158,14 +210,13 @@ internal class WebPageFetcher(
         }
     }
 
-    private suspend fun <T> execute(url: HttpUrl, handle: suspend (Response) -> T): T = withContext(Dispatchers.IO) {
-        val call = client.newCall(
-            Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", ACCEPT)
-                .build(),
-        )
+    private suspend fun <T> execute(url: HttpUrl, headers: Map<String, String>, handle: suspend (Response) -> T): T = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", ACCEPT)
+        headers.forEach { (name, value) -> request.header(name, value) }
+        val call = client.newCall(request.build())
         val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 awaitCancellation()
@@ -202,8 +253,14 @@ internal class WebPageFetcher(
     private fun MediaType.isHtml() =
         type == "text" && subtype == "html" || type == "application" && subtype == "xhtml+xml"
 
+    private fun MediaType.isFeed() =
+        subtype in setOf("rss+xml", "atom+xml", "xml", "rdf+xml") && (type == "application" || type == "text")
+
     companion object {
         private const val READ_CHUNK_BYTES = 64 * 1024
+        private const val MAX_ETAG_LENGTH = 256
+        private const val FEED_ACCEPT = "application/rss+xml,application/atom+xml,application/xml;q=0.9,text/xml;q=0.8"
+        private const val IMAGE_ACCEPT = "image/jpeg,image/png,image/webp,image/gif;q=0.8"
         private const val MAX_FILE_NAME_LENGTH = 80
         private val unsafeFileNameChars = Regex("[^A-Za-z0-9 ._-]")
         private const val USER_AGENT = "EnveBookPlayer (Android; web story import)"

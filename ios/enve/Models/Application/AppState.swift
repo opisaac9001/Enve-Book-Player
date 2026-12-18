@@ -620,7 +620,7 @@ public class AppState {
                     let newToken = backend.token ?? ""
 
                     if oldToken != newToken, !newToken.isEmpty {
-                        AppLogger.general.info("Migrating token for \(connection.name)")
+                        AppLogger.general.info("Migrating saved connection token")
 
                         connection.token = newToken
                         providerConnections.connections[index] = connection

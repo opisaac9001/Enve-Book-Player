@@ -225,15 +225,17 @@ final class KOReaderSyncService {
     func pullAndMerge(book: Book) async -> Bool {
         guard config.isConfigured, book.mediaType == .ebook, !Task.isCancelled else { return false }
         var applied = false
-        await progressQueue.enqueue(bookId: book.stableId) {
+        await progressQueue.enqueue(bookId: book.stableId, cancelWithCaller: true) {
             let configuration = self.config
             guard let plan = await self.documentMatchPlan(for: book) else { return }
             do {
                 guard let remote = try await self.fetchRemoteProgress(plan: plan, bookStableId: book.stableId) else { return }
-                guard self.config == configuration else { return }
+                guard !Task.isCancelled, self.config == configuration else { return }
                 applied = await self.mergeRemoteProgress(into: book, remote: remote)
+                guard !Task.isCancelled else { return }
                 self.updateLinkSyncStatus(bookStableId: book.stableId, percentage: remote.percentage)
             } catch {
+                guard !Task.isCancelled else { return }
                 AppLogger.sync.error(
                     "KOReader pull failed bookId=\(DiagnosticLogSanitizer.identifier(for: book.stableId)): \(error.localizedDescription)"
                 )
@@ -434,8 +436,10 @@ final class KOReaderSyncService {
     private func fetchRemoteProgress(plan: KOReaderDocumentMatchPlan, bookStableId: String) async throws -> KOReaderProgress? {
         var found: [(hash: String, progress: KOReaderProgress)] = []
         for hash in plan.fetchCandidates {
+            try Task.checkCancellation()
             if let remote = try await fetchProgress(documentHash: hash) { found.append((hash, remote)) }
         }
+        try Task.checkCancellation()
 
         // Use a hash written by another device. Ignore our own writes when pairing.
         let localDeviceId = deviceId()

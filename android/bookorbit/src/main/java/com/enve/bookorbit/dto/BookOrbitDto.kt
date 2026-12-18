@@ -10,7 +10,9 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 object BookOrbitSeriesIndexSerializer : KSerializer<String?> {
@@ -247,8 +249,22 @@ data class BookOrbitRatingRequest(
 )
 
 @Serializable
+data class EnveHearthDto(
+    val currentlyReading: BookOrbitCurrentlyReadingWidgetDto? = null,
+)
+
+@Serializable
+data class EnveAudioPositionDto(
+    val globalPositionMs: Long? = null,
+    val percentage: Double? = null,
+    val updatedAt: String? = null,
+    val currentFileId: Int? = null,
+)
+
+@Serializable
 data class BookOrbitCurrentlyReadingWidgetDto(
     val books: List<BookOrbitCurrentlyReadingBookDto> = emptyList(),
+    val resets: JsonElement? = null,
 )
 
 @Serializable
@@ -257,6 +273,9 @@ data class BookOrbitCurrentlyReadingBookDto(
     val progress: Double? = null,
     val fileFormat: String? = null,
     val fileId: Int? = null,
+    val positions: List<BookOrbitFileProgressDto> = emptyList(),
+    val audioPosition: EnveAudioPositionDto? = null,
+    val audioFile: BookOrbitFileDto? = null,
 )
 
 @Serializable
@@ -269,6 +288,10 @@ data class BookOrbitFileProgressDto(
     val narrationUpdatedAt: String? = null,
     val mediaOverlayFragment: String? = null,
     val mediaOverlaySectionIndex: Int? = null,
+    val fileId: Int? = null,
+    val narrationPercentage: Double? = null,
+    val pageNumber: Int? = null,
+    val locator: JsonObject? = null,
 ) {
     val textPositionUpdatedAt: String? get() = textUpdatedAt ?: updatedAt.takeIf { narrationUpdatedAt == null }
 }
@@ -289,6 +312,7 @@ data class BookOrbitAudiobookAssetDto(
     val durationMs: Long? = null,
     val sizeBytes: Long? = null,
     val etag: String? = null,
+    val fileId: Int? = null,
 )
 
 @Serializable
@@ -298,6 +322,8 @@ data class BookOrbitAudiobookPlaybackStateDto(
     val percentage: Double? = null,
     val revision: Int = 0,
     val manifestRevision: String = "",
+    val capturedAt: String? = null,
+    val completed: Boolean = false,
 )
 
 @Serializable
@@ -338,16 +364,21 @@ data class BookOrbitAnnotationDto(
     val note: String? = null,
     val chapterTitle: String? = null,
     val createdAt: String? = null,
+    val updatedAt: String? = null,
+    val locator: JsonObject? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class BookOrbitCreateAnnotationRequest(
-    val cfi: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val cfi: String? = null,
     val text: String,
     val color: String,
     val style: String,
     val note: String? = null,
     val chapterTitle: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val bookFileId: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val locator: JsonObject? = null,
 )
 
 @Serializable
@@ -365,15 +396,22 @@ data class BookOrbitBookmarkDto(
     val title: String = "",
     val positionSeconds: Double? = null,
     val createdAt: String? = null,
+    val updatedAt: String? = null,
+    val note: String? = null,
+    val locator: JsonObject? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class BookOrbitBookmarkRequest(
-    val cfi: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val cfi: String? = null,
     val title: String,
-    val positionSeconds: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val positionSeconds: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val bookFileId: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val locator: JsonObject? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class BookOrbitReadingSessionRequest(
     val sessionId: String,
@@ -382,6 +420,8 @@ data class BookOrbitReadingSessionRequest(
     val durationSeconds: Int,
     val progressDelta: Double? = null,
     val endProgress: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val source: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val sessionType: String? = null,
 )
 
 @Serializable

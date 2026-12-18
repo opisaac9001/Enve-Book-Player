@@ -1,6 +1,8 @@
 package com.enve.app.webimport
 
+import com.enve.app.data.fileimport.WebStoryFollowKind
 import com.enve.app.webimport.WebStoryImportException.Reason
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -19,18 +21,28 @@ internal class WebStoryImporter(
     private val requestSpacingMs: Long = 500,
 ) {
     private val fetcher = WebPageFetcher(client, limits)
+    private val forum = ForumReaderCollector(fetcher, limits, requestSpacingMs)
 
-    suspend fun preview(input: String, workDir: File): WebStoryPreview = withContext(Dispatchers.IO) {
+    suspend fun preview(
+        input: String,
+        workDir: File,
+        onProgress: (WebStoryImportProgress) -> Unit = {},
+    ): WebStoryPreview = withContext(Dispatchers.IO) {
         val url = WebStoryUrls.parseInput(input)
         val budget = WebFetchBudget(limits)
         val fictionId = WebStoryUrls.royalRoadFictionId(url)
-        if (fictionId != null) {
-            val index = fetcher.fetchDocument(WebStoryUrls.royalRoadFictionUrl(url, fictionId), budget, origin = null)
-            return@withContext serial(index, budget, fictionId, WebStoryUrls.chapterId(url), currentPage = null)
-        }
+        if (fictionId != null) return@withContext royalRoad(url, fictionId, budget)
+        ForumReaderSource.route(url)?.let { route -> return@withContext forumStory(route, budget, onProgress) }
         when (val fetched = fetcher.fetchEntry(url, budget, workDir)) {
             is WebFetched.Html -> previewHtml(fetched, budget)
             is WebFetched.Text -> previewText(fetched)
+            is WebFetched.Feed -> {
+                val posts = WebFeeds.parse(fetched.xml, fetched.url)
+                val latest = posts.maxByOrNull { it.publishedAt ?: 0L } ?: throw WebStoryImportException(Reason.FEED_UNREADABLE)
+                val post = fetcher.fetchDocument(latest.link, budget, origin = null)
+                val metadata = WebStoryExtractor.metadata(post.document, post.url)
+                WebStoryPreview.Page(metadata, snapshot(post.document, post.url, metadata.title), fetched.url, fromFeed = true)
+            }
             is WebFetched.Ebook -> WebStoryPreview.Download(fileMetadata(fetched.url), fetched.file, fetched.format)
         }
     }
@@ -49,35 +61,151 @@ internal class WebStoryImporter(
         WebStoryPreview.Page(metadata, snapshot(doc, pageUrl, metadata.title))
     }
 
+    suspend fun previewPage(url: HttpUrl): WebStoryPreview.Page = withContext(Dispatchers.IO) {
+        val page = fetcher.fetchDocument(url, WebFetchBudget(limits), origin = null)
+        val metadata = WebStoryExtractor.metadata(page.document, page.url)
+        WebStoryPreview.Page(metadata, snapshot(page.document, page.url, metadata.title))
+    }
+
     suspend fun import(
         preview: WebStoryPreview,
         scope: WebStoryScope,
         workDir: File,
+        follow: Boolean = false,
+        range: IntRange? = null,
         onProgress: (WebStoryImportProgress) -> Unit,
     ): WebStoryImportResult = withContext(Dispatchers.IO) {
         when (preview) {
             is WebStoryPreview.Download -> WebStoryImportResult(preview.file, preview.metadata.title, chapters = 0)
-            is WebStoryPreview.Page -> buildEpub(preview.metadata, workDir) { writer ->
-                writer.addChapter(preview.metadata.title, preview.page.bodyXhtml, preview.metadata.language, preview.page.url)
-                onProgress(WebStoryImportProgress(1, 1))
-            }
-            is WebStoryPreview.Serial -> buildEpub(preview.metadata, workDir) { writer ->
-                val indices = preview.indices(scope)
-                val total = indices.last - indices.first + 1
-                val budget = WebFetchBudget(limits)
-                indices.forEachIndexed { position, index ->
-                    val ref = preview.chapters[index]
-                    val page = if (index == preview.currentIndex && preview.currentPage != null) {
-                        preview.currentPage
-                    } else {
-                        if (position > 0) delay(requestSpacingMs)
-                        fetchChapter(ref, budget, preview.metadata.sourceUrl)
-                    }
-                    writer.addChapter(ref.title, page.bodyXhtml, preview.metadata.language, page.url)
-                    onProgress(WebStoryImportProgress(position + 1, total))
+            is WebStoryPreview.Page -> {
+                val feed = preview.feedUrl?.takeIf { follow }
+                val result = buildEpub(preview.metadata, workDir, feed?.let { WebStoryFollowKind.FEED }) { writer ->
+                    writer.addChapter(
+                        preview.metadata.title,
+                        preview.page.bodyXhtml,
+                        preview.metadata.language,
+                        preview.page.url,
+                        feed?.let { WebFeeds.key(preview.page.url.toString()) },
+                    )
+                    onProgress(WebStoryImportProgress(1, 1))
                 }
+                result.copy(follow = feed?.let { seed(WebStoryFollowKind.FEED, preview.metadata, it, 1, emptyList(), locked = false) })
+            }
+            is WebStoryPreview.Collected -> {
+                val series = preview.series
+                val result = buildEpub(preview.metadata, workDir, series.kind, series.perPage) { writer ->
+                    val budget = WebFetchBudget(limits)
+                    addCover(writer, preview.metadata.coverUrl, budget)
+                    preview.chapters.forEachIndexed { index, chapter ->
+                        writer.addChapter(chapter.title, chapter.page.bodyXhtml, preview.metadata.language, chapter.page.url, chapter.sourceId)
+                        onProgress(WebStoryImportProgress(index + 1, preview.chapters.size))
+                    }
+                }
+                result.copy(
+                    follow = seed(
+                        series.kind, preview.metadata, series.feedUrl, preview.chapters.size,
+                        preview.chapters.mapNotNull { it.publishedAt }, series.locked,
+                    ).takeIf { follow },
+                )
+            }
+            is WebStoryPreview.Serial -> {
+                val partial = range != null && range != preview.chapters.indices
+                val series = preview.series?.takeIf { scope == WebStoryScope.WHOLE_STORY && !partial }
+                val fictionId = WebStoryUrls.royalRoadFictionId(preview.metadata.sourceUrl)
+                val indices = range ?: preview.indices(scope)
+                val total = indices.last - indices.first + 1
+                val result = buildEpub(preview.metadata, workDir, series?.kind) { writer ->
+                    val budget = WebFetchBudget(limits)
+                    if (series != null) addCover(writer, preview.metadata.coverUrl, budget)
+                    indices.forEachIndexed { position, index ->
+                        val ref = preview.chapters[index]
+                        val page = if (index == preview.currentIndex && preview.currentPage != null) {
+                            preview.currentPage
+                        } else {
+                            if (position > 0) delay(requestSpacingMs)
+                            fetchChapter(ref, budget, preview.metadata.sourceUrl, fictionId)
+                        }
+                        writer.addChapter(ref.title, page.bodyXhtml, preview.metadata.language, page.url, ref.sourceId.takeIf { series != null })
+                        onProgress(WebStoryImportProgress(position + 1, total))
+                    }
+                }
+                result.copy(
+                    follow = series?.takeIf { follow }?.let {
+                        seed(it.kind, preview.metadata, it.feedUrl, preview.chapters.size, preview.chapters.mapNotNull { ref -> ref.publishedAt }, it.locked)
+                    },
+                )
             }
         }
+    }
+
+    suspend fun fetchChapter(ref: WebStoryChapterRef, budget: WebFetchBudget, origin: HttpUrl, fictionId: String?): WebStoryPage =
+        try {
+            val page = fetcher.fetchDocument(ref.url, budget, origin)
+            if (fictionId != null) {
+                RoyalRoadSource.verifyChapter(page.document, page.url, fictionId, ref.sourceId)
+            } else if (WebStoryUrls.chapterId(page.url) != ref.sourceId) {
+                throw WebStoryImportException(Reason.CHAPTER_MISMATCH)
+            }
+            snapshot(page.document, page.url, ref.title)
+        } catch (e: WebStoryImportException) {
+            throw e.forChapter(ref.title)
+        }
+
+    suspend fun cover(url: HttpUrl?, budget: WebFetchBudget): WebImage? {
+        if (url == null) return null
+        return try {
+            fetcher.fetchImage(url, budget, MAX_COVER_BYTES)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: WebStoryImportException) {
+            null
+        }
+    }
+
+    private suspend fun addCover(writer: WebStoryEpubWriter, url: HttpUrl?, budget: WebFetchBudget) {
+        val image = cover(url, budget) ?: return
+        writer.addCover(image.format, image.bytes.inputStream(), image.bytes.size.toLong())
+    }
+
+    private suspend fun royalRoad(url: HttpUrl, fictionId: String, budget: WebFetchBudget): WebStoryPreview.Serial {
+        val index = fetcher.fetchDocument(WebStoryUrls.royalRoadFictionUrl(url, fictionId), budget, origin = null)
+        if (WebStoryUrls.royalRoadFictionId(index.url) != fictionId) throw WebStoryImportException(Reason.CHAPTER_MISMATCH)
+        val currentId = WebStoryUrls.chapterId(url)
+        val chapters = RoyalRoadSource.chapters(index.document, index.url, fictionId)
+        val preview = if (chapters == null) {
+            serial(index, budget, fictionId, currentId, currentPage = null)
+        } else {
+            WebStoryPreview.Serial(
+                metadata = WebStoryExtractor.metadata(index.document, index.url),
+                chapters = chapters,
+                currentIndex = currentIndex(chapters, currentId),
+                currentPage = null,
+            )
+        }
+        return preview.copy(
+            metadata = preview.metadata.copy(coverUrl = RoyalRoadSource.coverUrl(index.document)),
+            series = WebStorySeries(WebStoryFollowKind.ROYAL_ROAD, RoyalRoadSource.feedUrl(index.url, fictionId)),
+        )
+    }
+
+    private suspend fun forumStory(
+        route: ForumReaderSource.Route,
+        budget: WebFetchBudget,
+        onProgress: (WebStoryImportProgress) -> Unit,
+    ): WebStoryPreview.Collected {
+        val walk = forum.collect(route, startPage = 1, budget, onProgress)
+        if (walk.chapters.size != walk.expectedChapters) throw WebStoryImportException(Reason.STORY_INCOMPLETE)
+        val source = route.page(1)
+        return WebStoryPreview.Collected(
+            metadata = WebStoryMetadata(walk.title, walk.author, description = null, language = "und", sourceUrl = source),
+            chapters = walk.chapters,
+            series = WebStorySeries(
+                kind = WebStoryFollowKind.FORUM,
+                feedUrl = route.feedUrl,
+                perPage = if (walk.lastPage > 1) walk.firstPageCount else 0,
+                locked = walk.locked,
+            ),
+        )
     }
 
     private suspend fun previewHtml(page: WebFetched.Html, budget: WebFetchBudget): WebStoryPreview {
@@ -92,7 +220,7 @@ internal class WebStoryImporter(
             ?.toHttpUrlOrNull()
             ?.let(WebStoryUrls::withoutFragment)
             ?.takeIf { WebStoryUrls.sameOrigin(it, page.url) }
-            ?: return WebStoryPreview.Page(metadata, current)
+            ?: return WebStoryPreview.Page(metadata, current, WebFeeds.discover(doc))
         return serial(fetcher.fetchDocument(parent, budget, origin = page.url), budget, null, chapterId, current)
     }
 
@@ -112,7 +240,7 @@ internal class WebStoryImporter(
             for (link in WebStoryExtractor.chapterLinks(page.document, page.url, fictionId)) {
                 if (link.id in chapters) continue
                 if (chapters.size >= limits.maxChapters) throw WebStoryImportException(Reason.STORY_TOO_LARGE)
-                chapters[link.id] = WebStoryChapterRef(link.title ?: "Chapter ${chapters.size + 1}", link.url)
+                chapters[link.id] = WebStoryChapterRef(link.title ?: "Chapter ${chapters.size + 1}", link.url, link.id)
             }
             val next = WebStoryExtractor.nextIndexPage(page.document) ?: break
             val nextUrl = next.toHttpUrlOrNull()
@@ -124,24 +252,18 @@ internal class WebStoryImporter(
             page = fetcher.fetchDocument(nextUrl, budget, origin)
         }
         if (chapters.isEmpty()) throw WebStoryImportException(Reason.NO_CHAPTERS)
-        val currentIndex = currentId?.let { id ->
-            chapters.keys.indexOf(id).takeIf { it >= 0 } ?: throw WebStoryImportException(Reason.CHAPTER_NOT_IN_INDEX)
-        }
+        val list = chapters.values.toList()
         return WebStoryPreview.Serial(
             metadata = WebStoryExtractor.metadata(first.document, first.url),
-            chapters = chapters.values.toList(),
-            currentIndex = currentIndex,
+            chapters = list,
+            currentIndex = currentIndex(list, currentId),
             currentPage = currentPage,
         )
     }
 
-    private suspend fun fetchChapter(ref: WebStoryChapterRef, budget: WebFetchBudget, origin: HttpUrl): WebStoryPage =
-        try {
-            val page = fetcher.fetchDocument(ref.url, budget, origin)
-            snapshot(page.document, page.url, ref.title)
-        } catch (e: WebStoryImportException) {
-            throw e.forChapter(ref.title)
-        }
+    private fun currentIndex(chapters: List<WebStoryChapterRef>, currentId: String?): Int? = currentId?.let { id ->
+        chapters.indexOfFirst { it.sourceId == id }.takeIf { it >= 0 } ?: throw WebStoryImportException(Reason.CHAPTER_NOT_IN_INDEX)
+    }
 
     private fun previewText(text: WebFetched.Text): WebStoryPreview.Page {
         val body = text.text.split(blankLine).mapNotNull { block ->
@@ -169,13 +291,28 @@ internal class WebStoryImporter(
         return WebStoryPage(url, body)
     }
 
-    private inline fun buildEpub(metadata: WebStoryMetadata, workDir: File, write: (WebStoryEpubWriter) -> Unit): WebStoryImportResult {
+    private fun seed(
+        kind: WebStoryFollowKind,
+        metadata: WebStoryMetadata,
+        feedUrl: HttpUrl?,
+        chapters: Int,
+        publishedAt: List<Long>,
+        locked: Boolean,
+    ) = WebStoryFollowSeed(kind, metadata.title, metadata.sourceUrl, feedUrl, chapters, publishedAt, locked)
+
+    private inline fun buildEpub(
+        metadata: WebStoryMetadata,
+        workDir: File,
+        follow: WebStoryFollowKind?,
+        perPage: Int = 0,
+        write: (WebStoryEpubWriter) -> Unit,
+    ): WebStoryImportResult {
         workDir.mkdirs()
         val file = File(workDir, "${UUID.randomUUID()}.epub")
         try {
             val chapters = WebStoryEpubWriter(file, limits.maxEpubBytes).use { writer ->
                 write(writer)
-                writer.finish(metadata, Instant.now())
+                writer.finish(metadata, Instant.now(), follow, perPage)
                 writer.chapterCount
             }
             return WebStoryImportResult(file, metadata.title, chapters)
@@ -187,6 +324,7 @@ internal class WebStoryImporter(
 
     private companion object {
         const val MAX_TITLE_LENGTH = 300
+        const val MAX_COVER_BYTES = 5L * 1024 * 1024
         val blankLine = Regex("\\r?\\n[ \\t]*\\r?\\n")
     }
 }

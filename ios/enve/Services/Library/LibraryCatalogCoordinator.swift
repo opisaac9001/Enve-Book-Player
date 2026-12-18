@@ -167,7 +167,7 @@ final class LibraryCatalogCoordinator {
     private func performRefreshServerCollections() async {
         for (providerId, provider) in providerConnections.allProviders where provider.capabilities.contains(.collections) {
             guard await (profileSession?.catalogRefreshGate ?? CatalogRefreshGate.shared).begin(providerId: providerId) else {
-                AppLogger.general.info("Coalesced duplicate collection refresh for \(provider.connection.name)")
+                AppLogger.general.info("Coalesced duplicate collection refresh")
                 continue
             }
 
@@ -405,7 +405,7 @@ final class LibraryCatalogCoordinator {
                 providerConnections[connection.id] != nil
             else { return false }
             switch connection.type {
-            case .booklore, .bookOrbit, .silo, .storyteller:
+            case .booklore, .enveLibrary, .bookOrbit, .silo, .storyteller:
                 return true
             default:
                 return false
@@ -461,7 +461,7 @@ final class LibraryCatalogCoordinator {
 
         for connection in mirrorConnections {
             guard await catalogNeedsReconciliation(for: connection, now: now) else { continue }
-            AppLogger.general.info("[Startup] Reconciling stale catalog for \(connection.name)")
+            AppLogger.general.info("Reconciling stale catalog at startup")
             await refreshConnectionLibraries(
                 providerId: connection.id,
                 refreshCollections: false
@@ -768,7 +768,7 @@ final class LibraryCatalogCoordinator {
         }
 
         guard await (profileSession?.catalogRefreshGate ?? CatalogRefreshGate.shared).begin(providerId: providerId) else {
-            AppLogger.general.info("Coalesced duplicate catalog refresh for \(provider.connection.name)")
+            AppLogger.general.info("Coalesced duplicate catalog refresh")
             return
         }
         defer { (profileSession?.catalogRefreshGate ?? CatalogRefreshGate.shared).end(providerId: providerId) }
@@ -807,6 +807,7 @@ final class LibraryCatalogCoordinator {
                 providerName: provider.connection.name,
                 forceFullReconciliation: forceFullReconciliation
             )
+            if forceFullReconciliation { await refreshEnvePositions(for: provider) }
             let collectionLibraries = selectedLibraries(from: libs, for: provider)
             await refreshProviderCollections(
                 provider: provider,
@@ -856,12 +857,12 @@ final class LibraryCatalogCoordinator {
         if providerConnections.connectionsNeedingReauth.contains(where: { $0.id == providerId })
             || (profileSession?.authenticationFailures ?? AuthenticationFailureStore.shared).isBlocked(connectionId: providerId)
         {
-            AppLogger.general.warning("[Catalog] Skipping refresh for provider requiring reauth: \(provider.connection.name)")
+            AppLogger.general.warning("Skipping catalog refresh until the connection signs in again")
             return
         }
 
         guard await (profileSession?.catalogRefreshGate ?? CatalogRefreshGate.shared).begin(providerId: providerId) else {
-            AppLogger.general.info("Coalesced duplicate catalog refresh for \(provider.connection.name)")
+            AppLogger.general.info("Coalesced duplicate catalog refresh")
             return
         }
         defer { (profileSession?.catalogRefreshGate ?? CatalogRefreshGate.shared).end(providerId: providerId) }
@@ -928,6 +929,7 @@ final class LibraryCatalogCoordinator {
                 )
             }
 
+            if forceFullReconciliation { await refreshEnvePositions(for: provider) }
             if refreshCollections {
                 await refreshProviderCollections(
                     provider: provider,
@@ -1002,7 +1004,7 @@ final class LibraryCatalogCoordinator {
                 !selectedIds.isEmpty,
                 !selectedIds.contains(lib.id)
             {
-                AppLogger.general.warning("Skipping disabled library: \(lib.name)")
+                AppLogger.general.warning("Skipping disabled library")
                 continue
             }
 
@@ -1015,6 +1017,7 @@ final class LibraryCatalogCoordinator {
             )
         }
 
+        if forceFullReconciliation { await refreshEnvePositions(for: provider) }
         await refreshProviderCollections(
             provider: provider,
             providerId: providerId,
@@ -1029,6 +1032,19 @@ final class LibraryCatalogCoordinator {
             await (profileSession?.sync ?? SyncCoordinator.shared).syncNewBooksFromCloud(addedCloudEligibleBooks)
         }
         AppLogger.general.info("Finished: \(name)")
+    }
+
+    func refreshEnvePositions(for provider: LibraryProvider) async {
+        guard provider.connection.type == .enveLibrary, let provider = provider as? EnveLibraryProvider,
+            let profileSession, !isRetired, profileSession.serverSyncEnabled,
+            let strategy = profileSession.registry.syncStrategies.first(where: { $0.id == ProviderType.enveLibrary.rawValue }) as? BookOrbitSyncStrategy
+        else { return }
+        do {
+            let count = try await strategy.pullContinueSnapshot(providerId: provider.connection.id, through: provider, refresh: true)
+            if count > 0 { NotificationCenter.default.post(name: .continueListeningNeedsRefresh, object: nil) }
+        } catch {
+            if !Task.isCancelled { recordRefreshFailure(error, provider: provider) }
+        }
     }
 
     private func includeNewLibraries(_ fetched: [Library], providerId: UUID) {
@@ -1057,14 +1073,14 @@ final class LibraryCatalogCoordinator {
 
         let libraryIds: [String?]
         switch provider.connection.type {
-        case .booklore, .bookOrbit, .silo:
+        case .booklore, .enveLibrary, .bookOrbit, .silo:
             libraryIds = [nil]
         default:
             libraryIds = libraries.map(\.id)
         }
         guard !libraryIds.isEmpty else { return }
 
-        AppLogger.general.info("\(provider.connection.name): fetching collections...")
+        AppLogger.general.info("Fetching collections")
 
         var fetchedCollections: [Collection] = []
         for libraryId in libraryIds {
@@ -1072,7 +1088,7 @@ final class LibraryCatalogCoordinator {
                 fetchedCollections.append(contentsOf: try await provider.fetchCollections(libraryId: libraryId))
             } catch {
                 providerConnections.markNeedsReauthentication(providerId: providerId, error: error)
-                AppLogger.general.error("\(provider.connection.name): collection refresh failed: \(error.localizedDescription)")
+                AppLogger.general.error("Collection refresh failed")
                 return
             }
         }
@@ -1216,12 +1232,12 @@ final class LibraryCatalogCoordinator {
             do {
                 deltaResult = try await provider.fetchBooksDelta(libraryId: lib.id, since: cursor.lastSyncedAt)
             } catch {
-                AppLogger.general.warning("\(lib.name): delta fetch failed (\(error.localizedDescription)) - falling back to full sync")
+                AppLogger.general.warning("Delta fetch failed (\(type(of: error))). Starting a full sync.")
             }
 
             if let (deltaBooks, newCursor) = deltaResult {
                 if deltaBooks.isEmpty {
-                    AppLogger.general.info("\(lib.name): delta - no changes since \(cursor.lastSyncedAt)")
+                    AppLogger.general.info("No catalog changes since the last sync")
                     await bookStore.applyDelta(books: [], libraryId: lib.id, providerId: providerId, cursor: newCursor)
                     return
                 }
@@ -1331,7 +1347,7 @@ final class LibraryCatalogCoordinator {
                 providerConnections.markNeedsReauthentication(providerId: providerId, error: error)
             }
             recordRefreshFailure(error, provider: provider, libraryId: lib.id)
-            AppLogger.general.error("Failed to fetch books for \(lib.name): \(error)")
+            AppLogger.general.error("Book fetch failed: \(type(of: error))")
             return
         }
 
@@ -1343,11 +1359,11 @@ final class LibraryCatalogCoordinator {
                     library.books.filter { $0.libraryId == lib.id && $0.providerId == providerId }.count
                 }
                 if cachedCount > 0 {
-                    AppLogger.general.info("Server returned 0 books for \(lib.name) but cache has \(cachedCount) - keeping cache")
+                    AppLogger.general.info("Server returned no books. Keeping \(cachedCount) cached entries.")
                     return
                 }
             }
-            AppLogger.general.info("\(lib.name): 0 books")
+            AppLogger.general.info("Library returned no books")
         }
 
         await MainActor.run {
@@ -1423,7 +1439,7 @@ final class LibraryCatalogCoordinator {
             bookloreProvider.completeCatalogSync(libraryId: lib.id)
         }
 
-        AppLogger.general.info("\(lib.name): \(allEnriched.count) books synced to BookStore (full reconciliation)")
+        AppLogger.general.info("\(allEnriched.count) books synced to BookStore (full reconciliation)")
 
         await MainActor.run {
             presentation.libraryImportProgress = LibraryImportProgress(
@@ -1438,16 +1454,16 @@ final class LibraryCatalogCoordinator {
             )
         }
 
-        AppLogger.general.info("\(lib.name): fetching series...")
+        AppLogger.general.info("Fetching series")
 
         do {
             let fetchedSeries: [Series]
             if provider.connection.type == .booklore {
                 fetchedSeries = buildSeriesFromBooks(allEnriched, libraryId: lib.id, providerId: providerId)
-                AppLogger.general.info("\(lib.name): using derived Grimmory series from fetched books (\(fetchedSeries.count))")
+                AppLogger.general.info("Using derived Grimmory series from fetched books (\(fetchedSeries.count))")
             } else {
                 fetchedSeries = try await provider.fetchSeries(libraryId: lib.id)
-                AppLogger.general.info("\(lib.name): provider returned \(fetchedSeries.count) series")
+                AppLogger.general.info("Provider returned \(fetchedSeries.count) series")
             }
 
             let derivedSeries =
@@ -1462,7 +1478,7 @@ final class LibraryCatalogCoordinator {
                 }
             }
         } catch {
-            AppLogger.general.error("Failed to fetch series for \(lib.name): \(error.localizedDescription)")
+            AppLogger.general.error("Series fetch failed: \(type(of: error))")
             let derived = buildSeriesFromBooks(allEnriched, libraryId: lib.id, providerId: providerId)
             await MainActor.run {
                 self.series.removeAll { $0.libraryId == lib.id && $0.providerId == providerId }
@@ -1470,11 +1486,11 @@ final class LibraryCatalogCoordinator {
                     self.series.append(contentsOf: derived)
                 }
             }
-            AppLogger.general.info("\(lib.name): fell back to derived series (\(derived.count))")
+            AppLogger.general.info("Fell back to derived series (\(derived.count))")
         }
 
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(startTime))
-        AppLogger.general.info("\(lib.name) complete in \(elapsed)s")
+        AppLogger.general.info("Library sync completed in \(elapsed)s")
     }
 
     private func importRemoteBrowsedRecents(
@@ -1557,7 +1573,7 @@ final class LibraryCatalogCoordinator {
             if session.completedSnapshot {
                 await markFullReconciled(lib, providerId: providerId, provider: provider)
             } else {
-                AppLogger.general.error("\(lib.name): remote catalog page contained rejected items; refresh remains pending")
+                AppLogger.general.error("Remote catalog page contained rejected items; refresh remains pending")
             }
             provider.completeCatalogSync(libraryId: lib.id)
             await MainActor.run { presentation.libraryImportProgress = nil }
@@ -1575,7 +1591,7 @@ final class LibraryCatalogCoordinator {
                 reconciliation = try await bookStore.beginReconciliation(libraryId: lib.id, providerId: providerId)
                 try provider.bindCatalogImport(session, to: reconciliation)
             } catch {
-                AppLogger.general.error("\(lib.name): could not persist Grimmory reconciliation: \(error.localizedDescription)")
+                AppLogger.general.error("Could not persist Grimmory reconciliation: \(type(of: error))")
                 return true
             }
         }
@@ -1635,7 +1651,7 @@ final class LibraryCatalogCoordinator {
         }
 
         guard session.completedSnapshot else {
-            AppLogger.general.error("\(lib.name): Grimmory catalog contained rejected items; deletion reconciliation skipped")
+            AppLogger.general.error("Grimmory catalog contained rejected items; deletion reconciliation skipped")
             provider.completeCatalogSync(libraryId: lib.id)
             await MainActor.run { presentation.libraryImportProgress = nil }
             return true
@@ -1649,15 +1665,15 @@ final class LibraryCatalogCoordinator {
                 existingCountBefore: reconciliation.existingCount
             )
             guard case let .completed(deleted, kept) = outcome else {
-                AppLogger.general.warning("\(lib.name): Grimmory reconciliation refused a sparse catalog; checkpoint retained")
+                AppLogger.general.warning("Grimmory reconciliation refused a sparse catalog; checkpoint retained")
                 await MainActor.run { presentation.libraryImportProgress = nil }
                 return true
             }
             await markFullReconciled(lib, providerId: providerId, provider: provider)
             provider.completeCatalogSync(libraryId: lib.id)
-            AppLogger.general.info("\(lib.name): Grimmory reconciliation committed - \(kept) kept, \(deleted) removed")
+            AppLogger.general.info("Grimmory reconciliation committed - \(kept) kept, \(deleted) removed")
         } catch {
-            AppLogger.general.error("\(lib.name): Grimmory reconciliation failed: \(error.localizedDescription)")
+            AppLogger.general.error("Grimmory reconciliation failed: \(type(of: error))")
             await MainActor.run { presentation.libraryImportProgress = nil }
             return true
         }
@@ -1712,7 +1728,7 @@ final class LibraryCatalogCoordinator {
         }
 
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(startTime))
-        AppLogger.general.info("\(lib.name) (transactional Grimmory) complete in \(elapsed)s - \(loadedSoFar) books processed")
+        AppLogger.general.info("Grimmory catalog sync completed in \(elapsed)s - \(loadedSoFar) books processed")
         return true
     }
 
@@ -1762,7 +1778,7 @@ final class LibraryCatalogCoordinator {
                 )
             } catch {
                 recordRefreshFailure(error, provider: provider, libraryId: lib.id)
-                AppLogger.general.error("\(lib.name): could not persist catalog reconciliation: \(error.localizedDescription)")
+                AppLogger.general.error("Could not persist catalog reconciliation: \(type(of: error))")
                 return true
             }
         }
@@ -1829,7 +1845,7 @@ final class LibraryCatalogCoordinator {
 
         guard checkpoint.completedSnapshot else {
             recordRefreshFailure(ProviderError.invalidResponse, provider: provider, libraryId: lib.id)
-            AppLogger.general.error("\(lib.name): incremental catalog ended without a complete snapshot marker")
+            AppLogger.general.error("Incremental catalog ended without a complete snapshot marker")
             (profileSession?.catalogCheckpoints ?? CatalogImportCheckpointStore.shared).clear(connectionId: providerId, libraryId: lib.id)
             await MainActor.run { presentation.libraryImportProgress = nil }
             return true
@@ -1844,16 +1860,16 @@ final class LibraryCatalogCoordinator {
             )
             guard case let .completed(deleted, kept) = outcome else {
                 recordRefreshFailure(ProviderError.invalidResponse, provider: provider, libraryId: lib.id)
-                AppLogger.general.warning("\(lib.name): incremental reconciliation refused a sparse catalog; checkpoint retained")
+                AppLogger.general.warning("Incremental reconciliation refused a sparse catalog; checkpoint retained")
                 await MainActor.run { presentation.libraryImportProgress = nil }
                 return true
             }
             await markFullReconciled(lib, providerId: providerId, provider: provider)
             (profileSession?.catalogCheckpoints ?? CatalogImportCheckpointStore.shared).clear(connectionId: providerId, libraryId: lib.id)
-            AppLogger.general.info("\(lib.name): incremental reconciliation committed - \(kept) kept, \(deleted) removed")
+            AppLogger.general.info("Incremental reconciliation committed - \(kept) kept, \(deleted) removed")
         } catch {
             recordRefreshFailure(error, provider: provider, libraryId: lib.id)
-            AppLogger.general.error("\(lib.name): incremental reconciliation failed: \(error.localizedDescription)")
+            AppLogger.general.error("Incremental reconciliation failed: \(type(of: error))")
             await MainActor.run { presentation.libraryImportProgress = nil }
             return true
         }
@@ -1880,12 +1896,12 @@ final class LibraryCatalogCoordinator {
                     self.series.append(contentsOf: fetchedSeries)
                 }
             } catch {
-                AppLogger.general.error("\(lib.name): series fetch failed: \(error.localizedDescription)")
+                AppLogger.general.error("Series fetch failed: \(type(of: error))")
             }
         }
 
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(startTime))
-        AppLogger.general.info("\(lib.name) (incremental) complete in \(elapsed)s - \(loadedSoFar) books processed")
+        AppLogger.general.info("Incremental catalog sync completed in \(elapsed)s - \(loadedSoFar) books processed")
         return true
     }
 
@@ -1935,7 +1951,7 @@ final class LibraryCatalogCoordinator {
         do {
             reconciliation = try await bookStore.beginReconciliation(libraryId: lib.id, providerId: providerId)
         } catch {
-            AppLogger.general.error("\(lib.name): could not start catalog reconciliation: \(error.localizedDescription)")
+            AppLogger.general.error("Could not start catalog reconciliation: \(type(of: error))")
             await MainActor.run { presentation.libraryImportProgress = nil }
             return
         }
@@ -1991,7 +2007,7 @@ final class LibraryCatalogCoordinator {
         }
 
         guard !Task.isCancelled else {
-            AppLogger.general.info("\(lib.name): streaming fetch cancelled. Skipping orphan reconciliation.")
+            AppLogger.general.info("Streaming fetch cancelled. Skipping orphan reconciliation.")
             await MainActor.run { presentation.libraryImportProgress = nil }
             return
         }
@@ -2007,14 +2023,14 @@ final class LibraryCatalogCoordinator {
             switch outcome {
             case let .completed(deleted, kept):
                 reconciliationCompleted = true
-                AppLogger.general.info("\(lib.name): streamed reconciliation - \(kept) kept, \(deleted) orphans deleted")
+                AppLogger.general.info("Streamed reconciliation - \(kept) kept, \(deleted) orphans deleted")
             case let .refusedSparseResponse(existing, incoming):
                 AppLogger.general.warning(
                     "\(lib.name): streamed reconciliation refused sparse response (existing=\(existing) vs incoming=\(incoming)); orphans preserved"
                 )
             }
         } catch {
-            AppLogger.general.error("\(lib.name): endReconciliation failed: \(error)")
+            AppLogger.general.error("endReconciliation failed: \(type(of: error))")
         }
 
         if reconciliationCompleted {
@@ -2057,16 +2073,16 @@ final class LibraryCatalogCoordinator {
                         self.series.append(contentsOf: fetchedSeries)
                     }
                 }
-                AppLogger.general.info("\(lib.name): provider returned \(fetchedSeries.count) series")
+                AppLogger.general.info("Provider returned \(fetchedSeries.count) series")
             } catch {
-                AppLogger.general.error("\(lib.name): series fetch failed: \(error.localizedDescription)")
+                AppLogger.general.error("Series fetch failed: \(type(of: error))")
             }
         }
 
         await MainActor.run { presentation.libraryImportProgress = nil }
 
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(startTime))
-        AppLogger.general.info("\(lib.name) (streaming) complete in \(elapsed)s - \(loadedSoFar) books processed")
+        AppLogger.general.info("Streaming catalog sync completed in \(elapsed)s - \(loadedSoFar) books processed")
     }
 
     @MainActor
@@ -2605,30 +2621,28 @@ final class LibraryCatalogCoordinator {
             return false
         }
 
-        let data: Data? = await Task.detached(priority: .userInitiated) {
-            try? Data(contentsOf: url)
-        }.value
-
-        guard let data else {
-            AppLogger.general.info("No cached metadata file found")
-            return false
-        }
-
-        let cache: MetadataCache
-        do {
-            cache = try JSONDecoder().decode(MetadataCache.self, from: data)
-        } catch {
-            AppLogger.general.error("Failed to decode cached metadata: \(error)")
-            return false
-        }
-
-        await MainActor.run {
+        let cachedMetadata = await Task.detached(priority: .userInitiated) { () -> (MetadataCache, [Book])? in
+            guard let data = try? Data(contentsOf: url) else {
+                AppLogger.general.info("No cached metadata file found")
+                return nil
+            }
+            let cache: MetadataCache
+            do {
+                cache = try JSONDecoder().decode(MetadataCache.self, from: data)
+            } catch {
+                AppLogger.general.error("Failed to decode cached metadata: \(error)")
+                return nil
+            }
             var seenMetaIds = Set<String>()
             let dedupedBooks = cache.allBooks.filter { seenMetaIds.insert($0.uniqueId).inserted }
             if dedupedBooks.count < cache.allBooks.count {
                 AppLogger.general.info("Removed \(cache.allBooks.count - dedupedBooks.count) duplicate book(s) from metadata cache")
             }
+            return (cache, dedupedBooks)
+        }.value
 
+        guard let (cache, dedupedBooks) = cachedMetadata else { return false }
+        await MainActor.run {
             self.libraries = cache.libraries
             if library.books.isEmpty {
                 library.books = dedupedBooks

@@ -105,7 +105,7 @@ final class BookOrbitInsightsModel {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
 
     var serverName: String {
-        connections.first { $0.id == connectionId }?.name ?? "BookOrbit"
+        connections.first { $0.id == connectionId }?.name ?? "Library"
     }
 
     func bind(preferred id: UUID?) {
@@ -243,7 +243,7 @@ final class BookOrbitInsightsModel {
             return nil
         } catch {
             guard !Task.isCancelled else { return previous }
-            widgetError = "Some BookOrbit cards couldn't refresh. " + BookOrbitAccess.message(for: error)
+            widgetError = "Some reading statistics couldn't refresh. " + BookOrbitAccess.message(for: error)
             return previous
         }
     }

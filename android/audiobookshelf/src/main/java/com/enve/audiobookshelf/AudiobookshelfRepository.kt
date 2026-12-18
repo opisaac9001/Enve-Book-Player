@@ -854,8 +854,8 @@ class AudiobookshelfRepository @Inject constructor(
             val dirtyPositionByItem = ready.filter { it.accountId == null && it.episodeId == null }
                 .map { it.libraryItemId }.distinct().associateWith { id ->
                     val connectionId = ConnectionScope.getConnectionId()
-                    val dirty = pendingProgress.get(id, BookSource.AUDIOBOOKSHELF.name, connectionId.orEmpty())
-                    if (dirty?.mediaType == "AUDIOBOOK") {
+                    val dirty = pendingProgress.get(id, BookSource.AUDIOBOOKSHELF.name, connectionId.orEmpty(), "AUDIOBOOK")
+                    if (dirty != null) {
                         bookCache.getByCacheKey("${connectionId ?: BookSource.AUDIOBOOKSHELF.name}:$id")?.currentTime?.toDouble()
                     } else null
                 }

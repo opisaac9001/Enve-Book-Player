@@ -16,9 +16,14 @@ import com.enve.engine.servertools.ServerBookmark
 import com.enve.engine.servertools.ServerFeature
 import com.enve.engine.servertools.ServerHighlight
 import com.enve.engine.servertools.ServerHistoryEntry
+import com.enve.engine.servertools.ServerReadingGoal
+import com.enve.engine.servertools.ServerFeatureUnsupportedException
 import com.enve.engine.servertools.ServerStatGroup
 import com.enve.engine.servertools.ServerToolsFacade
 import com.enve.engine.servertools.ServerToolsTarget
+import com.enve.envelibrary.api.EnveLibraryApi
+import com.enve.envelibrary.dto.EnveGoalSettingsDto
+import com.enve.envelibrary.dto.EnveReadingGoalUpdate
 import com.enve.silo.SiloPersonalRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -37,6 +42,7 @@ class ServerToolsFacadeImpl @Inject constructor(
     private val kavitaTools: KavitaToolsRepository,
     private val absPersonal: AudiobookshelfPersonalRepository,
     private val siloPersonal: SiloPersonalRepository,
+    private val enveApi: EnveLibraryApi,
 ) : ServerToolsFacade {
 
     override val targets: Flow<List<ServerToolsTarget>> = connectionRegistry.connections.map { connections ->
@@ -55,7 +61,7 @@ class ServerToolsFacadeImpl @Inject constructor(
 
     override suspend fun stats(connectionId: String): List<ServerStatGroup> =
         when (sourceOf(connectionId)) {
-            BookSource.BOOKORBIT -> bookOrbit.insights(connectionId, INSIGHTS_WINDOW_DAYS)
+            BookSource.ENVE_LIBRARY, BookSource.BOOKORBIT -> bookOrbit.insights(connectionId, INSIGHTS_WINDOW_DAYS)
                 ?.let(ServerToolsMapping::bookOrbitStats)
                 .orEmpty()
             BookSource.GRIMMORY -> scoped(connectionId) {
@@ -72,15 +78,39 @@ class ServerToolsFacadeImpl @Inject constructor(
 
     override suspend fun achievements(connectionId: String): ServerAchievementSummary? =
         when (sourceOf(connectionId)) {
-            BookSource.BOOKORBIT -> bookOrbit.achievements(connectionId)
+            BookSource.ENVE_LIBRARY, BookSource.BOOKORBIT -> bookOrbit.achievements(connectionId)
                 ?.let(ServerToolsMapping::bookOrbitAchievements)
                 ?.takeIf { it.available > 0 }
             else -> null
         }
 
+    override suspend fun readingGoal(connectionId: String): ServerReadingGoal? {
+        if (sourceOf(connectionId) != BookSource.ENVE_LIBRARY) return null
+        return scoped(connectionId) {
+            val result = enveApi.readingGoal()
+            if (result.code() == 404) throw ServerFeatureUnsupportedException()
+            val goal = result.body() ?: error("Could not load the Enve Library reading goal")
+            val user = enveApi.me().body() ?: error("Could not load the Enve Library account")
+            ServerReadingGoal(goal.year, goal.goalBooks, goal.completedBooks, user.id, user.settings.yearlyReadingGoals)
+        }
+    }
+
+    override suspend fun saveReadingGoal(connectionId: String, goal: ServerReadingGoal, target: Int?): Boolean {
+        if (sourceOf(connectionId) != BookSource.ENVE_LIBRARY) throw ServerFeatureUnsupportedException()
+        return scoped(connectionId) {
+            val year = goal.year.toString()
+            val next = if (target == null) goal.yearlyGoals - year else goal.yearlyGoals + (year to target)
+            val request = EnveReadingGoalUpdate(goal.accountId, goal.yearlyGoals, EnveGoalSettingsDto(next))
+            val response = enveApi.updateReadingGoal(request)
+            if (response.code() == 409) return@scoped false
+            check(response.isSuccessful) { "Could not save the Enve Library reading goal" }
+            true
+        }
+    }
+
     override suspend fun highlights(connectionId: String, limit: Int): List<ServerHighlight> =
         when (sourceOf(connectionId)) {
-            BookSource.BOOKORBIT -> bookOrbit.highlights(connectionId, BookOrbitHighlightQuery())
+            BookSource.ENVE_LIBRARY, BookSource.BOOKORBIT -> bookOrbit.highlights(connectionId, BookOrbitHighlightQuery())
                 ?.let(ServerToolsMapping::bookOrbitHighlights)
                 .orEmpty()
                 .take(limit)
@@ -141,6 +171,7 @@ class ServerToolsFacadeImpl @Inject constructor(
         withContext(ConnectionScope.asContextElement(connectionId)) { block() }
 
     private fun featuresFor(source: BookSource): Set<ServerFeature> = when (source) {
+        BookSource.ENVE_LIBRARY -> setOf(ServerFeature.STATS, ServerFeature.ACHIEVEMENTS, ServerFeature.HIGHLIGHTS, ServerFeature.READING_GOAL)
         BookSource.BOOKORBIT -> setOf(ServerFeature.STATS, ServerFeature.ACHIEVEMENTS, ServerFeature.HIGHLIGHTS)
         BookSource.GRIMMORY -> setOf(ServerFeature.STATS, ServerFeature.HIGHLIGHTS, ServerFeature.RECOMMENDATIONS)
         BookSource.KAVITA -> setOf(ServerFeature.STATS, ServerFeature.HIGHLIGHTS)

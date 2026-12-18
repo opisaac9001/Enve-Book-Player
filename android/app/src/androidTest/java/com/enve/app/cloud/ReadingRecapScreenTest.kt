@@ -29,6 +29,8 @@ import com.enve.core.data.model.HistorySession
 import com.enve.engine.library.LibraryFacade
 import com.enve.hearth.design.HearthTheme
 import com.enve.hearth.journal.HearthReadingRecapScreen
+import com.enve.engine.annotations.AnnotationsFacade
+import com.enve.hearth.journal.RecapMomentsViewModel
 import com.enve.hearth.journal.ReadingRecapViewModel
 import com.enve.hearth.shell.LocalProfileViewModelFactory
 import java.io.File
@@ -149,8 +151,18 @@ class ReadingRecapScreenTest {
                 else -> error("Unexpected library operation: ${method.name}")
             }
         } as LibraryFacade
+        val annotations = Proxy.newProxyInstance(AnnotationsFacade::class.java.classLoader, arrayOf(AnnotationsFacade::class.java)) { _, method, _ ->
+            check(method.name == "annotationsForBook" || method.name == "getSavedWords")
+            flowOf(emptyList<Any>())
+        } as AnnotationsFacade
         val factory = object : ViewModelProvider.Factory {
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = modelClass.cast(ReadingRecapViewModel(library))!!
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = modelClass.cast(
+                when (modelClass) {
+                    RecapMomentsViewModel::class.java -> RecapMomentsViewModel(library, annotations)
+                    ReadingRecapViewModel::class.java -> ReadingRecapViewModel(library)
+                    else -> error("Unexpected recap model $modelClass")
+                },
+            )!!
         }
         compose.setContent {
             CompositionLocalProvider(LocalProfileViewModelFactory provides factory) {

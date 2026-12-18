@@ -3,9 +3,6 @@ package com.enve.app.ui.screens
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.WebView
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
@@ -35,7 +32,6 @@ import com.enve.core.data.local.toCachedBook
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
-import com.enve.core.reader.ReaderEngineKind
 import com.enve.engine.eink.EinkMode
 import com.enve.engine.theme.HearthThemeMode
 import com.enve.hearth.design.HearthPalette
@@ -46,15 +42,10 @@ import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import kotlin.coroutines.resume
 import kotlin.math.abs
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -67,9 +58,6 @@ import org.readium.r2.shared.publication.Locator
 @RunWith(AndroidJUnit4::class)
 class LibrarianReaderPassageTest {
     @get:Rule val compose = createEmptyComposeRule()
-    private val readerEngine = ReaderEngineKind.valueOf(
-        InstrumentationRegistry.getArguments().getString("readerEngine") ?: ReaderEngineKind.READIUM.name,
-    )
 
     @Test
     fun previewsSourceOverOriginalPageAndJumpsOnlyOnRequest() = runBlocking {
@@ -101,7 +89,7 @@ class LibrarianReaderPassageTest {
         val citedPage = "bell.xhtml"
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = book.title, author = "Enve", bookFormat = "EPUB", epubLocator = locator,
-            epubProgress = 0.5f, lastReadTime = book.lastReadTime, readerEngine = readerEngine)
+            epubProgress = 0.5f, lastReadTime = book.lastReadTime)
         try {
             epub.parentFile!!.mkdirs()
             writeBook(epub)
@@ -112,18 +100,10 @@ class LibrarianReaderPassageTest {
             eink.setMode(EinkMode.OFF)
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 var nav: EpubNavigatorFragment? = null
-                var foliate: WebView? = null
-                suspend fun position(): Locator? = when (readerEngine) {
-                    ReaderEngineKind.READIUM -> nav?.currentLocator?.value
-                    ReaderEngineKind.FOLIATE -> foliate?.let { view ->
-                        val result = evaluate(view, "window.enveReader?.readingAnchor()")
-                        result?.takeIf { it.startsWith("{") }?.let { Locator.fromJSON(JSONObject(it)) }
-                    }
-                }
-                await("second chapter rendered in $readerEngine") {
+                fun position(): Locator? = nav?.currentLocator?.value
+                await("second chapter rendered") {
                     scenario.onActivity { activity ->
                         nav = activity.supportFragmentManager.fragments.filterIsInstance<EpubNavigatorFragment>().firstOrNull()
-                        if (readerEngine == ReaderEngineKind.FOLIATE) foliate = findFoliate(activity.window.decorView)
                     }
                     position()?.href.toString().endsWith(originalPage)
                 }
@@ -199,68 +179,40 @@ class LibrarianReaderPassageTest {
                 click(hasText("Open in book"))
                 await("explicit jump opened the cited chapter") { position()?.href.toString().endsWith(citedPage) }
                 snap("07-open-in-book")
-                if (readerEngine == ReaderEngineKind.FOLIATE) {
-                    val selected = evaluate(checkNotNull(foliate), """
-                        (() => {
-                            const view = document.querySelector('foliate-view');
-                            const doc = view?.lastLocation?.range?.startContainer?.ownerDocument;
-                            const node = doc?.querySelector('p:last-of-type')?.firstChild;
-                            const offset = node?.textContent?.indexOf('Mara') ?? -1;
-                            if (offset < 0) return false;
-                            const range = doc.createRange();
-                            range.setStart(node, offset);
-                            range.setEnd(node, offset + 4);
-                            const selection = doc.defaultView.getSelection();
-                            selection.removeAllRanges();
-                            selection.addRange(range);
-                            return selection.toString() === 'Mara';
-                        })()
-                    """.trimIndent())
-                    assertEquals("true", selected)
-                    waitFor(hasContentDescription("Define"))
-                    val lookup = hasText("Who is this?") or hasContentDescription("Who is this?")
-                    if (compose.onAllNodes(lookup).fetchSemanticsNodes().isEmpty()) click(hasContentDescription("More"))
-                    click(lookup)
-                    waitFor(hasText("Who or what is Mara?"))
-                    waitFor(hasText("source passage", substring = true, ignoreCase = true) and hasClickAction())
-                    snap("08-name-lookup")
-                    click(hasContentDescription("Close the Librarian"))
-                } else {
-                    val originalServer = engine.remoteServerSettings()
-                    try {
-                        MockWebServer().use { server ->
-                            engine.saveRemoteServerSettings(LibrarianRemoteServerSettings(server.url("/v1").toString(), "test-model"), null)
-                            engine.savePreference(LibrarianEnginePreference.REMOTE_SERVER)
-                            scenario.onActivity { activity ->
-                                val vm = ViewModelProvider(activity)[ReaderViewModel::class.java]
-                                vm.navigateTo(vm.state.value.tocEntries.first { it.href.endsWith(originalPage) })
-                                if (!vm.state.value.showChrome) vm.toggleChrome()
-                            }
-                            await("returned to the harbor") { position()?.href.toString().endsWith(originalPage) }
-                            click((hasText("Librarian") or hasContentDescription("Librarian")) and hasClickAction())
-                            val question = "What did Ivo give Mara?"
-                            waitFor(hasSetTextAction() and isEnabled())
-                            compose.onNode(hasSetTextAction()).performTextInput(question)
-                            click(hasContentDescription("Send question"))
-                            click(hasText("Cancel"))
-                            assertEquals(0, server.requestCount)
-                            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"{\"answer\":\"Ivo gave Mara a lantern.\",\"sources\":[1]}"}}]}"""))
-                            click(hasContentDescription("Send question"))
-                            click(hasText("Allow and send"))
-                            waitFor(hasText("Ivo gave Mara a lantern."))
-                            val request = server.takeRequest()
-                            assertEquals("/v1/chat/completions", request.path)
-                            val payload = request.body.readUtf8()
-                            assertTrue(payload.contains(question))
-                            assertTrue(payload.contains("brass lantern"))
-                            assertFalse(payload.contains("A gull circled"))
-                            assertFalse(payload.contains("Catch me up"))
-                            assertEquals(1, server.requestCount)
-                            click(hasContentDescription("Close the Librarian"))
+                val originalServer = engine.remoteServerSettings()
+                try {
+                    MockWebServer().use { server ->
+                        engine.saveRemoteServerSettings(LibrarianRemoteServerSettings(server.url("/v1").toString(), "test-model"), null)
+                        engine.savePreference(LibrarianEnginePreference.REMOTE_SERVER)
+                        scenario.onActivity { activity ->
+                            val vm = ViewModelProvider(activity)[ReaderViewModel::class.java]
+                            vm.navigateTo(vm.state.value.tocEntries.first { it.href.endsWith(originalPage) })
+                            if (!vm.state.value.showChrome) vm.toggleChrome()
                         }
-                    } finally {
-                        engine.saveRemoteServerSettings(originalServer, null)
+                        await("returned to the harbor") { position()?.href.toString().endsWith(originalPage) }
+                        click((hasText("Librarian") or hasContentDescription("Librarian")) and hasClickAction())
+                        val question = "What did Ivo give Mara?"
+                        waitFor(hasSetTextAction() and isEnabled())
+                        compose.onNode(hasSetTextAction()).performTextInput(question)
+                        click(hasContentDescription("Send question"))
+                        click(hasText("Cancel"))
+                        assertEquals(0, server.requestCount)
+                        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"{\"answer\":\"Ivo gave Mara a lantern.\",\"sources\":[1]}"}}]}"""))
+                        click(hasContentDescription("Send question"))
+                        click(hasText("Allow and send"))
+                        waitFor(hasText("Ivo gave Mara a lantern."))
+                        val request = server.takeRequest()
+                        assertEquals("/v1/chat/completions", request.path)
+                        val payload = request.body.readUtf8()
+                        assertTrue(payload.contains(question))
+                        assertTrue(payload.contains("brass lantern"))
+                        assertFalse(payload.contains("A gull circled"))
+                        assertFalse(payload.contains("Catch me up"))
+                        assertEquals(1, server.requestCount)
+                        click(hasContentDescription("Close the Librarian"))
                     }
+                } finally {
+                    engine.saveRemoteServerSettings(originalServer, null)
                 }
             }
         } finally {
@@ -284,18 +236,6 @@ class LibrarianReaderPassageTest {
             }
             File(cache, "normalized-ebooks/$id.epub").delete()
             epub.delete()
-        }
-    }
-
-    private fun findFoliate(view: View): WebView? = when (view) {
-        is WebView -> view.takeIf { it.isShown && it.url?.endsWith("/assets/foliate-reader.html") == true }
-        is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findFoliate(view.getChildAt(it)) }
-        else -> null
-    }
-
-    private suspend fun evaluate(view: WebView, script: String): String? = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { waiting ->
-            view.evaluateJavascript(script) { value -> if (waiting.isActive) waiting.resume(value) }
         }
     }
 
@@ -329,8 +269,7 @@ class LibrarianReaderPassageTest {
         try {
             val dir = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "librarian-qa")
             check(dir.isDirectory || dir.mkdirs())
-            val filename = if (readerEngine == ReaderEngineKind.FOLIATE) "foliate-$name" else name
-            File(dir, "$filename.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            File(dir, "$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         } finally { bitmap.recycle() }
     }
 

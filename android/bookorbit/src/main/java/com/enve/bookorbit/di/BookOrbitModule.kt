@@ -5,6 +5,7 @@ import com.enve.bookorbit.api.BookOrbitApi
 import com.enve.bookorbit.auth.BookOrbitPasswordLogin
 import com.enve.bookorbit.auth.BookOrbitTokenRefreshStrategy
 import com.enve.bookorbit.sync.BookOrbitSyncStrategy
+import com.enve.bookorbit.sync.EnveLibrarySyncStrategy
 import com.enve.core.data.auth.PasswordLogin
 import com.enve.core.data.auth.PasswordLoginKey
 import com.enve.core.data.model.BookSource
@@ -25,6 +26,10 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class BookOrbitModule {
+    @Binds
+    @IntoSet
+    abstract fun bindEnveLibrarySyncStrategy(impl: EnveLibrarySyncStrategy): ProviderSyncStrategy
+
     @Binds
     @IntoSet
     abstract fun bindBookOrbitAdapter(impl: BookOrbitProviderAdapter): ProviderAdapter

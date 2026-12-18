@@ -1,5 +1,9 @@
 package com.enve.app.data.reader
 
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
@@ -8,11 +12,15 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.withTransaction
 import com.enve.app.data.local.ReaderDatabase
+import com.enve.core.data.local.ProfilePreferences
 import com.enve.core.reader.EpubBridgeCheckpoint
 import com.enve.core.reader.EpubBridgeCheckpointCodec
 import com.enve.core.reader.ReaderEngineKind
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -32,6 +40,9 @@ data class EpubBridgeCheckpointEntity(
 interface EpubBridgeCheckpointDao {
     @Query("SELECT * FROM epub_bridge_checkpoints WHERE bookKey = :bookKey LIMIT 1")
     suspend fun get(bookKey: String): EpubBridgeCheckpointEntity?
+
+    @Query("SELECT * FROM epub_bridge_checkpoints WHERE substr(bookKey, 1, length(:bookKeyPrefix)) = :bookKeyPrefix")
+    suspend fun getByBookPrefix(bookKeyPrefix: String): List<EpubBridgeCheckpointEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: EpubBridgeCheckpointEntity)
@@ -54,17 +65,51 @@ internal fun checkpointWriteIsCurrent(
     currentWriterEpoch == leaseWriterEpoch && currentRevision == expectedRevision
 
 @Singleton
-class EpubBridgeCheckpointStore @Inject constructor(
+class EpubBridgeCheckpointStore(
     private val database: ReaderDatabase,
+    profilePreferences: ProfilePreferences,
 ) {
+    @Inject
+    constructor(database: ReaderDatabase, @ApplicationContext context: Context) :
+        this(database, ProfilePreferences.owner(context))
+
+    private val preferences = profilePreferences.enve
+    private fun selectedFile(prefix: String) = stringPreferencesKey("grimmory.reader.file.$prefix")
+    private fun deferredReset(prefix: String) = longPreferencesKey("grimmory.reader.reset.$prefix")
+
     private val mutex = Mutex()
+    private class OpenReader(val bookId: String, val connectionId: String?)
+    private val openReaders = CopyOnWriteArrayList<OpenReader>()
+
+    fun holdReader(bookId: String, connectionId: String?): AutoCloseable {
+        val reader = OpenReader(bookId, connectionId)
+        openReaders += reader
+        return AutoCloseable { openReaders.remove(reader) }
+    }
+
+    internal fun isReaderOpen(bookId: String, connectionId: String?): Boolean =
+        openReaders.any { it.bookId == bookId && (it.connectionId == null || it.connectionId == connectionId) }
 
     suspend fun beginSession(
         bookKey: String,
         publicationSha256: String,
         providerFileId: String?,
         engine: ReaderEngineKind,
+        grimmoryBookPrefix: String? = null,
     ): ReaderCheckpointLease = mutex.withLock {
+        if (grimmoryBookPrefix != null) {
+            val reset = deferredReset(grimmoryBookPrefix)
+            val selected = selectedFile(grimmoryBookPrefix)
+            val state = preferences.data.first()
+            val opened = providerFileId?.takeIf { it.isNotBlank() }
+            val pending = state[reset]
+            val target = state[selected]?.takeIf { it.isNotBlank() } ?: opened
+            if (pending != null) clearCheckpoints(grimmoryBookPrefix, target, pending)
+            preferences.edit {
+                if (opened == null) it.remove(selected) else it[selected] = opened
+                if (target != null) it.remove(reset)
+            }
+        }
         database.withTransaction {
             val dao = database.epubBridgeCheckpointDao()
             val current = dao.get(bookKey)
@@ -128,6 +173,41 @@ class EpubBridgeCheckpointStore @Inject constructor(
         database.epubBridgeCheckpointDao()
             .get(bookKey)
             ?.let { EpubBridgeCheckpointCodec.decode(it.checkpointJson) }
+
+    suspend fun invalidateForReset(bookKeyPrefix: String, locatorFileId: String?, notAfter: Long) = mutex.withLock<Unit> {
+        val selected = selectedFile(bookKeyPrefix)
+        val reset = deferredReset(bookKeyPrefix)
+        val fileId = preferences.data.first()[selected]?.takeIf { it.isNotBlank() }
+            ?: locatorFileId?.takeIf { it.isNotBlank() }
+        preferences.edit {
+            if (fileId != null) it[selected] = fileId
+            it[reset] = notAfter
+        }
+        clearCheckpoints(bookKeyPrefix, fileId, notAfter)
+        if (fileId != null) preferences.edit { it.remove(reset) }
+    }
+
+    private suspend fun clearCheckpoints(bookKeyPrefix: String, fileId: String?, notAfter: Long) {
+        database.withTransaction {
+            val dao = database.epubBridgeCheckpointDao()
+            val matching = dao.getByBookPrefix(bookKeyPrefix).filter {
+                it.observedAt <= notAfter && (it.providerFileId.isNullOrEmpty() || it.providerFileId == fileId)
+            }
+            for (current in matching) {
+                val cleared = EpubBridgeCheckpoint(
+                    publicationSha256 = current.publicationSha256,
+                    providerFileId = current.providerFileId,
+                    revision = current.revision + 1L,
+                    writerEpoch = current.writerEpoch + 1L,
+                    observedAt = notAfter,
+                    sourceEngine = EpubBridgeCheckpointCodec.decode(current.checkpointJson)?.sourceEngine
+                        ?: ReaderEngineKind.READIUM,
+                    totalProgression = 0.0,
+                )
+                dao.upsert(cleared.toEntity(current.bookKey))
+            }
+        }
+    }
 
     private fun EpubBridgeCheckpoint.toEntity(bookKey: String) =
         EpubBridgeCheckpointEntity(

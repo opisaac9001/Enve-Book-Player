@@ -63,16 +63,20 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.ReaderAnnotation
+import com.enve.core.data.model.VocabEntry
 import com.enve.hearth.design.CoverTile
 import com.enve.hearth.design.EmberButton
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthChip
 import com.enve.hearth.design.HearthText
+import com.enve.hearth.design.HearthToggleRow
 import com.enve.hearth.design.Overline
 import com.enve.hearth.design.QuietButton
 import com.enve.hearth.design.hearthDisplay
 import com.enve.hearth.shell.profileViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -84,14 +88,21 @@ import java.util.UUID
 fun HearthReadingRecapScreen(
     onBack: () -> Unit,
     onSelectBook: (Book) -> Unit,
+    onOpenAnnotation: (Book, ReaderAnnotation) -> Unit = { book, _ -> onSelectBook(book) },
+    onOpenWord: (Book, VocabEntry) -> Unit = { book, _ -> onSelectBook(book) },
 ) {
     val vm: ReadingRecapViewModel = profileViewModel()
+    val momentsVm: RecapMomentsViewModel = profileViewModel()
     val recap by vm.recap.collectAsStateWithLifecycle()
     val palette = Hearth.palette
     val locale = Locale.getDefault()
 
     var showCollage by rememberSaveable { mutableStateOf(false) }
     val period = recap?.period
+    val moments by remember(period) { period?.let(momentsVm::moments) ?: flowOf(emptyList()) }
+        .collectAsStateWithLifecycle(emptyList())
+    var sharedMomentIds by rememberSaveable(period) { mutableStateOf(emptySet<String>()) }
+    val sharedMoments = moments.filter { it.id in sharedMomentIds }
     if (showCollage && period != null) {
         CoverCollageScreen(period, vm, onBack = { showCollage = false })
         return
@@ -158,7 +169,22 @@ fun HearthReadingRecapScreen(
                 if (current.isEmpty) {
                     item { EmptyRecap(current, locale) }
                 } else {
-                    item { ShareableRecap(current, locale) }
+                    item { ShareableRecap(current, locale, sharedMoments) }
+                    if (moments.isNotEmpty()) {
+                        item {
+                            RecapPrivateMoments(
+                                moments = moments,
+                                shared = sharedMomentIds,
+                                onToggleShared = { id ->
+                                    sharedMomentIds = if (id in sharedMomentIds) sharedMomentIds - id else sharedMomentIds + id
+                                },
+                                onOpen = { moment ->
+                                    moment.word?.let { onOpenWord(moment.book, it) }
+                                        ?: moment.annotation?.let { onOpenAnnotation(moment.book, it) }
+                                },
+                            )
+                        }
+                    }
                     if (current.topBooks.isNotEmpty()) {
                         item { RecapBooks("Most time with", current.topBooks, onSelectBook) }
                     }
@@ -247,14 +273,14 @@ private fun EmptyRecap(recap: ReadingRecap, locale: Locale) {
 }
 
 @Composable
-private fun ShareableRecap(recap: ReadingRecap, locale: Locale) {
+private fun ShareableRecap(recap: ReadingRecap, locale: Locale, moments: List<RecapMoment>) {
     val palette = Hearth.palette
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val layer = rememberGraphicsLayer()
     var shareFailed by remember(recap) { mutableStateOf(false) }
     val title = "Share ${ReadingRecapFormat.title(recap.period, locale)} recap"
-    val text = ReadingRecapFormat.shareText(recap, locale)
+    val text = ReadingRecapFormat.shareText(recap, locale, moments)
 
     Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
         Box(
@@ -266,7 +292,7 @@ private fun ShareableRecap(recap: ReadingRecap, locale: Locale) {
                 .background(palette.bg)
                 .padding(Hearth.Spacing.S),
         ) {
-            RecapCard(recap, locale)
+            RecapCard(recap, locale, moments)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
             EmberButton(
@@ -303,7 +329,7 @@ private fun ShareableRecap(recap: ReadingRecap, locale: Locale) {
 }
 
 @Composable
-private fun RecapCard(recap: ReadingRecap, locale: Locale) {
+private fun RecapCard(recap: ReadingRecap, locale: Locale, moments: List<RecapMoment>) {
     val palette = Hearth.palette
     RecapSection(
         modifier = Modifier.semantics(mergeDescendants = true) {},
@@ -327,7 +353,55 @@ private fun RecapCard(recap: ReadingRecap, locale: Locale) {
         }
         recap.topBooks.firstOrNull()?.let { RecapDetail("Most time with", ReadingRecapFormat.bookTitle(it)) }
         recap.topAuthor?.let { RecapDetail("Top author", it.name) }
+        moments.forEach { RecapDetail(RecapMomentPolicy.label(it), "${RecapMomentPolicy.text(it)} · ${it.book.title}") }
         Text("enve", style = HearthText.Overline, color = palette.ember)
+    }
+}
+
+@Composable
+private fun RecapPrivateMoments(
+    moments: List<RecapMoment>,
+    shared: Set<String>,
+    onToggleShared: (String) -> Unit,
+    onOpen: (RecapMoment) -> Unit,
+) {
+    val palette = Hearth.palette
+    RecapSection {
+        Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XXS)) {
+            Overline("Private moments")
+            Text(
+                "Only you see these. They stay off shared recaps unless you add them.",
+                style = HearthText.Caption,
+                color = palette.textSecondary,
+            )
+        }
+        moments.forEach { moment ->
+            val label = RecapMomentPolicy.label(moment)
+            Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClickLabel = "Open $label in ${moment.book.title}") { onOpen(moment) }
+                        .padding(vertical = Hearth.Spacing.XS),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M),
+                ) {
+                    CoverTile(model = moment.book.coverUrl, mediaType = moment.book.mediaType, modifier = Modifier.width(42.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XXS)) {
+                        Overline(label)
+                        Text(
+                            RecapMomentPolicy.text(moment),
+                            style = HearthText.Label,
+                            color = palette.text,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(moment.book.title, style = HearthText.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                HearthToggleRow("Include in shared recap", moment.id in shared) { onToggleShared(moment.id) }
+            }
+        }
     }
 }
 

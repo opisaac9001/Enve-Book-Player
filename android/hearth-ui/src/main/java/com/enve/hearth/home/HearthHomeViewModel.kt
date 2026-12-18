@@ -12,8 +12,10 @@ import com.enve.core.data.local.PreferencesManager
 import com.enve.core.data.model.Book
 import com.enve.engine.library.KavitaReadingList
 import com.enve.engine.library.KavitaWantToReadSeries
+import com.enve.engine.library.LibraryEditionLink
 import com.enve.engine.library.LibraryFacade
 import com.enve.engine.library.LibrarySyncOutcome
+import com.enve.engine.playback.PlaybackFacade
 import com.enve.engine.prefs.HearthHomeSection
 import com.enve.engine.prefs.PreferencesFacade
 import com.enve.engine.sources.SourcesFacade
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -50,6 +53,7 @@ class HearthHomeViewModel @Inject constructor(
     private val markUnreadAction: MarkUnreadAction,
     @ApplicationContext context: Context,
     sources: SourcesFacade,
+    playback: PlaybackFacade,
 ) : ViewModel() {
 
     internal val sourceAttention: StateFlow<List<SourceAttention>> =
@@ -98,14 +102,14 @@ class HearthHomeViewModel @Inject constructor(
         combine(library.observeLastOpenedBook(lastOpenedBookStore), preferences.readingEnabled) { book, reading ->
             book?.takeIf { includesLibraryBook(it, reading) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-    val editionLinks: StateFlow<List<com.enve.engine.library.LibraryEditionLink>> =
+    val editionLinks: StateFlow<List<LibraryEditionLink>> =
         library.editionLinks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val recentlyAdded: StateFlow<List<Book>> =
         library.recentlyAdded.forReadingMode().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allBooks: StateFlow<List<Book>> =
         library.allBooks.forReadingMode().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val downloaded: StateFlow<List<Book>> =
-        library.downloaded.forReadingMode().map { it.take(16) }
+        library.downloaded.forReadingMode()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val isRefreshing: StateFlow<Boolean> = library.isRefreshing
     val homeSectionOrder: StateFlow<List<HearthHomeSection>> =
@@ -118,6 +122,16 @@ class HearthHomeViewModel @Inject constructor(
         preferences.hiddenHomeSections.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
     val showTodayStack: StateFlow<Boolean> =
         preferences.showTodayStack.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val narrationSpeed: StateFlow<Float> =
+        preferences.defaultSpeed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1f)
+    val liveNarrationSpeeds: StateFlow<Map<String, Float>> =
+        combine(playback.nowPlaying, playback.transport) { nowPlaying, transport ->
+            if (nowPlaying == null || !transport.hasMedia) emptyMap() else mapOf(nowPlaying.bookKey to transport.speed)
+        }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    internal val readingPaces: StateFlow<Map<String, ObservedReadingPace>> =
+        combine(continueBooks, library.historySessions) { books, sessions ->
+            observedReadingPaces(books.map { it.uniqueKey }, sessions)
+        }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val kavitaWantToReadPager = KavitaShelfPager<KavitaWantToReadSeries>(
         scope = viewModelScope,
@@ -222,5 +236,18 @@ class HearthHomeViewModel @Inject constructor(
 
     fun markUnread(book: Book) {
         viewModelScope.launch { markUnreadAction(book) }
+    }
+
+    fun supportsDownload(book: Book): Boolean = library.supportsDownload(book)
+
+    fun download(book: Book) {
+        viewModelScope.launch {
+            try {
+                library.download(book)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            }
+        }
     }
 }

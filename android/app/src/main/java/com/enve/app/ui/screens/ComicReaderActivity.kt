@@ -1,5 +1,6 @@
 package com.enve.app.ui.screens
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -23,10 +24,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +49,9 @@ import com.enve.core.data.model.BookSource
 import com.enve.engine.prefs.ReadNextPosition
 import com.enve.engine.theme.HearthPaletteStyle
 import com.enve.core.data.local.LastOpenedBookStore
+import com.enve.core.data.local.ReaderPageTurnStyle
+import com.enve.hearth.design.LocalHearthReducedMotion
+import com.enve.app.ui.screens.reader.ReaderPageCurlPolicy
 import com.enve.app.ui.theme.EnveTheme
 import com.enve.app.viewmodel.ComicBackgroundTheme
 import com.enve.app.viewmodel.ComicProgressionMode
@@ -74,6 +81,7 @@ class ComicReaderActivity : ComponentActivity() {
     private val audioPlaybackManager get() = profileBinding.runtime.component.audioPlayback()
     private val lastOpenedBookStore get() = profileBinding.runtime.component.lastOpenedBookStore()
     private val hearthPreferences get() = profileBinding.runtime.component.preferencesFacade()
+    private val pageTurnStore get() = profileBinding.runtime.component.readerPageTurnStore()
 
     fun refreshEinkAfterPageTurn() {
         if (themeViewModel.themeState.value.einkProfile.active) {
@@ -169,6 +177,8 @@ class ComicReaderActivity : ComponentActivity() {
                 initialValue = ReadNextPosition.BOTTOM,
             )
             val restReminder = com.enve.app.ui.screens.reader.rememberReaderRestReminderSpec(hearthPreferences)
+            val reduceMotion by hearthPreferences.reduceMotion.collectAsStateWithLifecycle(initialValue = false)
+            val pageTurnStyle by pageTurnStore.style.collectAsStateWithLifecycle(initialValue = ReaderPageTurnStyle.STANDARD)
 
             val chromeVisible = (state.pages.isEmpty()) || (state.error != null) || state.showSettingsSheet
 
@@ -197,33 +207,41 @@ class ComicReaderActivity : ComponentActivity() {
                     dynamicBackgroundEnabled = themeState.dynamicBackgroundEnabled,
                     einkProfile = themeState.einkProfile,
                 ) {
-                    ComicReaderScreen(
-                        state = state,
-                        paletteStyle = paletteStyle,
-                        readNextEnabled = readNextEnabled,
-                        readNextPosition = readNextPosition,
-                        restReminder = restReminder,
-                        onSettingsChange = vm::updateSettings,
-                        onDirectionChange = vm::setReadingDirection,
-                        onDefaultDirectionChange = vm::setDefaultReadingDirection,
-                        onBack = { finish() },
-                        onPageChange = vm::showPage,
-                        onPagesNeeded = vm::requestPages,
-                        onPageEntriesChange = {
-                            pageEntries = it
-                            vm.updatePageEntries(it)
-                        },
-                        onToggleBookmark = vm::toggleBookmark,
-                        onOpenSettings = vm::openSettingsSheet,
-                        onCloseSettings = vm::closeSettingsSheet,
-                        onOpenNextInSeries = { next ->
-                            startActivity(readerIntentForBook(next))
-                            finish()
-                        },
-                    )
+                    CompositionLocalProvider(LocalHearthReducedMotion provides reduceMotion) {
+                        ComicReaderScreen(
+                            state = state,
+                            paletteStyle = paletteStyle,
+                            readNextEnabled = readNextEnabled,
+                            readNextPosition = readNextPosition,
+                            restReminder = restReminder,
+                            pageTurnStyle = pageTurnStyle,
+                            onPageTurnStyleChange = ::savePageTurnStyle,
+                            onSettingsChange = vm::updateSettings,
+                            onDirectionChange = vm::setReadingDirection,
+                            onDefaultDirectionChange = vm::setDefaultReadingDirection,
+                            onBack = { finish() },
+                            onPageChange = vm::showPage,
+                            onPagesNeeded = vm::requestPages,
+                            onPageEntriesChange = {
+                                pageEntries = it
+                                vm.updatePageEntries(it)
+                            },
+                            onToggleBookmark = vm::toggleBookmark,
+                            onOpenSettings = vm::openSettingsSheet,
+                            onCloseSettings = vm::closeSettingsSheet,
+                            onOpenNextInSeries = { next ->
+                                startActivity(readerIntentForBook(next))
+                                finish()
+                            },
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private fun savePageTurnStyle(style: ReaderPageTurnStyle) {
+        profileBinding.runtime.component.resources().scope.launch { pageTurnStore.save(style) }
     }
 
     override fun onPause() {
@@ -274,6 +292,8 @@ private fun ComicReaderScreen(
     readNextEnabled: Boolean,
     readNextPosition: ReadNextPosition,
     restReminder: com.enve.app.ui.screens.reader.ReaderRestReminderSpec,
+    pageTurnStyle: ReaderPageTurnStyle,
+    onPageTurnStyleChange: (ReaderPageTurnStyle) -> Unit,
     onSettingsChange: (ComicReaderSettings) -> Unit,
     onDefaultDirectionChange: (ComicReadingDirection) -> Unit,
     onDirectionChange: (ComicReadingDirection?) -> Unit,
@@ -316,17 +336,16 @@ private fun ComicReaderScreen(
     }
 
     var showChrome by remember { mutableStateOf(value = true) }
+    var flatReference by rememberSaveable { mutableStateOf(false) }
+    var showUpcoming by rememberSaveable { mutableStateOf(false) }
+    var heldPage by rememberSaveable { mutableStateOf<Int?>(null) }
+    var furthestPage by rememberSaveable { mutableIntStateOf(-1) }
+    val einkActive = com.enve.app.ui.theme.EnveTheme.isEink
+    val reduceMotion = LocalHearthReducedMotion.current
+    val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
 
-    LaunchedEffect(showChrome, state.pages.size, settings.autoHideChrome, settings.progressionMode) {
-        if (
-            showChrome &&
-            settings.autoHideChrome &&
-            state.pages.isNotEmpty() &&
-            settings.progressionMode == ComicProgressionMode.PAGED
-        ) {
-            kotlinx.coroutines.delay(3_000)
-            showChrome = false
-        }
+    LaunchedEffect(currentEntry, state.pages.size) {
+        if (state.pages.isNotEmpty()) furthestPage = maxOf(furthestPage, currentEntry.max())
     }
 
     val chromeVisible = showChrome || state.pages.isEmpty() || state.error != null
@@ -366,10 +385,22 @@ private fun ComicReaderScreen(
                     pages = state.pages,
                     entries = pageEntries,
                     availablePages = state.availablePages,
+                    widePages = state.widePages,
                     currentPage = state.currentPage,
                     spreadActive = spreadActive,
                     settings = settings,
                     bgColor = bgColor,
+                    flatReference = flatReference,
+                    curlEnabled = !flatReference && ReaderPageCurlPolicy.shouldCurl(
+                        style = pageTurnStyle,
+                        animatedPageTurns = true,
+                        scrollMode = false,
+                        reduceMotion = reduceMotion,
+                        animatorsEnabled = animatorsEnabled,
+                        einkActive = einkActive,
+                    ),
+                    quiet = reduceMotion || einkActive || !animatorsEnabled,
+                    highContrast = einkActive,
                     onPageChange = onPageChange,
                     onToggleChrome = { showChrome = !showChrome },
                     tapZoneWidth = state.tapZoneWidth,
@@ -407,6 +438,32 @@ private fun ComicReaderScreen(
             onDirectionChange = onDirectionChange,
             onPageChange = onPageChange,
             restReminder = restReminder,
+            entries = pageEntries,
+            furthestPage = furthestPage,
+            navigation = com.enve.app.ui.screens.reader.ComicChromeNavigation(
+                heldPage = heldPage,
+                onJump = { page ->
+                    if (heldPage == null) heldPage = state.currentPage
+                    onPageChange(page)
+                },
+                onStep = { delta ->
+                    ComicSpreadNavigation.stepTarget(pageEntries, state.currentPage, delta)?.let(onPageChange)
+                },
+                onHold = { heldPage = state.currentPage },
+                onReturn = {
+                    heldPage?.let(onPageChange)
+                    heldPage = null
+                },
+                onClearHold = { heldPage = null },
+            ),
+            session = com.enve.app.ui.screens.reader.ComicSessionOptions(
+                flatReference = flatReference,
+                showUpcoming = showUpcoming,
+                pageTurnStyle = pageTurnStyle,
+                onFlatReferenceChange = { flatReference = it },
+                onShowUpcomingChange = { showUpcoming = it },
+                onPageTurnStyleChange = onPageTurnStyleChange,
+            ),
         )
 
         val nextBook = state.nextInSeries

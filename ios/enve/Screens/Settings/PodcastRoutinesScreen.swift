@@ -13,7 +13,7 @@ struct PodcastRoutinesScreen: View {
     var body: some View {
         SettingsScaffold(
             overline: "Podcasts",
-            title: "Routines",
+            title: "Podcast routines",
             subtitle: "Saved lineups of your shows. Episodes are chosen fresh each time you press Play, and Up Next only changes once something is ready."
         ) {
             PodcastRoutineRunStatus()

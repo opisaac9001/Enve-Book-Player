@@ -357,6 +357,26 @@ extension ConnectionCapability {
         catalogSetup: .calibre
     )
 
+    static let enveLibrary = ConnectionCapability(
+        providerType: .enveLibrary,
+        displayName: "Enve Library",
+        iconSystemName: "books.vertical.fill",
+        iconColor: "orange",
+        supportsUsernamePassword: true,
+        supportsToken: false,
+        supportsOIDC: true,
+        supportsQuickConnect: false,
+        supportsWebLogin: false,
+        supportsBrowserSignIn: false,
+        supportsCustomHeaders: true,
+        supportsServiceTokens: true,
+        supportsMTLS: true,
+        supportsLibrarySelection: false,
+        supportsWebDAVPresets: false,
+        serverURLPlaceholder: "https://library.example.com",
+        credentialLabels: .init(usernamePlaceholder: "Username or Email")
+    )
+
     static let bookOrbit = ConnectionCapability(
         providerType: .bookOrbit,
         displayName: "BookOrbit",
@@ -409,6 +429,7 @@ extension ConnectionCapability {
         case .komga: return .komga
         case .kavita: return .kavita
         case .opds: return .opds
+        case .enveLibrary: return .enveLibrary
         case .bookOrbit: return .bookOrbit
         case .silo: return .silo
         case .plex, .premiumize, .realdebrid, .local, .oneDrive:

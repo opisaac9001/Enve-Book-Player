@@ -14,6 +14,7 @@ final class ReaderAppearanceController {
         }
         didSet {
             guard oldValue != appearance else { return }
+            persist(appearance)
             scheduleUpdate()
         }
     }
@@ -77,7 +78,6 @@ final class ReaderAppearanceController {
     }
 
     private func commit(_ appearance: ClassicReaderAppearance) {
-        persist(appearance)
         onApply?(appearance.resolved(for: systemColorScheme))
         onAppearanceChange?(appearance)
     }

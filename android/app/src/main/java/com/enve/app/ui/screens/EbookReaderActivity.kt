@@ -2,6 +2,7 @@ package com.enve.app.ui.screens
 
 import kotlinx.coroutines.ensureActive
 import android.annotation.SuppressLint
+import com.enve.app.ui.screens.reader.canShareReaderPassage
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
@@ -66,13 +67,14 @@ import com.enve.app.readium.SmilClip
 import com.enve.app.ui.theme.EnveTheme
 import com.enve.app.ui.theme.eink
 import com.enve.app.ui.screens.reader.BUNDLED_READER_FONTS
-import com.enve.app.ui.screens.reader.FoliateReaderEngine
 import com.enve.app.ui.screens.reader.ReaderIllustration
 import com.enve.app.ui.screens.reader.ReaderIllustrationHit
 import com.enve.app.ui.screens.reader.ReaderIllustrationLoader
 import com.enve.app.ui.screens.reader.ReaderIllustrationProbe
 import com.enve.app.ui.screens.reader.ReaderIllustrationViewer
 import com.enve.app.ui.screens.reader.ReaderPageCurl
+import com.enve.app.ui.screens.reader.ReaderPageCurlDrag
+import com.enve.app.ui.screens.reader.ReaderPageCurlGeometry
 import com.enve.app.ui.screens.reader.ReaderPageCurlPolicy
 import com.enve.app.ui.screens.reader.ReaderPageCurlRunner
 import com.enve.app.ui.screens.reader.windowBounds
@@ -87,7 +89,6 @@ import com.enve.app.ui.screens.reader.reflowSignature
 import com.enve.app.viewmodel.ReaderViewModel
 import com.enve.app.viewmodel.ThemeViewModel
 import com.enve.app.viewmodel.CachedReaderProgress
-import com.enve.app.viewmodel.FoliateOpenPlan
 import com.enve.app.viewmodel.OpenProgressAuthority
 import com.enve.app.viewmodel.OpenRemoteProgress
 import com.enve.core.data.provider.ProviderEbookResource
@@ -98,8 +99,6 @@ import com.enve.core.reader.EpubCfi
 import com.enve.core.reader.EpubBridgeCheckpoint
 import com.enve.core.reader.EpubBridgeCheckpointCodec
 import com.enve.core.reader.ReaderEngineKind
-import com.enve.core.reader.ReaderEnginePolicy
-import com.enve.core.reader.ReaderEngineRequest
 import com.enve.engine.prefs.ReadNextPosition
 import com.enve.engine.theme.HearthPaletteStyle
 import dagger.hilt.android.AndroidEntryPoint
@@ -119,10 +118,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.resume
 import okhttp3.Request
 import androidx.activity.result.contract.ActivityResultContracts
 import com.enve.app.data.librarian.LibrarianReadingAnchor
@@ -144,7 +141,6 @@ import org.readium.r2.shared.util.mediatype.MediaType
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.Locale
-import java.util.zip.ZipFile
 import kotlin.math.roundToLong
 
 private sealed interface RemoteProgressOutcome {
@@ -162,6 +158,7 @@ private sealed interface RemoteProgressOutcome {
 class EbookReaderActivity : FragmentActivity() {
     @javax.inject.Inject lateinit var profileCoordinator: com.enve.app.profiles.ProfileSwitchCoordinator
     @javax.inject.Inject lateinit var profileLifecycle: com.enve.app.profiles.ProfileLifecycleRegistry
+    private val placeCommands = com.enve.app.ui.screens.reader.ReaderPlaceCommands()
     private lateinit var profileBinding: com.enve.app.profiles.ProfileActivityBinding
 
 
@@ -179,6 +176,7 @@ class EbookReaderActivity : FragmentActivity() {
     private val lastOpenedBookStore get() = profileBinding.runtime.component.lastOpenedBookStore()
 
     private val vm: ReaderViewModel by viewModels { profileBinding.factory }
+    private val bilingualSession: com.enve.app.ui.screens.reader.BilingualSession by viewModels { profileBinding.factory }
     private val themeViewModel: ThemeViewModel by viewModels { profileBinding.factory }
 
     private lateinit var loadingRoot: View
@@ -195,6 +193,7 @@ class EbookReaderActivity : FragmentActivity() {
     @Volatile private var readiumLinkActivatedAtMs = 0L
 
     private var bookId: String = ""
+    private var openBook: AutoCloseable? = null
     private var bookSource: BookSource = BookSource.GRIMMORY
     private var bookConnectionId: String? = null
     private var bookTitle: String = ""
@@ -202,10 +201,6 @@ class EbookReaderActivity : FragmentActivity() {
     private var bookLastReadTime: Long = 0L
     private var openedEbookIdentity: EpubBridgeCheckpoint? = null
     private var openedEbookChanged = false
-    private var requestedReaderEngine by mutableStateOf(ReaderEngineKind.READIUM)
-    private var foliateEngine: FoliateReaderEngine? = null
-    private var foliateReady = false
-    private var foliateFallbackStarted = false
     private var openProgressPlan: OpenProgressPlan? = null
     private var userDecisionStartedAtMs = 0L
     private var userDecisionTotalMs = 0L
@@ -219,7 +214,6 @@ class EbookReaderActivity : FragmentActivity() {
     private var reflowableDocument = false
     private var librarianPublication by mutableStateOf<Pair<File, String>?>(null)
     private var readiumPublication: Publication? = null
-    private var foliateArchive: File? = null
     private var illustrationRequest = 0L
     private var illustration by mutableStateOf<ReaderIllustration?>(null)
     private var pinchTextScalePreview by mutableStateOf<Float?>(null)
@@ -244,7 +238,12 @@ class EbookReaderActivity : FragmentActivity() {
     }
     private val pageTurnStore get() = profileBinding.runtime.component.readerPageTurnStore()
     private var pageTurnStyle by mutableStateOf(ReaderPageTurnStyle.STANDARD)
-    private var reduceMotion = false
+    private var reduceMotion by mutableStateOf(false)
+    private var readingRightToLeft by mutableStateOf(false)
+    private var curlDrag: ReaderPageCurlDrag? = null
+    private var curlDownX = 0f
+    private var curlDownY = 0f
+    private var curlVelocity: android.view.VelocityTracker? = null
     private var edgeBrightnessGesture = false
     private var edgeBrightnessConsumed = false
     private var edgeBrightnessLevel = 1f
@@ -312,8 +311,8 @@ class EbookReaderActivity : FragmentActivity() {
                 val h = window.decorView.height.toFloat()
                 if (st.showChrome && (e.y < h * 0.12f || e.y > h * 0.88f)) return false
                 when (ReaderTapZones.zoneAt(e.x, w, st.prefs.tapZoneWidth)) {
-                    ReaderTapZone.LEFT_EDGE -> turnPageBackward()
-                    ReaderTapZone.RIGHT_EDGE -> turnPageForward()
+                    ReaderTapZone.LEFT_EDGE -> turnPage(forward = readingRightToLeft)
+                    ReaderTapZone.RIGHT_EDGE -> turnPage(forward = !readingRightToLeft)
                     ReaderTapZone.CENTER -> handleCenterTap(e)
                 }
                 return true
@@ -322,8 +321,20 @@ class EbookReaderActivity : FragmentActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        curlDrag?.let { drag ->
+            continueCurlDrag(drag, ev)
+            return true
+        }
         if (pinchActive) {
             continuePinch(ev)
+            return true
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) curlVelocity?.clear()
+        if (ev.pointerCount == 1) {
+            (curlVelocity ?: android.view.VelocityTracker.obtain().also { curlVelocity = it }).addMovement(ev)
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_MOVE && canStartCurlDrag(ev)) {
+            beginCurlDrag(ev)
             return true
         }
         if (ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN && ev.pointerCount == 2 && canStartPinch()) {
@@ -333,13 +344,14 @@ class EbookReaderActivity : FragmentActivity() {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             illustrationRequest++
             scrollTouchY = ev.y
+            curlDownX = ev.x
+            curlDownY = ev.y
             documentScrollActive = false
             readiumNavigator?.currentLocator?.value?.let {
                 readiumFootnoteReturnLocator = it
             }
             val state = vm.state.value
-            documentGestureSequenceBlocked = foliateEngine?.footnoteOpen == true ||
-                illustration != null ||
+            documentGestureSequenceBlocked = illustration != null ||
                 state.showAppearanceSheet || state.showTocSheet ||
                 state.showSearchSheet || state.showMoreMenu || state.showAnnotationDialog ||
                 state.showReadAloudSheet || state.showTtsSheet || state.showReadAloudLyrics || state.showSelectionPopup || state.showAutoScrollPanel ||
@@ -377,18 +389,35 @@ class EbookReaderActivity : FragmentActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    internal fun acceptsClubSharing(
+        profiles: com.enve.engine.profiles.ProfilesUiState = profileCoordinator.state.value,
+        active: com.enve.app.profiles.ActiveProfileRuntime? = profileCoordinator.activeRuntime.value,
+    ): Boolean = !isFinishing && !isDestroyed && ::profileBinding.isInitialized &&
+        profiles.canShareReaderPassage(
+            profileBinding.runtime.profileId, active === profileBinding.runtime, profileBinding.retired,
+        )
+
+    @Composable
+    internal fun readerClubAccount(): com.enve.engine.clubs.LibraryClubAccount? {
+        if (bookSource != BookSource.ENVE_LIBRARY || bookConnectionId == null) return null
+        val profiles by profileCoordinator.state.collectAsStateWithLifecycle()
+        val active by profileCoordinator.activeRuntime.collectAsStateWithLifecycle()
+        if (!acceptsClubSharing(profiles, active)) return null
+        val accounts by vm.clubsFacade.library.accounts.collectAsStateWithLifecycle(initialValue = emptyList())
+        return accounts.firstOrNull { it.id == bookConnectionId }
+    }
+
     private fun readerTapBelongsToLinkOrNote(): Boolean =
-        readiumFootnoteDialog != null || foliateEngine?.footnoteOpen == true || illustration != null ||
+        readiumFootnoteDialog != null || illustration != null ||
             android.os.SystemClock.uptimeMillis() - readiumLinkActivatedAtMs < LINK_TAP_GRACE_MS
 
     private fun canStartPinch(): Boolean =
         reflowableDocument &&
-            (readiumNavigator != null || foliateReady) &&
+            readiumNavigator != null &&
             !documentGestureSequenceBlocked &&
             !edgeBrightnessConsumed &&
             illustration == null &&
-            selectionCallback?.isActive != true &&
-            foliateEngine?.currentSelection == null
+            selectionCallback?.isActive != true
 
     private fun beginPinch(ev: MotionEvent) {
         vm.setReadiumScrollActive(false)
@@ -439,6 +468,62 @@ class EbookReaderActivity : FragmentActivity() {
     private fun spanOf(ev: MotionEvent): Float =
         ReaderPinchTextScale.spanOf(ev.getX(0), ev.getY(0), ev.getX(1), ev.getY(1))
 
+    private fun canStartCurlDrag(ev: MotionEvent): Boolean =
+        ev.pointerCount == 1 &&
+            !documentGestureSequenceBlocked &&
+            !documentScrollActive &&
+            !edgeBrightnessConsumed &&
+            illustration == null &&
+            selectionCallback?.isActive != true &&
+            !vm.state.value.showChrome &&
+            ev.eventTime - ev.downTime < android.view.ViewConfiguration.getLongPressTimeout() &&
+            ReaderPageCurlGeometry.isTurnSwipe(
+                ev.x - curlDownX,
+                ev.y - curlDownY,
+                android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat(),
+            ) &&
+            curlTurnsActive()
+
+    private fun beginCurlDrag(ev: MotionEvent) {
+        val forward = ReaderPageCurlGeometry.forwardForSwipe(ev.x - curlDownX, readingRightToLeft)
+        val drag = pageCurl.beginDrag(
+            forward = forward,
+            startX = curlDownX,
+            startY = curlDownY,
+            awaitTurn = ::pageTurnSignal,
+            perform = { if (forward) vm.pageForward() else vm.pageBackward() },
+            revert = { if (forward) vm.pageBackward() else vm.pageForward() },
+        )
+        curlDrag = drag
+        pageCurl.dragTo(drag, ev.x, ev.y)
+        val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+        gestureDetector.onTouchEvent(cancel)
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
+    }
+
+    private fun continueCurlDrag(drag: ReaderPageCurlDrag, ev: MotionEvent) {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                curlVelocity?.addMovement(ev)
+                pageCurl.dragTo(drag, ev.x, ev.y)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val released = ev.actionMasked == MotionEvent.ACTION_UP
+                val velocity = curlVelocity?.takeIf { released }?.run {
+                    addMovement(ev)
+                    computeCurrentVelocity(1_000)
+                    xVelocity
+                } ?: 0f
+                pageCurl.release(drag, velocity)
+                curlDrag = null
+                documentGestureSequenceBlocked = false
+                edgeBrightnessGesture = false
+                edgeBrightnessConsumed = false
+            }
+        }
+    }
+
     private fun handleCenterTap(e: MotionEvent) {
         val webView = findWebViewUnderTouch(e.rawX, e.rawY, epubContainer)
         if (!reflowableDocument || webView == null) {
@@ -451,16 +536,16 @@ class EbookReaderActivity : FragmentActivity() {
         val cssX = (e.rawX - location[0]) / density
         val cssY = (e.rawY - location[1]) / density
         val request = illustrationRequest
-        val origin = foliateEngine?.currentLocator ?: readiumNavigator?.currentLocator?.value
+        val origin = readiumNavigator?.currentLocator?.value
         lifecycleScope.launch {
             val hit = withTimeoutOrNull(ILLUSTRATION_PROBE_TIMEOUT_MS) { probeIllustration(cssX, cssY) }
-            if (request != illustrationRequest || origin != (foliateEngine?.currentLocator ?: readiumNavigator?.currentLocator?.value)) return@launch
+            if (request != illustrationRequest || origin != readiumNavigator?.currentLocator?.value) return@launch
             when {
                 hit == null -> vm.toggleChrome()
                 hit.linked -> Unit
                 else -> {
                     val loaded = withContext(Dispatchers.IO) { loadIllustration(hit) }
-                    if (request != illustrationRequest || origin != (foliateEngine?.currentLocator ?: readiumNavigator?.currentLocator?.value)) return@launch
+                    if (request != illustrationRequest || origin != readiumNavigator?.currentLocator?.value) return@launch
                     if (loaded == null) vm.toggleChrome() else {
                         vm.pauseReadingPace()
                         illustration = loaded
@@ -471,25 +556,12 @@ class EbookReaderActivity : FragmentActivity() {
     }
 
     private suspend fun probeIllustration(cssX: Float, cssY: Float): ReaderIllustrationHit? {
-        foliateEngine?.let { engine ->
-            return suspendCancellableCoroutine { continuation ->
-                engine.illustrationAt(cssX, cssY) { hit ->
-                    if (continuation.isActive) continuation.resume(hit)
-                }
-            }
-        }
         val nav = readiumNavigator ?: return null
         return ReaderIllustrationProbe.parse(nav.evaluateQuietly(ReaderIllustrationProbe.readiumScript(cssX, cssY)))
     }
 
     private suspend fun loadIllustration(hit: ReaderIllustrationHit): ReaderIllustration? {
-        val bytes = if (foliateEngine != null) {
-            val archive = foliateArchive ?: return null
-            val path = hit.resource?.let(ReaderIllustrationLoader::containerPath) ?: return null
-            ReaderIllustrationLoader.readZipEntry(archive, path)
-        } else {
-            readiumIllustrationBytes(hit.src ?: return null)
-        } ?: return null
+        val bytes = readiumIllustrationBytes(hit.src ?: return null) ?: return null
         val bitmap = ReaderIllustrationLoader.decode(bytes) ?: return null
         return ReaderIllustration(bitmap, hit.alt, hit.caption)
     }
@@ -498,9 +570,8 @@ class EbookReaderActivity : FragmentActivity() {
         lifecycleScope.launch {
             val publication = librarianPublication
             val anchor = if (publication != null) {
-                val foliate = foliateEngine
-                val visible = selection ?: if (foliate != null) foliate.readingAnchor() else vm.readiumReadingAnchor(requireVisibleText = true)
-                val locator = visible ?: foliate?.currentLocator ?: readiumNavigator?.currentLocator?.value
+                val visible = selection ?: vm.readiumReadingAnchor(requireVisibleText = true)
+                val locator = visible ?: readiumNavigator?.currentLocator?.value
                 if (locator == null) {
                     vm.postTransientMessage("Wait for the page to finish loading.")
                     return@launch
@@ -625,6 +696,8 @@ class EbookReaderActivity : FragmentActivity() {
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (currentFocus?.onCheckIsTextEditor() == true) return super.dispatchKeyEvent(event)
+        if (placeCommands.dispatch(event)) return true
         val volumeNav = vm.state.value.prefs.volumeButtonNavigation
         val audioActive = vm.state.value.readAlongPlaying || vm.state.value.ttsPlayback.playing ||
             audioPlaybackManager.state.value.isPlaying
@@ -632,6 +705,7 @@ class EbookReaderActivity : FragmentActivity() {
             keyCode = event.keyCode,
             volumeButtonNavigation = volumeNav,
             audioActive = audioActive,
+            rightToLeft = readingRightToLeft,
         )
 
         if (direction != null) {
@@ -651,30 +725,27 @@ class EbookReaderActivity : FragmentActivity() {
     private fun turnPageBackward() = turnPage(forward = false)
 
     private fun turnPage(forward: Boolean) {
-        val state = vm.state.value
         pageCurl.turn(
             forward = forward,
-            curl = (readiumNavigator != null || foliateEngine != null) && ReaderPageCurlPolicy.shouldCurl(
-                style = pageTurnStyle,
-                animatedPageTurns = state.prefs.animatedPageTurns,
-                scrollMode = state.prefs.scroll || state.autoScrollActive,
-                reduceMotion = reduceMotion,
-                animatorsEnabled = android.animation.ValueAnimator.areAnimatorsEnabled(),
-                einkActive = themeViewModel.themeState.value.einkProfile.active,
-            ),
+            curl = curlTurnsActive(),
             awaitTurn = ::pageTurnSignal,
             perform = { if (forward) vm.pageForward() else vm.pageBackward() },
         )
     }
 
+    private fun curlTurnsActive(): Boolean {
+        val state = vm.state.value
+        return readiumNavigator != null && ReaderPageCurlPolicy.shouldCurl(
+            style = pageTurnStyle,
+            animatedPageTurns = state.prefs.animatedPageTurns,
+            scrollMode = state.prefs.scroll || state.autoScrollActive,
+            reduceMotion = reduceMotion,
+            animatorsEnabled = android.animation.ValueAnimator.areAnimatorsEnabled(),
+            einkActive = themeViewModel.themeState.value.einkProfile.active,
+        )
+    }
+
     private fun pageTurnSignal(): suspend () -> Unit {
-        foliateEngine?.let { engine ->
-            val before = engine.currentLocator
-            return {
-                while (engine.currentLocator == before) delay(FOLIATE_TURN_POLL_MS)
-                delay(ReaderPageCurlRunner.PAINT_SETTLE_MS)
-            }
-        }
         val locators = readiumNavigator?.currentLocator ?: return { kotlinx.coroutines.awaitCancellation() }
         val before = locators.value
         return {
@@ -740,6 +811,18 @@ class EbookReaderActivity : FragmentActivity() {
         }
     }
 
+    private fun applyReadiumMinimumFontSize(root: View, size: Int) {
+        if (root is WebView) {
+            if (root.settings.minimumFontSize != size) root.settings.minimumFontSize = size
+            return
+        }
+        if (root is android.view.ViewGroup) {
+            for (i in 0 until root.childCount) {
+                applyReadiumMinimumFontSize(root.getChildAt(i), size)
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun disableWebViewDarkening(webView: WebView) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -775,12 +858,12 @@ class EbookReaderActivity : FragmentActivity() {
         private const val EXTRA_AUTHOR        = "author"
         private const val EXTRA_BOOK_FORMAT   = "bookFormat"
         private const val EXTRA_CLUB_PASSAGE = "clubPassage"
+        internal const val EXTRA_SEARCH_MATCH = "searchMatch"
+        internal const val EXTRA_STORY_CHAPTER = "storyChapter"
+        private const val EXTRA_NOTEBOOK = "openNotebook"
         private const val EXTRA_EPUB_LOCATOR  = "epubLocator"
         private const val EXTRA_EPUB_PROGRESS = "epubProgress"
         private const val EXTRA_LAST_READ_TIME = "lastReadTime"
-        private const val EXTRA_READER_ENGINE = "readerEngine"
-        private const val FOLIATE_STARTUP_ATTEMPTS = 2
-        private const val FOLIATE_RETRY_DELAY_MS = 500L
         private const val OPEN_WATCHDOG_MS = 300_000L
         private const val REMOTE_PROGRESS_TIMEOUT_MS = 15_000L
         private const val OFFLINE_REMOTE_PROGRESS_TIMEOUT_MS = 1_000L
@@ -794,8 +877,8 @@ class EbookReaderActivity : FragmentActivity() {
         private const val WIDE_CONTENT_FIT_DEBOUNCE_MS = 150L
         private const val WIDE_CONTENT_FIT_ATTEMPTS = 3
         private const val WIDE_CONTENT_FIT_RETRY_MS = 250L
-        private const val FOLIATE_TURN_POLL_MS = 16L
         private const val READIUM_TURN_QUIET_MS = 120L
+        private const val HIGH_TEXT_CONTRAST_SETTING = "high_text_contrast_enabled"
 
         fun createIntent(
             context: Context,
@@ -808,8 +891,8 @@ class EbookReaderActivity : FragmentActivity() {
             epubLocator: String?,
             epubProgress: Float,
             lastReadTime: Long = 0L,
-            readerEngine: ReaderEngineKind? = null,
             searchQuery: String? = null,
+            openNotebook: Boolean = false,
         ): Intent = Intent(context, EbookReaderActivity::class.java).apply {
             com.enve.app.profiles.ProfileActivityBinding.capture(context, this)
             putExtra(EXTRA_BOOK_ID, bookId)
@@ -820,17 +903,9 @@ class EbookReaderActivity : FragmentActivity() {
             if (bookFormat != null) putExtra(EXTRA_BOOK_FORMAT, bookFormat)
             if (!searchQuery.isNullOrBlank()) putExtra(EXTRA_CLUB_PASSAGE, searchQuery.take(200))
             if (epubLocator != null) putExtra(EXTRA_EPUB_LOCATOR, epubLocator)
+            if (openNotebook) putExtra(EXTRA_NOTEBOOK, true)
             putExtra(EXTRA_EPUB_PROGRESS, epubProgress)
             if (lastReadTime > 0L) putExtra(EXTRA_LAST_READ_TIME, lastReadTime)
-            val selectedEngine = ReaderEnginePolicy.select(
-                ReaderEngineRequest(
-                    source = bookSource,
-                    format = bookFormat,
-                    readAlong = bookFormat.equals("READALOUD", ignoreCase = true),
-                    override = readerEngine,
-                ),
-            )
-            putExtra(EXTRA_READER_ENGINE, selectedEngine.name)
         }
     }
 
@@ -850,6 +925,7 @@ class EbookReaderActivity : FragmentActivity() {
         loadingText    = findViewById(R.id.loading_text)
         loadingBar     = findViewById(R.id.loading_progress_bar)
         loadingPct     = findViewById(R.id.loading_percent)
+        findViewById<View>(R.id.btn_cancel).setOnClickListener { finish() }
         epubContainer  = findViewById(R.id.epub_container)
         composeOverlay = findViewById(R.id.compose_overlay)
         ViewCompat.setOnApplyWindowInsetsListener(epubContainer) { _, insets ->
@@ -868,6 +944,9 @@ class EbookReaderActivity : FragmentActivity() {
 
         bookId     = intent.getStringExtra(EXTRA_BOOK_ID)    ?: run { finish(); return }
         bookSource = intent.getStringExtra(EXTRA_BOOK_SOURCE)?.let { runCatching { BookSource.valueOf(it) }.getOrNull() } ?: BookSource.GRIMMORY
+        if (bookSource == BookSource.LOCAL) {
+            openBook = com.enve.app.data.fileimport.OpenEbookGuard.hold(profileBinding.runtime.component.storageLocations(), bookId)
+        }
         val connectionId = intent.getStringExtra(EXTRA_CONNECTION_ID)
         bookConnectionId = connectionId
         if (savedInstanceState == null) {
@@ -882,15 +961,6 @@ class EbookReaderActivity : FragmentActivity() {
         val epubProgress = intent.getFloatExtra(EXTRA_EPUB_PROGRESS, 0f)
         val lastReadTime = intent.getLongExtra(EXTRA_LAST_READ_TIME, 0L)
         this.bookLastReadTime = lastReadTime
-        requestedReaderEngine = intent.getStringExtra(EXTRA_READER_ENGINE)
-            ?.let { runCatching { ReaderEngineKind.valueOf(it) }.getOrNull() }
-            ?: ReaderEnginePolicy.select(
-                ReaderEngineRequest(
-                    source = bookSource,
-                    format = bookFormat,
-                    readAlong = bookFormat.equals("READALOUD", ignoreCase = true),
-                ),
-            )
 
         vm.init(bookId, bookSource, connectionId, bookTitle, bookAuthor)
         lifecycleScope.launch { pageTurnStore.style.collect { pageTurnStyle = it } }
@@ -898,30 +968,28 @@ class EbookReaderActivity : FragmentActivity() {
 
         initTts()
 
+        val storyStore = if (bookSource == BookSource.LOCAL) {
+            com.enve.app.data.fileimport.WebStoryFollowStore.of(profileBinding.runtime.component.storageLocations())
+        } else null
         composeOverlay.setContent {
             val themeState by themeViewModel.themeState.collectAsStateWithLifecycle()
             val readerState by vm.state.collectAsStateWithLifecycle()
-            val readerTheme = readerState.prefs.theme
-            val readerBackground = if (requestedReaderEngine == ReaderEngineKind.FOLIATE) {
-                when (readerTheme) {
-                    ReaderTheme.LIGHT -> android.graphics.Color.WHITE
-                    ReaderTheme.SEPIA -> 0xFFF4ECD8.toInt()
-                    ReaderTheme.DARK -> 0xFF121212.toInt()
-                    ReaderTheme.OLED -> android.graphics.Color.BLACK
-                }
+            val customPage = readerState.prefs.studio.customTheme
+            val lightPage = !readerState.prefs.isDarkPage
+            val readerBackground = if (customPage != null) {
+                customPage.background or 0xFF000000.toInt()
             } else {
                 readerState.prefs.toEpubPreferences().theme!!.backgroundColor
             }
-            DisposableEffect(readerTheme, readerBackground) {
+            DisposableEffect(lightPage, readerBackground) {
                 window.setBackgroundDrawable(ColorDrawable(readerBackground))
                 epubContainer.setBackgroundColor(readerBackground)
                 loadingRoot.setBackgroundColor(readerBackground)
-                val lightPage = readerTheme == ReaderTheme.LIGHT || readerTheme == ReaderTheme.SEPIA
                 findViewById<TextView>(R.id.loading_title).setTextColor(if (lightPage) 0xFF2B2118.toInt() else 0xFFF2E6D6.toInt())
                 val secondary = if (lightPage) 0xFF6E5F49.toInt() else 0xFFB8A894.toInt()
                 loadingText.setTextColor(secondary)
                 loadingPct.setTextColor(secondary)
-                val systemBarStyle = if (readerTheme == ReaderTheme.LIGHT || readerTheme == ReaderTheme.SEPIA) {
+                val systemBarStyle = if (lightPage) {
                     SystemBarStyle.light(readerBackground, readerBackground)
                 } else {
                     SystemBarStyle.dark(readerBackground)
@@ -961,31 +1029,94 @@ class EbookReaderActivity : FragmentActivity() {
                 finish()
             }
             val chromePalette = readerChromePalette(
-                readerState.prefs.theme,
+                readerState.prefs,
                 themeState.einkProfile.active,
                 com.enve.hearth.design.EmberAccent,
                 paletteStyle,
             )
             com.enve.hearth.design.HearthUiTextScale(uiTextScale) {
-                com.enve.app.ui.screens.reader.HearthReaderChrome(
-                    vm = vm,
-                    bookTitle = bookTitle,
-                    bookAuthor = bookAuthor,
-                    accentColor = com.enve.hearth.design.EmberAccent,
-                    paletteStyle = paletteStyle,
-                    onBack = { finish() },
-                    onAskLibrarian = { openLibrarian() },
-                    onLookupSelection = if (librarianPublication != null) ::openLibrarian else null,
-                    onMarkFinished = ::markBookFinished,
-                    onVerticalMarginsChanged = { margin -> applyVerticalReadingPadding(margin) },
-                    einkActive = themeState.einkProfile.active,
-                    readNextEnabled = readNextEnabled,
-                    readNextPosition = readNextPosition,
-                    onReadNext = onReadNext,
-                    restReminder = restReminder,
-                    pageTurnStyle = pageTurnStyle,
-                    onPageTurnStyleChange = ::savePageTurnStyle,
-                )
+                if (readerState.isReady) {
+                    com.enve.app.ui.screens.reader.ReaderStudioOverlays(
+                        state = readerState,
+                        einkActive = themeState.einkProfile.active,
+                        backgroundFile = vm::studioBackgroundFile,
+                    )
+                }
+                val unread = if (storyStore == null) emptySet() else {
+                    val visible = readerState.currentTocEntryId?.takeIf { readerState.isReady }
+                    val href = visible?.let { id -> readerState.tocEntries.firstOrNull { it.id == id }?.href }
+                    com.enve.app.ui.screens.reader.unreadChapters(storyStore, bookId, href)
+                }
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.enve.app.ui.screens.reader.LocalUnreadChapters provides unread,
+                    com.enve.app.ui.screens.reader.LocalPaperReveal provides { origin ->
+                        if (!themeState.einkProfile.active) {
+                            com.enve.app.ui.screens.reader.revealPaper(epubContainer, origin, reduceMotion)
+                        }
+                    },
+                    com.enve.hearth.design.LocalHearthReducedMotion provides reduceMotion,
+                ) {
+                    val component = profileBinding.runtime.component
+                    val goalStore = component.readingGoalStore()
+                    val bookKey = "${bookConnectionId ?: bookSource.name}:$bookId"
+                    val reflection by androidx.compose.runtime.remember(goalStore, bookKey) {
+                        goalStore.reflection(bookKey)
+                    }.collectAsStateWithLifecycle(initialValue = null)
+                    com.enve.app.ui.screens.reader.HearthReaderChrome(
+                        placeCommands = placeCommands,
+                        openNotebook = intent.getBooleanExtra(EXTRA_NOTEBOOK, false),
+                        notebookStore = com.enve.app.ui.screens.reader.ReaderNotebookStore.forProfile(component.storageLocations()),
+                        notebookBook = com.enve.app.ui.screens.reader.NotebookBook(bookId, bookConnectionId, bookTitle, bookAuthor),
+                        vocab = component.vocabRepository(),
+                        playback = component.playback(),
+                        dictionaries = component.installedDictionariesStore(),
+                        onOpenTrail = { end ->
+                            lifecycleScope.launch {
+                                val destination = component.library().allBooks.first().singleOrNull {
+                                    it.id == end.bookId && it.connectionId == end.connectionId
+                                }
+                                if (destination == null) {
+                                    vm.postTransientMessage("That book is no longer available in this library.")
+                                } else {
+                                    val target = readerIntentForBook(destination)
+                                    end.locatorJson?.let { target.putExtra(EXTRA_EPUB_LOCATOR, it) }
+                                    end.position?.let { target.putExtra(EXTRA_EPUB_PROGRESS, it.toFloat()) }
+                                    startActivity(target)
+                                }
+                            }
+                        },
+                        finishedReflection = reflection,
+                        onSaveFinishedReflection = { goalStore.saveReflection(bookKey, it) },
+                        vm = vm,
+                        bilingualSession = bilingualSession,
+                        bookTitle = bookTitle,
+                        bookAuthor = bookAuthor,
+                        accentColor = com.enve.hearth.design.EmberAccent,
+                        paletteStyle = paletteStyle,
+                        onBack = { finish() },
+                        onAskLibrarian = { openLibrarian() },
+                        onLookupSelection = if (librarianPublication != null) ::openLibrarian else null,
+                        onMarkFinished = ::markBookFinished,
+                        onVerticalMarginsChanged = { margin -> applyVerticalReadingPadding(margin) },
+                        einkActive = themeState.einkProfile.active,
+                        readNextEnabled = readNextEnabled,
+                        readNextPosition = readNextPosition,
+                        onReadNext = onReadNext,
+                        restReminder = restReminder,
+                        pageTurnStyle = pageTurnStyle,
+                        onPageTurnStyleChange = ::savePageTurnStyle,
+                        readingRightToLeft = readingRightToLeft,
+                        onTurnPage = ::turnPage,
+                        onOpenSearchMatch = { book, match ->
+                            startActivity(readerIntentForBook(book).putExtra(EXTRA_SEARCH_MATCH, match.toJSON().toString()))
+                            finish()
+                        },
+                        onSearchBook = { book, query ->
+                            startActivity(readerIntentForBook(book).putExtra(EXTRA_CLUB_PASSAGE, query.take(200)))
+                            finish()
+                        },
+                    )
+                }
                 pinchTextScalePreview?.let { preview ->
                     ReaderPinchTextScaleIndicator(preview, chromePalette, themeState.einkProfile.active)
                 }
@@ -1052,7 +1183,6 @@ class EbookReaderActivity : FragmentActivity() {
         reflowableDocument = false
         librarianPublication = null
         readiumPublication = null
-        foliateArchive = null
 
         val openStartMs = android.os.SystemClock.elapsedRealtime()
         fun logPhase(phase: String, startMs: Long) {
@@ -1063,9 +1193,14 @@ class EbookReaderActivity : FragmentActivity() {
         }
 
         val cachedProgress = vm.cachedReaderProgress()
+        if (cachedProgress?.separateListeningPosition == true) bookLastReadTime = cachedProgress.updatedAt
         val localCheckpoint = EpubBridgeCheckpointCodec.decode(cachedProgress?.locator ?: locatorJson)
         val cacheRoot = profileBinding.runtime.component.storageLocations().cacheDirectory
         val cachedSource = withContext(Dispatchers.IO) {
+            if (bookSource == BookSource.LOCAL && sourceFormat.isEpubPackage) {
+                val localFile = comicOfflineStorage.getDownloadedFile(offlineDownloadKey(bookSource, bookConnectionId, bookId))
+                if (localFile != null && localFile.isFile && localFile.length() > 0) return@withContext null
+            }
             if (!sourceFormat.isEpubPackage && sourceFormat != EbookSourceFormat.AZW3) null
             else ReaderCachedSource.find(
                 ReaderCachedSource.directory(cacheRoot, bookSource, bookConnectionId), bookId, sourceFormat,
@@ -1083,9 +1218,8 @@ class EbookReaderActivity : FragmentActivity() {
             networkAvailable = networkAvailable,
         )
         val remoteProgressTimeoutMs = if (hasOfflineSource) OFFLINE_REMOTE_PROGRESS_TIMEOUT_MS else REMOTE_PROGRESS_TIMEOUT_MS
-        val directAzw3 = sourceFormat == EbookSourceFormat.AZW3
-        val resolveProviderFile = useReaderNetwork || (bookSource == BookSource.BOOKORBIT && networkAvailable)
-        val remoteResource = if ((sourceFormat.isEpubPackage || directAzw3) && resolveProviderFile) {
+        val resolveProviderFile = useReaderNetwork || (bookSource.usesLibraryApi && networkAvailable)
+        val remoteResource = if ((sourceFormat.isEpubPackage || sourceFormat == EbookSourceFormat.AZW3) && resolveProviderFile) {
             try {
                 withTimeoutOrNull(REMOTE_PROGRESS_TIMEOUT_MS) { vm.getEbookResource() }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1121,14 +1255,14 @@ class EbookReaderActivity : FragmentActivity() {
             }
         }
         logPhase("downloadOrResolveSource", downloadStartMs)
-        val ebookResource = remoteResource ?: if (sourceFormat.isEpubPackage || directAzw3) {
+        val ebookResource = remoteResource ?: if (sourceFormat.isEpubPackage || sourceFormat == EbookSourceFormat.AZW3) {
             ProviderEbookResource(url = sourceFile.toURI().toString(), format = sourceFormat.name,
                 providerFileId = ReaderCachedSource.providerFileId(sourceFile, bookId, sourceFormat)
                     ?: localCheckpoint?.takeIf { ReaderCachedSource.matches(sourceFile, it.publicationSha256) }?.providerFileId)
         } else null
 
         val normalizeStartMs = android.os.SystemClock.elapsedRealtime()
-        val epubFile = if (directAzw3) sourceFile else try {
+        val epubFile = try {
             setStatus(if (sourceFormat.isEpubPackage || sourceFormat == EbookSourceFormat.READALOUD) "Opening book…" else "Converting ${sourceFormat.displayName}…")
             OnDeviceEbookNormalizer(
                 kindleConverter = NativeKindleEpubConverter(applicationContext),
@@ -1145,9 +1279,9 @@ class EbookReaderActivity : FragmentActivity() {
             showError("Could not prepare this ebook: ${e.message}")
             return
         }
-        logPhase(if (directAzw3) "directAzw3" else "normalizeToEpub", normalizeStartMs)
+        logPhase("normalizeToEpub", normalizeStartMs)
 
-        if (!directAzw3 && !looksLikeZip(epubFile)) {
+        if (!looksLikeZip(epubFile)) {
             showError("This file is not a valid EPUB package. It may be a PDF/CBZ or the server returned an invalid download.")
             return
         }
@@ -1165,73 +1299,15 @@ class EbookReaderActivity : FragmentActivity() {
             EpubBridgeCheckpoint(publicationSha256 = publicationSha256, providerFileId = it.providerFileId,
                 observedAt = 0L, sourceEngine = ReaderEngineKind.READIUM)
         }
-        openedEbookChanged = bookSource == BookSource.BOOKORBIT && (
+        openedEbookChanged = bookSource.usesLibraryApi && (
             localCheckpoint?.let { it.publicationSha256 != publicationSha256 || it.providerFileId != ebookResource?.providerFileId }
                 ?: cachedSource?.let { ReaderCachedSource.providerFileId(it, bookId, sourceFormat) != ebookResource?.providerFileId }
                 ?: false
             )
-        val foliateSupported = FoliateReaderEngine.isSupported()
-        if (directAzw3 && !foliateSupported) {
-            showError("AZW3 reading requires an updated Android System WebView.")
-            return
-        }
-        val reflowable = directAzw3 || withContext(Dispatchers.IO) { isReflowableEpub(epubFile) }
+        val reflowable = withContext(Dispatchers.IO) { isReflowableEpub(epubFile) }
         reflowableDocument = reflowable
-        librarianPublication = if (reflowable && !directAzw3) epubFile to publicationSha256 else null
-        val hasMediaOverlay = !directAzw3 && withContext(Dispatchers.IO) {
-            ZipFile(epubFile).use { zip ->
-                zip.entries().asSequence().any { !it.isDirectory && it.name.endsWith(".smil", ignoreCase = true) }
-            }
-        }
-        val mayUseFoliate = directAzw3 || (
-            requestedReaderEngine == ReaderEngineKind.FOLIATE &&
-                sourceFormat.isEpubPackage &&
-                (ebookResource == null || EbookSourceFormat.fromServerType(ebookResource.format).isEpubPackage) &&
-                foliateSupported &&
-                reflowable &&
-                !hasMediaOverlay
-            )
-        if (mayUseFoliate) {
-            requestedReaderEngine = ReaderEngineKind.FOLIATE
-            foliateArchive = epubFile.takeIf { !directAzw3 }
-            val syncBook = currentSyncBook(locatorJson, epubProgress)
-            syncCoordinator.registerBook(syncBook)
-            if (networkAvailable) lifecycleScope.launch {
-                runCatching { syncCoordinator.pullAnnotations(syncBook) }
-                syncCoordinator.flushAnnotations(syncBook)
-            }
-            val openProgress = resolveOpenProgress(
-                locatorJson = locatorJson,
-                epubProgress = epubProgress,
-                networkAvailable = networkAvailable,
-                remoteTimeoutMs = remoteProgressTimeoutMs,
-                pullAnnotations = false,
-                cached = vm.cachedReaderProgress(),
-                epubFile = epubFile,
-                publication = null,
-            )
-            val plan = vm.prepareEpubEngineOpen(
-                engine = ReaderEngineKind.FOLIATE,
-                resource = ebookResource?.copy(format = sourceFormat.name)
-                    ?: ProviderEbookResource(url = sourceFile.toURI().toString(), format = sourceFormat.name),
-                publicationSha256 = publicationSha256,
-                launcherLocator = openProgress.resolution.locatorJson,
-                launcherProgress = openProgress.resolution.progress,
-                launcherUpdatedAt = maxOf(bookLastReadTime, openProgress.localUpdatedAt),
-                remote = openProgress.remote,
-            )
-            openFoliate(
-                epubFile = epubFile,
-                plan = plan,
-                customFonts = customFonts,
-                locatorJson = locatorJson,
-                epubProgress = epubProgress,
-                bookFormat = bookFormat,
-            )
-            return
-        }
+        librarianPublication = if (reflowable) epubFile to publicationSha256 else null
 
-        requestedReaderEngine = ReaderEngineKind.READIUM
         val readium  = profileBinding.runtime.component.readium()
         val customFontResources = ReadiumCustomFontResources(assets, customFonts)
         val readiumOpenStartMs = android.os.SystemClock.elapsedRealtime()
@@ -1268,7 +1344,6 @@ class EbookReaderActivity : FragmentActivity() {
         val progressResolution = openProgress.resolution
         val readiumBridgePlan = ebookResource?.let { resource ->
             vm.prepareEpubEngineOpen(
-                engine = ReaderEngineKind.READIUM,
                 resource = resource,
                 publicationSha256 = publicationSha256,
                 launcherLocator = progressResolution.locatorJson,
@@ -1281,7 +1356,7 @@ class EbookReaderActivity : FragmentActivity() {
         val bridgedCheckpoint = readiumBridgePlan?.initialCheckpoint
         val sharedLocator = progressResolution.locatorJson?.takeIf(SharedReadingLocation::isSharedPosition)
         val localSharedCheckpoint = if (readiumBridgePlan == null && sharedLocator != null &&
-            sourceFormat != EbookSourceFormat.READALOUD && !directAzw3) {
+            sourceFormat != EbookSourceFormat.READALOUD) {
             EpubBridgeCheckpointCodec.fromReadiumLocator(sharedLocator, publicationSha256,
                 providerFileId = null, writerEpoch = 0, revision = 0, observedAt = openProgress.localUpdatedAt)
                 ?.let { checkpoint -> withContext(Dispatchers.IO) { EpubCfi.withReadiumAnchor(checkpoint, epubFile) } }
@@ -1484,17 +1559,40 @@ class EbookReaderActivity : FragmentActivity() {
         readiumFootnoteReturnLocator = nav.currentLocator.value
         vm.attachNavigator(nav, publication, epubFile = epubFile)
         nav.viewLifecycleOwner.lifecycleScope.launch {
+            nav.settings
+                .map { it.readingProgression == org.readium.r2.navigator.preferences.ReadingProgression.RTL }
+                .distinctUntilChanged()
+                .collect { rightToLeft ->
+                    readingRightToLeft = rightToLeft
+                    pageCurl.rightToLeft = rightToLeft
+                }
+        }
+        nav.viewLifecycleOwner.lifecycleScope.launch {
             var hasEnabledBionicReading = false
+            var hasAppliedStudio = false
+            val studioScripts = vm.state.map { it.prefs }.distinctUntilChanged()
+                .map { ReaderStudioScript.documentScript(it) to ReaderStudioScript.needsScript(it) }
+                .distinctUntilChanged()
             combine(
                 vm.state.map { it.prefs.bionicReading }.distinctUntilChanged(),
+                studioScripts,
                 nav.currentLocator.map { it.href }.distinctUntilChanged(),
                 loadedPages,
-            ) { enabled, _, _ -> enabled }.collectLatest { enabled ->
+            ) { enabled, studio, _, _ -> enabled to studio }.collectLatest { (enabled, studio) ->
                 if (enabled) hasEnabledBionicReading = true
                 if (hasEnabledBionicReading) {
                     nav.evaluateQuietly(ReaderBionicScript.makeScript(enabled))
                 }
+                val (studioScript, studioNeeded) = studio
+                if (studioNeeded) hasAppliedStudio = true
+                if (hasAppliedStudio) nav.evaluateQuietly(studioScript)
             }
+        }
+        nav.viewLifecycleOwner.lifecycleScope.launch {
+            combine(
+                vm.state.map { it.prefs.studio.webMinimumFontSize }.distinctUntilChanged(),
+                loadedPages,
+            ) { size, _ -> size }.collect { size -> applyReadiumMinimumFontSize(epubContainer, size) }
         }
         startReadiumReflowFit(nav)
         epubContainer.post { prepareReadiumWebViews(epubContainer) }
@@ -1547,114 +1645,6 @@ class EbookReaderActivity : FragmentActivity() {
 
     }
 
-    private fun openFoliate(
-        epubFile: File,
-        plan: FoliateOpenPlan,
-        customFonts: List<com.enve.app.data.reader.CustomFont>,
-        locatorJson: String?,
-        epubProgress: Float,
-        bookFormat: String?,
-        startupAttempt: Int = 1,
-    ) {
-        val directAzw3 = bookFormat.equals("AZW3", ignoreCase = true)
-        foliateReady = false
-        foliateFallbackStarted = false
-        epubContainer.visibility = View.VISIBLE
-        epubContainer.alpha = 0f
-        val startCompatibilityFallback: (String) -> Unit = { status ->
-            if (directAzw3) {
-                showError(status)
-            } else if (!foliateFallbackStarted) {
-                foliateFallbackStarted = true
-                lifecycleScope.launch {
-                    foliateEngine?.close()
-                    foliateEngine = null
-                    requestedReaderEngine = ReaderEngineKind.READIUM
-                    loadingRoot.visibility = View.VISIBLE
-                    epubContainer.visibility = View.GONE
-                    setStatus(status)
-                    loadBook(bookId, locatorJson, epubProgress, bookFormat)
-                }
-            }
-        }
-        val engine = runCatching {
-            FoliateReaderEngine(
-                context = this,
-                container = epubContainer,
-                bookFile = epubFile,
-                customFonts = customFonts,
-                initialCheckpoint = plan.initialCheckpoint,
-                identity = plan.identity,
-                initialPreferences = vm.foliatePreferences(),
-                onReady = ready@ { toc, checkpoint, restoreMethod ->
-                    if (!vm.onFoliateReady(toc, checkpoint, restoreMethod)) {
-                        startCompatibilityFallback(
-                            if (directAzw3) "Could not restore the saved position in this AZW3 book."
-                            else "Opening with the compatible reader…",
-                        )
-                        return@ready
-                    }
-                    foliateReady = true
-                    showReaderSurface()
-                },
-                onLocation = vm::onFoliateLocation,
-                onSelectionChanged = vm::onFoliateSelectionChanged,
-                onAnnotationActivated = vm::showDecorationPopover,
-                onExternalLink = { uri ->
-                    runCatching {
-                        startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    }
-                },
-                onError = { message ->
-                    val requiresCompatibilityFallback = message.startsWith("compatibility:")
-                    if (!foliateReady &&
-                        startupAttempt < FOLIATE_STARTUP_ATTEMPTS &&
-                        !foliateFallbackStarted
-                    ) {
-                        foliateFallbackStarted = true
-                        lifecycleScope.launch {
-                            foliateEngine?.close()
-                            foliateEngine = null
-                            loadingRoot.visibility = View.VISIBLE
-                            epubContainer.visibility = View.GONE
-                            setStatus("Restarting the book renderer…")
-                            delay(FOLIATE_RETRY_DELAY_MS)
-                            if (!isFinishing && !isDestroyed) {
-                                openFoliate(
-                                    epubFile = epubFile,
-                                    plan = plan,
-                                    customFonts = customFonts,
-                                    locatorJson = locatorJson,
-                                    epubProgress = epubProgress,
-                                    bookFormat = bookFormat,
-                                    startupAttempt = startupAttempt + 1,
-                                )
-                            }
-                        }
-                    } else if (
-                        (!foliateReady || requiresCompatibilityFallback) &&
-                        !foliateFallbackStarted
-                    ) {
-                        startCompatibilityFallback(
-                            if (directAzw3) "Could not open AZW3: $message"
-                            else "Opening with the compatible reader…",
-                        )
-                    } else {
-                        showError(message)
-                    }
-                },
-            )
-        }.getOrElse {
-            startCompatibilityFallback(
-                if (directAzw3) "Could not open AZW3: ${it.message}"
-                else "Opening with the compatible reader…",
-            )
-            return
-        }
-        foliateEngine = engine
-        vm.attachEngineNavigator(engine, plan)
-    }
-
     private suspend fun markBookFinished(): Boolean {
         val dao = profileBinding.runtime.component.bookCacheDao()
         val cached = dao.getByIdAndConnection(bookId, bookConnectionId) ?: dao.getById(bookId) ?: return false
@@ -1689,19 +1679,34 @@ class EbookReaderActivity : FragmentActivity() {
 
     private fun showReaderSurface() {
         if (isFinishing || isDestroyed) return
-        findViewById<android.widget.ImageView>(R.id.loading_cover).takeIf { it.visibility == View.VISIBLE }
-            ?.animate()?.scaleX(1.12f)?.scaleY(1.12f)?.setDuration(READER_REVEAL_MS * 2)?.start()
+        val animate = !reduceMotion && !themeViewModel.themeState.value.einkProfile.active &&
+            android.animation.ValueAnimator.areAnimatorsEnabled()
+        val opening = animate && intent.getFloatExtra(EXTRA_EPUB_PROGRESS, 0f) <= 0f &&
+            intent.getStringExtra(EXTRA_EPUB_LOCATOR).isNullOrBlank()
+        val cover = findViewById<android.widget.ImageView>(R.id.loading_cover)
+        if (opening && cover.visibility == View.VISIBLE) {
+            cover.animate().cancel()
+            cover.pivotX = if (readingRightToLeft) cover.width.toFloat() else 0f
+            cover.pivotY = cover.height * 0.5f
+            cover.cameraDistance = 1500f * resources.displayMetrics.density
+            cover.animate().rotationY(if (readingRightToLeft) 82f else -82f)
+                .scaleY(1.05f).setDuration(READER_REVEAL_MS * 2).start()
+        }
         epubContainer.visibility = View.VISIBLE
         epubContainer.alpha = 1f
-        loadingRoot.animate().alpha(0f).setDuration(READER_REVEAL_MS * 2).withEndAction {
+        loadingRoot.animate().alpha(0f).setDuration(if (opening) READER_REVEAL_MS * 2 else 0L).withEndAction {
             loadingRoot.visibility = View.GONE
             loadingRoot.alpha = 1f
-            findViewById<android.widget.ImageView>(R.id.loading_cover).apply { scaleX = 1f; scaleY = 1f }
+            cover.apply { animate().cancel(); rotationY = 0f; scaleY = 1f }
             vm.revealChrome()
             intent.getStringExtra(EXTRA_CLUB_PASSAGE)?.let { query ->
                 intent.removeExtra(EXTRA_CLUB_PASSAGE)
                 vm.showSearch(true)
                 vm.updateSearchQuery(query)
+            }
+            intent.getStringExtra(EXTRA_SEARCH_MATCH)?.let { match ->
+                intent.removeExtra(EXTRA_SEARCH_MATCH)
+                runCatching { Locator.fromJSON(JSONObject(match)) }.getOrNull()?.let(vm::seekToPassage)
             }
         }.start()
         composeOverlay.visibility = View.VISIBLE
@@ -1955,16 +1960,32 @@ class EbookReaderActivity : FragmentActivity() {
         pullAnnotations: Boolean,
         cached: CachedReaderProgress?,
         epubFile: File,
-        publication: org.readium.r2.shared.publication.Publication?,
+        publication: org.readium.r2.shared.publication.Publication,
     ): OpenProgressPlan {
         openProgressPlan?.let { return it }
+        if (bookSource == BookSource.LOCAL) {
+            intent.getStringExtra(EXTRA_STORY_CHAPTER)?.let { chapter ->
+                intent.removeExtra(EXTRA_STORY_CHAPTER)
+                val requested = OpenProgressPlan(
+                    resolution = OpenProgressResolution(chapter, 0f, mayUseCachedAudioPosition = false),
+                    remote = OpenRemoteProgress(snapshot = null, authority = OpenProgressAuthority.AUTOMATIC),
+                    localUpdatedAt = System.currentTimeMillis(),
+                )
+                openProgressPlan = requested
+                return requested
+            }
+        }
         sharedReadingOpenPlan(cached, bookLastReadTime)?.let {
             openProgressPlan = it
             return it
         }
 
         val fallbackLocator = if (openedEbookChanged) null else cached?.locator ?: locatorJson
-        val fallbackProgress = if (openedEbookChanged) 0f else cached?.progress?.takeIf { it > epubProgress } ?: epubProgress
+        val fallbackProgress = when {
+            openedEbookChanged -> 0f
+            cached?.separateListeningPosition == true -> cached.progress
+            else -> cached?.progress?.takeIf { it > epubProgress } ?: epubProgress
+        }
         val fallbackUpdatedAt = if (openedEbookChanged) 0L else {
             EpubBridgeCheckpointCodec.decode(fallbackLocator)?.observedAt
                 ?: cached?.takeIf { it.progress > epubProgress }?.updatedAt ?: bookLastReadTime
@@ -1991,7 +2012,7 @@ class EbookReaderActivity : FragmentActivity() {
             }
             when (outcome) {
                 is RemoteProgressOutcome.Resolved -> outcome.plan
-                is RemoteProgressOutcome.NeedsChoice -> awaitProgressChoice(outcome, epubFile, publication)
+                is RemoteProgressOutcome.NeedsChoice -> awaitProgressChoice(outcome, publication)
             }
         }
         openProgressPlan = plan
@@ -2001,7 +2022,7 @@ class EbookReaderActivity : FragmentActivity() {
     private suspend fun applyLateRemoteProgress(
         pull: kotlinx.coroutines.Deferred<RemoteProgressOutcome>,
         epubFile: File,
-        publication: org.readium.r2.shared.publication.Publication?,
+        publication: org.readium.r2.shared.publication.Publication,
     ) {
         val outcome = try {
             pull.await()
@@ -2013,26 +2034,22 @@ class EbookReaderActivity : FragmentActivity() {
         val remote = when (outcome) {
             is RemoteProgressOutcome.Resolved -> outcome.plan.remote
             is RemoteProgressOutcome.NeedsChoice ->
-                if (vm.readerMovedSinceOpen) return else awaitProgressChoice(outcome, epubFile, publication).remote
+                if (vm.readerMovedSinceOpen) return else awaitProgressChoice(outcome, publication).remote
         }
         val snapshot = remote.snapshot?.takeIf { remote.authority == OpenProgressAuthority.REMOTE } ?: return
         withTimeoutOrNull(LATE_RESTORE_SETTLE_MS) { while (!vm.openRestoreSettled) delay(100) } ?: return
         if (vm.readerMovedSinceOpen) return
         val checkpoint = vm.lateRemoteCheckpoint(snapshot) ?: return
-        val moved = if (publication == null) {
-            vm.goToLateFoliateCheckpoint(checkpoint)
-        } else {
-            val anchored = withContext(Dispatchers.IO) { EpubCfi.withReadiumAnchor(checkpoint, epubFile) }
-            val positions = withContext(Dispatchers.Default) { publication.positionsByReadingOrder().flatten() }
-            buildInitialLocator(
-                publication = publication,
-                positions = positions,
-                locatorJson = EpubBridgeCheckpointCodec.toReadiumLocatorJson(anchored),
-                progress = snapshot.percentage,
-                bookSource = bookSource,
-            )?.let { vm.goToLateReadiumLocator(it, anchored) } == true
-        }
-        android.util.Log.i("EbookReader", "Applied late server position=${snapshot.percentage} moved=$moved")
+        val anchored = withContext(Dispatchers.IO) { EpubCfi.withReadiumAnchor(checkpoint, epubFile) }
+        val positions = withContext(Dispatchers.Default) { publication.positionsByReadingOrder().flatten() }
+        val moved = buildInitialLocator(
+            publication = publication,
+            positions = positions,
+            locatorJson = EpubBridgeCheckpointCodec.toReadiumLocatorJson(anchored),
+            progress = snapshot.percentage,
+            bookSource = bookSource,
+        )?.let { vm.goToLateReadiumLocator(it, anchored) } == true
+        android.util.Log.i("EbookReader", "Applied late server position, moved=$moved")
     }
 
     private suspend fun pullRemoteProgress(
@@ -2041,7 +2058,7 @@ class EbookReaderActivity : FragmentActivity() {
         cachedUpdatedAt: Long,
         pullAnnotations: Boolean,
         epubFile: File,
-        publication: org.readium.r2.shared.publication.Publication?,
+        publication: org.readium.r2.shared.publication.Publication,
     ): RemoteProgressOutcome {
         val book = currentSyncBook(cachedLocatorJson, cachedProgress)
         val fetched = try {
@@ -2100,16 +2117,14 @@ class EbookReaderActivity : FragmentActivity() {
         snapshot: SyncSnapshot,
         position: AudioLocatorPosition,
         epubFile: File,
-        publication: org.readium.r2.shared.publication.Publication?,
+        publication: org.readium.r2.shared.publication.Publication,
     ): SyncSnapshot {
-        val locator = publication?.let {
-            buildReadAloudInitialLocatorFromAudio(
-                publication = it,
-                epubFile = epubFile,
-                position = position,
-                audioTracks = vm.loadStorytellerReadAloudAudioTracks(),
-            )
-        } ?: return snapshot.copy(locatorJson = null)
+        val locator = buildReadAloudInitialLocatorFromAudio(
+            publication = publication,
+            epubFile = epubFile,
+            position = position,
+            audioTracks = vm.loadStorytellerReadAloudAudioTracks(),
+        ) ?: return snapshot.copy(locatorJson = null)
         return snapshot.copy(
             percentage = locator.locations.totalProgression?.toFloat() ?: snapshot.percentage,
             locatorJson = locator.toJSON().toString(),
@@ -2118,11 +2133,10 @@ class EbookReaderActivity : FragmentActivity() {
 
     private suspend fun awaitProgressChoice(
         pending: RemoteProgressOutcome.NeedsChoice,
-        epubFile: File,
-        publication: org.readium.r2.shared.publication.Publication?,
+        publication: org.readium.r2.shared.publication.Publication,
     ): OpenProgressPlan {
         val conflict = pending.conflict
-        val passages = conflictPassages(conflict, epubFile, publication)
+        val passages = conflictPassages(conflict, publication)
 
         val choice = awaitingUserDecision {
             vm.awaitProgressConflictChoice(
@@ -2163,39 +2177,19 @@ class EbookReaderActivity : FragmentActivity() {
 
     private suspend fun conflictPassages(
         conflict: com.enve.app.data.sync.SyncCoordinator.OpenSyncResult.Conflict,
-        epubFile: File,
-        publication: org.readium.r2.shared.publication.Publication?,
-    ): Pair<ProgressConflictPassage?, ProgressConflictPassage?>? {
-        suspend fun passages(
-            target: org.readium.r2.shared.publication.Publication,
-        ): Pair<ProgressConflictPassage?, ProgressConflictPassage?>? = try {
-            progressConflictPassages.passages(
-                publication = target,
-                localLocatorJson = conflict.local.locatorJson,
-                localPercentage = conflict.local.percentage,
-                remoteLocatorJson = conflict.remote.locatorJson,
-                remotePercentage = conflict.remote.percentage,
-            )
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-
-        if (publication != null) return passages(publication)
-        if (epubFile.extension.equals("azw3", ignoreCase = true)) return null
-
-        val readium = profileBinding.runtime.component.readium()
-        val asset = readium.assetRetriever.retrieve(epubFile).getOrElse { return null }
-        val preview = readium.publicationOpener.open(asset, allowUserInteraction = false).getOrElse {
-            withContext(Dispatchers.IO) { runCatching { asset.close() } }
-            return null
-        }
-        return try {
-            passages(preview)
-        } finally {
-            withContext(Dispatchers.IO) { runCatching { preview.close() } }
-        }
+        publication: org.readium.r2.shared.publication.Publication,
+    ): Pair<ProgressConflictPassage?, ProgressConflictPassage?>? = try {
+        progressConflictPassages.passages(
+            publication = publication,
+            localLocatorJson = conflict.local.locatorJson,
+            localPercentage = conflict.local.percentage,
+            remoteLocatorJson = conflict.remote.locatorJson,
+            remotePercentage = conflict.remote.percentage,
+        )
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     private fun userDecisionElapsedMs(): Long {
@@ -2225,7 +2219,7 @@ class EbookReaderActivity : FragmentActivity() {
             source = bookSource,
             connectionId = bookConnectionId,
             mediaType = com.enve.core.data.model.AppMediaType.EBOOK,
-            epubLocator = if (bookSource == BookSource.BOOKORBIT) {
+            epubLocator = if (bookSource.usesLibraryApi) {
                 openedEbookIdentity?.let { identity ->
                     val checkpoint = EpubBridgeCheckpointCodec.decode(localLocatorJson)
                         ?.forPublication(identity.publicationSha256, identity.providerFileId)
@@ -2249,7 +2243,7 @@ class EbookReaderActivity : FragmentActivity() {
 
         val offlineFile = comicOfflineStorage.getDownloadedFile(offlineDownloadKey(bookSource, bookConnectionId, bookId))
         if (offlineFile != null && offlineFile.exists() && offlineFile.length() > 0 &&
-            (bookSource != BookSource.BOOKORBIT || resource?.providerFileId == null)
+            (!bookSource.usesLibraryApi || resource?.providerFileId == null)
         ) {
             setStatus("Loading offline ${format.displayName}\u2026")
             validateDownloadedEbookSource(offlineFile, format)
@@ -2298,6 +2292,9 @@ class EbookReaderActivity : FragmentActivity() {
                 .writeTimeout(1, TimeUnit.MINUTES)
                 .build()
             downloadClient.newCall(Request.Builder().url(downloadUrl).build()).execute().use { response ->
+                if (response.code == 403 && bookSource == BookSource.ENVE_LIBRARY) {
+                    throw java.io.IOException("Ask your Enve Library administrator for download access to read this book on your device.")
+                }
                 if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
                 val body = response.body ?: throw Exception("Empty body")
                 val expected = body.contentLength()
@@ -2362,6 +2359,7 @@ class EbookReaderActivity : FragmentActivity() {
         lifecycleScope.launch(Dispatchers.Main) {
             if (isFinishing || isDestroyed) return@launch
             loadingText.text = msg
+            findViewById<View>(R.id.loading_spinner).visibility = View.GONE
             loadingBar.visibility = View.GONE
             loadingPct.visibility = View.GONE
         }
@@ -2369,6 +2367,7 @@ class EbookReaderActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+        curlDrag = null
         pageCurl.cancel()
         if (!::profileBinding.isInitialized || profileBinding.retired) return
         vm.flushPreferences()
@@ -2381,6 +2380,7 @@ class EbookReaderActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        pageCurl.highContrast = android.provider.Settings.Secure.getInt(contentResolver, HIGH_TEXT_CONTRAST_SETTING, 0) == 1
         if (!::profileBinding.isInitialized || profileBinding.retired) return
         vm.resumeReadingSession()
         vm.onReaderForegrounded()
@@ -2388,10 +2388,9 @@ class EbookReaderActivity : FragmentActivity() {
 
     override fun onDestroy() {
         pageCurl.close()
+        curlVelocity?.recycle()
+        curlVelocity = null
         if (::profileBinding.isInitialized && !profileBinding.retired) vm.setTtsEngine(null)
-        foliateEngine?.close()
-        foliateEngine = null
-        foliateArchive = null
         illustration = null
         readiumFootnoteDialog?.dismiss()
         readiumFootnoteDialog = null
@@ -2403,6 +2402,8 @@ class EbookReaderActivity : FragmentActivity() {
         ttsEngine?.shutdown()
         ttsEngine = null
         selectionCallback = null
+        openBook?.close()
+        openBook = null
     }
 
     private fun applyVerticalReadingPadding(margin: Float) {

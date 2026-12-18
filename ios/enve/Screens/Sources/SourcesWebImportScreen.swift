@@ -7,6 +7,8 @@ import WebKit
 struct SourcesWebImportScreen: View {
     let onAdded: () -> Void
 
+    @Environment(EnveEngine.self) private var engine
+    @Environment(\.profileSession) private var session
     @State private var model: SourcesWebImportModel?
 
     var body: some View {
@@ -18,10 +20,15 @@ struct SourcesWebImportScreen: View {
             }
         }
         .onAppear {
-            guard model == nil else { return }
-            model = SourcesWebImportModel()
+            if model == nil {
+                let model = SourcesWebImportModel(storage: (session ?? .owner).storage)
+                let follows = engine.sources.webFollows
+                model.savedSourceKeys = { Set(follows.follows.map { WebStoryQueue.key(for: $0.source.url) }) }
+                self.model = model
+            }
+            model?.queue.startMonitoring()
         }
-        .onDisappear { model?.cancelAll() }
+        .onDisappear { model?.close() }
     }
 }
 
@@ -30,10 +37,15 @@ private struct SourcesWebImportForm: View {
     let onAdded: () -> Void
 
     @Environment(EnveEngine.self) private var engine
+    @Environment(\.profileSession) private var session
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isURLFocused: Bool
+    @State private var discoveryQuery = ""
+    @State private var isTextImportPresented = false
+    @State private var isFeedFollowPresented = false
+    @State private var isStoryLibraryPresented = false
 
     var body: some View {
         NavigationStack {
@@ -41,7 +53,11 @@ private struct SourcesWebImportForm: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         header
+                        SourcesWebUpdatesSection(service: engine.sources.webFollows)
                         linkCard
+                        WebStoryQueueSection(model: model)
+                        WebStoryDiscoverySection(model: model)
+                        otherSourcesCard
                         if model.phase == .previewing {
                             readingCard
                         }
@@ -64,6 +80,13 @@ private struct SourcesWebImportForm: View {
                 }
                 .scrollIndicators(.hidden)
                 .accessibilityIdentifier("web-import-screen")
+                .hearthSearch(
+                    text: $discoveryQuery, prompt: "Search Royal Road", aboveMantel: false,
+                    enabled: !model.isImporting && !isURLFocused, fieldID: "web-discovery-query"
+                ) {
+                    let discovery = WebStoryDiscovery.search(discoveryQuery)
+                    if discovery.url != nil { model.openDiscovery(discovery) }
+                }
                 .scrollDismissesKeyboard(.interactively)
                 .background(HearthBackground())
                 .onChange(of: model.preview?.sourceURL) { _, url in
@@ -93,11 +116,55 @@ private struct SourcesWebImportForm: View {
         }
         .interactiveDismissDisabled(model.phase == .adding)
         .sheet(isPresented: $model.isBrowserPresented) {
-            SourcesWebImportBrowser(service: model.service) { preview in
+            SourcesWebImportBrowser(service: model.service, onQueue: { url in
+                model.addToQueue(url.absoluteString)
+            }) { preview in
                 model.accept(preview)
             }
             .enveEnvironment()
         }
+        .sheet(isPresented: $isTextImportPresented) {
+            SourcesTextImportScreen(onAdded: onAdded)
+                .enveEnvironment()
+        }
+        .sheet(isPresented: $isFeedFollowPresented) {
+            SourcesFeedFollowScreen(service: engine.sources.webFollows)
+                .enveEnvironment()
+        }
+        #if os(iOS)
+        .sheet(isPresented: $isStoryLibraryPresented) {
+            StoryTransferScreen(session: session ?? .owner)
+                .enveEnvironment()
+        }
+        #endif
+        .sheet(item: $model.editableCopy) { copy in
+            SourcesTextImportScreen(initialDraft: copy.draft, onAdded: onAdded)
+                .enveEnvironment()
+        }
+    }
+
+    private var otherSourcesCard: some View {
+        SourcesCard {
+            Overline("More ways to add")
+            QuietButton(title: "Paste text or open a file", systemImage: "doc.plaintext") {
+                isTextImportPresented = true
+            }
+            .accessibilityHint("Imports plain text, Markdown or HTML with chapter detection")
+            .accessibilityIdentifier("web-import-text")
+            QuietButton(title: "Follow a feed", systemImage: "dot.radiowaves.up.forward") {
+                isFeedFollowPresented = true
+            }
+            .accessibilityHint("Follows an RSS or Atom feed and lets you review new posts")
+            .accessibilityIdentifier("web-import-feed")
+            #if os(iOS)
+            QuietButton(title: "Story library", systemImage: "arrow.up.arrow.down.circle") {
+                isStoryLibraryPresented = true
+            }
+            .accessibilityHint("Shares, exports, restores or syncs your web stories")
+            .accessibilityIdentifier("web-import-story-library")
+            #endif
+        }
+        .disabled(model.isImporting)
     }
 
     private var header: some View {
@@ -255,7 +322,32 @@ private struct SourcesWebImportForm: View {
             if !preview.isDirectFile && preview.chapters.count > 1 {
                 scopePicker(preview)
             }
+            if model.canFollow {
+                if case .royalRoad = preview.followSource {
+                    let service = engine.sources.webFollows
+                    FollowSavedStoryButton(preview: preview, storage: (session ?? .owner).storage,
+                        alreadyFollowed: Set(service.follows.compactMap { $0.book?.relativePath })) { saved in
+                        try service.follow(saved: saved, preview: preview)
+                    }
+                    .id(preview.sourceURL)
+                    .disabled(model.phase != .idle)
+                }
+                SourcesToggleRow(
+                    title: "Follow for new chapters",
+                    subtitle: "New chapters are added to this book when you open Enve.",
+                    isOn: $model.followsUpdates
+                )
+                .disabled(model.phase != .idle)
+                .accessibilityIdentifier("web-import-follow")
+            }
             importArea
+            if !preview.isDirectFile && model.phase == .idle {
+                QuietButton(title: "Edit before importing", systemImage: "square.and.pencil") {
+                    model.prepareEditableCopy()
+                }
+                .accessibilityHint(model.canFollow ? "Edited copies aren’t followed for new chapters" : "Opens the chapters in the editor")
+                .accessibilityIdentifier("web-import-edit")
+            }
         }
     }
 
@@ -280,7 +372,9 @@ private struct SourcesWebImportForm: View {
                 HStack(spacing: 8) { scopeChips }
                 VStack(alignment: .leading, spacing: 8) { scopeChips }
             }
-            if model.scope != .whole {
+            if model.scope == .chosen {
+                WebStoryChapterRangePicker(chapters: preview.chapters, selection: $model.selection)
+            } else if model.scope != .whole {
                 Text("Starts at “\(preview.chapters[preview.currentChapterIndex].title)”")
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.textSecondary)
@@ -375,11 +469,13 @@ private struct SourcesWebImportForm: View {
 
 private struct SourcesWebImportBrowser: View {
     let service: WebStoryImportService
+    let onQueue: (URL) -> Void
     let onPreview: (WebStoryPreview) -> Void
 
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
 
+    @State private var queuedURL: URL?
     @State private var isReading = false
     @State private var errorMessage: String?
     @State private var task: Task<Void, Never>?
@@ -444,6 +540,14 @@ private struct SourcesWebImportBrowser: View {
             .disabled(!canGoForward)
             .accessibilityIdentifier("web-import-browser-forward")
         GlyphButton(systemImage: "arrow.clockwise", label: "Reload") { webView.reload() }
+        if let url = service.currentURL, WebStorySourceTrust.isWebLink(url) {
+            GlyphButton(systemImage: queuedURL == url ? "checkmark" : "text.badge.plus", label: "Add to import list") {
+                onQueue(url)
+                queuedURL = url
+            }
+            .disabled(queuedURL == url)
+            .accessibilityIdentifier("web-import-browser-queue")
+        }
     }
 
     private var importButton: some View {
@@ -502,7 +606,7 @@ final class SourcesWebImportModel {
     }
 
     enum Scope: CaseIterable, Identifiable {
-        case chapter, fromHere, whole
+        case chapter, fromHere, whole, chosen
 
         var id: Self { self }
 
@@ -511,16 +615,32 @@ final class SourcesWebImportModel {
             case .chapter: "This chapter"
             case .fromHere: "From here"
             case .whole: "Whole story"
+            case .chosen: "Choose chapters"
             }
         }
     }
 
     let service = WebStoryImportService()
+    let queue: WebStoryQueueRunner
     private(set) var phase: Phase = .idle
     private(set) var preview: WebStoryPreview?
     var scope: Scope = .whole
+    var selection = WebStoryChapterSelection(first: 0, last: 0)
+    var followsUpdates = true
     var errorMessage: String?
     var isBrowserPresented = false
+    var editableCopy: SourcesWebEditableCopy?
+    var queueText = ""
+    @ObservationIgnored var savedSourceKeys: () -> Set<String> = { [] }
+
+    init(storage: ProfileStorageLocations) {
+        queue = WebStoryQueueRunner(store: WebStoryQueueStore(storage: storage))
+    }
+
+    var canFollow: Bool {
+        guard let preview, preview.followSource != nil else { return false }
+        return chapters(for: scope) == 0..<preview.chapters.count
+    }
 
     var urlText = "" {
         didSet {
@@ -545,7 +665,7 @@ final class SourcesWebImportModel {
 
     var availableScopes: [Scope] {
         guard let preview else { return [] }
-        return preview.currentChapterIndex > 0 ? Scope.allCases : [.chapter, .whole]
+        return preview.currentChapterIndex > 0 ? Scope.allCases : [.chapter, .whole, .chosen]
     }
 
     var importTitle: String {
@@ -565,15 +685,43 @@ final class SourcesWebImportModel {
         case .chapter: return current..<(current + 1)
         case .fromHere: return current..<count
         case .whole: return 0..<count
+        case .chosen: return selection.range(chapterCount: count)
         }
     }
 
     func paste(_ text: String) {
-        urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if WebStoryQueue.links(in: text).urls.count > 1 {
+            addToQueue(text)
+        } else {
+            urlText = text
+        }
+    }
+
+    func addToQueue(_ text: String) {
+        queue.add(text, savedKeys: savedSourceKeys())
+        if text == queueText { queueText = "" }
+    }
+
+    func openDiscovery(_ destination: WebStoryDiscovery) {
+        guard !isImporting, let url = destination.url else { return }
+        begin(.idle)
+        service.openInBrowser(url)
+        isBrowserPresented = true
+    }
+
+    func close() {
+        cancelAll()
+        queue.cancelAll()
     }
 
     func loadPreview() {
         guard canPreview else { return }
+        if WebStoryQueue.links(in: urlText).urls.count > 1 {
+            addToQueue(urlText)
+            urlText = ""
+            return
+        }
         let url: URL
         do {
             url = try WebStoryImportService.validatedURL(from: urlText)
@@ -615,6 +763,7 @@ final class SourcesWebImportModel {
     func importSelection(using engine: EnveEngine) {
         guard let preview, phase == .idle else { return }
         let chapters = chapters(for: scope)
+        let follows = canFollow && followsUpdates
         let id = begin(.staging)
         task = Task {
             do {
@@ -622,16 +771,48 @@ final class SourcesWebImportModel {
                 defer { staging.remove() }
                 guard id == request else { return }
                 phase = .adding
-                let count = try await engine.sources.importFiles(urls: [staging.url], mode: .groupByFolder).count
+                let books = try await engine.sources.importFiles(urls: [staging.url], mode: .groupByFolder)
                 guard id == request else { return }
                 task = nil
-                guard count > 0 else {
+                guard !books.isEmpty else {
                     phase = .idle
                     errorMessage = "Enve couldn’t turn this page into a book."
                     return
                 }
-                phase = .finished(count: count)
+                if follows {
+                    do {
+                        try engine.sources.webFollows.follow(preview: preview, staging: staging, imported: books)
+                    } catch {
+                        errorMessage = "The book was added, but Enve couldn’t follow it for updates."
+                    }
+                }
+                phase = .finished(count: books.count)
                 PlatformHaptics.notification(.success)
+            } catch {
+                finish(id, with: error)
+            }
+        }
+    }
+
+    // Edited copies go through the text editor and are never followed, so following keeps its exact-chapter guarantees.
+    func prepareEditableCopy() {
+        guard let preview, phase == .idle, !preview.isDirectFile else { return }
+        let range = chapters(for: scope)
+        let id = begin(.staging)
+        task = Task {
+            do {
+                var chapters: [TextBookChapterDraft] = []
+                for (offset, index) in range.enumerated() {
+                    try Task.checkCancellation()
+                    let page = try await service.chapterPage(preview.chapters[index], isFirst: offset == 0)
+                    let source = "<p class=\"source\"><a href=\"\(WebStoryXML.escape(page.url.absoluteString))\">Read on \(WebStoryXML.escape(page.siteName))</a></p>"
+                    chapters.append(TextBookChapterDraft(title: page.title, body: page.html + source))
+                }
+                let draft = try TextBookDraft(title: preview.title, author: preview.author ?? "", format: .html, chapters: chapters)
+                guard id == request else { return }
+                task = nil
+                phase = .idle
+                editableCopy = SourcesWebEditableCopy(draft: draft)
             } catch {
                 finish(id, with: error)
             }
@@ -668,6 +849,8 @@ final class SourcesWebImportModel {
     private func show(_ preview: WebStoryPreview) {
         self.preview = preview
         scope = preview.isStoryIndex ? .whole : .chapter
+        selection = WebStoryChapterSelection(first: preview.currentChapterIndex, last: max(0, preview.chapters.count - 1))
+        followsUpdates = true
         phase = .idle
         task = nil
     }
@@ -686,5 +869,10 @@ final class SourcesWebImportModel {
         if let error = error as? URLError, error.code == .cancelled { return true }
         return false
     }
+}
+
+struct SourcesWebEditableCopy: Identifiable {
+    let id = UUID()
+    let draft: TextBookDraft
 }
 #endif

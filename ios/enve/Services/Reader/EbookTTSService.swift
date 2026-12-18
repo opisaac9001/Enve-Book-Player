@@ -41,12 +41,15 @@ final class EbookTTSService: NSObject, ObservableObject {
     @Published var selectedVoiceIdentifier: String?
     @Published var preferredLanguageIdentifier: String?
     @Published var highlightLocator: Locator?
+    private(set) var narrationAnchor: Locator?
     @Published private(set) var followLocator: Locator?
     @Published private(set) var engineChoice: EbookTTSEngineChoice = .apple
     @Published private(set) var speechError: String?
     @Published private(set) var phononVoice: PhononVoice = .hugh
     @Published private(set) var kokoroVoice: KokoroTTSVoice = .heart
     @Published private(set) var enhancedVoice: EnhancedTTSVoice = .m1
+    @Published private(set) var speechPreferences: EbookTTSSpeechPreferences
+    @Published private(set) var sleepTimer: EbookTTSSleepTimer?
 
     let models: NarratorModelStore
     private(set) var synthesizer: PublicationSpeechSynthesizer?
@@ -59,11 +62,16 @@ final class EbookTTSService: NSObject, ObservableObject {
     private var phononEngine: PhononTTSEngine?
     private var supertonicEngine: SupertonicTTSEngine?
     private let startAnchor = EbookTTSStartAnchor()
+    var pronunciations: ReaderPronunciations? {
+        get { startAnchor.pronunciations }
+        set { startAnchor.pronunciations = newValue }
+    }
     private var playbackGeneration = 0
     private var needsInitialStart = false
     private var pendingStartLocator: Locator?
     private var paragraphPrewarmTask: Task<Void, Never>?
     private var prewarmedUtterance: PublicationSpeechSynthesizer.Utterance?
+    private var spokenParagraph: (key: String, href: String)?
     private var nowPlayingTitle: String?
     private var nowPlayingAuthor: String?
     private var nowPlayingArtworkURL: URL?
@@ -142,6 +150,9 @@ final class EbookTTSService: NSObject, ObservableObject {
         self.models = models
         let savedRate = (userDefaults.object(forKey: Self.rateDefaultsKey) as? Double).map(Float.init)
         _storedRate = Published(initialValue: savedRate.flatMap(Self.validatedRate) ?? 1.0)
+        let preferences = EbookTTSSpeechPreferences.load(from: userDefaults)
+        _speechPreferences = Published(initialValue: preferences)
+        NeuralTTSAudioPlayer.speechPreferences = preferences
         super.init()
 
         voicesChangeObserver = NotificationCenter.default
@@ -165,6 +176,7 @@ final class EbookTTSService: NSObject, ObservableObject {
             .flatMap(EbookTTSEngineChoice.init(rawValue:))
             ?? .apple
         engineChoice = models.isReady(savedEngine) ? savedEngine : .apple
+        storedRate = self.savedRate(for: engineChoice)
         // Retain the choice while the updated model package still needs downloading.
         if let storedEngine = userDefaults.string(forKey: Self.engineDefaultsKey),
             storedEngine != engineChoice.rawValue,
@@ -266,9 +278,87 @@ final class EbookTTSService: NSObject, ObservableObject {
         currentUtteranceText = ""
         highlightLocator = nil
         followLocator = nil
+        spokenParagraph = nil
+        narrationAnchor = nil
+        sleepTimer = nil
         NowPlayingCoordinator.shared.resignIfActive(self)
         NowPlayingCoordinator.shared.clearNowPlaying(if: self)
         endLiveActivity()
+    }
+
+    func setSleepTimer(_ mode: EbookTTSSleepTimer.Mode?) {
+        sleepTimer = mode.map {
+            EbookTTSSleepTimer(mode: $0, currentHref: spokenParagraph?.href, currentParagraphKey: spokenParagraph?.key)
+        }
+    }
+
+    private func sleepTimerPauses(before utterance: PublicationSpeechSynthesizer.Utterance) -> Bool {
+        let href = utterance.locator.href.string
+        let key = "\(href)|\(utterance.text)"
+        guard key != spokenParagraph?.key else { return false }
+        spokenParagraph = (key, href)
+        guard var timer = sleepTimer else { return false }
+        let shouldPause = timer.shouldPause(beforeParagraph: key, in: href)
+        sleepTimer = shouldPause ? nil : timer
+        return shouldPause
+    }
+
+    var narrationSettings: ReaderNarrationSettings {
+        ReaderNarrationSettings(
+            engine: engineChoice.rawValue,
+            rate: rate,
+            appleVoiceIdentifier: selectedVoiceIdentifier,
+            languageIdentifier: preferredLanguageIdentifier,
+            kokoroVoice: kokoroVoice.rawValue,
+            enhancedVoice: enhancedVoice.rawValue,
+            phononVoice: phononVoice.rawValue,
+            speech: speechPreferences
+        )
+    }
+
+    @discardableResult
+    func applyNarrationSettings(_ settings: ReaderNarrationSettings) -> Bool {
+        setSpeechPreferences(settings.speech)
+        let engine = EbookTTSEngineChoice(rawValue: settings.engine) ?? .apple
+        var needsRebuild = false
+        if let voice = KokoroTTSVoice(rawValue: settings.kokoroVoice), voice != kokoroVoice {
+            kokoroVoice = voice
+            userDefaults.set(voice.rawValue, forKey: Self.kokoroVoiceDefaultsKey)
+            needsRebuild = needsRebuild || engineChoice == .kokoro
+        }
+        if let voice = EnhancedTTSVoice(rawValue: settings.enhancedVoice), voice != enhancedVoice {
+            enhancedVoice = voice
+            userDefaults.set(voice.rawValue, forKey: Self.enhancedVoiceDefaultsKey)
+            needsRebuild = needsRebuild || engineChoice == .supertonic3
+        }
+        if let voice = PhononVoice(rawValue: settings.phononVoice), voice != phononVoice {
+            phononVoice = voice
+            userDefaults.set(voice.rawValue, forKey: Self.phononVoiceDefaultsKey)
+            needsRebuild = needsRebuild || engineChoice == .phonon
+        }
+        let appleVoice = normalizedVoiceIdentifier(settings.appleVoiceIdentifier)
+        let language = normalizedLanguageIdentifier(settings.languageIdentifier)
+        if appleVoice != selectedVoiceIdentifier || language != preferredLanguageIdentifier {
+            selectedVoiceIdentifier = appleVoice
+            preferredLanguageIdentifier = language
+            persistPreferences()
+            needsRebuild = true
+        }
+
+        let pace = Self.validatedRate(settings.rate) ?? 1
+        let engineInstalled = engine == .apple || models.isReady(engine)
+        if engineInstalled, engine != engineChoice {
+            setEngineChoice(engine)
+        } else if needsRebuild {
+            rebuildPreservingPlayback()
+        }
+        if engineChoice == engine {
+            storedRate = pace
+            commitRate()
+            return true
+        }
+        userDefaults.set(Double(pace), forKey: Self.rateKey(for: engine))
+        return false
     }
 
     func togglePlayPause() {
@@ -300,9 +390,47 @@ final class EbookTTSService: NSObject, ObservableObject {
         supertonicEngine?.currentRate = rate
         pocketEngine?.currentRate = rate
         phononEngine?.currentRate = rate
-        guard userDefaults.object(forKey: Self.rateDefaultsKey) as? Double != Double(rate) else { return }
-        userDefaults.set(Double(rate), forKey: Self.rateDefaultsKey)
+        let key = Self.rateKey(for: engineChoice)
+        guard userDefaults.object(forKey: key) as? Double != Double(rate) else { return }
+        userDefaults.set(Double(rate), forKey: key)
         updateNowPlayingInfo()
+    }
+
+    // Apple voices keep the original key; other engines start from it until given their own pace.
+    private static func rateKey(for engine: EbookTTSEngineChoice) -> String {
+        engine == .apple ? rateDefaultsKey : "\(rateDefaultsKey).\(engine.rawValue)"
+    }
+
+    private func savedRate(for engine: EbookTTSEngineChoice) -> Float {
+        let stored = userDefaults.object(forKey: Self.rateKey(for: engine)) as? Double
+            ?? userDefaults.object(forKey: Self.rateDefaultsKey) as? Double
+        return stored.map(Float.init).flatMap(Self.validatedRate) ?? 1
+    }
+
+    func setSpeechPreferences(_ preferences: EbookTTSSpeechPreferences) {
+        let validated = preferences.validated
+        guard validated != speechPreferences else { return }
+        speechPreferences = validated
+        validated.save(to: userDefaults)
+        appleEngine?.speechPreferences = validated
+        NeuralTTSAudioPlayer.speechPreferences = validated
+    }
+
+    func pronunciationCandidates() async -> [ProperNameCandidate] {
+        guard let iterator = publication?.content()?.iterator() else { return [] }
+        var texts: [String] = []
+        var length = 0
+        while length < ProperNameDetector.characterBudget, !Task.isCancelled,
+            let element = try? await iterator.next()
+        {
+            guard let text = (element as? TextualContentElement)?.text else { continue }
+            texts.append(text)
+            length += text.utf16.count
+        }
+        let collected = texts
+        return await Task.detached(priority: .userInitiated) {
+            ProperNameDetector.candidates(in: collected)
+        }.value
     }
 
     private func scheduleRateCommit() {
@@ -469,6 +597,9 @@ final class EbookTTSService: NSObject, ObservableObject {
         currentUtteranceText = ""
         highlightLocator = nil
         followLocator = nil
+        spokenParagraph = nil
+        narrationAnchor = nil
+        sleepTimer = nil
         synthesizer = nil
         appleEngine = nil
         kokoroEngine = nil
@@ -610,7 +741,9 @@ final class EbookTTSService: NSObject, ObservableObject {
     }
 
     private func applyEngineChoice(_ choice: EbookTTSEngineChoice) {
+        commitRate()
         engineChoice = choice
+        storedRate = savedRate(for: choice)
         speechError = nil
         userDefaults.set(choice.rawValue, forKey: Self.engineDefaultsKey)
         let normalizedLanguage = normalizedLanguageIdentifier(preferredLanguageIdentifier)
@@ -679,6 +812,7 @@ final class EbookTTSService: NSObject, ObservableObject {
         switch engineChoice {
         case .apple:
             let engine = AnchoredAVTTSEngine(rate: rate, anchor: startAnchor)
+            engine.speechPreferences = speechPreferences
             appleEngine = engine
             prepared = PreparedTTSEngine(engine: engine, preparation: enginePreparationTask)
         case .kokoro:
@@ -736,6 +870,7 @@ final class EbookTTSService: NSObject, ObservableObject {
         let enhancedVoice = self.enhancedVoice
         let speed = rate
         let preferredLanguage = self.preferredLanguage
+        let bufferSize = speechPreferences.neuralBuffer
         paragraphPrewarmTask = Task {
             guard !Task.isCancelled,
                 let iterator = publication.content(from: locator)?.iterator()
@@ -747,7 +882,7 @@ final class EbookTTSService: NSObject, ObservableObject {
             var skippedCurrentParagraph = false
             var warmedParagraphs = 0
 
-            while warmedParagraphs < 3,
+            while warmedParagraphs < bufferSize,
                 !Task.isCancelled,
                 let element = try? await iterator.next()
             {
@@ -770,6 +905,7 @@ final class EbookTTSService: NSObject, ObservableObject {
                             continue
                         }
 
+                        let text = self.pronunciations?.matcher.apply(to: text).text ?? text
                         let language =
                             declaredLanguage
                             ?? preferredLanguage
@@ -812,7 +948,7 @@ final class EbookTTSService: NSObject, ObservableObject {
                             return
                         }
                         warmedParagraphs += 1
-                        if warmedParagraphs == 3 { return }
+                        if warmedParagraphs == bufferSize { return }
                     }
                 }
             }
@@ -864,6 +1000,9 @@ extension EbookTTSService: PublicationSpeechSynthesizerDelegate {
             currentUtteranceText = ""
             highlightLocator = nil
             followLocator = nil
+            spokenParagraph = nil
+            narrationAnchor = nil
+            sleepTimer = nil
             paragraphPrewarmTask?.cancel()
             prewarmedUtterance = nil
             NowPlayingCoordinator.shared.resignIfActive(self)
@@ -880,6 +1019,12 @@ extension EbookTTSService: PublicationSpeechSynthesizerDelegate {
             // Readium can finish loading a cancelled start after the user has paused.
             guard !needsInitialStart || !isPaused else {
                 synthesizer.pause()
+                return
+            }
+            narrationAnchor = Locator(href: utterance.locator.href, mediaType: utterance.locator.mediaType,
+                                      locations: utterance.locator.locations, text: .init(highlight: utterance.text))
+            if sleepTimerPauses(before: utterance) {
+                pause()
                 return
             }
             isPlaying = true

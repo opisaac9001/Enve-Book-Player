@@ -39,9 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
@@ -66,9 +64,12 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.engine.playback.NowPlaying
 import com.enve.engine.playback.PlaybackTransport
+import com.enve.hearth.design.DesignedCover
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.LocalHearthImageLoader
+import com.enve.hearth.design.coverFlightSource
+import com.enve.hearth.design.playerCoverFlightKey
 import com.enve.hearth.design.hearthDisplay
 import com.enve.hearth.design.hearthUI
 import com.enve.hearth.design.rememberCoverImageModel
@@ -85,6 +86,7 @@ fun MantelBar(
     onOpenItem: () -> Unit,
     onItemAction: () -> Unit,
     showItemShortcut: Boolean = true,
+    playerOpen: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = Hearth.palette
@@ -114,6 +116,7 @@ fun MantelBar(
                 subtitle = subtitle,
                 onOpenItem = onOpenItem,
                 onItemAction = onItemAction,
+                playerOpen = playerOpen,
                 modifier = Modifier.fillMaxWidth(),
             )
             Box(
@@ -226,6 +229,7 @@ private fun EmberPill(
     subtitle: String?,
     onOpenItem: () -> Unit,
     onItemAction: () -> Unit,
+    playerOpen: Boolean,
     modifier: Modifier,
 ) {
     val palette = Hearth.palette
@@ -253,7 +257,15 @@ private fun EmberPill(
             .padding(Hearth.Spacing.XS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PillArtwork(coverUrl, mediaType, progress)
+        PillArtwork(
+            coverUrl = coverUrl,
+            mediaType = mediaType,
+            progress = progress,
+            title = title,
+            author = author,
+            flightKey = now?.bookKey?.takeIf { isActiveAudio }?.let(::playerCoverFlightKey),
+            playerOpen = playerOpen,
+        )
         Spacer(Modifier.width(Hearth.Spacing.S))
         val line2 = if (isActiveAudio) subtitle ?: author else author
         Column(Modifier.weight(1f)) {
@@ -301,46 +313,66 @@ private fun EmberPill(
 }
 
 @Composable
-private fun PillArtwork(coverUrl: String?, mediaType: AppMediaType?, progress: Float) {
+private fun PillArtwork(
+    coverUrl: String?,
+    mediaType: AppMediaType?,
+    progress: Float,
+    title: String,
+    author: String?,
+    flightKey: String?,
+    playerOpen: Boolean,
+) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val isListening = mediaType == AppMediaType.AUDIOBOOK || mediaType == AppMediaType.PODCAST
     Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(46.dp)) {
-            val stroke = 2.5.dp.toPx()
-            if (isListening) {
-                val inset = stroke / 2f
-                val arcSize = Size(size.width - stroke, size.height - stroke)
-                val topLeft = Offset(inset, inset)
-
-                if (!eink.monochrome) {
-                    drawArc(palette.hairline, -90f, 360f, false, topLeft, arcSize, style = Stroke(stroke))
+        val cornerRadius = if (eink.sharpCorners) 0.dp else 6.dp
+        val coverShape = RoundedCornerShape(cornerRadius)
+        Box(
+            Modifier
+                .then(if (flightKey != null) Modifier.coverFlightSource(flightKey, visible = !playerOpen) else Modifier)
+                .size(width = if (isListening) 42.dp else 28.dp, height = 42.dp)
+                .clip(coverShape)
+                .background(if (eink.active) palette.bgElevated else palette.emberSoft)
+                .then(if (eink.active) Modifier.border(1.dp, palette.text, coverShape) else Modifier),
+        ) {
+            if (coverUrl != null) {
+                val loader = LocalHearthImageLoader.current
+                val imageModel = rememberCoverImageModel(coverUrl)
+                if (loader != null) {
+                    AsyncImage(imageModel, null, loader, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                } else {
+                    AsyncImage(imageModel, null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }
-                drawArc(
-                    color = if (eink.monochrome) palette.text else palette.ember,
-                    startAngle = -90f, sweepAngle = 360f * progress.coerceIn(0f, 1f),
-                    useCenter = false, topLeft = topLeft, size = arcSize,
-                    style = Stroke(stroke, cap = StrokeCap.Round),
-                )
+            } else if (title.isNotBlank()) {
+                DesignedCover(title, author)
             } else {
-                val trackWidth = 34.dp.toPx() - stroke
-                val trackHeight = 46.dp.toPx() - stroke
-                val left = (size.width - trackWidth) / 2f
-                val top = (size.height - trackHeight) / 2f
-                val right = left + trackWidth
-                val bottom = top + trackHeight
-                val radius = if (eink.sharpCorners) 0f else 8.dp.toPx()
+                Icon(
+                    Icons.AutoMirrored.Outlined.MenuBook,
+                    contentDescription = null,
+                    tint = palette.textTertiary,
+                    modifier = Modifier.size(16.dp).align(Alignment.Center),
+                )
+            }
+            Canvas(Modifier.matchParentSize()) {
+                val stroke = 2.5.dp.toPx()
+                val inset = stroke / 2f
+                val left = inset
+                val top = inset
+                val right = size.width - inset
+                val bottom = size.height - inset
+                val radius = (cornerRadius.toPx() - inset).coerceAtLeast(0f)
                 val diameter = radius * 2f
                 val track = Path().apply {
                     moveTo(center.x, top)
                     lineTo(right - radius, top)
-                    arcTo(Rect(right - diameter, top, right, top + diameter), -90f, 90f, false)
+                    if (radius > 0f) arcTo(Rect(right - diameter, top, right, top + diameter), -90f, 90f, false)
                     lineTo(right, bottom - radius)
-                    arcTo(Rect(right - diameter, bottom - diameter, right, bottom), 0f, 90f, false)
+                    if (radius > 0f) arcTo(Rect(right - diameter, bottom - diameter, right, bottom), 0f, 90f, false)
                     lineTo(left + radius, bottom)
-                    arcTo(Rect(left, bottom - diameter, left + diameter, bottom), 90f, 90f, false)
+                    if (radius > 0f) arcTo(Rect(left, bottom - diameter, left + diameter, bottom), 90f, 90f, false)
                     lineTo(left, top + radius)
-                    arcTo(Rect(left, top, left + diameter, top + diameter), 180f, 90f, false)
+                    if (radius > 0f) arcTo(Rect(left, top, left + diameter, top + diameter), 180f, 90f, false)
                     close()
                 }
 
@@ -354,37 +386,6 @@ private fun PillArtwork(coverUrl: String?, mediaType: AppMediaType?, progress: F
                     completed,
                     if (eink.monochrome) palette.text else palette.ember,
                     style = Stroke(stroke, cap = StrokeCap.Round),
-                )
-            }
-        }
-        val coverShape = RoundedCornerShape(if (eink.sharpCorners) 0.dp else 6.dp)
-        Box(
-            Modifier
-                .then(
-                    if (isListening) {
-                        Modifier.size(36.dp)
-                    } else {
-                        Modifier.width(28.dp).height(40.dp)
-                    },
-                )
-                .clip(coverShape)
-                .background(if (eink.active) palette.bgElevated else palette.emberSoft)
-                .then(if (eink.active) Modifier.border(1.dp, palette.text, coverShape) else Modifier),
-        ) {
-            if (coverUrl != null) {
-                val loader = LocalHearthImageLoader.current
-                val imageModel = rememberCoverImageModel(coverUrl)
-                if (loader != null) {
-                    AsyncImage(imageModel, null, loader, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                } else {
-                    AsyncImage(imageModel, null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                }
-            } else {
-                Icon(
-                    Icons.AutoMirrored.Outlined.MenuBook,
-                    contentDescription = null,
-                    tint = palette.textTertiary,
-                    modifier = Modifier.size(16.dp).align(Alignment.Center),
                 )
             }
         }

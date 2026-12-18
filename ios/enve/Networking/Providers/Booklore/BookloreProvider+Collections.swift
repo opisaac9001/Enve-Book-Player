@@ -2,41 +2,18 @@ import Foundation
 import Logging
 
 extension BookloreProvider {
-    struct GrimmoryShelfSummary: Decodable {
-        let id: Int
-        let name: String
-        let icon: String?
-        let bookCount: Int?
-        let publicShelf: Bool?
-
-        private enum CodingKeys: String, CodingKey {
-            case id, name, icon, bookCount, numberOfBooks, publicShelf
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            id = try container.decode(Int.self, forKey: .id)
-            name = try container.decode(String.self, forKey: .name)
-            icon = try container.decodeIfPresent(String.self, forKey: .icon)
-            bookCount =
-                try container.decodeIfPresent(Int.self, forKey: .bookCount)
-                ?? container.decodeIfPresent(Int.self, forKey: .numberOfBooks)
-            publicShelf = try container.decodeIfPresent(Bool.self, forKey: .publicShelf)
-        }
-    }
-
     private struct GrimmoryMagicShelfSummary: Decodable {
         let id: Int
         let name: String
     }
 
-    func fetchShelfSummaries() async throws -> [GrimmoryShelfSummary] {
+    func fetchShelfSummaries() async throws -> [GrimmoryShelf] {
         let request = try makeRequest(path: "/api/v1/shelves")
         let (data, response) = try await performAuthorizedRequest(request)
         guard response.statusCode == 200 else {
             throw ProviderError.serverError("Shelf discovery returned HTTP \(response.statusCode)")
         }
-        return try JSONDecoder().decode([GrimmoryShelfSummary].self, from: data)
+        return try JSONDecoder().decode([GrimmoryShelf].self, from: data)
     }
 
     private func fetchMagicShelfSummaries() async throws -> [GrimmoryMagicShelfSummary] {

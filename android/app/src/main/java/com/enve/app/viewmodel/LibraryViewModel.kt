@@ -33,14 +33,13 @@ import com.enve.core.data.model.TitleDisplayMode
 import com.enve.core.data.model.toShallowBook
 import com.enve.core.data.remote.ConnectionScope
 import com.enve.app.data.paging.AudiobookshelfBooksPagingSource
-import com.enve.app.data.paging.BookOrbitBooksPagingSource
+import com.enve.app.data.paging.LibraryApiBooksPagingSource
 import com.enve.app.data.paging.GrimmoryBooksPagingSource
 import com.enve.app.data.paging.KomgaBooksPagingSource
 import com.enve.app.data.paging.OpdsBooksPagingSource
 import com.enve.app.data.metadata.LibraryMetadataRefreshRepository
 import com.enve.app.data.repository.AggregatorRepository
 import com.enve.audiobookshelf.AudiobookshelfRepository
-import com.enve.bookorbit.BookOrbitRepository
 import com.enve.app.data.repository.GrimmoryAppRepository
 import com.enve.komga.KomgaRepository
 import com.enve.app.data.repository.LibraryCacheRepository
@@ -116,7 +115,6 @@ class LibraryViewModel @Inject constructor(
     private val absRepository: AudiobookshelfRepository,
     private val opdsRepository: OpdsRepository,
     private val storytellerRepository: StorytellerRepository,
-    private val bookOrbitRepository: BookOrbitRepository,
     private val libraryListResolver: LibraryListResolver,
     private val aggregatorRepository: AggregatorRepository,
     private val libraryCacheRepository: LibraryCacheRepository,
@@ -412,7 +410,7 @@ class LibraryViewModel @Inject constructor(
                 BookSource.GRIMMORY -> bookloreBooksSource(resolved, inputs)
                 BookSource.KOMGA -> komgaBooksSource(resolved, inputs)
                 BookSource.AUDIOBOOKSHELF -> absBooksSource(resolved, inputs)
-                BookSource.BOOKORBIT -> bookOrbitBooksSource(resolved)
+                BookSource.ENVE_LIBRARY, BookSource.BOOKORBIT -> libraryApiBooksSource(resolved)
                 BookSource.OPDS -> opdsBooksSource(resolved, inputs)
                 BookSource.STORYTELLER -> storytellerBooksSource(resolved, inputs)
                 else -> if (resolved == null) emptySource() else legacyAggregatorSource(resolved, inputs)
@@ -420,16 +418,11 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    private fun bookOrbitBooksSource(resolved: ResolvedSelection): PagingSource<Int, Book> {
-        val rawId = resolved.compositeLibraryId?.substringAfter("::", missingDelimiterValue = resolved.compositeLibraryId)
-            ?.takeIf { it.isNotBlank() }
-        return BookOrbitBooksPagingSource(
-            repository = bookOrbitRepository,
-            params = BookOrbitBooksPagingSource.Params(
-                connectionId = resolved.connectionId,
-                libraryId = rawId,
-            ),
-        )
+    private fun libraryApiBooksSource(resolved: ResolvedSelection): PagingSource<Int, Book> {
+        val rawId = resolved.compositeLibraryId?.substringAfter("::", missingDelimiterValue = resolved.compositeLibraryId).orEmpty()
+        return LibraryApiBooksPagingSource { page, size ->
+            aggregatorRepository.getBooks(libraryId = "${resolved.connectionId}::$rawId", page = page, size = size)
+        }
     }
 
     private fun opdsBooksSource(resolved: ResolvedSelection, inputs: PagerInputs): PagingSource<Int, Book> {

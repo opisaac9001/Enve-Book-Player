@@ -52,6 +52,7 @@ class EpubCfiTest {
         locations: JsonObject,
         highlight: String? = null,
         before: String? = null,
+        after: String? = null,
     ) = buildJsonObject {
         put("href", "OEBPS/text/ch1.xhtml")
         put("locations", locations)
@@ -59,6 +60,7 @@ class EpubCfiTest {
             put("text", buildJsonObject {
                 put("highlight", highlight)
                 if (before != null) put("before", before)
+                if (after != null) put("after", after)
             })
         }
     }
@@ -170,6 +172,33 @@ class EpubCfiTest {
 
         assertEquals("epubcfi(/6/4[c1]!/4/2[ch1]/6/3:1)", cfi(afterBold, document))
         assertEquals("epubcfi(/6/4[c1]!/4/2[ch1]/6/1:8)", cfi(afterEmoji, document))
+    }
+
+    @Test
+    fun identicalParagraphsRoundTripAtTheirChapterPositionInsteadOfTheBookFraction() {
+        val paragraph = "The same repeated sentence with enough words for a full visible quotation. "
+        val doc = document("<html><body>" + "<p>$paragraph</p>".repeat(10) + "</body></html>")
+        for (number in listOf(1, 4, 8)) {
+            val original = "epubcfi(/6/4[c1]!/2/${number * 2}/1:4)"
+            val point = requireNotNull(doc.resolve(requireNotNull(EpubCfi.parse(original)).local))
+            val location = EpubCfi.readiumLocator(point, doc, "OEBPS/text/ch1.xhtml", 0.97, emptySet())
+            assertEquals(original, cfi(location, doc))
+        }
+    }
+
+    @Test
+    fun quoteContextBeatsDistanceAndOnlyResourceProgressionBreaksATie() {
+        val repeated = "Repeated quote"
+        val doc = document("<html><body><p>Alpha $repeated one</p><p>Bravo $repeated two</p></body></html>")
+        val end = buildJsonObject { put("progression", 0.95) }
+        val wholeBook = buildJsonObject { put("totalProgression", 0.95) }
+        val first = "epubcfi(/6/4[c1]!/2/2/1:6)"
+        val second = "epubcfi(/6/4[c1]!/2/4/1:6)"
+        assertEquals(first, cfi(locator(end, repeated, before = "Alpha"), doc))
+        assertEquals(first, cfi(locator(end, repeated, after = "one"), doc))
+        assertEquals(first, cfi(locator(wholeBook, repeated), doc))
+        assertEquals(second, cfi(locator(end, repeated), doc))
+        assertEquals(second, cfi(locator(end, repeated, before = "Changed"), doc))
     }
 
     @Test

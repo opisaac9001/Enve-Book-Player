@@ -41,6 +41,8 @@ enum AppAuthRedirectURI {
     static let grimmoryNewScheme = "grimmory"
 
     static let grimmoryEnveSpecific = "enveapp://oauth/grimmory"
+    static let enveLibraryScheme = "com.enve.library"
+    static let enveLibrary = "\(enveLibraryScheme)://oauth2-callback"
     static let bookOrbit = "bookorbit://oauth2-callback"
     static let bookOrbitScheme = "bookorbit"
 

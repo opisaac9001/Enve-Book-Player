@@ -38,6 +38,44 @@ final class ValidatedConnectionLoginDelegate: UnifiedLoginDelegate {
         return try await validatedConnection(from: tempConnection)
     }
 
+    func authenticateWithOIDC(
+        serverURL: String, redirectURIOverride: String?, customHeaders: [String: String]?
+    ) async throws -> ServerConnection {
+        let source = ServerConnection(
+            name: defaultName, url: normalizedURL(serverURL), type: providerType,
+            isConnected: false, customHeaders: customHeaders, authMode: .sso
+        )
+        return try await authenticateLibrary(source)
+    }
+
+    func authenticateLibrary(_ source: ServerConnection) async throws -> ServerConnection {
+        guard source.type == .enveLibrary, let url = URL(string: source.url) else { throw ProviderError.invalidURL }
+        try EnveProvenance.checkServerAddress(source.url)
+        let client = EnveLibrarySession(
+            apiBase: url.appendingPathComponent("api/v1"), session: profileSession.networkSession, headers: source.customHeaders
+        )
+        let key = EnveLibrarySession.refreshKey(for: source.id)
+        let previous = profileSession.legacyKeychain.get(key)
+        let result = try await client.signInWithOIDC(expectedUserID: source.userId) { url, scheme in
+            try await self.profileSession.oauth.browserCallback(authURL: url, callbackScheme: scheme)
+        }
+        guard let user = result.user, profileSession.legacyKeychain.get(key) == previous else {
+            client.logout(result.refreshToken)
+            throw CancellationError()
+        }
+        profileSession.legacyKeychain.set(result.refreshToken, key: key)
+        if let previous, previous != result.refreshToken { client.logout(previous) }
+        var connection = source
+        connection.authMode = .sso
+        connection.password = nil
+        connection.token = result.accessToken
+        connection.userId = String(user.id)
+        connection.username = user.username
+        connection.isConnected = true
+        connection.lastVerified = Date()
+        return connection
+    }
+
     func authenticateWithToken(serverURL: String, token: String, customHeaders: [String: String]?) async throws -> ServerConnection {
         let tempConnection = ServerConnection(
             name: defaultName,

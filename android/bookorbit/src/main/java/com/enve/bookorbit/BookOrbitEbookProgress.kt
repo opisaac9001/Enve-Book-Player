@@ -70,12 +70,24 @@ internal fun bookOrbitEbookSnapshot(
 internal fun BookOrbitFileProgressDto.toEbookSnapshot(fileId: Int): SyncSnapshot? {
     val textAt = bookOrbitDateMillis(textPositionUpdatedAt)
     val text = bookOrbitEbookSnapshot(cfi, percentage, textAt, fileId)
+    if (pageNumber != null && pageNumber > 0) {
+        return SyncSnapshot(
+            percentage = ((percentage ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f),
+            locatorJson = buildJsonObject {
+                put("providerFileId", fileId.toString())
+                put("page", pageNumber)
+                textAt?.let { put("observedAt", it) }
+            }.toString(),
+            updatedAt = textAt,
+            source = BookSource.BOOKORBIT.displayName,
+        )
+    }
     val narrationAt = bookOrbitDateMillis(narrationUpdatedAt)
         ?.takeIf { textAt == null || it >= textAt } ?: return text
     val section = mediaOverlaySectionIndex?.takeIf { it >= 0 } ?: return text
     val fragment = mediaOverlayFragment?.substringAfterLast('#')?.takeIf { it.isNotBlank() } ?: return text
     val time = positionSeconds?.takeIf { it.isFinite() && it >= 0.0 }?.let { (it * 1000).roundToLong() }
-    val snapshot = bookOrbitEbookSnapshot(cfi, percentage, narrationAt, fileId) ?: return text
+    val snapshot = bookOrbitEbookSnapshot(cfi, narrationPercentage ?: percentage, narrationAt, fileId) ?: return text
     return snapshot.copy(
         locatorJson = bookOrbitEpubLocator(
             snapshot.epubCfi, snapshot.percentage, fileId, narrationAt,

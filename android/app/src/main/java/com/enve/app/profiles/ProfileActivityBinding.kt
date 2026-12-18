@@ -28,6 +28,9 @@ class ProfileActivityBinding private constructor(
     var retired = false
         private set
     private val registration = lifecycle.register(runtime.profileId) { retire() }
+    private val reader = activity.intent.getStringExtra("bookId")?.let { id ->
+        runtime.component.epubBridgeCheckpointStore().holdReader(id, activity.intent.getStringExtra("connectionId"))
+    }
 
     private suspend fun retire() = withContext(Dispatchers.Main.immediate) {
         if (retired) return@withContext
@@ -48,6 +51,7 @@ class ProfileActivityBinding private constructor(
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        reader?.close()
         registration.close()
     }
 

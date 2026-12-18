@@ -419,3 +419,13 @@ Temporary narration books, their source folder and cached library entries, the t
 - AuthBrowserCallbackTest and OAuthCallbackIntentFilterTest passed on the Bigme (2 tests). Android debug and minified release builds passed, and all 194 app unit tests passed with no new warnings. The installed debug APK hash matched the final build.
 - iOS already uses the native callback. Callback state/code validation and enabled-provider selection were tightened, and authorization-endpoint query items are preserved. Swift parsing passed. The iOS build and live UI test remain blocked by existing Booklore access-control compile errors; approval to repair those unrelated files is pending.
 - The live identity provider was Authentik. Pocket-ID and an expired-token refresh were not exercised.
+
+## Reading tools and automatic resume
+
+- Open a downloaded EPUB and choose Appearance → Reader Studio. Save a custom theme and a reading profile. Change spacing, fonts, page indicators, photo opacity, the ruler and dialogue tint. Reopen the book and check persistence. Test both reader engines and reset appearance.
+- Open Book insights from the book page. Adjust reading speed and check the chapter estimates. In Reading plan, change the time budget, reveal titles and expand a chapter to study a word.
+- In Word explorer, search for a spelling, compare book and library frequencies, drag the rank chart, save a word and review its flashcard. Verify offline lookup before choosing an online lookup.
+- In Journal → Library insights, analyze downloaded EPUBs in two languages. Cancel and resume the scan. Compare authors, decades and series, then change the preferred difficulty. Clear saved analyses and confirm downloads and vocabulary remain.
+- In Settings → Library & reading → Dictionaries, install a pack, check an offline definition and remove it. Cancel a second download midway. Verify that another profile has separate dictionaries and reading data.
+- Enable Reopen last book under Home & appearance. Check a cold launch, a direct link, a locked profile and an unavailable book. Verify that audio never starts automatically.
+- In Playback settings, change the interruption and pause rewind intervals. Test an audio interruption, a short pause, a long pause, a manual seek while paused and a book change. Check that resuming rewinds at most once.

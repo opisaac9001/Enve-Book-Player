@@ -176,11 +176,11 @@ enum SiriAudiobookService {
             && session.localStorage.isAudiobookDownloaded(book, downloadedIds: downloadedIDs)
     }
 
-    private static func startPlayback(_ book: Book, session: ProfileSession) async throws {
+    static func startPlayback(_ book: Book, session: ProfileSession) async throws {
         guard !session.isRetired, permittedSession() === session else { throw SiriAudiobookError.audiobookUnavailable }
         let playback = session.playback.composition.controller
         let initialSnapshot = playback.snapshot
-        if initialSnapshot.currentBook?.stableId == book.stableId, initialSnapshot.isLoaded {
+        if initialSnapshot.currentBook?.uniqueId == book.uniqueId, initialSnapshot.isLoaded {
             if !initialSnapshot.isPlaying {
                 playback.play()
             }
@@ -193,7 +193,7 @@ enum SiriAudiobookService {
         while Date() < deadline {
             guard !session.isRetired, permittedSession() === session else { throw SiriAudiobookError.audiobookUnavailable }
             let snapshot = playback.snapshot
-            if snapshot.currentBook?.stableId == book.stableId,
+            if snapshot.currentBook?.uniqueId == book.uniqueId,
                 snapshot.isLoaded,
                 !snapshot.isLoading
             {

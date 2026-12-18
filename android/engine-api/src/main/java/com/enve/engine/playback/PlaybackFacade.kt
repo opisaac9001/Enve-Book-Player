@@ -39,6 +39,8 @@ data class PlaybackQueueItem(
     val groupKey: String? = null,
 )
 
+data class PlaybackStop(val bookKey: String, val positionMs: Long)
+
 interface PlaybackFacade {
     val transport: StateFlow<PlaybackTransport>
     val nowPlaying: StateFlow<NowPlaying?>
@@ -46,6 +48,9 @@ interface PlaybackFacade {
     val queue: StateFlow<List<PlaybackQueueItem>>
 
     val errors: SharedFlow<String>
+    val stopsReached: SharedFlow<PlaybackStop>
+
+    fun armStops(bookKey: String, positionsMs: List<Long>)
 
     fun open(book: Book)
     fun open(book: Book, positionMs: Long)

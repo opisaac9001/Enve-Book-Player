@@ -8,6 +8,8 @@ import WidgetKit
 struct EnveBookWidgetsBundle: WidgetBundle {
     var body: some Widget {
         ContinueListeningWidget()
+        BookCoverWidget()
+        BookshelfWidget()
         BookLockScreenWidget()
         BookTTSLiveActivity()
     }

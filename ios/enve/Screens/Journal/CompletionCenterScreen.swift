@@ -8,6 +8,10 @@ struct CompletionCenterScreen: View {
 
     @State private var snapshot = JournalCompletionSnapshot.empty
     @State private var loaded = false
+    #if os(iOS)
+    @Environment(\.profileSession) private var session
+    @State private var reflection: Book?
+    #endif
 
     private static let refreshSignal: AnyPublisher<Void, Never> = Publishers.Merge(
         NotificationCenter.default.publisher(for: .bookStoreDidChange).map { _ in () },
@@ -45,6 +49,12 @@ struct CompletionCenterScreen: View {
         .background(HearthBackground())
         .hearthBackBar()
         .toolbarBackground(.hidden, for: .navigationBar)
+        #if os(iOS)
+        .sheet(item: $reflection) { book in
+            let active = session ?? .owner
+            ReaderClosingPage(book: book, defaults: active.defaults).enveEnvironment(session: active)
+        }
+        #endif
         .task { await load() }
         .onReceive(Self.refreshSignal) { _ in
             Task { await load() }
@@ -82,6 +92,18 @@ struct CompletionCenterScreen: View {
                         CompletionHistoryRow(entry: entry)
                     }
                     .buttonStyle(PressableStyle())
+
+                    #if os(iOS)
+                    Button { reflection = entry.book } label: {
+                        Label("Closing thoughts", systemImage: "book.closed")
+                            .font(.hearthUI(14, weight: .medium))
+                            .foregroundStyle(hearth.ember)
+                            .frame(minHeight: 44)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 86)
+                    }
+                    .accessibilityLabel("Closing thoughts for \(entry.book.title)")
+                    #endif
 
                     if entry.id != snapshot.recentlyFinished.last?.id {
                         Rectangle()

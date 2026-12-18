@@ -60,6 +60,7 @@ struct AdminStorytellerShelfMembershipScreen: View {
                 availableSection
             }
         }
+        .hearthSearch(text: $search, prompt: "Search Storyteller books", enabled: model.hasLoaded)
         .task {
             await model.load(connection: connection)
         }
@@ -110,7 +111,6 @@ struct AdminStorytellerShelfMembershipScreen: View {
     @ViewBuilder
     private var availableSection: some View {
         Overline("Add books")
-        searchField
         if matchingBooks.isEmpty {
             SourcesCard {
                 AdminEmptyText(
@@ -224,25 +224,4 @@ struct AdminStorytellerShelfMembershipScreen: View {
         .accessibilityLabel(label)
     }
 
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14))
-                .foregroundStyle(hearth.textTertiary)
-            TextField("Search Storyteller books", text: $search)
-                .font(.hearthUI(15))
-                .foregroundStyle(hearth.text)
-                .autocorrectionDisabled()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background {
-            RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                .fill(hearth.bgElevated)
-                .overlay {
-                    RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                        .strokeBorder(hearth.hairline, lineWidth: 1)
-                }
-        }
-    }
 }

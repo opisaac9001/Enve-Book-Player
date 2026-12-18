@@ -1,6 +1,6 @@
 # Hardcover integration
 
-Hardcover is a reading-tracking destination, independent of the library provider. Enve uses the GraphQL API at `https://api.hardcover.app/v1/graphql`. The API token stays in Keychain and is sent in the Authorization header. Connect through Hardcover → Connect Hardcover; the connection screen also exposes the reading-progress sync switch.
+Hardcover supports library comparison and reading tracking, independent of the library provider. Enve uses the GraphQL API at `https://api.hardcover.app/v1/graphql`. The API token stays in Keychain and is sent in the Authorization header. Connect through Hardcover → Connect Hardcover; the connection screen also exposes the reading-progress sync switch.
 
 ## Ownership
 
@@ -32,6 +32,25 @@ All requests share per-account pacing, including GraphQL root-field cost and ser
 The goal UI edits an active annual `book` goal. Use `insert_goal(object:)` or `update_goal(id:, object:)` with the complete `GoalInput`; preserve conditions, dates, description, and privacy on update. Display the server's goal progress rather than counting every finished book regardless of conditions. Goal mutation errors remain visible in the editor.
 
 Reviews use `UserBookUpdateInput.review_markdown`, passed as GraphQL variables. Profile counts use `followed_users_count` and `followers_count`.
+
+## Comparing libraries
+
+Open Hardcover → Compare libraries to scan the current profile. This reads the local catalog and pages through Hardcover shelf entries, reads and custom lists. The preview makes no server changes. The existing progress tracker has its own switch. Automatic comparison and automatic filling start off and have separate controls. Opening the hub can trigger a scan when enabled. There is no periodic system background job.
+
+Match by saved link, Hardcover ID or slug, ISBN or ASIN, then exact normalized title and author. Review conflicting identifiers, different narrators or lengths and ambiguous editions before linking. Reject incorrect pairs or unlink the book. The iOS scan looks up Grimmory catalog identifiers for active servers when available.
+
+Choose rules independently for reading status, rating and progress. The default proposes missing values only. Newest needs usable progress timestamps on both sides. Automatic writes require an approved link, a missing value, a supported direction and no warnings. Completed reads and rereads need special care. An explicit finish can set today's date. History retains Hardcover read dates separately from playback statistics.
+
+Grimmory accepts reading, finished and abandoned on compatible single-format records. Enve Library also supports paused. Enve preserves existing ebook locators, active playback and shared-format positions. A fractional Hardcover rating stays visible without rounding it into a whole-star provider. Review changes before confirming. Retry rechecks the current state. Undo is limited to reversible changes whose recorded new value still matches.
+
+Reading history & discovery keeps a local archive, including rereads, annual summaries, goals, series gaps, wish lists and availability. Custom lists appear as dynamic collections in this screen. They do not create server shelves. Enable alerts for newly available wanted or listed books after the first scan. Friends’ picks use ratings from followed accounts. Private notes stay on this device. Publishing requires separate confirmation and makes the entire Hardcover book entry private. A changed remote review requires another decision.
+
+### Verification with test accounts
+
+1. Scan with two servers, a duplicate format, an ambiguous title and a reread. Verify no mutations. Reject a match and confirm it stays rejected after relaunch.
+2. Approve one match. Confirm a supported rating, refresh both libraries and verify the result. Change a value elsewhere before applying another preview and check that Enve skips the stale change.
+3. Test a reversible edit and an interrupted write. Check history, retry and undo. Verify unsupported directions and protected progress remain blocked.
+4. Check account isolation, offline history and a wanted book added between scans. Test review conflicts and privacy only on a designated private test entry.
 
 ## API reference and verification
 

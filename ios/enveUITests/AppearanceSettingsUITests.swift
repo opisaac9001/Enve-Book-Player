@@ -47,7 +47,7 @@ final class AppearanceSettingsUITests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 30))
         settings.tap()
-        let experience = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Playback & experience")).firstMatch
+        let experience = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Appearance & navigation")).firstMatch
         XCTAssertTrue(experience.waitForExistence(timeout: 30))
         experience.tap()
         let appearance = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Appearance")).firstMatch

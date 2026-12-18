@@ -102,6 +102,7 @@ struct HardcoverShelfScreen: View {
                                 .foregroundStyle(hearth.text)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
+                            HardcoverAvailabilityBadge(bookID: userBook.book.id)
                             Text(userBook.book.authorDisplay)
                                 .font(.hearthCaption)
                                 .foregroundStyle(hearth.textSecondary)

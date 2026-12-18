@@ -113,7 +113,7 @@ class PlayerProgressService @Inject constructor(
             duration = durationSec.takeIf { it > 0L } ?: cached.duration,
         )
         if (serverSync.isEnabled && book.source != com.enve.core.data.model.BookSource.LOCAL && !openProgress.shouldHoldPush(book)) {
-            val existing = pending.get(book.id, book.source.name, book.connectionId.orEmpty())
+            val existing = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), "AUDIOBOOK")
             pending.upsert(com.enve.core.data.local.PendingProgressPush(
                 bookId = book.id,
                 source = book.source.name,

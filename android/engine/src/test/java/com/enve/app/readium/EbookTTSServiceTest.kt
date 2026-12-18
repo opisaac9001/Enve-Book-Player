@@ -1,5 +1,8 @@
 package com.enve.app.readium
 
+import com.enve.app.readium.pronunciation.PronunciationMatcher
+import com.enve.app.readium.pronunciation.PronunciationRule
+import com.enve.app.readium.pronunciation.SpokenText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -13,7 +16,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EbookTTSServiceTest {
-    private class Playback(scope: CoroutineScope, maxInputLength: Int = 4_000, holdsSpeech: Boolean = false) {
+    private class Playback(
+        scope: CoroutineScope,
+        maxInputLength: Int = 4_000,
+        holdsSpeech: Boolean = false,
+        pronounce: (String) -> SpokenText = { SpokenText(it) },
+    ) {
         val spoken = mutableListOf<Pair<String, String>>()
         val prepared = mutableListOf<String>()
         val failures = mutableListOf<String>()
@@ -30,6 +38,7 @@ class EbookTTSServiceTest {
             prepareSpeech = prepared::add,
             pauseSpeech = { holdsSpeech },
             resumeSpeech = { resumes++; holdsSpeech },
+            pronounce = pronounce,
         ).also { it.setReady(true) }
 
         fun start(vararg text: String) {
@@ -292,5 +301,81 @@ class EbookTTSServiceTest {
         playback.service.onDone(playback.spoken.single().second)
         assertFalse(playback.service.state.value.active)
         assertTrue(playback.failures.isEmpty())
+    }
+
+    private val nasa = PronunciationMatcher(listOf(PronunciationRule(written = "NASA", spoken = "Nasa space agency")))
+
+    @Test
+    fun pronunciationsAreSpokenWhileThePassageKeepsTheSourceText() = runBlocking {
+        val playback = Playback(this, pronounce = nasa::speak)
+        playback.start("NASA launched today.")
+        yield()
+        val id = playback.spoken.single().second
+        assertEquals("Nasa space agency launched today.", playback.spoken.single().first)
+        playback.service.onStart(id)
+        assertEquals("NASA launched today.", playback.service.state.value.passage)
+        playback.service.stop()
+    }
+
+    @Test
+    fun chunksAreCutInSpokenTextAndMappedBackToSourceRanges() = runBlocking {
+        val playback = Playback(this, maxInputLength = 20, pronounce = nasa::speak)
+        playback.start("NASA launched today.")
+        yield()
+        val first = playback.spoken.single()
+        assertEquals("Nasa space agency ", first.first)
+        playback.service.onStart(first.second)
+        assertEquals("NASA", playback.service.state.value.passage)
+
+        playback.service.onDone(first.second)
+        val second = playback.spoken.last()
+        assertEquals("launched today.", second.first)
+        playback.service.onStart(second.second)
+        assertEquals("launched today.", playback.service.state.value.passage)
+        playback.service.stop()
+    }
+
+    @Test
+    fun literalParagraphsAreNeverRewritten() = runBlocking {
+        val playback = Playback(this, pronounce = nasa::speak)
+        val paragraphs = listOf(EbookTTSParagraph("NASA", literal = true)).iterator()
+        playback.service.start { if (paragraphs.hasNext()) paragraphs.next() else null }
+        yield()
+        assertEquals("NASA", playback.spoken.single().first)
+        playback.service.stop()
+    }
+
+    @Test
+    fun refreshingPronunciationsResumesFromTheSameSourceWord() = runBlocking {
+        var matcher = PronunciationMatcher.Empty
+        val playback = Playback(this, pronounce = { matcher.speak(it) })
+        playback.start("NASA launched today.")
+        yield()
+        val id = playback.spoken.single().second
+        playback.service.onStart(id)
+        playback.service.onRangeStart(id, 5)
+
+        matcher = nasa
+        playback.service.refreshPronunciations()
+        assertEquals("launched today.", playback.spoken.last().first)
+        playback.service.onStart(playback.spoken.last().second)
+        assertEquals("launched today.", playback.service.state.value.passage)
+        playback.service.stop()
+    }
+
+    @Test
+    fun refreshingPronunciationsWhilePausedWaitsForResume() = runBlocking {
+        var matcher = PronunciationMatcher.Empty
+        val playback = Playback(this, pronounce = { matcher.speak(it) })
+        playback.start("NASA launched today.")
+        yield()
+        playback.service.pause()
+        matcher = nasa
+        playback.service.refreshPronunciations()
+        assertEquals(1, playback.spoken.size)
+
+        playback.service.resume()
+        assertEquals("Nasa space agency launched today.", playback.spoken.last().first)
+        playback.service.stop()
     }
 }

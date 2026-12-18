@@ -33,8 +33,6 @@ struct CrossProviderHistoryMatchScreen: View {
                 Text("Earlier sessions upload only when this ABS account already has newer progress for that book.")
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.textTertiary)
-                TextField("Search ABS books", text: $query)
-                    .textFieldStyle(.roundedBorder)
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.hearthCaption)
@@ -58,6 +56,7 @@ struct CrossProviderHistoryMatchScreen: View {
             }
             .padding(.horizontal, 20)
             .hearthPresentationBackground()
+            .hearthSearch(text: $query, prompt: "Search ABS books", aboveMantel: false)
             .navigationTitle("Link listening history")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

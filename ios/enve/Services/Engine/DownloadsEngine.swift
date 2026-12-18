@@ -571,9 +571,7 @@ final class DownloadsEngine {
         )
     }
 
-    /// Lists the series, saves its missing books as this profile's batch, then hands them to the per-book download one
-    /// at a time, in reading order. The run belongs to the engine, so it continues after the screen that started it is
-    /// gone, and the saved batch continues on the next launch. A cellular override lasts only for this session.
+    // The batch survives relaunch. Permission to use cellular data lasts only for this session.
     func downloadSeries(
         id: String,
         overrideCellular: Bool = false,

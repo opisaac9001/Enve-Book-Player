@@ -15,6 +15,7 @@ import com.enve.core.data.sync.AudiobookCheckpointOrder
 import com.enve.engine.playback.NowPlaying
 import com.enve.engine.playback.PlaybackFacade
 import com.enve.engine.playback.PlaybackQueueItem
+import com.enve.engine.playback.PlaybackStop
 import com.enve.engine.playback.PlaybackTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -25,16 +26,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 @Singleton
 class PlaybackFacadeImpl @Inject constructor(
@@ -55,8 +62,53 @@ class PlaybackFacadeImpl @Inject constructor(
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 4)
     override val errors: SharedFlow<String> = _errors.asSharedFlow()
 
+    private val armedStops = MutableStateFlow<Map<String, List<Long>>>(emptyMap())
+    private val _stopsReached = MutableSharedFlow<PlaybackStop>(extraBufferCapacity = 4)
+    override val stopsReached: SharedFlow<PlaybackStop> = _stopsReached.asSharedFlow()
+    @Volatile private var lastReached: PlaybackStop? = null
+
     init {
         audioManager.connect()
+    }
+
+    override fun armStops(bookKey: String, positionsMs: List<Long>) {
+        armedStops.update { armed ->
+            val positions = positionsMs.filter { it >= 0L }.distinct().sorted()
+            if (positions.isEmpty()) armed - bookKey else armed + (bookKey to positions)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun watchStops() {
+        armedStops.flatMapLatest { armed ->
+            if (armed.isEmpty()) {
+                emptyFlow()
+            } else {
+                combine(audioManager.state, nowPlaying) { state, now ->
+                    val key = now?.bookKey
+                    val reached = lastReached?.takeIf { it.bookKey == key && state.currentPositionMs >= it.positionMs - STOP_REARM_MS }
+                    lastReached = reached
+                    val target = key?.let { armed[it] }?.firstOrNull {
+                        it >= state.currentPositionMs - STOP_TOLERANCE_MS && it != reached?.positionMs
+                    }
+                    if (key == null || target == null || !state.isPlaying) null
+                    else Triple(key, target, ((target - state.currentPositionMs).coerceAtLeast(0L) / state.playbackSpeed.coerceAtLeast(0.1f).toDouble()).toLong())
+                }
+            }
+        }.collectLatest { pending ->
+            val (key, target, waitMs) = pending ?: return@collectLatest
+            delay(waitMs)
+            val state = audioManager.state.value
+            if (!state.isPlaying || nowPlaying.value?.bookKey != key || abs(state.currentPositionMs - target) > STOP_TOLERANCE_MS) return@collectLatest
+            audioManager.togglePlayPause()
+            val stop = PlaybackStop(key, target)
+            lastReached = stop
+            _stopsReached.tryEmit(stop)
+            armedStops.update { armed ->
+                val rest = armed[key].orEmpty() - target
+                if (rest.isEmpty()) armed - key else armed + (key to rest)
+            }
+        }
     }
 
     override val queue: StateFlow<List<PlaybackQueueItem>> = queueCoordinator.queue
@@ -186,6 +238,10 @@ class PlaybackFacadeImpl @Inject constructor(
             }
             .stateIn(scope, SharingStarted.WhileSubscribed(5000), null)
 
+    init {
+        scope.launch { watchStops() }
+    }
+
     override fun togglePlayPause() = audioManager.togglePlayPause()
 
     override suspend fun stop() {
@@ -212,3 +268,5 @@ class PlaybackFacadeImpl @Inject constructor(
 
 private const val STOP_CHECKPOINT_TIMEOUT_MS = 2_000L
 private const val STOP_CHECKPOINT_POLL_MS = 50L
+private const val STOP_TOLERANCE_MS = 1_500L
+private const val STOP_REARM_MS = 5_000L

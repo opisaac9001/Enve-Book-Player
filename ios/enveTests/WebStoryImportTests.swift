@@ -155,7 +155,10 @@ struct WebStoryImportTests {
     }
 
     @Test func chapterSelectionStartsAtThePastedChapter() {
-        let model = SourcesWebImportModel()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = SourcesWebImportModel(storage: ProfileStorageLocations(profileID: FamilyProfile.ownerID, documentsDirectory: root,
+            applicationSupportDirectory: root, cachesDirectory: root))
         let chapters = (0..<4).map { WebStoryChapter(title: "Chapter \($0)", url: URL(string: "https://example.com/chapter/\($0)")!) }
         model.accept(preview(chapters: chapters, current: 2))
         #expect(model.scope == .chapter)
@@ -164,7 +167,7 @@ struct WebStoryImportTests {
         #expect(model.chapters(for: .whole) == 0..<4)
         model.accept(preview(chapters: chapters, current: 0, isIndex: true))
         #expect(model.scope == .whole)
-        #expect(model.availableScopes == [.chapter, .whole])
+        #expect(model.availableScopes == [.chapter, .whole, .chosen])
         model.urlText = "https://example.com/another-story"
         #expect(model.preview == nil)
     }

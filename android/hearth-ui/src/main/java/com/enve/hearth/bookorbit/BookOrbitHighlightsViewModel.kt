@@ -137,7 +137,7 @@ class BookOrbitHighlightsViewModel @Inject constructor(
     }
 
     fun trash(highlight: BookOrbitHighlight) {
-        mutate(highlight, "Moved to the BookOrbit trash.") { connectionId ->
+        mutate(highlight, "Moved to the server trash.") { connectionId ->
             bookOrbit.trashHighlights(connectionId, listOf(highlight.id)) > 0
         }
     }
@@ -149,7 +149,7 @@ class BookOrbitHighlightsViewModel @Inject constructor(
     }
 
     fun deleteForever(highlight: BookOrbitHighlight) {
-        mutate(highlight, "Deleted from BookOrbit.") { connectionId ->
+        mutate(highlight, "Deleted from your server.") { connectionId ->
             bookOrbit.deleteHighlight(connectionId, highlight.id)
         }
     }
@@ -198,7 +198,7 @@ class BookOrbitHighlightsViewModel @Inject constructor(
                 _stats.update { it.copy(total = (it.total - 1).coerceAtLeast(0)) }
                 _notice.value = successMessage
             } else {
-                _notice.value = "BookOrbit rejected that change."
+                _notice.value = "The server rejected that change."
             }
         }
     }

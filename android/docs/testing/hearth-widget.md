@@ -4,7 +4,7 @@ Verified locally on Pixel 7a (Android 17), 2026-09-14.
 
 ## Behavior
 
-- One registered widget: **Your Hearth**. Existing audio-widget placements use the same receiver.
+- **Your Hearth** keeps its receiver, and existing audio-widget placements still use it. Book Cover and Bookshelf, described below, are separate widgets.
 - Shows the first book from `LibraryFacade.continueBooks`, in the same order as the app. Falls back to the first playable Up Next item. No fallback to arbitrary downloads, finished books, or the old snapshot.
 - When both sections are empty: **Light a new fire**.
 - Ebooks open their reader and show reading progress without audio controls. Linked/bundled ebooks resolve to the appropriate reading edition.
@@ -27,6 +27,20 @@ Debug and minified release builds passed with no errors or new warnings. The exi
 Device checks use Webster's dictionary EPUB, the full-cast Chamber of Secrets M4B, and the workspace's narrated Midnight EPUB, all with their own covers. Narration play/pause was verified against the actual media session, not just the icon. Reader routing for PDF/comics is instrumented-test coverage, not a full PDF/comic reading-session claim. Remote authenticated providers were not exercised in this pass.
 
 Midnight has narration for the prologue and first chapter, not the entire novel. Its library percentage switches between narration-relative progress during playback and text-relative progress during reading; this existing reader/progress behavior is not changed here. The widget mirrors the library value and labels read-along progress "complete" rather than implying that the percentage always means text pages read. Audio play/pause, 30-second skips in both directions, resume after an app restart, and 2×2 / 4×2 / 4×4 resizing were exercised on the Pixel. Up Next fallback is covered by unit tests.
+
+## Book Cover and Bookshelf widgets
+
+On a Pixel 7a, a temporary Android widget host displayed the existing Your Hearth widget alongside two Book Covers and a Bookshelf. With the local test ebook, pinning a title, relaunching Enve, tapping the cover and opening the book from the shelf all worked. The reader routing tests also exercised returning to Hearth.
+
+With a 160-second local M4B pinned, a tap started the stopped app process and resumed playback at eight seconds. Android’s media session reported the selected title and the expected changes for forward and backward skips, pause and resume. Opening the player showed the same paused position. The missing-art title stayed above the controls on the wide cover.
+
+- **Book Cover** starts at 1×1 and can be resized. It follows active playback or the last opened book. Search by title, author, narrator or series to pin a single book. The progress bar, percentage, remaining time, playback controls and open-player button are optional. Skip buttons need enough width. The open-player button appears when the selected book is loaded.
+- **Bookshelf** shows up to 12 books. Automatic mode includes the current book, recent books and the listening queue. Choose books to set a fixed order. The number of visible books depends on the widget size.
+- Tap a cover to play or pause that audiobook, open the reader or toggle an active narration. When artwork is missing the widget shows the title. E-ink mode uses a black and white palette and square borders.
+- Each placement has its own settings for each profile. On Android 12 and later, use the launcher's edit action to change the selection after placement. Removing a widget clears its settings.
+- The widget publisher caches thumbnails inside the profile's storage and removes unused images. Reader taps look up the latest book in the active profile before opening it.
+
+Suggested checks: place each widget at its minimum and maximum sizes. Test pinning, reconfiguring, and removing books, both after a force-stop and after a reboot. Check audio, ebook, paired, and read-along taps, each with the app process killed first. Switch profiles and lock a profile. Delete a widget and add it again. Test e-ink mode, TalkBack, and a book without artwork. Run the new instrumented tests in `WidgetRoutingTest` and the `WidgetLibraryTest` unit tests.
 
 ## Contributor provenance
 

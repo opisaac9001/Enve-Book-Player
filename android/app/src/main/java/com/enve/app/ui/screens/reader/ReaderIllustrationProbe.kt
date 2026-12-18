@@ -70,9 +70,6 @@ object ReaderIllustrationProbe {
 
     fun readiumScript(cssX: Float, cssY: Float): String = "($SCRIPT)(document, $cssX, $cssY);"
 
-    fun foliateScript(cssX: Float, cssY: Float): String =
-        "window.enveReader.illustrationAt($cssX, $cssY, $SCRIPT);"
-
     fun parse(result: String?): ReaderIllustrationHit? {
         val raw = result?.trim().orEmpty()
         if (raw.isEmpty() || raw == "null" || raw == "undefined") return null

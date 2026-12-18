@@ -4,8 +4,22 @@ import SwiftData
 
 extension SwiftDataBookStore {
     func pagedBooks(offset: Int, limit: Int, mediaType: String?) async -> [Book] {
-        await read("pagedBooks", fallback: []) {
-            try await $0.fetchPaged(offset: offset, limit: limit, mediaType: mediaType)
+        await readInBackground("pagedBooks", fallback: []) { context in
+            var descriptor: FetchDescriptor<BookRecord>
+            if let mediaType {
+                descriptor = FetchDescriptor<BookRecord>(
+                    predicate: #Predicate { $0.mediaType == mediaType && !$0.isDeleted && !$0.isHidden },
+                    sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
+                )
+            } else {
+                descriptor = FetchDescriptor<BookRecord>(
+                    predicate: #Predicate { !$0.isDeleted && !$0.isHidden },
+                    sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
+                )
+            }
+            descriptor.fetchOffset = offset
+            descriptor.fetchLimit = limit
+            return try context.fetch(descriptor).compactMap { $0.toBook() }
         }
     }
 
@@ -164,24 +178,6 @@ extension SwiftDataBookStore {
 }
 
 extension SwiftDataBookStore.Worker {
-    func fetchPaged(offset: Int, limit: Int, mediaType: String?) throws -> [Book] {
-        var descriptor: FetchDescriptor<BookRecord>
-        if let mt = mediaType {
-            descriptor = FetchDescriptor<BookRecord>(
-                predicate: #Predicate { $0.mediaType == mt && !$0.isDeleted && !$0.isHidden },
-                sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
-            )
-        } else {
-            descriptor = FetchDescriptor<BookRecord>(
-                predicate: #Predicate { !$0.isDeleted && !$0.isHidden },
-                sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
-            )
-        }
-        descriptor.fetchOffset = offset
-        descriptor.fetchLimit = limit
-        return try modelContext.fetch(descriptor).compactMap { $0.toBook() }
-    }
-
     func fetchSortedPaged(
         offset: Int,
         limit: Int,

@@ -73,7 +73,7 @@ class LiveListeningPositionProgressTarget @Inject constructor(
                 check(cache.updateAudiobookCommand(book.uniqueKey, progress, position, finished, book.hideFromContinue, status, now) == 1) { "This copy is no longer in your library." }
                 val updated = reload(book)
                 if (route(updated) == ListeningPositionServerStatus.QUEUED) {
-                    val old = pending.get(book.id, book.source.name, book.connectionId.orEmpty())
+                    val old = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), AppMediaType.AUDIOBOOK.name)
                     pending.upsert(PendingProgressPush(book.id, book.source.name, book.connectionId.orEmpty(), "AUDIOBOOK",
                         progress, updated.isFinished, maxOf(now, (old?.createdAt ?: 0L) + 1)))
                 }
@@ -91,7 +91,7 @@ class LiveListeningPositionProgressTarget @Inject constructor(
         check(cache.updateReadingCommand(book.uniqueKey, progress, location.locatorFor(book), finished, status, now) == 1) { "This copy is no longer in your library." }
         val updated = reload(book)
         if (route(updated) == ListeningPositionServerStatus.QUEUED) {
-            val old = pending.get(book.id, book.source.name, book.connectionId.orEmpty())
+            val old = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), AppMediaType.EBOOK.name)
             pending.upsert(PendingProgressPush(book.id, book.source.name, book.connectionId.orEmpty(), AppMediaType.EBOOK.name,
                 progress, finished, maxOf(now, (old?.createdAt ?: 0L) + 1)))
         }
@@ -101,7 +101,7 @@ class LiveListeningPositionProgressTarget @Inject constructor(
     override suspend fun push(book: Book): ListeningPositionServerStatus {
         val route = route(book)
         if (route != ListeningPositionServerStatus.QUEUED) return route
-        val queued = pending.get(book.id, book.source.name, book.connectionId.orEmpty())
+        val queued = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), book.mediaType.name)
         val before = cache.getByCacheKey(book.uniqueKey)
         try {
             if (book.mediaType == AppMediaType.EBOOK) {
@@ -123,7 +123,7 @@ class LiveListeningPositionProgressTarget @Inject constructor(
         } catch (_: Exception) {
             return ListeningPositionServerStatus.QUEUED
         }
-        return if (pending.get(book.id, book.source.name, book.connectionId.orEmpty()) == null) ListeningPositionServerStatus.SAVED
+        return if (pending.get(book.id, book.source.name, book.connectionId.orEmpty(), book.mediaType.name) == null) ListeningPositionServerStatus.SAVED
             else ListeningPositionServerStatus.QUEUED
     }
 

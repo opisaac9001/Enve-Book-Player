@@ -15,7 +15,7 @@ Enve's original source is licensed under the OSI-approved GNU Affero General Pub
 ### Cleared for source publication with retained notices
 
 - The remote Swift packages have identifiable permissive licenses at their pinned revisions.
-- Foliate JS is pinned to commit `6b11e1744346f60504b727984f7d42f0fef3ab54`; its MIT notice and the zip.js BSD notice are embedded into the generated runtime bundle.
+- Foliate JS is pinned to commit `6b11e1744346f60504b727984f7d42f0fef3ab54`; see the [third-party notices](../../THIRD_PARTY_NOTICES.md) for the component licenses.
 - StoryAlign and its vendored ZIPFoundation copy retain MIT license files.
 - UnrarKit and the UnRAR source retain both applicable license files.
 - The Foliate PDF.js CMaps and standard fonts retain their component licenses.
@@ -80,7 +80,7 @@ Relevant published policies:
 
 ## Binary notice gap
 
-The current application bundle contains Foliate runtime notices and Readium font licenses. It does not contain a consolidated notice for Swift packages, libsmb2, UnRAR, FluidAudio's nested components, provider marks, or model downloads. There is no general acknowledgements screen in Settings.
+The Readium resource bundle includes its font licenses. It does not contain a consolidated notice for Swift packages, libsmb2, UnRAR, FluidAudio's nested components, provider marks, or model downloads. There is no general acknowledgements screen in Settings.
 
 Required remediation:
 

@@ -875,7 +875,7 @@ class AuthViewModel @Inject constructor(
                     }
                 }
 
-                BookSource.BOOKORBIT -> {
+                BookSource.ENVE_LIBRARY, BookSource.BOOKORBIT -> {
                     val normalizedUrl = normalizeUrl(current.serverUrl, current.urlScheme)
                     val validationError = validateServerUrl(normalizedUrl)
                     if (validationError != null) {
@@ -884,7 +884,7 @@ class AuthViewModel @Inject constructor(
                     }
                     stagePendingLoginHeaders(current.effectiveHeaders)
 
-                    when (val result = bookOrbitOidcFlow.start(normalizedUrl, current.effectiveHeaders)) {
+                    when (val result = bookOrbitOidcFlow.start(normalizedUrl, current.effectiveHeaders, current.selectedSource)) {
                         is com.enve.bookorbit.auth.BookOrbitOidcStart.Ready ->
                             _state.update {
                                 it.copy(
@@ -1014,7 +1014,8 @@ class AuthViewModel @Inject constructor(
         val isStorytellerCallback = scheme == "storyteller"
         val isAbsOauthCallback = scheme == "audiobookshelf" && host == "oauth"
         val isGrimmoryOauthCallback = scheme == "grimmory" || scheme == "booklore"
-        val isBookOrbitOauthCallback = scheme == "bookorbit" && host == "oauth2-callback" && path.isEmpty()
+        val isBookOrbitOauthCallback = (scheme == "bookorbit" || scheme == "com.enve.library") &&
+            host == "oauth2-callback" && path.isEmpty()
         val isSiloOauthCallback = scheme == "org.siloserver.silo" && host.isEmpty() && path == "/auth/callback"
 
         if (isSiloOauthCallback) {
@@ -1249,26 +1250,32 @@ class AuthViewModel @Inject constructor(
     private fun handleBookOrbitOauthCallback(uri: Uri) {
         viewModelScope.launch(loginContext()) {
             _state.update { it.copy(isLoading = true, error = null) }
-            when (val result = bookOrbitOidcFlow.completeCallback(uri)) {
+            val current = _state.value
+            val editing = current.editingConnectionId?.let { id ->
+                connectionRegistry.getConnectionsSync().firstOrNull { it.id == id }
+            }
+            when (val result = bookOrbitOidcFlow.completeCallback(uri, editing?.username)) {
                 is com.enve.bookorbit.auth.BookOrbitOidcCallback.Success -> {
                     val connState = _state.value.copy(
-                        selectedSource = BookSource.BOOKORBIT,
+                        selectedSource = result.source,
                         serverUrl = result.serverUrl,
                         username = result.username,
                         authMode = ConnectionAuthMode.SSO,
                     )
                     _state.update {
                         it.copy(
-                            selectedSource = BookSource.BOOKORBIT,
+                            selectedSource = result.source,
                             serverUrl = result.serverUrl,
                             username = result.username,
                             authMode = ConnectionAuthMode.SSO,
                         )
                     }
                     val connectionId = upsertConnectionForCurrentState(connState) { id ->
-                        bookOrbitOidcFlow.persistTokensForConnection(id, result.username)
+                        if (result.source == BookSource.ENVE_LIBRARY) {
+                            storePerConnectionCredentials(id, result.username, null)
+                        } else bookOrbitOidcFlow.persistTokensForConnection(id, result.username)
                     }
-                    prefs.setActiveBookSource(BookSource.BOOKORBIT)
+                    prefs.setActiveBookSource(result.source)
                     prefs.saveServerInfo(result.serverUrl, result.username)
                     prefs.setActiveConnectionId(connectionId)
                     repository.invalidateListCaches()
@@ -1277,13 +1284,14 @@ class AuthViewModel @Inject constructor(
                             isLoading = false,
                             isConnected = true,
                             password = "",
+                            editingConnectionId = null,
                             activeConnectionId = connectionId,
                             loginEpoch = it.loginEpoch + 1,
                         )
                     }
                 }
                 is com.enve.bookorbit.auth.BookOrbitOidcCallback.NoPending ->
-                    _state.update { it.copy(isLoading = false, error = "BookOrbit SSO callback received without a pending login. Try again.") }
+                    _state.update { it.copy(isLoading = false, error = "This sign-in has expired. Try again.") }
                 is com.enve.bookorbit.auth.BookOrbitOidcCallback.Failed ->
                     _state.update { it.copy(isLoading = false, error = result.message) }
             }
@@ -1837,6 +1845,10 @@ class AuthViewModel @Inject constructor(
             vault.put(CredentialVault.refreshTokenKey(connectionId), refreshToken)
         } else if (attempt?.accessToken != null) {
             vault.remove(CredentialVault.refreshTokenKey(connectionId))
+        }
+        if (attempt?.source == BookSource.ENVE_LIBRARY) {
+            vault.remove(CredentialVault.passwordKey(connectionId))
+            return
         }
         if (!password.isNullOrBlank()) {
             vault.put(CredentialVault.passwordKey(connectionId), password)

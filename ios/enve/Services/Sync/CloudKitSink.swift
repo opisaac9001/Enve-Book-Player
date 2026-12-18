@@ -6,7 +6,7 @@ enum CloudProgressEligibility {
         case .local, .smb, .webdav, .realdebrid, .torbox, .oneDrive:
             return true
         case .plex, .audiobookshelf, .jellyfin, .emby, .booklore, .komga, .kavita,
-            .opds, .storyteller, .bookOrbit, .silo:
+            .opds, .storyteller, .enveLibrary, .bookOrbit, .silo:
             return false
         }
     }

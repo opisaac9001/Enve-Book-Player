@@ -30,6 +30,9 @@ class EnveApplication : Application(), ImageLoaderFactory, Configuration.Provide
     lateinit var bookWidgetPublisher: com.enve.app.widgets.BookWidgetPublisher
 
     @Inject
+    lateinit var readingGoalReminders: com.enve.app.goals.ReadingGoalReminderScheduler
+
+    @Inject
     lateinit var workerFactory: HiltWorkerFactory
 
     override val workManagerConfiguration: Configuration

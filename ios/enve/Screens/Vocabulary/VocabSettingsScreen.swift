@@ -1,11 +1,17 @@
-import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct VocabSettingsScreen: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.mantelInset) private var mantelInset
 
-    @State private var prefs = LibraryDisplayPreferencesStore.shared.loadPreferences()
+    @Environment(\.profileSession) private var profileSession
+    @Environment(EnveEngine.self) private var engine
+    @State private var prefs = UserPreferences.default
+    @State private var export: VocabularyExport?
+    @State private var exporting = false
+    @State private var showingPacks = false
+    @State private var exportFailed = false
 
     var body: some View {
         ScrollView {
@@ -14,21 +20,23 @@ struct VocabSettingsScreen: View {
                     VocabBackGlyph()
                     VStack(alignment: .leading, spacing: 6) {
                         Overline("Vocabulary")
-                        Text("Behavior")
+                        Text("Study settings")
                             .font(.hearthScreenTitle)
                             .foregroundStyle(hearth.text)
+                            .accessibilityAddTraits(.isHeader)
                     }
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 24)
 
                 vocabCard {
-                    Overline("Lookups")
+                    Overline("While reading")
                     Toggle(
                         isOn: Binding(
                             get: { prefs.vocabAutoLogLookups },
                             set: {
-                                prefs.vocabAutoLogLookups = $0; vocabPersist()
+                                prefs.vocabAutoLogLookups = $0
+                                vocabPersist()
                             }
                         )
                     ) {
@@ -37,37 +45,47 @@ struct VocabSettingsScreen: View {
                             .foregroundStyle(hearth.text)
                     }
                     .tint(hearth.ember)
-                    Text("When on, every word you Define while reading is kept here on its own. When off, you choose each time.")
+                    Text("Save words automatically when you choose Define.")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                    Toggle("Offline dictionary only", isOn: $prefs.vocabOfflineOnly)
+                        .tint(hearth.ember)
+                        .onChange(of: prefs.vocabOfflineOnly) { vocabPersist() }
+                    Text("Use downloaded dictionaries for reader lookups and flashcards. When off, missing words may be sent to dictionaryapi.dev.")
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.textSecondary)
                 }
 
                 vocabCard {
-                    Overline("The review deck")
+                    Overline("Daily review")
 
                     HStack(spacing: 12) {
-                        Text("New cards per session")
+                        Text("New words per day")
                             .font(.hearthBody)
                             .foregroundStyle(hearth.text)
                         Spacer()
                         Text("\(prefs.studyDailyNewLimit)")
                             .font(.hearthUI(15, weight: .semibold).monospacedDigit())
                             .foregroundStyle(hearth.textSecondary)
-                        GlyphButton(systemImage: "minus", size: 36, glyphSize: 13, label: "Fewer new cards") {
+                        GlyphButton(systemImage: "minus", size: 44, glyphSize: 14, label: "Fewer new words") {
                             prefs.studyDailyNewLimit = max(0, prefs.studyDailyNewLimit - 5)
                             vocabPersist()
                         }
-                        GlyphButton(systemImage: "plus", size: 36, glyphSize: 13, label: "More new cards") {
+                        GlyphButton(systemImage: "plus", size: 44, glyphSize: 14, label: "More new words") {
                             prefs.studyDailyNewLimit = min(100, prefs.studyDailyNewLimit + 5)
                             vocabPersist()
                         }
                     }
+                    Text("Review up to 20 cards at a time. Due words come first.")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
 
                     Toggle(
                         isOn: Binding(
                             get: { prefs.studyShowSentenceFirst },
                             set: {
-                                prefs.studyShowSentenceFirst = $0; vocabPersist()
+                                prefs.studyShowSentenceFirst = $0
+                                vocabPersist()
                             }
                         )
                     ) {
@@ -81,7 +99,8 @@ struct VocabSettingsScreen: View {
                         isOn: Binding(
                             get: { prefs.studyShuffleQueue },
                             set: {
-                                prefs.studyShuffleQueue = $0; vocabPersist()
+                                prefs.studyShuffleQueue = $0
+                                vocabPersist()
                             }
                         )
                     ) {
@@ -91,7 +110,32 @@ struct VocabSettingsScreen: View {
                     }
                     .tint(hearth.ember)
 
-                    Text("Showing the sentence first hides the word behind a blank, which is better for recalling it in context.")
+                    Text("Recall the missing word in its sentence. Cards without a sentence show the word instead.")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                }
+                vocabCard {
+                    Overline("Bilingual reading")
+                    if ReaderTranslationSupport.current == .bilingual {
+                        QuietButton(title: "Language packs", systemImage: "translate") {
+                            showingPacks = true
+                        }
+                    }
+                    Text(translationGuidance)
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                vocabCard {
+                    Overline("Export")
+                    QuietButton(title: "Export for Anki", systemImage: "square.and.arrow.up") {
+                        Task {
+                            let snapshot = await engine.vocabulary.snapshot()
+                            export = VocabularyExport(entries: snapshot.entries, titles: snapshot.booksById.mapValues { $0.title })
+                            exporting = true
+                        }
+                    }
+                    Text("Save a text file with definitions, sentences, notes and book titles.")
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.textSecondary)
                 }
@@ -103,6 +147,31 @@ struct VocabSettingsScreen: View {
         .background(HearthBackground())
         .toolbar(.hidden, for: .navigationBar)
         .hearthInteractiveBack()
+        .onAppear { prefs = (profileSession ?? .owner).preferences.loadPreferences() }
+        .sheet(isPresented: $showingPacks) {
+            if #available(iOS 18.0, *), ReaderTranslationSupport.current == .bilingual {
+                LanguagePacks(defaults: (profileSession ?? .owner).defaults)
+                    .enveEnvironment()
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: export, contentType: .plainText, defaultFilename: "Enve Vocabulary.txt") { result in
+            if case .failure = result { exportFailed = true }
+            export = nil
+        }
+        .alert("Couldn’t export vocabulary", isPresented: $exportFailed) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private var translationGuidance: String {
+        switch ReaderTranslationSupport.current {
+        case .bilingual:
+            "Download languages before reading offline. Open Bilingual reading from the reader’s More menu."
+        case .selectionOnly:
+            "Bilingual reading and language packs require iOS 18 or later. You can still select text in a book and choose More → Translate."
+        case .unavailable:
+            "Bilingual reading and language packs require iOS 18 or later."
+        }
     }
 
     private func vocabCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -123,6 +192,6 @@ struct VocabSettingsScreen: View {
     }
 
     private func vocabPersist() {
-        LibraryDisplayPreferencesStore.shared.savePreferences(prefs)
+        (profileSession ?? .owner).preferences.savePreferences(prefs)
     }
 }

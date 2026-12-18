@@ -7,31 +7,33 @@ extension Notification.Name {
 
 enum BookStoreChangeNotifier {
     private static let coalesceWindow: TimeInterval = 0.5
-    nonisolated(unsafe) private static var lastPostedAt: Date = .distantPast
+    nonisolated(unsafe) private static var nextPostAt: Date = .distantPast
     nonisolated(unsafe) private static var pending = false
     nonisolated(unsafe) private static var quietDepth = 0
     nonisolated(unsafe) private static var deferredWhileQuiet = false
 
-    static func notify() {
+    private(set) static var catalogRevision = 0
+
+    static func notify(progressOnly: Bool = false) {
+        if !progressOnly { catalogRevision &+= 1 }
+        scheduleNotification()
+    }
+
+    private static func scheduleNotification() {
         guard quietDepth == 0 else {
             deferredWhileQuiet = true
             return
         }
+        guard !pending else { return }
         let now = Date()
-        if now.timeIntervalSince(lastPostedAt) >= coalesceWindow {
-            lastPostedAt = now
+        if now >= nextPostAt {
+            nextPostAt = now.addingTimeInterval(coalesceWindow)
             postNow()
-        } else if !pending {
+        } else {
             pending = true
-            let delay = max(0, coalesceWindow - now.timeIntervalSince(lastPostedAt))
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + nextPostAt.timeIntervalSince(now)) {
                 pending = false
-                guard quietDepth == 0 else {
-                    deferredWhileQuiet = true
-                    return
-                }
-                lastPostedAt = Date()
-                postNow()
+                scheduleNotification()
             }
         }
     }
@@ -44,11 +46,13 @@ enum BookStoreChangeNotifier {
 
     @MainActor
     static func endQuietPeriod() {
-        quietDepth = max(0, quietDepth - 1)
-        guard quietDepth == 0, deferredWhileQuiet else { return }
+        guard quietDepth > 0 else { return }
+        quietDepth -= 1
+        guard quietDepth == 0 else { return }
+        nextPostAt = Date().addingTimeInterval(coalesceWindow)
+        guard deferredWhileQuiet else { return }
         deferredWhileQuiet = false
-        lastPostedAt = Date()
-        postNow()
+        scheduleNotification()
     }
 
     private static func postNow() {

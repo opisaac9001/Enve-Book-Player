@@ -18,7 +18,7 @@ struct LibraryDisplayScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
+            overline: "Appearance & navigation",
             title: "Library display",
             subtitle: "Card style, title cleanup, subtitles, and grouping."
         ) {

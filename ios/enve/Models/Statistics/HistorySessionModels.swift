@@ -7,6 +7,7 @@ public enum HistorySource: String, Codable, Sendable {
     case plex
     case jellyfin
     case hardcover
+    case enveLibrary = "envelibrary"
     case bookOrbit = "bookorbit"
 }
 
@@ -101,15 +102,16 @@ public actor HistorySessionStore {
         _ remoteSessions: [HistorySession],
         connectionId: UUID,
         bookId: String,
-        mediaType: AppMediaType
+        mediaType: AppMediaType,
+        source: HistorySource = .bookOrbit
     ) async -> Int {
-        let prefix = "bookorbit:\(connectionId.uuidString):"
+        let prefix = "\(source.rawValue):\(connectionId.uuidString):"
         var sessions = mediaType == .audiobook
             ? await loadListeningSessions()
             : await loadReadingSessions()
         let previousRemoteIds = Set(
             sessions
-                .filter { $0.bookId == bookId && $0.source == .bookOrbit && $0.id.hasPrefix(prefix) }
+                .filter { $0.bookId == bookId && $0.source == source && $0.id.hasPrefix(prefix) }
                 .map(\.id)
         )
         let localSessions = sessions.filter { $0.bookId == bookId && $0.source == .local }
@@ -123,7 +125,7 @@ public actor HistorySessionStore {
         let importedIds = Set(imported.map(\.id))
 
         sessions.removeAll {
-            $0.bookId == bookId && $0.source == .bookOrbit && $0.id.hasPrefix(prefix)
+            $0.bookId == bookId && $0.source == source && $0.id.hasPrefix(prefix)
         }
         sessions.append(contentsOf: imported)
         sessions.sort { $0.endTime > $1.endTime }

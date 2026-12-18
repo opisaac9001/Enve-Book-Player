@@ -3,6 +3,7 @@ package com.enve.hearth.design
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +16,10 @@ import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,10 +57,25 @@ fun CoverTile(
     mediaType: AppMediaType? = null,
     progress: Float = 0f,
     isFinished: Boolean = false,
+    title: String? = null,
+    author: String? = null,
+    binding: CoverBinding = CoverBinding.Standard,
+    pressInteraction: InteractionSource? = null,
 ) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val shape = RoundedCornerShape(if (eink.sharpCorners) 0.dp else Hearth.Radius.Cover)
+    val aspectRatio = coverAspectRatio(mediaType)
+    val bound = aspectRatio < 1f
+    val lift = rememberCoverPressLift(pressInteraction)
+    val imageModel = model?.takeUnless { it is String && it.isBlank() }
+    var imageFailed by remember(imageModel) { mutableStateOf(false) }
+    val designed = !title.isNullOrBlank() && (imageModel == null || imageFailed)
+    val shadowElevation = when (binding) {
+        CoverBinding.Flat -> 3.dp
+        CoverBinding.Standard -> 10.dp
+        CoverBinding.Featured -> 14.dp
+    }
     val statusDescription = when {
         isFinished -> "Finished"
         progress > 0f -> "${(progress.coerceIn(0f, 1f) * 100).toInt()} percent complete"
@@ -66,9 +85,13 @@ fun CoverTile(
         .joinToString(", ")
         .takeIf(String::isNotEmpty)
 
-    val shaped = modifier
-        .aspectRatio(coverAspectRatio(mediaType))
-        .then(if (eink.suppressShadows) Modifier else Modifier.shadow(10.dp, shape, clip = false))
+    val shaped = Modifier
+        .coverFlight(model, title)
+        .then(modifier)
+        .aspectRatio(aspectRatio)
+        .coverPressLift(lift)
+        .coverBindingBehind(binding, bound, palette, eink)
+        .then(if (eink.suppressShadows) Modifier else Modifier.shadow(shadowElevation, shape, clip = false))
         .drawBehind {
             if (palette.decorated && !eink.active) {
                 val edge = (size.width * 0.03f).coerceIn(1.5.dp.toPx(), 4.dp.toPx())
@@ -88,6 +111,7 @@ fun CoverTile(
                 else -> Modifier.border(1.dp, palette.hairline, shape)
             },
         )
+        .coverSpine(binding, bound, eink)
         .then(
             if (coverDescription != null) {
                 Modifier.semantics(mergeDescendants = true) {
@@ -99,18 +123,34 @@ fun CoverTile(
         )
 
     Box(shaped, contentAlignment = Alignment.Center) {
-        Icon(
-            Icons.AutoMirrored.Outlined.MenuBook,
-            contentDescription = null,
-            tint = palette.textTertiary,
-        )
-        if (model != null) {
+        if (designed) {
+            DesignedCover(title.orEmpty(), author)
+        } else {
+            Icon(
+                Icons.AutoMirrored.Outlined.MenuBook,
+                contentDescription = null,
+                tint = palette.textTertiary,
+            )
+        }
+        if (imageModel != null) {
             val loader = LocalHearthImageLoader.current
-            val imageModel = rememberCoverImageModel(model)
+            val request = rememberCoverImageModel(imageModel)
             if (loader != null) {
-                AsyncImage(imageModel, null, loader, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(
+                    request, null, loader,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { imageFailed = false },
+                    onError = { imageFailed = true },
+                )
             } else {
-                AsyncImage(imageModel, null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(
+                    request, null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { imageFailed = false },
+                    onError = { imageFailed = true },
+                )
             }
         }
         if (isFinished) {

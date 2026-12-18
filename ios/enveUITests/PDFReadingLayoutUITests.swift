@@ -7,6 +7,113 @@ final class PDFReadingLayoutUITests: XCTestCase {
     }
 
     @MainActor
+    func testCurlCancelsAShortDragAndTurnsOncePerSwipeOrTap() throws {
+        let app = try launchPDFReader("curl-\(UUID().uuidString).pdf", pdf: Self.makeSixPagePDF())
+        defer { app.terminate() }
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+        openAppearance(app)
+        let curl = app.buttons["reader-page-turn-curl"].firstMatch
+        revealInAppearanceSheet(app, curl)
+        curl.tap()
+        dismissAppearance(app)
+
+        let window = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.62))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.77, dy: 0.61))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.35)
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+        turnPage(app, forward: true)
+        XCTAssertTrue(waitForStatus(app, "Page 2 of 6"))
+        tapEdge(app, trailing: false)
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+        tapEdge(app, trailing: true)
+        XCTAssertTrue(waitForStatus(app, "Page 2 of 6"))
+        turnPage(app, forward: false)
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+
+        openAppearance(app)
+        let standard = app.buttons["reader-page-turn-standard"].firstMatch
+        revealInAppearanceSheet(app, standard)
+        standard.tap()
+        dismissAppearance(app)
+    }
+
+    @MainActor
+    func testReaderControlsStayOpenUntilTapAway() throws {
+        let app = try launchPDFReader("controls-\(UUID().uuidString).pdf", pdf: Self.makeSixPagePDF())
+        defer { app.terminate() }
+        showChrome(app)
+        let more = app.buttons["Reader.MoreMenu"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertFalse(more.waitForNonExistence(timeout: 7))
+        more.tap()
+        let practice = app.buttons["Practice book"].firstMatch
+        XCTAssertTrue(practice.waitForExistence(timeout: 5))
+        XCTAssertFalse(practice.waitForNonExistence(timeout: 7))
+        attachScreenshot(app, name: "reader-menu-stays-open")
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.23)).tap()
+        XCTAssertTrue(practice.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(more.exists)
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(more.waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testPracticeBookKeepsTheActualReadingPosition() throws {
+        let app = try launchPDFReader("practice-\(UUID().uuidString).pdf", pdf: Self.makeSixPagePDF())
+        defer { app.terminate() }
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+        let more = app.buttons.matching(NSPredicate(format: "label == 'More' OR identifier == 'Reader.MoreMenu'")).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let practice = app.buttons["Practice book"].firstMatch
+        XCTAssertTrue(practice.waitForExistence(timeout: 5))
+        practice.tap()
+        let next = app.buttons["Next lesson"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        next.tap()
+        let hold = app.buttons["Hold my place"].firstMatch
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        hold.tap()
+        let back = app.buttons["Return to page 1"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let detour = app.descendants(matching: .any)["practice-detour"].firstMatch
+        let step = detour.buttons["Next page"].firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        step.tap()
+        XCTAssertTrue(app.staticTexts["Beyond it a narrow stair wound down into the sea."].waitForExistence(timeout: 5))
+        XCTAssertTrue(back.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        back.tap()
+        XCTAssertTrue(app.staticTexts["You’re back at the same passage."].waitForExistence(timeout: 5))
+        attachScreenshot(app, name: "practice-return")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+    }
+
+    @MainActor
+    func testPageStripJumpUndoAndSinglePageCorrection() throws {
+        let app = try launchPDFReader("strip-\(UUID().uuidString).pdf", pdf: Self.makeSixPagePDF())
+        defer { app.terminate() }
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+        let strip = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
+        XCTAssertTrue(strip.waitForExistence(timeout: 5))
+        let start = strip.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
+        let target = strip.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        start.press(forDuration: 0.2, thenDragTo: target)
+        XCTAssertTrue(waitForStatus(app, "Page 5 of 6"))
+        attachScreenshot(app, name: "page-strip-destination")
+        let undo = app.buttons["Back to reading"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        undo.tap()
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+        app.buttons["Next page"].firstMatch.tap()
+        XCTAssertTrue(waitForStatus(app, "Page 2 of 6"))
+        app.buttons["Previous page"].firstMatch.tap()
+        XCTAssertTrue(waitForStatus(app, "Page 1 of 6"))
+    }
+
+    @MainActor
     func testTwoPageViewWithSeparateCoverTurnsSpreadsAndIsRememberedPerBook() throws {
         let fixtureName = "pdf-layout-\(UUID().uuidString).pdf"
         let pdf = Self.makeSixPagePDF()
@@ -195,11 +302,6 @@ final class PDFReadingLayoutUITests: XCTestCase {
         app.launchArguments = ["-imagineScreen", "pdffixture", "-imagineFixture", fixtureName]
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["reader-screen"].waitForExistence(timeout: 30))
-        // The opening chrome fades on its own; a tap while it fades would race the auto-hide.
-        let progress = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
-        if progress.waitForExistence(timeout: 5) {
-            _ = progress.waitForNonExistence(timeout: 15)
-        }
         return app
     }
 

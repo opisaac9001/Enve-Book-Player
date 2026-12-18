@@ -1,10 +1,13 @@
 package com.enve.hearth.detail
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,8 +25,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.enve.hearth.design.CoverFlightTarget
+import com.enve.hearth.design.bookCoverFlightKey
+import com.enve.hearth.shell.CalmEntrance
 import com.enve.hearth.shell.profileViewModel
+import com.enve.hearth.shell.rememberHearthMotion
 import com.enve.hearth.listeningposition.ListeningPositionShareSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.local.PendingBookMutationKind
@@ -55,6 +65,7 @@ fun BookDetailScreen(
     onRead: (Book) -> Unit,
     onOpenBook: (Book) -> Unit,
     onAskLibrarian: (Book) -> Unit = {},
+    onOpenNotebook: ((Book) -> Unit)? = null,
     onOpenAnnotation: (Book, ReaderAnnotation) -> Unit = { _, _ -> },
     onStartClub: ((Book) -> Unit)? = null,
     clubs: ClubsFacade? = null,
@@ -96,6 +107,7 @@ fun BookDetailScreen(
     val savedSyncErrors by vm.savedSyncErrors.collectAsStateWithLifecycle()
     val relatedBooks by vm.relatedBooks.collectAsStateWithLifecycle()
     val readingEnabled by vm.readingEnabled.collectAsStateWithLifecycle()
+    val offlineReadiness by vm.offlineReadiness.collectAsStateWithLifecycle()
     val seriesShelf = remember(inSeries, readingEnabled) { inSeries.filter { includesLibraryBook(it, readingEnabled) } }
     val relatedShelf = remember(relatedBooks, readingEnabled) { relatedBooks.filter { includesLibraryBook(it, readingEnabled) } }
     val canJumpTo: (ReaderAnnotation) -> Boolean = { readingEnabled || it.opensInPlayer }
@@ -132,8 +144,13 @@ fun BookDetailScreen(
     var annotationFilter by remember(initial.id) { mutableStateOf(AnnotationFilter.ALL) }
     var annotationQuery by remember(initial.id) { mutableStateOf("") }
     var editingAnnotation by remember { mutableStateOf<ReaderAnnotation?>(null) }
+    val insights = com.enve.hearth.shell.LocalBookInsights.current
+    var showInsights by remember(b.id) { mutableStateOf(false) }
+    val analysisBook = linkedEbook ?: b
+    if (showInsights && insights != null) insights(analysisBook) { showInsights = false }
     val ambientColor = rememberDetailAmbientColor(b.coverUrl, palette.ember)
     val dismissState = rememberHearthDismissState(HearthDismissStyle.Page, onBack)
+    val motion = rememberHearthMotion()
 
     Box(Modifier.fillMaxSize().hearthDismissGesture(dismissState).background(palette.bg)) {
         DetailAmbientWash(ambientColor)
@@ -141,8 +158,35 @@ fun BookDetailScreen(
             Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = LocalMantelInset.current + Hearth.Spacing.L),
         ) {
-            item { DetailHeader(b, ambientColor, onBack) }
-            item { DetailActions(b, chapters, linkedAudiobook, linkedEbook, readingEnabled, onListen, onRead) }
+            item {
+                AnimatedContent(
+                    targetState = b,
+                    contentKey = { it.uniqueKey },
+                    transitionSpec = { motion.fadeEnter() togetherWith motion.fadeExit() using null },
+                    label = "detailHeader",
+                ) { shown ->
+                    CoverFlightTarget(bookCoverFlightKey(shown.uniqueKey), shown.coverUrl, shown.title) {
+                        DetailHeader(shown, ambientColor, onBack)
+                    }
+                }
+            }
+            item {
+                DetailActions(
+                    b, chapters, linkedAudiobook, linkedEbook, readingEnabled, offlineReadiness,
+                    onListen, onRead, vm::mediumUnavailable,
+                )
+            }
+            if (readingEnabled && insights != null &&
+                (analysisBook.mediaType == AppMediaType.EBOOK || analysisBook.hasEbook) &&
+                analysisBook.primaryFileType?.lowercase()?.removePrefix(".") !in setOf("pdf", "cbz", "cbr", "mobi", "azw3", "fb2")
+            ) {
+                item {
+                    androidx.compose.material3.TextButton(
+                        onClick = { showInsights = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Book insights", color = palette.ember) }
+                }
+            }
             if (onStartClub != null && b.mediaType in setOf(AppMediaType.AUDIOBOOK, AppMediaType.EBOOK)) {
                 item {
                     ClubBookSection(
@@ -162,6 +206,7 @@ fun BookDetailScreen(
                         if (b.mediaType == AppMediaType.EBOOK) linkedAudiobook else linkedEbook
                     } else null,
                     counterpartDownloadState = counterpartDownloadState,
+                    readiness = offlineReadiness,
                     metadataEditSupported = metadataEditSupported,
                     onHidden = onBack,
                     onAskLibrarian = onAskLibrarian,
@@ -217,13 +262,12 @@ fun BookDetailScreen(
                     )
                 }
             }
-            if (readStatusOptions.isNotEmpty()) {
+            val pendingStatus = pendingEdits.firstOrNull { it.kind == PendingBookMutationKind.READ_STATUS }
+            if (readStatusOptions.isNotEmpty() || pendingStatus != null) {
                 item {
-                    val pendingStatus = pendingEdits.firstOrNull { it.kind == PendingBookMutationKind.READ_STATUS }
                     ReadingStatusSection(
                         options = readStatusOptions,
-                        current = pendingStatus?.value ?: b.serverReadStatus?.uppercase()
-                            ?: if (b.isFinished) "READ" else "UNREAD",
+                        current = displayedReadStatus(pendingStatus, b.serverReadStatus, b.isFinished),
                         sourceName = b.source.displayName,
                         updating = readStatusUpdating,
                         sync = pendingStatus?.let { bookEditSyncStatus(it, b.source.displayName) },
@@ -246,6 +290,16 @@ fun BookDetailScreen(
                         onListenAt = onListenAt,
                         canSeparate = vm::canSeparateChapter,
                         onSeparate = { chapter -> vm.separateChapter(chapter, onBack) },
+                    )
+                }
+            }
+            val notebookBook = b.takeIf { it.mediaType == AppMediaType.EBOOK } ?: linkedEbook
+            if (readingEnabled && onOpenNotebook != null && notebookBook != null && notebookBook.primaryFileType.equals("EPUB", ignoreCase = true)) {
+                item {
+                    com.enve.hearth.design.QuietButton(
+                        "Open notebook",
+                        onClick = { onOpenNotebook(notebookBook) },
+                        modifier = Modifier.padding(horizontal = Hearth.Spacing.XL),
                     )
                 }
             }
@@ -277,17 +331,20 @@ fun BookDetailScreen(
                     item { RelatedShelf("More by this author", related.authorBooks, openFromBookOrbit) }
                 }
                 if (related.recommendations.isNotEmpty()) {
-                    item { RelatedShelf("BookOrbit recommends", related.recommendations, openFromBookOrbit) }
+                    item { RelatedShelf("${b.source.displayName} recommends", related.recommendations, openFromBookOrbit) }
                 }
             }
         }
-        notice?.let { msg ->
-            LaunchedEffect(msg) {
+        LaunchedEffect(notice) {
+            if (notice != null) {
                 kotlinx.coroutines.delay(4000)
                 vm.dismissNotice()
             }
+        }
+        CalmEntrance(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = LocalMantelInset.current)) { msg ->
             Box(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = LocalMantelInset.current)
+                Modifier
+                    .semantics { liveRegion = LiveRegionMode.Polite }
                     .padding(horizontal = Hearth.Spacing.XL)
                     .clip(RoundedCornerShape(999.dp))
                     .background(palette.bgElevated)

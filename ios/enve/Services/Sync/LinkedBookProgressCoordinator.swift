@@ -259,7 +259,7 @@ final class LinkedBookProgressCoordinator {
         observedAt: Date = Date(),
         authoritative: Bool = false
     ) async {
-        guard let pair = await resolvePair(for: book) else { return }
+        guard let pair = await progressPair(for: book) else { return }
         let progression = Self.clamp(rawProgression)
         let exactAudioProgress: Double? = {
             guard book.hasEPUB3MediaOverlay,
@@ -321,7 +321,7 @@ final class LinkedBookProgressCoordinator {
     ) async {
         guard book.mediaType == .audiobook,
             !book.hasEPUB3MediaOverlay,
-            let pair = await resolvePair(for: book)
+            let pair = await progressPair(for: book)
         else { return }
         let duration = resolvedAudioDuration(for: pair.audiobook)
         guard duration > 0 else { return }
@@ -338,7 +338,7 @@ final class LinkedBookProgressCoordinator {
     }
 
     func reconcilePair(for book: Book) async {
-        guard let pair = await resolvePair(for: book) else { return }
+        guard let pair = await progressPair(for: book) else { return }
         guard !pair.ebook.hasEPUB3MediaOverlay else { return }
 
         let ebookProgress = pair.ebook.canonicalEbookProgress
@@ -387,7 +387,7 @@ final class LinkedBookProgressCoordinator {
     }
 
     func pairedStableId(for book: Book) async -> String? {
-        guard let pair = await resolvePair(for: book) else { return nil }
+        guard let pair = await progressPair(for: book) else { return nil }
         return book.mediaType == .audiobook ? pair.ebook.stableId : pair.audiobook.stableId
     }
 
@@ -396,7 +396,7 @@ final class LinkedBookProgressCoordinator {
         finished: Bool,
         observedAt: Date = Date()
     ) async {
-        guard let pair = await resolvePair(for: book) else { return }
+        guard let pair = await progressPair(for: book) else { return }
         let progress: Double = finished ? 1 : 0
 
         _ = await applyEbookProgress(
@@ -484,6 +484,18 @@ final class LinkedBookProgressCoordinator {
         }
         lastPropagation[key] = date
         return true
+    }
+
+    private func progressPair(for book: Book) async -> Pair? {
+        guard let pair = await resolvePair(for: book) else { return nil }
+        // The server links formats for navigation but each file has its own position and edit time.
+        if pair.ebook.source == .enveLibrary, pair.audiobook.source == .enveLibrary,
+            pair.ebook.providerId == pair.audiobook.providerId,
+            BookOrbitProvider.remoteBookID(pair.ebook.id) == pair.audiobook.id
+        {
+            return nil
+        }
+        return pair
     }
 
     private func resolvePair(for input: Book) async -> Pair? {

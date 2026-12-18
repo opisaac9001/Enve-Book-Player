@@ -32,9 +32,9 @@ Swift mapping for Enve:
 
 ## 1. EPUB renderer
 
-**Readium and Foliate share the ebook reader surface.** Ordinary reflowable EPUBs from Grimmory, Silo, and BookOrbit prefer Foliate; read-aloud and media-overlay EPUBs use Readium. AZW3 and FB2 files open directly in Foliate. AZW3 does not enter MOBI-to-EPUB conversion or fall back to Readium.
+Readium opens EPUBs. For MOBI and AZW3, Enve first tries to convert the book to EPUB. If conversion fails, the reader can fall back to HTML for unprotected content. Books with DRM report an error.
 
-The complete Foliate runtime requires iOS 17.2 or newer because Bionic reading uses the CSS Custom Highlight API. On iOS 17.0 and 17.1, EPUBs use Readium; AZW3 and FB2 require iOS 17.2. The app deployment target remains iOS 17.0.
+Older positions can still identify Foliate as their source. The location bridge uses that information when restoring a saved place.
 
 - SPM dependency `https://github.com/readium/swift-toolkit.git`, minimum `upToNextMajorVersion 3.11.0`, **resolved 3.11.0** (`enve.xcodeproj/.../swiftpm/Package.resolved`). Products linked: `ReadiumShared`, `ReadiumStreamer`, `ReadiumNavigator`, `ReadiumOPDS`, `ReadiumAdapterGCDWebServer`, plus Readium's `ReadiumZIPFoundation` fork.
 **Reader view hierarchy today:**
@@ -45,7 +45,6 @@ BookDetailScreen
     └── ClassicReaderModel (Reader/Engine/ClassicReaderModel.swift)
         state: enum State {
           case readyEPUB(EPUBNavigatorViewController)   → EPUBNavigatorBridge → AnnotationResponderBridge (UIViewControllerRepresentable, EbookReaderView.swift:1432/1288)
-          case readyFoliate(FoliateReaderEngineAdapter) → Foliate WKWebView (including original AZW3/KF8 files)
           case readyPDF(PDFKit.PDFDocument)             → PDFReaderBridge → PDFReaderController (EbookReaderView.swift:1472/1480)
           case readyComic                               → ComicReaderBridge (Reader/Engine/ComicReaders.swift — UIPageViewController paged + scroll modes, zoom, RTL, spreads)
           case readyHTML(WKWebView)                     → HTMLReaderBridge (MOBI last-resort fallback)

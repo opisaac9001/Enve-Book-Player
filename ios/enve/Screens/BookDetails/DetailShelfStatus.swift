@@ -3,25 +3,25 @@ import SwiftUI
 
 @Observable
 final class DetailShelfStatus {
-    private(set) var current: BookOrbitProvider.BookOrbitReadStatus?
+    private(set) var current: LibraryServiceProvider.BookOrbitReadStatus?
     private(set) var message: String?
     private(set) var failed = false
     private(set) var isUpdating = false
 
     func load(book: Book, library: LibraryEngine, profileSession: ProfileSession = .owner) async {
-        guard book.source == .bookOrbit,
-            let provider = library.provider(for: book) as? BookOrbitProvider
+        guard book.source.usesLibraryAPI,
+            let provider = library.provider(for: book) as? LibraryServiceProvider
         else { return }
         current = await provider.fetchReadStatus(for: book)
     }
 
-    func set(_ status: BookOrbitProvider.BookOrbitReadStatus, book: Book, library: LibraryEngine, profileSession: ProfileSession = .owner) async {
+    func set(_ status: LibraryServiceProvider.BookOrbitReadStatus, book: Book, library: LibraryEngine, profileSession: ProfileSession = .owner) async {
         let edits = profileSession.bookEdits
-        guard library.provider(for: book) is BookOrbitProvider,
+        guard library.provider(for: book) is LibraryServiceProvider,
             edits.submit(.readStatus(status.rawValue), for: book) != nil
         else {
             failed = true
-            message = "BookOrbit isn't connected on this device"
+            message = "This server isn't connected on this device"
             return
         }
 
@@ -49,7 +49,7 @@ final class DetailShelfStatus {
                 }
             }
             profileSession.bookProgress.remove(stableId: book.stableId)
-            confirmation = "Shelved as finished on BookOrbit"
+            confirmation = "Shelved as finished"
         case .abandoned:
             updateLocal {
                 $0.isFinished = false
@@ -58,7 +58,7 @@ final class DetailShelfStatus {
                 $0.lastUpdate = now
             }
             profileSession.bookProgress.remove(stableId: book.stableId)
-            confirmation = "Set aside on BookOrbit"
+            confirmation = "Set aside"
         case .reading, .rereading:
             updateLocal {
                 $0.isFinished = false
@@ -66,7 +66,7 @@ final class DetailShelfStatus {
                 $0.serverReadStatus = status.rawValue.uppercased()
                 $0.lastUpdate = now
             }
-            confirmation = status == .rereading ? "Reading again, says BookOrbit" : "Back on the reading shelf"
+            confirmation = status == .rereading ? "Marked as rereading" : "Back on the reading shelf"
         case .wantToRead, .onHold:
             updateLocal {
                 $0.isFinished = false
@@ -75,7 +75,7 @@ final class DetailShelfStatus {
                 $0.lastUpdate = now
             }
             profileSession.bookProgress.remove(stableId: book.stableId)
-            confirmation = status == .onHold ? "Resting on hold on BookOrbit" : "Shelved as want to read"
+            confirmation = status == .onHold ? "Reading paused" : "Shelved as want to read"
         case .skimmed:
             updateLocal {
                 $0.isFinished = true
@@ -84,7 +84,7 @@ final class DetailShelfStatus {
                 $0.lastUpdate = now
             }
             profileSession.bookProgress.remove(stableId: book.stableId)
-            confirmation = "Shelved as skimmed on BookOrbit"
+            confirmation = "Shelved as skimmed"
         case .unread:
             updateLocal {
                 $0.currentTime = 0
@@ -96,7 +96,7 @@ final class DetailShelfStatus {
                 $0.lastUpdate = now
             }
             profileSession.bookProgress.remove(stableId: book.stableId)
-            confirmation = "Shelved as unread on BookOrbit"
+            confirmation = "Shelved as unread"
         }
 
         if library.updateBook(uniqueId: book.uniqueId, { $0 = updated }) == nil {
@@ -140,7 +140,11 @@ struct DetailPendingEditNote: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("\(identifier)-status")
                 Spacer(minLength: 8)
-                if status != .sending {
+                if status == .localReset {
+                    Button("Resume sync") {
+                        if edits.discard(book, kind: kind) { onDiscard() }
+                    }
+                } else if status != .sending {
                     Button("Retry") {
                         retrying = true
                         Task {
@@ -168,12 +172,13 @@ struct DetailPendingEditNote: View {
     private func isError(_ status: PendingBookEditStatus) -> Bool {
         switch status {
         case .needsSignIn, .rejected: true
-        case .sending, .waiting, .retrying: false
+        case .localReset, .sending, .waiting, .retrying: false
         }
     }
 
     private func glyph(_ status: PendingBookEditStatus) -> String {
         switch status {
+        case .localReset: "iphone"
         case .sending: "arrow.triangle.2.circlepath"
         case .waiting, .retrying: "clock"
         case .needsSignIn: "person.crop.circle.badge.exclamationmark"
@@ -184,6 +189,7 @@ struct DetailPendingEditNote: View {
     private func text(_ status: PendingBookEditStatus) -> String {
         let subject = kind == .rating ? "Rating" : "Reading status"
         switch status {
+        case .localReset: return "Reset on this device only. Grimmory keeps its saved position."
         case .sending: return "Sending \(subject.lowercased()) to \(serverName)…"
         case .waiting: return "\(subject) saved on this device. Waiting to sync with \(serverName)."
         case .retrying(let message): return "\(subject) saved on this device. Waiting to sync: \(message)"

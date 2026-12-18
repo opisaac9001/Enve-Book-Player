@@ -52,7 +52,7 @@ fun BookOrbitAchievementsScreen(
     val state by vm.state.collectAsStateWithLifecycle()
 
     BookOrbitScreen(
-        overline = "BookOrbit",
+        overline = accounts.serverLabel(accountId),
         title = "Achievements",
         accounts = accounts,
         selectedAccountId = accountId,
@@ -62,16 +62,16 @@ fun BookOrbitAchievementsScreen(
         when (val current = state) {
             BookOrbitLoad.Loading -> BookOrbitLoadingBlock()
             BookOrbitLoad.NoAccount -> BookOrbitPlaceholder(
-                headline = "No BookOrbit account",
-                body = "Add a BookOrbit source to collect achievements as you read.",
+                headline = "No library account",
+                body = "Connect your library server to collect achievements as you read.",
             )
             BookOrbitLoad.Unavailable -> BookOrbitPlaceholder(
                 headline = "No achievements here",
-                body = "This BookOrbit server runs a build without the achievement catalogue.",
+                body = "This server runs a build without the achievement catalogue.",
                 onRetry = vm::retry,
             )
             BookOrbitLoad.Failed -> BookOrbitPlaceholder(
-                headline = "Couldn't reach BookOrbit",
+                headline = "Couldn't reach your server",
                 body = "The server didn't answer. Check that the source is online and try again.",
                 onRetry = vm::retry,
             )
@@ -141,7 +141,7 @@ private fun AchievementList(
             item {
                 BookOrbitPlaceholder(
                     headline = "Nothing earned yet",
-                    body = "Keep reading — BookOrbit awards these as your history grows.",
+                    body = "Keep reading to unlock more achievements.",
                 )
             }
         }

@@ -309,7 +309,7 @@ class AuthBrowserActivity : ComponentActivity() {
         if (scheme == "storyteller") return true
         if (scheme == "audiobookshelf" && host == "oauth") return true
         if (scheme == "grimmory" || scheme == "booklore") return true
-        if (scheme == "bookorbit" && host == "oauth2-callback" && path.isEmpty()) return true
+        if ((scheme == "bookorbit" || scheme == "com.enve.library") && host == "oauth2-callback" && path.isEmpty()) return true
         if (requiredCookieName != null && (scheme == "http" || scheme == "https")) return false
         if (path.contains("oauth2-callback")) return true
         return host == "auth-callback" || path.contains("auth-callback")

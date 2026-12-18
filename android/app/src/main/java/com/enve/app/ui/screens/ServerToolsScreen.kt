@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -21,6 +22,8 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -28,11 +31,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,6 +136,57 @@ fun ServerToolsScreen(
 
             state.stats.forEach { group ->
                 StatGroupCard(group, dividerColor)
+            }
+
+            state.readingGoal?.let { goal ->
+                SettingsCard(modifier = Modifier.padding(horizontal = DS.Spacing.LG.scaled(metrics))) {
+                    SettingsSectionHeader(
+                        title = "${goal.year} reading goal",
+                        subtitle = goal.goalBooks?.let { "${goal.completedBooks} of $it books finished" }
+                            ?: "Books finished this year: ${goal.completedBooks}",
+                    )
+                    TextButton(onClick = { viewModel.editGoal(true) }, enabled = !state.savingGoal) {
+                        Text(if (goal.goalBooks == null) "Set goal" else "Edit goal")
+                    }
+                }
+                if (state.editingGoal) {
+                    var draft by rememberSaveable(target?.connectionId, goal.year) {
+                        mutableStateOf(goal.goalBooks?.toString().orEmpty())
+                    }
+                    val count = draft.toIntOrNull()?.takeIf { it in 1..1000 }
+                    AlertDialog(
+                        onDismissRequest = { if (!state.savingGoal) viewModel.editGoal(false) },
+                        title = { Text("${goal.year} reading goal") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = draft,
+                                    onValueChange = { if (it.length <= 4) draft = it },
+                                    label = { Text("Books to finish this year") },
+                                    singleLine = true,
+                                    enabled = !state.savingGoal,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                                state.goalError?.let { Text(it) }
+                                if (goal.goalBooks != null) {
+                                    TextButton(onClick = { viewModel.saveGoal(null) }, enabled = !state.savingGoal) {
+                                        Text("Clear goal")
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { count?.let(viewModel::saveGoal) }, enabled = count != null && !state.savingGoal) {
+                                Text("Save goal")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { viewModel.editGoal(false) }, enabled = !state.savingGoal) {
+                                Text("Cancel")
+                            }
+                        },
+                    )
+                }
             }
 
             state.achievements?.let { achievements ->

@@ -18,6 +18,7 @@ public struct VocabEntry: Identifiable, Codable, Equatable, Sendable {
 
     public var studyBox: Int
     public var nextReviewAt: Date?
+    public var firstReviewedAt: Date?
     public var lastReviewedAt: Date?
     public var reviewStreak: Int
 
@@ -38,6 +39,7 @@ public struct VocabEntry: Identifiable, Codable, Equatable, Sendable {
         sourceLanguage: String? = nil,
         studyBox: Int = 0,
         nextReviewAt: Date? = nil,
+        firstReviewedAt: Date? = nil,
         lastReviewedAt: Date? = nil,
         reviewStreak: Int = 0
     ) {
@@ -57,6 +59,7 @@ public struct VocabEntry: Identifiable, Codable, Equatable, Sendable {
         self.sourceLanguage = sourceLanguage
         self.studyBox = studyBox
         self.nextReviewAt = nextReviewAt
+        self.firstReviewedAt = firstReviewedAt
         self.lastReviewedAt = lastReviewedAt
         self.reviewStreak = reviewStreak
     }
@@ -95,6 +98,7 @@ public struct VocabEntry: Identifiable, Codable, Equatable, Sendable {
         sourceLanguage = try c.decodeIfPresent(String.self, forKey: .sourceLanguage)
         studyBox = try c.decodeIfPresent(Int.self, forKey: .studyBox) ?? 0
         nextReviewAt = try c.decodeIfPresent(Date.self, forKey: .nextReviewAt)
+        firstReviewedAt = try c.decodeIfPresent(Date.self, forKey: .firstReviewedAt)
         lastReviewedAt = try c.decodeIfPresent(Date.self, forKey: .lastReviewedAt)
         reviewStreak = try c.decodeIfPresent(Int.self, forKey: .reviewStreak) ?? 0
     }

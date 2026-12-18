@@ -1,6 +1,8 @@
 package com.enve.hearth.library
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,13 +70,17 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.enve.hearth.shell.CalmEntrance
 import com.enve.hearth.shell.LocalEinkPageTurnRefresh
 import com.enve.hearth.shell.LocalHearthPageKeys
 import com.enve.hearth.shell.profileViewModel
+import com.enve.hearth.shell.rememberHearthMotion
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.AppMediaType
@@ -109,6 +115,7 @@ fun HearthLibraryScreen(
     onOpenClubs: (() -> Unit)? = null,
     onOpenBookOrbitTool: (BookOrbitTool) -> Unit = {},
     listVisible: Boolean = !covered,
+    openBookKey: String? = null,
 ) {
     var showPositionScanner by rememberSaveable { mutableStateOf(false) }
     if (showPositionScanner) {
@@ -131,7 +138,9 @@ fun HearthLibraryScreen(
     val comicSeries by vm.comicSeries.collectAsStateWithLifecycle()
     val comicView by vm.comicSeriesView.collectAsStateWithLifecycle()
     val play: (Book) -> Unit = { book ->
-        if (!readingEnabled && book.mediaType == AppMediaType.EBOOK) onListenBook(book) else onPlayBook(book)
+        vm.openBook(book, libraryOpenListens(book, readingEnabled)) { target ->
+            if (!readingEnabled && target.mediaType == AppMediaType.EBOOK) onListenBook(target) else onPlayBook(target)
+        }
     }
     val librarySelection by vm.librarySelection.collectAsStateWithLifecycle()
     var showFilterSort by remember { mutableStateOf(false) }
@@ -161,6 +170,20 @@ fun HearthLibraryScreen(
     val selectionMode by vm.selectionMode.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
     val batchCollectionPicker by vm.batchCollectionPicker.collectAsStateWithLifecycle()
+    var undo by remember { mutableStateOf<LibraryUndo?>(null) }
+    LaunchedEffect(undo) {
+        if (undo != null) {
+            kotlinx.coroutines.delay(UNDO_WINDOW_MS)
+            undo = null
+        }
+    }
+    val toggleFinished: (Book) -> Unit = { book ->
+        val finished = !book.isFinished
+        vm.setFinished(book, finished)
+        undo = LibraryUndo("“${book.title}” marked ${if (finished) "finished" else "unfinished"}") {
+            vm.setFinished(book, !finished)
+        }
+    }
     var searchExpanded by remember { mutableStateOf(false) }
     var collectionEditor by remember { mutableStateOf<BrowseGroup?>(null) }
     var creatingCollection by remember { mutableStateOf(false) }
@@ -170,7 +193,7 @@ fun HearthLibraryScreen(
     var moreMenuOpen by remember { mutableStateOf(false) }
     var addMenuOpen by remember { mutableStateOf(false) }
     val connectedSources by vm.sources.collectAsStateWithLifecycle()
-    val bookOrbitConnected = BookSource.BOOKORBIT in connectedSources
+    val bookOrbitConnected = connectedSources.any { it.usesLibraryApi }
     val palette = Hearth.palette
     val comicSeriesListState = rememberLazyGridState()
     val comicMode = mediaFilter == MediaFilter.COMICS && facet != LibraryFacet.SHELVES && savedList == null
@@ -246,6 +269,8 @@ fun HearthLibraryScreen(
             }
         }
     }
+    LaunchedEffect(selectionMode) { if (selectionMode) headerOffsetPx = 0f }
+    val motion = rememberHearthMotion()
     CompositionLocalProvider(LocalEinkListPager provides einkPager) {
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -264,12 +289,33 @@ fun HearthLibraryScreen(
                     layout(placeable.width, visible) { placeable.placeRelative(0, headerOffsetPx.roundToInt()) }
                 },
         ) {
+        AnimatedContent(
+            targetState = selectionMode,
+            transitionSpec = { motion.fadeEnter() togetherWith motion.fadeExit() using null },
+            contentAlignment = Alignment.BottomStart,
+            label = "libraryHeader",
+        ) { selecting ->
+        if (selecting) {
+            BulkActionBar(
+                count = selection.size,
+                canDownload = (drill?.books ?: books).any { it.uniqueKey in selection && it.source != BookSource.LOCAL },
+                onSelectAll = vm::selectAllVisible,
+                onPlay = {
+                    if (vm.playSelected()) onPlaybackStarted()
+                },
+                onDownload = vm::bulkDownload,
+                onCollections = vm::openBatchCollectionPicker,
+                onQueue = vm::bulkAddToUpNext,
+                onFinished = { pendingBulkAction = BulkAction.MARK_READ },
+                onHide = { pendingBulkAction = BulkAction.HIDE },
+                onCancel = vm::endSelection,
+                modifier = Modifier
+                    .padding(top = Hearth.Spacing.L)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("library-selection-header"),
+            )
+        } else {
         ScreenHeader("Library", overline = "The Reading Room") {
-            if (selectionMode) {
-                TextButton(onClick = vm::endSelection) {
-                    Text("Done", style = HearthText.Label, color = palette.ember)
-                }
-            } else {
                 Box {
                     IconButton(
                         onClick = { if (bookOrbitConnected) addMenuOpen = true else onAddSource() },
@@ -284,7 +330,7 @@ fun HearthLibraryScreen(
                         }
                         MoreMenuItem(
                             Icons.Outlined.UploadFile,
-                            "Add books to BookOrbit",
+                            "Add books to server",
                             tag = "library-add-bookorbit-book-drop",
                         ) {
                             addMenuOpen = false
@@ -331,7 +377,7 @@ fun HearthLibraryScreen(
                         if (bookOrbitConnected) {
                             MoreMenuItem(
                                 Icons.Outlined.FilterList,
-                                "BookOrbit smart scopes",
+                                "Smart scopes",
                                 tag = "library-bookorbit-smart-scopes",
                             ) {
                                 moreMenuOpen = false
@@ -339,7 +385,7 @@ fun HearthLibraryScreen(
                             }
                             MoreMenuItem(
                                 Icons.Outlined.Inbox,
-                                "BookOrbit Book Drop",
+                                "Book Drop",
                                 tag = "library-bookorbit-book-drop",
                             ) {
                                 moreMenuOpen = false
@@ -347,7 +393,7 @@ fun HearthLibraryScreen(
                             }
                             MoreMenuItem(
                                 Icons.Outlined.BorderColor,
-                                "BookOrbit highlights",
+                                "Server highlights",
                                 tag = "library-bookorbit-highlights",
                             ) {
                                 moreMenuOpen = false
@@ -360,7 +406,8 @@ fun HearthLibraryScreen(
                         }
                     }
                 }
-            }
+        }
+        }
         }
         val sources by vm.sources.collectAsStateWithLifecycle()
         val libraries by vm.libraries.collectAsStateWithLifecycle()
@@ -456,7 +503,11 @@ fun HearthLibraryScreen(
                 }
                 val items = savedBooks[list].orEmpty()
                 if (items.isEmpty()) BrowseEmptyState("Nothing saved yet", "Save a book from its details to find it here.")
-                else BookGrid(items, columns, vm, selectionMode, selection, onSelectBook, play, cardStyle = cardStyle)
+                else BookGrid(
+                    items, columns, vm, selectionMode, selection, onSelectBook, play, toggleFinished,
+                    cardStyle = cardStyle,
+                    openBookKey = openBookKey,
+                )
             }
             drillNow != null -> Column(Modifier.fillMaxSize()) {
                 Row(
@@ -491,8 +542,10 @@ fun HearthLibraryScreen(
                     selection,
                     onSelectBook,
                     play,
+                    toggleFinished,
                     cardStyle = cardStyle,
-                    onRemove =if (drillNow.shelf?.isEditable == true) ({ pendingBookRemoval = it }) else null,
+                    onRemove = if (drillNow.shelf?.isEditable == true) ({ pendingBookRemoval = it }) else null,
+                    openBookKey = openBookKey,
                 )
                 if (drillNow.hasMore) {
                     TextButton(
@@ -531,10 +584,11 @@ fun HearthLibraryScreen(
                 Box(Modifier.weight(1f)) {
                     CompositionLocalProvider(LocalMantelInset provides if (footer) 0.dp else LocalMantelInset.current) {
                         BookGrid(
-                            books, columns, vm, selectionMode, selection, onSelectBook, play,
+                            books, columns, vm, selectionMode, selection, onSelectBook, play, toggleFinished,
                             cardStyle = cardStyle,
                             hasLibraryBooks = total > 0 || catalogStatus.live,
                             onAddSource = onAddSource,
+                            openBookKey = openBookKey,
                         )
                     }
                 }
@@ -599,7 +653,7 @@ fun HearthLibraryScreen(
                 shelves.isEmpty() && bookOrbitCollectionConnections.isEmpty() -> if (hasGrimmoryConnection) {
                     BrowseEmptyState("No shelves found", "Create a shelf in Grimmory, then refresh.")
                 } else {
-                    BrowseEmptyState("No server collections found", "BookOrbit collections and Grimmory shelves will appear here.")
+                    BrowseEmptyState("No server collections found", "Your collections and shelves will appear here.")
                 }
                 else -> ShelvesList(
                     groups = shelves,
@@ -618,39 +672,39 @@ fun HearthLibraryScreen(
         FilterSortSheet(vm = vm, onDismiss = { showFilterSort = false })
     }
 
-    if (selectionMode) {
-        BulkActionBar(
-            count = selection.size,
-            canDownload = (drill?.books ?: books).any { it.uniqueKey in selection && it.source != BookSource.LOCAL },
-            onSelectAll = vm::selectAllVisible,
-            onPlay = {
-                if (vm.playSelected()) onPlaybackStarted()
-            },
-            onDownload = vm::bulkDownload,
-            onCollections = vm::openBatchCollectionPicker,
-            onQueue = vm::bulkAddToUpNext,
-            onFinished = { pendingBulkAction = BulkAction.MARK_READ },
-            onHide = { pendingBulkAction = BulkAction.HIDE },
-            onCancel = vm::endSelection,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = LocalMantelInset.current + Hearth.Spacing.M),
-        )
-    }
-
     val notice by vm.notice.collectAsStateWithLifecycle()
-    notice?.let { msg ->
-        LaunchedEffect(msg) {
+    LaunchedEffect(notice) {
+        if (notice != null) {
             kotlinx.coroutines.delay(4000)
             vm.dismissNotice()
         }
-        Box(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = LocalMantelInset.current)
-                .padding(horizontal = Hearth.Spacing.XL)
-                .clip(RoundedCornerShape(999.dp))
-                .background(Hearth.palette.bgElevated)
-                .border(1.dp, Hearth.palette.hairline, RoundedCornerShape(999.dp))
-                .padding(horizontal = Hearth.Spacing.L, vertical = Hearth.Spacing.S),
-        ) {
-            Text(msg, style = HearthText.Caption, color = Hearth.palette.text)
+    }
+    Column(
+        Modifier.align(Alignment.BottomCenter).padding(bottom = LocalMantelInset.current),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+    ) {
+        CalmEntrance(undo) { pending ->
+            LibraryPill {
+                Text(
+                    pending.message,
+                    style = HearthText.Caption,
+                    color = palette.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                TextButton(
+                    onClick = {
+                        pending.revert()
+                        undo = null
+                    },
+                    modifier = Modifier.testTag("library-undo"),
+                ) { Text("Undo", style = HearthText.Label, color = palette.ember) }
+            }
+        }
+        CalmEntrance(notice) { msg ->
+            LibraryPill { Text(msg, style = HearthText.Caption, color = palette.text) }
         }
     }
 
@@ -723,7 +777,7 @@ fun HearthLibraryScreen(
         AlertDialog(
             onDismissRequest = { pendingBookRemoval = null },
             title = { Text("Remove from collection?") },
-            text = { Text("Remove \"${book.title}\" from \"${drill?.title.orEmpty()}\" on BookOrbit?") },
+            text = { Text("Remove \"${book.title}\" from \"${drill?.title.orEmpty()}\" on ${book.source.displayName}?") },
             confirmButton = {
                 TextButton(onClick = { vm.removeBookFromShelf(book); pendingBookRemoval = null }) {
                     Text("Remove", color = palette.statusError)
@@ -740,7 +794,15 @@ fun HearthLibraryScreen(
             confirmButton = {
                 TextButton(onClick = {
                     when (action) {
-                        BulkAction.MARK_READ -> vm.bulkFinished(true)
+                        BulkAction.MARK_READ -> {
+                            val changed = (drill?.books ?: books).filter { it.uniqueKey in selection && !it.isFinished }
+                            vm.bulkFinished(true)
+                            if (changed.isNotEmpty()) {
+                                undo = LibraryUndo(
+                                    if (changed.size == 1) "1 book marked finished" else "${changed.size} books marked finished",
+                                ) { changed.forEach { vm.setFinished(it, false) } }
+                            }
+                        }
                         BulkAction.HIDE -> vm.bulkHide()
                     }
                     pendingBulkAction = null
@@ -755,6 +817,28 @@ fun HearthLibraryScreen(
 }
 }
 }
+
+private class LibraryUndo(val message: String, val revert: () -> Unit)
+
+@Composable
+private fun LibraryPill(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    val palette = Hearth.palette
+    val shape = if (Hearth.eink.sharpCorners) RoundedCornerShape(0.dp) else RoundedCornerShape(999.dp)
+    Row(
+        Modifier
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = Hearth.Spacing.XL)
+            .clip(shape)
+            .background(palette.bgElevated)
+            .border(1.dp, palette.hairline, shape)
+            .padding(horizontal = Hearth.Spacing.L, vertical = Hearth.Spacing.XS),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+        content = content,
+    )
+}
+
+private const val UNDO_WINDOW_MS = 8_000L
 
 @Composable
 private fun MoreMenuItem(

@@ -851,6 +851,50 @@ val MIGRATION_29_30 = object : Migration(29, 30) {
     }
 }
 
+val MIGRATION_30_31 = object : Migration(30, 31) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE vocab_entries ADD COLUMN firstReviewedAt INTEGER")
+    }
+}
+
+val MIGRATION_31_32 = object : Migration(31, 32) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE pending_progress_push_new (
+                bookId TEXT NOT NULL,
+                source TEXT NOT NULL,
+                connectionKey TEXT NOT NULL,
+                mediaType TEXT NOT NULL,
+                percentage REAL NOT NULL,
+                isFinished INTEGER NOT NULL,
+                createdAt INTEGER NOT NULL,
+                attempts INTEGER NOT NULL,
+                lastAttemptAt INTEGER NOT NULL,
+                lastError TEXT,
+                PRIMARY KEY(source, connectionKey, bookId, mediaType)
+            )
+        """.trimIndent())
+        db.execSQL("""
+            INSERT INTO pending_progress_push_new (
+                bookId, source, connectionKey, mediaType, percentage, isFinished,
+                createdAt, attempts, lastAttemptAt, lastError
+            )
+            SELECT bookId, source, connectionKey, mediaType, percentage, isFinished,
+                createdAt, attempts, lastAttemptAt, lastError
+            FROM pending_progress_push
+        """.trimIndent())
+        db.execSQL("DROP TABLE pending_progress_push")
+        db.execSQL("ALTER TABLE pending_progress_push_new RENAME TO pending_progress_push")
+    }
+}
+
+val MIGRATION_32_33 = object : Migration(32, 33) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE book_cache ADD COLUMN hardcoverBookId INTEGER")
+        db.execSQL("ALTER TABLE book_cache ADD COLUMN hardcoverSlug TEXT")
+    }
+}
+
 @Database(
     entities = [
         ReaderAnnotation::class,
@@ -873,7 +917,7 @@ val MIGRATION_29_30 = object : Migration(29, 30) {
         com.enve.app.data.opds.OpdsProgressionStateEntity::class,
         com.enve.app.data.opds.OpdsAcquisitionEntity::class,
     ],
-    version  = 30,
+    version = 33,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -930,6 +974,6 @@ abstract class ReaderDatabase : RoomDatabase() {
             ReaderDatabase::class.java,
             locations.readerDatabaseFile.absolutePath,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33)
     }
 }

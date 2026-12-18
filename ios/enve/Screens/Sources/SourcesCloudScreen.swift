@@ -68,6 +68,15 @@ private struct SourcesCloudDriveBrowser: View {
                 .padding(24)
             }
             .scrollIndicators(.hidden)
+            .safeAreaInset(edge: .bottom) {
+                if let model, case .browsing = model.phase {
+                    @Bindable var model = model
+                    HearthSearchControl(text: $model.searchText, prompt: "Search \(drive.title)", onSubmit: model.search)
+                        .onChange(of: model.searchText) { _, value in
+                            if value.isEmpty { model.clearSearch() }
+                        }
+                }
+            }
             .background(HearthBackground())
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -177,7 +186,6 @@ private struct SourcesCloudDriveContent: View {
                 }
             }
 
-            searchField
 
             if !model.isShowingSearchResults {
                 breadcrumb
@@ -201,44 +209,6 @@ private struct SourcesCloudDriveContent: View {
             }
         }
         .disabled(model.isImporting)
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(hearth.textTertiary)
-                .accessibilityHidden(true)
-            TextField("Search \(title)", text: $model.searchText)
-                .font(.hearthBody)
-                .foregroundStyle(hearth.text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .onSubmit { model.search() }
-            if !model.searchText.isEmpty {
-                Button {
-                    model.clearSearch()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(hearth.textTertiary)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.leading, 14)
-        .frame(minHeight: 44)
-        .background {
-            HearthChromeBackground(
-                shape: .rounded(12),
-                fill: hearth.bg,
-                stroke: hearth.hairline,
-                tint: hearth.bgElevated
-            )
-        }
-        .onChange(of: model.searchText) { _, value in
-            if value.isEmpty { model.clearSearch() }
-        }
     }
 
     private var breadcrumb: some View {

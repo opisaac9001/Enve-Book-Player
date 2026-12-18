@@ -83,7 +83,7 @@ final class BookOrbitBookDropModel {
 
     static let pageSize = 50
     static let deniedMessage =
-        "Your BookOrbit account doesn't have Library Dock access. Ask the server's administrator to grant it."
+        "Your account doesn't have Library Dock access. Ask the server's administrator to grant it."
 
     var canFinalize: Bool { access?.canFinalize == true }
     var hasMore: Bool { state == .ready && !isReloading && !exhausted && files.count < total }
@@ -196,7 +196,7 @@ final class BookOrbitBookDropModel {
         defer { isUploading = false }
         do {
             let file = try await source.uploadBookDockFile(at: fileURL, filename: fileURL.lastPathComponent)
-            notice = Notice(text: "\(file.fileName) is in the Book Drop. BookOrbit is reading it now.", isError: false)
+            notice = Notice(text: "\(file.fileName) is in the Book Drop. The server is reading it now.", isError: false)
             await reload()
         } catch {
             guard !Self.isCancellation(error) else { return }
@@ -225,7 +225,7 @@ final class BookOrbitBookDropModel {
         return await mutate([file.id]) { source in
             let saved = try await source.updateBookDockFile(id: file.id, selectedMetadata: selected, target: retarget)
             self.replace(saved)
-            self.notice = Notice(text: "Saved \(saved.fileName) on BookOrbit.", isError: false)
+            self.notice = Notice(text: "Saved \(saved.fileName) on the server.", isError: false)
             return saved
         }
     }
@@ -241,7 +241,7 @@ final class BookOrbitBookDropModel {
     func refetch(id: Int) async {
         await mutate([id]) { source in
             try await source.refetchBookDockMetadata(id: id)
-            self.notice = Notice(text: "BookOrbit is looking up metadata again.", isError: false)
+            self.notice = Notice(text: "Looking up metadata again.", isError: false)
             await self.reload()
         }
     }

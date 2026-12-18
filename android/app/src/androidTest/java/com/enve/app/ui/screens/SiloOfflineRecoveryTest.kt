@@ -130,10 +130,10 @@ class SiloOfflineRecoveryTest {
                         state.put("queued_at", queued.createdAt)
                         stateFile.writeText(state.toString())
                         assertEquals(0, component.pendingProgressReplay().replay())
-                        assertNotNull(pending.get(audio.id, audio.source.name, audio.connectionId.orEmpty()))
+                        assertNotNull(pending.get(audio.id, audio.source.name, audio.connectionId.orEmpty(), "AUDIOBOOK"))
                     } finally { watch.cancelAndJoin() }
                 } else if (phase == "replay") {
-                    val queued = checkNotNull(pending.get(audio.id, audio.source.name, audio.connectionId.orEmpty()))
+                    val queued = checkNotNull(pending.get(audio.id, audio.source.name, audio.connectionId.orEmpty(), "AUDIOBOOK"))
                     assertEquals(state.getLong("queued_at"), queued.createdAt)
                     val connection = component.connections().getConnectionsSync().single()
                     component.connections().upsert(connection.copy(serverUrl = config.getString("base_url")))

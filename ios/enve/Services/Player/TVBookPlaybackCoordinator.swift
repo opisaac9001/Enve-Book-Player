@@ -349,8 +349,8 @@ final class TVBookPlaybackCoordinator: BookPlaybackStarting, RestoredPlaybackPre
     }
 
     private func syncBookOrbitBookmarks(book: Book) async {
-        guard book.source == .bookOrbit,
-            let provider = providerConnections.provider(for: book.providerId) as? BookOrbitProvider
+        guard book.source.usesLibraryAPI,
+            let provider = providerConnections.provider(for: book.providerId) as? LibraryServiceProvider
         else { return }
         _ = await BookOrbitReaderArtifactSync.shared.sync(book: book, provider: provider)
     }
@@ -567,7 +567,7 @@ final class TVBookPlaybackCoordinator: BookPlaybackStarting, RestoredPlaybackPre
                 await extractChaptersFromAsset(url: streamURL, book: book)
             }
 
-        case .plex, .jellyfin, .emby, .local, .webdav, .torbox, .realdebrid, .oneDrive, .bookOrbit, .silo:
+        case .plex, .jellyfin, .emby, .local, .webdav, .torbox, .realdebrid, .oneDrive, .enveLibrary, .bookOrbit, .silo:
             await extractChaptersFromAsset(url: streamURL, book: book)
 
         case .smb:

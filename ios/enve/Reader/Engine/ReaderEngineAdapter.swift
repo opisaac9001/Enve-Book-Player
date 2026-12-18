@@ -615,7 +615,7 @@ final class ReadiumReaderEngineAdapter: ReaderEngineAdapter {
     func setAutoScroll(pointsPerSecond: Double) async {}
 
     func currentPageText() async -> String? {
-        let script = "document.body?.innerText?.replace(/\\s+/g, ' ').trim().slice(0, 10000) ?? ''"
+        let script = ReadiumPassage.script
         guard case .success(let result) = await navigator.evaluateJavaScript(script) else {
             return nil
         }

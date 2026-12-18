@@ -1,8 +1,8 @@
 # Enve Book Player for Android
 
-Enve is a native Android audiobook and ebook player for local libraries and self-hosted media servers. It supports Audiobookshelf, Plex, BookOrbit, Silo, Storyteller, Komga, Grimmory, Jellyfin, Emby, Kavita, OPDS, WebDAV, SMB, and local files.
+Enve is a native Android audiobook and ebook player for local libraries and self-hosted media servers. It supports Enve Library, Audiobookshelf, Plex, BookOrbit, Silo, Storyteller, Komga, Grimmory, Jellyfin, Emby, Kavita, OPDS, WebDAV, SMB, and local files.
 
-The app includes audiobook playback, a Readium and Foliate based reader, downloads, progress sync, Chromecast playback, reading statistics, annotations, StoryAlign read-along generation, and an e-ink mode.
+The app includes audiobook playback, a Readium-based EPUB reader, downloads, progress sync, Chromecast playback, reading statistics, annotations, StoryAlign read-along generation, and an e-ink mode.
 
 ## Requirements
 
@@ -13,7 +13,7 @@ The app includes audiobook playback, a Readium and Foliate based reader, downloa
 
 ## Building
 
-Clone the repository with its Foliate submodule:
+Clone the repository and its submodules.
 
 ```sh
 git clone --recurse-submodules https://github.com/opisaac9001/Enve-Book-Player.git

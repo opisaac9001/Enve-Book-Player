@@ -106,6 +106,16 @@ struct PodcastsHomeScreen: View {
 
     private var header: some View {
         TabHeader(overline: headerLine, title: "Podcasts") {
+            NavigationLink {
+                SettingsScreen(profileSession: profileSession ?? .owner)
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.hearthUI(17, weight: .medium))
+                    .foregroundStyle(hearth.text)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(hearth.bgElevated).hearthOutlined(Circle()))
+            }
+            .accessibilityLabel("Settings")
             Menu {
                 Section("Sources") {
                     Toggle("Audiobookshelf podcasts", isOn: $includeAudiobookshelfPodcasts)
@@ -306,7 +316,7 @@ struct PodcastsHomeScreen: View {
 
     private var routinesShelf: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ShelfHeader(title: "Routines")
+            ShelfHeader(title: "Podcast routines")
                 .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal) {
                 HStack(spacing: 10) {
@@ -404,7 +414,7 @@ struct PodcastsHomeScreen: View {
                 HearthDoorway(glyph: "chart.bar", title: "The record", line: "Hours, shows, and what you finished") {
                     PodcastStatsScreen()
                 }
-                HearthDoorway(glyph: "list.bullet.rectangle", title: "Routines", line: "Saved lineups that pick episodes when you press Play") {
+                HearthDoorway(glyph: "list.bullet.rectangle", title: "Podcast routines", line: "Saved lineups that pick episodes when you press Play") {
                     PodcastRoutinesScreen()
                 }
                 .accessibilityIdentifier("podcasts-home-routines-doorway")

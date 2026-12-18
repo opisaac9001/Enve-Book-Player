@@ -27,33 +27,6 @@ enum class ReaderEngineKind {
     FOLIATE,
 }
 
-data class ReaderEngineRequest(
-    val source: BookSource,
-    val format: String?,
-    val readAlong: Boolean,
-    val isReflowable: Boolean = true,
-    val override: ReaderEngineKind? = null,
-)
-
-object ReaderEnginePolicy {
-    fun requiresFoliateSync(source: BookSource): Boolean = when (source) {
-        BookSource.GRIMMORY, BookSource.BOOKORBIT, BookSource.SILO -> true
-        else -> false
-    }
-
-    fun select(request: ReaderEngineRequest): ReaderEngineKind {
-        if (request.format.equals("AZW3", ignoreCase = true)) return ReaderEngineKind.FOLIATE
-        val isOrdinaryEpub = (request.format.equals("EPUB", ignoreCase = true) || request.format.equals("KEPUB", ignoreCase = true)) &&
-            request.isReflowable &&
-            !request.readAlong
-        if (!isOrdinaryEpub) return ReaderEngineKind.READIUM
-
-        request.override?.let { return it }
-        return if (requiresFoliateSync(request.source)) ReaderEngineKind.FOLIATE
-        else ReaderEngineKind.READIUM
-    }
-}
-
 object ReaderCheckpointIdentity {
     fun key(
         source: BookSource,
@@ -62,6 +35,17 @@ object ReaderCheckpointIdentity {
         providerFileId: String?,
         publicationSha256: String,
     ): String = buildString {
+        append(bookPrefix(source, connectionId, bookId))
+        appendLengthPrefixed(providerFileId.orEmpty())
+        append('|')
+        append(publicationSha256.lowercase())
+    }
+
+    fun bookPrefix(
+        source: BookSource,
+        connectionId: String?,
+        bookId: String,
+    ): String = buildString {
         append("v1|")
         append(source.name)
         append('|')
@@ -69,9 +53,6 @@ object ReaderCheckpointIdentity {
         append('|')
         appendLengthPrefixed(bookId)
         append('|')
-        appendLengthPrefixed(providerFileId.orEmpty())
-        append('|')
-        append(publicationSha256.lowercase())
     }
 
     private fun StringBuilder.appendLengthPrefixed(value: String) {

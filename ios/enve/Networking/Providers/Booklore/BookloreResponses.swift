@@ -148,6 +148,9 @@ struct BookloreLegacyBook: Decodable {
 
     struct PercentProgress: Decodable {
         let percentage: Double?
+        let positionMs: Int?
+        let trackIndex: Int?
+        let progress: String?
     }
 
     let id: FlexibleID
@@ -166,6 +169,7 @@ struct BookloreLegacyBook: Decodable {
     let epubProgress: BookloreEpubProgress?
     let pdfProgress: PageProgress?
     let cbxProgress: PageProgress?
+    let audiobookProgress: PercentProgress?
     let koreaderProgress: PercentProgress?
     let koboProgress: PercentProgress?
 
@@ -204,6 +208,8 @@ struct BookloreLegacyMetadata: Decodable {
     let language: String?
     let isbn13: String?
     let isbn10: String?
+    let hardcoverId: String?
+    let hardcoverBookId: FlexibleID?
     let goodreadsRating: Double?
     let categories: [String]?
     let audiobookCoverUpdatedOn: String?

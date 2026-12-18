@@ -13,19 +13,12 @@ import WebKit
 final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegate {
     let book: Book
     private var bookDiagnosticID: String { DiagnosticLogSanitizer.identifier(for: book.stableId) }
-    private let readerEngineOverride: ReaderEngineKind?
     private let providerResolver: any LibraryProviderResolving
     private let libraryCache: LibraryBookCache
     private let presentation: AppPresentationState
-    private(set) var readerEngineSelection = ReaderEngineSelection(
-        preferred: .readium,
-        active: .readium,
-        fallbackReason: nil
-    )
     @Published private var readerEngineAdapter: (any ReaderEngineAdapter)?
     private var epubBridgeSession: EpubBridgeSession?
     private var epubBridgeIdentity: (bookKey: String, publicationFingerprint: String)?
-    private var foliateSearchTask: Task<Void, Never>?
     private var ttsStartTask: Task<Void, Never>?
     private var ttsRetargetTask: Task<Void, Never>?
     private var ttsNavigationTask: Task<Void, Never>?
@@ -35,12 +28,11 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     private var followedTTSLocatorJSON: String?
 
     var activeReaderEngineAdapter: (any ReaderEngineAdapter)? { readerEngineAdapter }
-    var activeReaderEngineKind: ReaderEngineKind { readerEngineAdapter?.kind ?? readerEngineSelection.active }
+    var activeReaderEngineKind: ReaderEngineKind { readerEngineAdapter?.kind ?? .readium }
 
     enum State {
         case loading
         case readyEPUB(EPUBNavigatorViewController)
-        case readyFoliate(FoliateReaderEngineAdapter)
         case readyPDF(PDFKit.PDFDocument)
         case readyComic
         case readyHTML(WKWebView)
@@ -48,7 +40,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
 
         var isReady: Bool {
             switch self {
-            case .readyEPUB, .readyFoliate, .readyPDF, .readyComic, .readyHTML:
+            case .readyEPUB, .readyPDF, .readyComic, .readyHTML:
                 return true
             default:
                 return false
@@ -67,6 +59,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
     @Published var pendingSelection: ReaderSelectionSnapshot? {
         didSet {
+            annotationController.selectionDidChange(pendingSelection)
             guard (pendingSelection != nil) != (oldValue != nil) else { return }
             if pendingSelection != nil {
                 cancelTTSFollow()
@@ -81,6 +74,48 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     private var pinchResizePreviewClearTask: Task<Void, Never>?
     private var tapsSuppressedUntil = Date.distantPast
 
+    private var unreadChapterTask: Task<Void, Never>?
+    private var visibleStoryChapter: String?
+
+    private func observeStoryChapter(_ href: String) {
+        guard book.source == .local, book.mediaType == .ebook else { return }
+        let key = ReaderTOCIndex.normalizedResourcePath(href)
+        guard key != visibleStoryChapter else { return }
+        visibleStoryChapter = key
+        unreadChapterTask?.cancel()
+        let service = profileSession.engine.sources.webFollows
+        guard let story = service.follows.first(where: { $0.book?.bookID == book.id }),
+              let path = story.unreadHrefs.first(where: { WebStoryEPUBChapter.matches(key, $0) }) else { return }
+        unreadChapterTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, !profileSession.isRetired, visibleStoryChapter == key else { return }
+            service.markChapterRead(bookID: book.id, href: path)
+        }
+    }
+
+    lazy var environmentController: ReaderEnvironmentController = {
+        let defaults = profileSession.defaults
+        let custom = appearanceOverrides.hasOverride(forBook: book.stableId)
+        return ReaderEnvironmentController(
+            defaults: defaults,
+            bookID: custom ? "book." + book.stableId : "profile",
+            readAppearance: { [weak self] in self?.appearance ?? ClassicReaderAppearance() },
+            writeAppearance: { [weak self] in self?.appearance = $0 },
+            applyToolbar: { preset in
+                switch preset {
+                case .oneHanded: ReaderToolbarOptions.apply(.oneHanded, defaults: defaults)
+                case .focus: ReaderToolbarOptions.apply(.focus, defaults: defaults)
+                case .study: ReaderToolbarOptions.apply(.study, defaults: defaults)
+                case nil: ReaderToolbarOptions.apply(.restore, defaults: defaults)
+                }
+            }
+        )
+    }()
+
+    lazy var journey = ReaderJourneyStore(bookID: book.stableId, defaults: profileSession.defaults)
+    lazy var recentPlaces = ReaderRecentPlaces(bookID: book.stableId, defaults: profileSession.defaults)
+    lazy var studioLibrary = ReaderStudioLibrary(defaults: profileSession.defaults)
+    lazy var presetStore = ReaderPresetStore(defaults: profileSession.defaults)
     let annotationController: ReaderAnnotationController
     private let locatorProgress: ReaderLocatorProgress
     private let progress: ReaderProgressController
@@ -94,6 +129,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     var currentComicPageIndex: Int { pagedContent.currentComicPageIndex }
     var lastVisibleComicPageIndex: Int { pagedContent.lastVisibleComicPageIndex }
     var pdfController: PDFReaderController? { pagedContent.pdfController }
+    let appearanceOverrides: ReaderAppearanceOverrideStore
     private let appearanceController: ReaderAppearanceController
     var appearance: ClassicReaderAppearance {
         get { appearanceController.appearance }
@@ -103,12 +139,22 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     private let searchModel = ReaderSearchModel()
     private let navigatorWrapper = ReaderNavigatorWrapper()
     private let pageTurnAnimator = ReaderPageTurnAnimator()
+    private lazy var liveCurl: ReaderCurlLiveTurnController = {
+        let controller = ReaderCurlLiveTurnController(animator: pageTurnAnimator)
+        controller.host = self
+        return controller
+    }()
     var searchService: EbookSearchService { searchModel.searchService }
     let ttsService = EbookTTSService()
 
     private let readAloud: ReaderReadAloudController
     /// The player Listen Along drives; the profile's main player unless another is supplied.
     private let linkedPlayback: any PlaybackControlling
+    private var quietPageTurns: Bool { appearance.flatReferenceMode || effectiveAppearance.theme == .eink || reduceMotionEnabled() }
+    private lazy var resume = ReaderResumeController(
+        quietMotion: { [weak self] in self?.quietPageTurns ?? true },
+        isLayoutInProgress: { [weak self] in (self?.readerLayoutInProgress ?? false) || self?.pendingSpread != nil }
+    )
     private let reduceMotionEnabled: () -> Bool
     private var preservesListeningPositionOnClose = false
     private lazy var linkedReadAlong: ReaderLinkedReadAlongController = {
@@ -130,6 +176,24 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     var isLinkedReadAlongAvailable: Bool { linkedReadAlong.isAvailable }
     var isLinkedReadAlongRequested: Bool { linkedReadAlong.isFollowRequested }
     var linkedReadAlongStatus: ReaderLinkedReadAlongController.Status { linkedReadAlong.status }
+    var liveReadingProgress: Double? { linkedReadAlong.liveReadingProgress }
+
+    func playChapterStart(index: Int, expectedTime: TimeInterval, audiobookID: String) async {
+        guard currentChapterIndex == index else { return }
+        await linkedReadAlong.playChapterStart(index: index, expectedTime: expectedTime, audiobookID: audiobookID)
+    }
+
+    func stripDestination(at fraction: Double) -> String? {
+        guard case .readyEPUB = state else { return nil }
+        if let page = tocIndex.pageMarkers.last(where: { $0.progression <= fraction }) {
+            return "Page \(page.label)"
+        }
+        guard let index = tocIndex.chapterIndex(for: fraction), let end = tocIndex.chapterEndProgression(atChapter: index) else { return nil }
+        let start = tocIndex.progressions[index].progression
+        guard end > start else { return nil }
+        let percent = Int((max(0, min(1, (fraction - start) / (end - start))) * 100).rounded())
+        return "\(percent)% through chapter"
+    }
     #if DEBUG
     var debugLinkedReadAlong: ReaderLinkedReadAlongController { linkedReadAlong }
     #endif
@@ -155,6 +219,9 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     private var readerLayoutGeneration = 0
     @Published private(set) var readerLayoutInProgress = false
     private var readerLayoutTask: Task<Void, Never>?
+    private var pendingSpread: UUID?
+    private var lastLayout: ReaderLayoutState?
+    private let reflowCover = ReaderReflowCover()
     private var readerTopInset: (windowSize: CGSize, top: CGFloat)?
 
     private let speedTracker = ReadingSpeedTracker()
@@ -236,7 +303,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         pagedContent.setComicDirectionOverride(layout?.readingDirection)
     }
 
-    var isRightToLeftPageProgression: Bool { pagedContent.isRightToLeftPageProgression }
+    var isRightToLeftPageProgression: Bool { pagedContent.isRightToLeftPageProgression || stripReversed }
 
     var pdfLayout: PDFReadingLayout { pagedContent.pdfLayout }
 
@@ -254,12 +321,27 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         isRightToLeftPageProgression ? "chevron.left" : "chevron.right"
     }
 
-    var pageSummaryText: String? {
+    var chapterFraction: Double? {
+        guard let currentProgress, let index = tocIndex.chapterIndex(for: currentProgress),
+              tocIndex.progressions.indices.contains(index),
+              let end = tocIndex.chapterEndProgression(atChapter: index) else { return nil }
+        let start = tocIndex.progressions[index].progression
+        guard end > start else { return nil }
+        return min(1, max(0, (currentProgress - start) / (end - start)))
+    }
+
+    var printPageLabel: String? {
+        visiblePageRange.flatMap { tocIndex.pageLabel(atPage: max(1, $0.lowerBound)) }
+    }
+
+    var pageSummaryText: String? { pageSummary(printed: true) }
+
+    func pageSummary(printed: Bool) -> String? {
         guard totalPages > 0 else { return nil }
         if let range = visiblePageRange {
             let lo = max(1, range.lowerBound)
             let hi = max(lo, range.upperBound)
-            if let current = tocIndex.pageLabel(atPage: lo) {
+            if printed, let current = tocIndex.pageLabel(atPage: lo) {
                 let last = tocIndex.lastPageLabel ?? String(totalPages)
                 return "Page \(current) of \(last)"
             }
@@ -271,7 +353,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
 
     var chapterPageSummaryText: String? {
         switch state {
-        case .readyEPUB, .readyFoliate: break
+        case .readyEPUB: break
         default: return nil
         }
         guard totalPages > 0 else { return nil }
@@ -331,6 +413,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     private var hasStarted = false
+    var readerPublication: Publication? { publicationSession.publication }
     private let publicationSession: ReaderPublicationSession
     private let initialLocationResolver: ReaderInitialLocationResolver
     private let tocIndex: ReaderTOCIndex
@@ -343,6 +426,17 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
 
     private func chapterIndex(for progress: Double?) -> Int? {
         tocIndex.chapterIndex(for: progress)
+    }
+
+    private(set) var readingJump = 0
+
+    var clubChapterMarks: [ClubReadingStopMark] {
+        var ends = Set<Double>()
+        return tocIndex.progressions.enumerated().compactMap { index, item in
+            guard let end = tocIndex.chapterEndProgression(atChapter: index),
+                  end > item.progression, end <= 1, ends.insert(end).inserted else { return nil }
+            return ClubReadingStopMark(title: item.entry.displayTitle, fraction: end)
+        }
     }
 
     var tocTickProgressions: [Double] {
@@ -429,7 +523,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     init(
         book: Book,
         initialChapterSelection: EbookReaderInitialSelection? = nil,
-        readerEngineOverride: ReaderEngineKind? = nil,
         providerResolver: any LibraryProviderResolving,
         libraryCache: LibraryBookCache? = nil,
         presentation: AppPresentationState? = nil,
@@ -446,7 +539,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         let bookStore = bookStore ?? profileSession.bookStore
         let notebookSync = ProviderReaderNotebookSync(book: book, providerResolver: providerResolver, siloIDMap: profileSession.siloReaderArtifacts, bookNoteIDs: profileSession.grimmoryBookNotes, bookOrbitQueue: profileSession.isOwner ? .shared : nil, allowsExternalSync: profileSession.isOwner)
         self.book = book
-        self.readerEngineOverride = readerEngineOverride
         self.providerResolver = providerResolver
         self.libraryCache = libraryCache
         self.presentation = presentation
@@ -454,9 +546,24 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
             book: book,
             store: ReaderArtifactsAdapter(book: book, store: profileSession.readerArtifacts, profileSession: profileSession),
             sync: notebookSync,
-            persistVocab: { await bookStore.upsertVocabEntry($0) }
+            persistVocab: { await bookStore.upsertVocabEntry($0) },
+            fillDefinition: { id, definition in
+                try? await bookStore.updateVocabDefinition(id: id, definition: definition, onlyIfMissing: true)
+            },
+            defineWord: { word, language in
+                let lookup = DefinitionLookupService.shared
+                if profileSession.preferences.loadPreferences().vocabOfflineOnly {
+                    return await lookup.offlineDefinition(for: word)
+                }
+                return await lookup.definition(for: word, language: language)
+            }
         )
-        let appearanceController = ReaderAppearanceController(appearance: .load(defaults: profileSession.defaults), persist: { $0.persist(defaults: profileSession.defaults) })
+        let overrides = ReaderAppearanceOverrideStore(defaults: { profileSession.defaults })
+        self.appearanceOverrides = overrides
+        let appearance = overrides.appearanceToOpen(bookID: book.stableId, fallback: ClassicReaderAppearance())
+        let appearanceController = ReaderAppearanceController(appearance: appearance, persist: { look in
+            overrides.save(look, forBook: book.stableId)
+        })
         let locatorProgress = ReaderLocatorProgress()
         self.appearanceController = appearanceController
         self.locatorProgress = locatorProgress
@@ -501,6 +608,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
             profileSession: profileSession
         )
         super.init()
+        ttsService.pronunciations = ReaderPronunciations(bookID: book.stableId, defaults: profileSession.defaults)
         profileSession.playback.registerReader(self)
         notebookSync.bookOrbitSpineHrefs = { [weak self] in
             guard let publication = self?.publicationSession.publication else { return [:] }
@@ -512,6 +620,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         notebookSync.epubFileURL = { [weak self] in self?.publicationSession.fileURL }
         currentProgress = book.canonicalEbookProgress
         locationPipeline.reset(initialProgression: book.canonicalEbookProgress)
+        annotationController.markupPreferences = { ReaderMarkupPreferences(defaults: profileSession.defaults) }
         annotationController.onChange = { [weak self] in
             self?.objectWillChange.send()
         }
@@ -598,7 +707,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         ttsStartTask?.cancel()
         ttsRetargetTask?.cancel()
         ttsNavigationTask?.cancel()
-        foliateSearchTask?.cancel()
         pinchResizePreviewClearTask?.cancel()
         readerLayoutTask?.cancel()
         if let seekObserver { NotificationCenter.default.removeObserver(seekObserver) }
@@ -611,7 +719,13 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     func retire() async {
         guard !isRetired else { return }
         isRetired = true
-        let tasks = [ttsStartTask, ttsRetargetTask, ttsNavigationTask, foliateSearchTask, pendingSingleTapTask, pinchResizePreviewClearTask, readerLayoutTask]
+        resume.invalidate()
+        reflowCover.uncover()
+        journeyCaptureTask?.cancel()
+        pageTurnAnimator.cancelQueuedMoves()
+        pageTurnAnimator.retire()
+        liveCurl.detach()
+        let tasks = [ttsStartTask, ttsRetargetTask, ttsNavigationTask, pendingSingleTapTask, pinchResizePreviewClearTask, readerLayoutTask]
         tasks.forEach { $0?.cancel() }
         if let seekObserver { NotificationCenter.default.removeObserver(seekObserver) }
         if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
@@ -698,17 +812,12 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
 
         let ext = fileURL.pathExtension.lowercased()
         if ext == EbookFormat.fb2.rawValue || isFB2File(fileURL) {
-            do {
-                try await openFoliateFile(at: fileURL, format: .fb2)
-            } catch is CancellationError {
-                return
-            } catch {
-                presentation.presentError(
-                    title: "Could Not Open FictionBook",
-                    message: "\(book.title): \(error.localizedDescription)"
-                )
-                state = .failed(error)
-            }
+            let error = ClassicReaderError.unsupportedFormat(EbookFormat.fb2.rawValue)
+            presentation.presentError(
+                title: "Unsupported File Format",
+                message: "\(book.title): FictionBook (FB2) files can no longer be opened. Convert the book to EPUB to keep reading it."
+            )
+            state = .failed(error)
             return
         }
 
@@ -740,21 +849,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
             } catch {
                 presentation.presentError(
                     title: "Could Not Open Comic Book",
-                    message: "\(book.title): \(error.localizedDescription)"
-                )
-                state = .failed(error)
-            }
-            return
-        }
-
-        if ext == EbookFormat.azw3.rawValue {
-            do {
-                try await openFoliateFile(at: fileURL, format: .azw3)
-            } catch is CancellationError {
-                return
-            } catch {
-                presentation.presentError(
-                    title: "Could Not Open Kindle File",
                     message: "\(book.title): \(error.localizedDescription)"
                 )
                 state = .failed(error)
@@ -861,76 +955,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         state = .readyHTML(wv)
     }
 
-    private func openFoliateFile(at fileURL: URL, format: EbookFormat) async throws {
-        guard FoliateRuntimeSupport.isAvailable else {
-            throw FoliateReaderError.runtimeUnavailable
-        }
-        annotationController.loadBookmarks()
-        annotationController.loadAnnotations()
-        tocEntries = []
-        totalPages = 0
-        isFixedLayoutBook = false
-        readerEngineSelection = ReaderEngineSelection(
-            preferred: .foliate,
-            active: .foliate,
-            fallbackReason: nil
-        )
-        epubBridgeSession?.close()
-        epubBridgeSession = nil
-        epubBridgeIdentity = nil
-
-        let currentBook = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
-        let initialLocatorJSON = currentBook.epubLocator.flatMap { locatorJSON -> String? in
-            if format == .azw3, EpubLocationBridge.sourceEngine(from: locatorJSON) != .foliate {
-                return nil
-            }
-            return (try? Locator(jsonString: locatorJSON)) == nil ? nil : locatorJSON
-        }
-        let adapter = try await makeFoliateAdapter(
-            source: .file(fileURL, fileExtension: format.rawValue),
-            initialLocatorJSON: initialLocatorJSON,
-            initialProgression: currentBook.canonicalEbookProgress
-        )
-        readerEngineAdapter = adapter
-        state = .readyFoliate(adapter)
-        wireFoliateAdapter(adapter)
-        AppLogger.library.debug("Using Foliate reader engine bookDiagnosticID=\(bookDiagnosticID)")
-    }
-
-    private func makeFoliateAdapter(
-        source: FoliateBookSource,
-        initialLocatorJSON: String?,
-        initialProgression: Double
-    ) async throws -> FoliateReaderEngineAdapter {
-        guard !isRetired else { throw CancellationError() }
-        var preparedAdapter: FoliateReaderEngineAdapter?
-        do {
-            let adapter = try await FoliateReaderEngineAdapter.make(
-                source: source,
-                initialLocatorJSON: initialLocatorJSON,
-                initialProgression: initialProgression,
-                appearance: spreadAdjusted(effectiveAppearance),
-                annotations: annotationController.annotations,
-                onPrepared: { [weak self] adapter in
-                    preparedAdapter = adapter
-                    guard let self, !isRetired else {
-                        adapter.tearDown()
-                        return
-                    }
-                    readerEngineAdapter = adapter
-                }
-            )
-            guard !isRetired else { throw CancellationError() }
-            return adapter
-        } catch {
-            preparedAdapter?.tearDown()
-            if let preparedAdapter, readerEngineAdapter?.viewController === preparedAdapter.viewController {
-                readerEngineAdapter = nil
-            }
-            throw error
-        }
-    }
-
     private func openPublication(at fileURL: URL) async throws {
         try await applyOpenedPublication(publicationSession.open(at: fileURL))
     }
@@ -953,17 +977,25 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         ) != nil
     }
 
-    private func scheduleStreamedPositions() {
-        publicationSession.scheduleStreamedPositions { [weak self] publication, positionsByReadingOrder in
+    private func schedulePositionIndex(positions: [[Locator]]? = nil) {
+        publicationSession.schedulePositionIndex(positions: positions) { [weak self] publication, positionsByReadingOrder in
             guard let self else { return }
-            tocIndex.loadPositions(positionsByReadingOrder)
-            tocIndex.loadPageMarkers(await ReaderTOCIndex.resolvePageMarkers(in: publication))
-            tocIndex.loadAnchorFractions(await ReaderTOCIndex.resolveAnchorFractions(for: tocIndex.entries, in: publication))
-            totalPages = tocIndex.pageCount
-            await profileSession.readingStats.updateBookTotalPages(bookId: book.id, totalPages: totalPages)
-            buildTOCProgressionTable(readingOrderPositions: positionsByReadingOrder)
-            updateEPUBPageState(using: lastKnownLocator)
+            await finishPositionIndex(in: publication, positions: positionsByReadingOrder)
         }
+    }
+
+    private func finishPositionIndex(in publication: Publication, positions: [[Locator]]) async {
+        let markers = await ReaderTOCIndex.resolvePageMarkers(in: publication)
+        let anchors = await ReaderTOCIndex.resolveAnchorFractions(for: tocIndex.entries, in: publication)
+        guard !Task.isCancelled, !isRetired else { return }
+        tocIndex.loadPositions(positions)
+        tocIndex.loadPageMarkers(markers)
+        tocIndex.loadAnchorFractions(anchors)
+        totalPages = tocIndex.pageCount
+        await profileSession.readingStats.updateBookTotalPages(bookId: book.id, totalPages: totalPages)
+        guard !Task.isCancelled, !isRetired else { return }
+        buildTOCProgressionTable(readingOrderPositions: positions)
+        updateEPUBPageState(using: lastKnownLocator)
     }
 
     private func applyOpenedPublication(_ opened: ReaderPublicationSession.Opened) async throws {
@@ -1020,21 +1052,20 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         )
         try Task.checkCancellation()
 
+        var deferredPositions: [[Locator]]?
         if fileURL == nil {
             tocIndex.clearPositions()
             totalPages = 0
-            scheduleStreamedPositions()
+            schedulePositionIndex()
         } else {
             let positionsByReadingOrder = (try? await publication.positionsByReadingOrder().get()) ?? []
-            tocIndex.loadPositions(positionsByReadingOrder)
-            tocIndex.loadPageMarkers(await ReaderTOCIndex.resolvePageMarkers(in: publication))
-            tocIndex.loadAnchorFractions(await ReaderTOCIndex.resolveAnchorFractions(for: tocIndex.entries, in: publication))
-            totalPages = tocIndex.pageCount
-
-            await profileSession.readingStats.updateBookTotalPages(bookId: book.id, totalPages: totalPages)
-
-            buildTOCProgressionTable(readingOrderPositions: positionsByReadingOrder)
-            updateEPUBPageState(using: lastKnownLocator)
+            if usesMediaOverlayPosition || isFixedLayoutBook {
+                await finishPositionIndex(in: publication, positions: positionsByReadingOrder)
+            } else {
+                tocIndex.loadPositions(positionsByReadingOrder)
+                totalPages = tocIndex.pageCount
+                deferredPositions = positionsByReadingOrder
+            }
         }
 
         // A dual item's audiobook shares this cache key, and untimed contents would replace its chapters.
@@ -1053,7 +1084,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
                         locatorJSON: $0.initialReadiumLocatorJSON
                     )
                 },
-                engineKind: readerEngineSelection.active,
                 usesMediaOverlayPosition: usesMediaOverlayPosition,
                 epubFileURL: publicationSession.fileURL
             )
@@ -1070,91 +1100,38 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         )
 
         progress.noteInitialLocation(initialLocation)
-        var readiumNavigator: EPUBNavigatorViewController?
-        if readerEngineSelection.active == .foliate {
-            do {
-                func makeAdapter(source: FoliateBookSource) async throws -> FoliateReaderEngineAdapter {
-                    try await makeFoliateAdapter(
-                        source: source,
-                        initialLocatorJSON: initialLocatorJSON,
-                        initialProgression: usesMediaOverlayPosition
-                            ? 0
-                            : initialLocation?.locations.totalProgression
-                                ?? initialLocation?.locations.progression
-                                ?? currentProgress
-                                ?? 0
-                    )
-                }
-
-                let adapter: FoliateReaderEngineAdapter
-                do {
-                    adapter = try await makeAdapter(source: publicationSession.foliateSource())
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    guard publicationSession.isStreaming else { throw error }
-                    AppLogger.library.info("Retrying Foliate with a downloaded EPUB bookDiagnosticID=\(bookDiagnosticID)")
-                    let downloadedURL = try await profileSession.downloads.prepareReaderAsset(for: book)
-                    adapter = try await makeAdapter(
-                        source: .file(downloadedURL, fileExtension: downloadedURL.pathExtension)
-                    )
-                }
-                readerEngineAdapter = adapter
-                state = .readyFoliate(adapter)
-                wireFoliateAdapter(adapter)
-                AppLogger.library.debug("Using Foliate reader engine bookDiagnosticID=\(bookDiagnosticID)")
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                let failure = error as NSError
-                AppLogger.library.warning(
-                    "Foliate unavailable bookDiagnosticID=\(bookDiagnosticID); falling back to Readium: \(error.localizedDescription) (\(failure.domain) \(failure.code))"
-                )
-                readerEngineSelection = ReaderEngineSelection(
-                    preferred: .foliate,
-                    active: .readium,
-                    fallbackReason: .foliateUnavailable
-                )
-                restartEpubBridgeSession(engine: .readium)
-                epubBridgeSession?.setRestoreTarget(
-                    locatorJSON: initialLocatorJSON,
-                    fallbackProgression: usesMediaOverlayPosition
-                        ? nil
-                        : initialLocation?.locations.totalProgression
-                            ?? initialLocation?.locations.progression
-                )
-            }
+        let safeInitialLocation =
+            initialLocatorJSON
+            .flatMap(EpubLocationBridge.locatorForReadiumRestore)
+            .flatMap { try? Locator(jsonString: $0) }
+        let navigator = try EPUBNavigatorViewController(
+            publication: publication,
+            initialLocation: safeInitialLocation,
+            config: makeConfig(from: effectiveAppearance)
+        )
+        navigator.delegate = self
+        let adapter = ReadiumReaderEngineAdapter(
+            navigator: navigator,
+            publication: publication
+        )
+        adapter.onUserInteraction = { [weak self] in
+            self?.readiumInteractionAt = .now
+            self?.markUserEPUBNavigation()
         }
-        if readerEngineSelection.active == .readium {
-            let safeInitialLocation =
-                initialLocatorJSON
-                .flatMap(EpubLocationBridge.locatorForReadiumRestore)
-                .flatMap { try? Locator(jsonString: $0) }
-            let navigator = try EPUBNavigatorViewController(
-                publication: publication,
-                initialLocation: safeInitialLocation,
-                config: makeConfig(from: effectiveAppearance)
-            )
-            navigator.delegate = self
-            let adapter = ReadiumReaderEngineAdapter(
-                navigator: navigator,
-                publication: publication
-            )
-            adapter.onUserInteraction = { [weak self] in
-                self?.readiumInteractionAt = .now
-                self?.markUserEPUBNavigation()
-            }
-            readerEngineAdapter = adapter
-            state = .readyEPUB(navigator)
-            readiumNavigator = navigator
-            progress.noteInitialLocation(navigator.currentLocation ?? safeInitialLocation)
-            annotationController.observeDecorationInteractions(on: navigator)
-        }
+        readerEngineAdapter = adapter
+        liveCurl.attach(to: navigator.view)
+        state = .readyEPUB(navigator)
+        progress.noteInitialLocation(navigator.currentLocation ?? safeInitialLocation)
+        annotationController.observeDecorationInteractions(on: navigator)
         applyAnnotationDecorations()
 
         lastAppliedScrollEnabled = appearance.scrollEnabled
 
+        lastLayout = nil
         applyAppearance(effectiveAppearance)
+        if !isFixedLayoutBook, !book.hasEPUB3MediaOverlay, initialLocation != nil {
+            resume.emphasizeOnOpen(savedLocator: initialLocation, in: navigator)
+        }
 
         if book.source == .storyteller, !book.isFinished {
             Task {
@@ -1182,7 +1159,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
             }
         }
 
-        if hasMediaOverlay, let navigator = readiumNavigator {
+        if hasMediaOverlay {
             readAloud.beginPreparation(publication: publication, navigator: navigator)
         } else {
             Task { await linkedReadAlong.prepare() }
@@ -1190,6 +1167,9 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
 
         if let loc = initialLocation {
             refreshSectionTitle(using: loc)
+        }
+        if let deferredPositions {
+            schedulePositionIndex(positions: deferredPositions)
         }
     }
 
@@ -1202,28 +1182,16 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
             fileURL.flatMap { EbookFormat.from(fileExtension: $0.pathExtension) } == .epub
             || book.ebookFormat.flatMap { EbookFormat.from(fileExtension: $0) } == .epub
             || publicationSession.isStreaming
-        let context = ReaderEnginePolicy.Context(
-            source: book.source,
-            isReflowableEPUB: isEPUB && publication.metadata.layout != .fixed,
-            isReadAloud: book.isReadAloudBook,
-            hasMediaOverlay: hasMediaOverlay || book.epub3Features?.hasMediaOverlay == true,
-            isFixedLayout: publication.metadata.layout == .fixed
-        )
-
-        readerEngineSelection = ReaderEnginePolicy.selection(
-            for: context,
-            override: readerEngineOverride,
-            foliateAvailable: FoliateRuntimeSupport.isAvailable
-        )
+        let isReflowableEPUB = isEPUB && publication.metadata.layout != .fixed
 
         epubBridgeSession?.close()
         epubBridgeSession = nil
         epubBridgeIdentity = nil
-        guard context.isReflowableEPUB,
-            !context.isReadAloud,
-            !context.hasMediaOverlay,
-            !context.isFixedLayout,
-            context.source != .storyteller
+        guard isReflowableEPUB,
+            !book.isReadAloudBook,
+            !hasMediaOverlay,
+            book.epub3Features?.hasMediaOverlay != true,
+            book.source != .storyteller
         else {
             return
         }
@@ -1238,7 +1206,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
                 bookKey: EpubBridgeBookKey.make(for: book, fileURL: fileURL),
                 publicationFingerprint: fingerprint
             )
-            restartEpubBridgeSession(engine: readerEngineSelection.active)
+            restartEpubBridgeSession()
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -1249,7 +1217,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         }
     }
 
-    private func restartEpubBridgeSession(engine: ReaderEngineKind) {
+    private func restartEpubBridgeSession() {
         progress.resetBridgeWriteState()
         epubBridgeSession?.close()
         guard let epubBridgeIdentity else {
@@ -1259,46 +1227,14 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         epubBridgeSession = EpubBridgeSession(
             bookKey: epubBridgeIdentity.bookKey,
             publicationFingerprint: epubBridgeIdentity.publicationFingerprint,
-            engine: engine
+            engine: .readium
         )
     }
 
     func search(query: String) {
-        guard let adapter = readerEngineAdapter, adapter.kind == .foliate else {
-            searchModel.search(in: publicationSession.publication, query: query)
-            return
-        }
-        foliateSearchTask?.cancel()
-        searchService.cancel()
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        searchService.query = trimmed
-        searchService.results = []
-        searchService.currentIndex = 0
-        guard !trimmed.isEmpty else {
-            searchService.isSearching = false
-            Task {
-                await adapter.clearSearch()
-            }
-            return
-        }
-        searchService.isSearching = true
-        foliateSearchTask = Task { @MainActor [weak self] in
-            guard let self,
-                let adapter = readerEngineAdapter,
-                adapter.kind == .foliate
-            else {
-                return
-            }
-            let results = await adapter.search(query: trimmed)
-            guard !Task.isCancelled,
-                searchService.isSearching,
-                searchService.query == trimmed
-            else {
-                return
-            }
-            searchService.results = results
-            searchService.isSearching = false
-        }
+        let anchor = (readerEngineAdapter?.currentLocatorJSON ?? lastKnownLocatorJSON)
+            .flatMap { try? Locator(jsonString: $0) }
+        searchModel.search(in: publicationSession.publication, query: query, from: anchor)
     }
 
     func librarianReadingContext(selection: ReaderSelectionSnapshot?) async -> LibrarianReadingContext? {
@@ -1317,66 +1253,134 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         return LibrarianReadingContext(publication: publication, locator: locator, selectedName: nil)
     }
 
-    func navigateTo(locator: Locator) {
-        guard let adapter = readerEngineAdapter else { return }
-        Task {
-            guard await prepareUserEPUBNavigation() else { return }
-            _ = await adapter.navigate(to: locator, animated: true)
+    private func jump(_ action: (any ReaderEngineAdapter) async -> Bool) async {
+        readingJump &+= 1
+        guard let adapter = readerEngineAdapter, await prepareUserEPUBNavigation() else { return }
+        let origin = adapter.currentLocatorJSON ?? lastKnownLocatorJSON
+        let chapter = currentSectionTitle
+        let progress = currentProgress
+        guard await action(adapter), !isRetired, let origin else { return }
+        if journey.back.last?.locator != origin {
+            journey.recordDeparture(from: .init(locator: origin, progress: progress ?? 0, chapter: chapter))
         }
+        recentPlaces.record(.init(locator: origin, chapter: chapter, progress: progress, visited: Date()))
+        linkReturnLocatorJSON = origin
+    }
+
+    func navigateTo(locator: Locator) {
+        Task { await jump { await $0.navigate(to: locator, animated: true) } }
     }
 
     func navigateTo(locatorJSON: String) {
-        guard let adapter = readerEngineAdapter else { return }
-        Task {
-            guard await prepareUserEPUBNavigation() else { return }
-            _ = await adapter.restore(locatorJSON: locatorJSON, animated: true)
-        }
+        Task { await jump { await $0.restore(locatorJSON: locatorJSON, animated: true) } }
     }
 
     func navigateTo(searchResult: EbookSearchResult) {
-        if let locatorJSON = searchResult.locatorJSON,
-            let adapter = readerEngineAdapter,
-            adapter.kind == .foliate
-        {
-            Task {
-                guard await prepareUserEPUBNavigation() else { return }
-                await adapter.clearSearch()
-                _ = await adapter.restore(locatorJSON: locatorJSON, animated: true)
-            }
-        } else {
-            if case .readyEPUB(let navigator) = state {
-                let style = Decoration.Style.highlight(
-                    tint: UIColor(Hearth.accent).withAlphaComponent(0.42),
-                    isActive: true
-                )
-                navigator.apply(
-                    decorations: [Decoration(id: "search-current", locator: searchResult.locator, style: style)],
-                    in: "reader-search"
-                )
-            }
-            navigateTo(locator: searchResult.locator)
+        if case .readyEPUB(let navigator) = state {
+            let style = Decoration.Style.highlight(
+                tint: UIColor(Hearth.accent).withAlphaComponent(appearance.studio.highlightOpacity),
+                isActive: true
+            )
+            navigator.apply(
+                decorations: [Decoration(id: "search-current", locator: searchResult.locator, style: style)],
+                in: "reader-search"
+            )
         }
+        navigateTo(locator: searchResult.locator)
     }
 
     func clearSearchDecoration() {
         if case .readyEPUB(let navigator) = state {
             navigator.apply(decorations: [], in: "reader-search")
         }
-        if let adapter = readerEngineAdapter, adapter.kind == .foliate {
-            Task {
-                await adapter.clearSearch()
-            }
+    }
+
+    struct HeldPlace {
+        let locator: String
+        let progress: Double
+    }
+
+    var stripPlace: HeldPlace? {
+        let locator: String?
+        if case .readyPDF = state {
+            locator = ReaderLocatorProgress.makePDFLocator(pageIndex: pdfController?.currentPageIndex() ?? progressStablePDFPageIndex)
+        } else {
+            locator = readerEngineAdapter?.currentLocatorJSON ?? lastKnownLocatorJSON
+        }
+        guard let locator else { return nil }
+        return HeldPlace(locator: locator, progress: currentProgress ?? 0)
+    }
+
+    func restoreStripPlace(_ place: HeldPlace) async -> Bool {
+        readingJump &+= 1
+        switch state {
+        case .readyPDF:
+            guard let page = ReaderLocatorProgress.parsePDFLocator(place.locator) else { return false }
+            pagedContent.requestPDFPage(page)
+        case .readyEPUB:
+            guard let adapter = readerEngineAdapter, await prepareUserEPUBNavigation() else { return false }
+            clearPendingSelectionForNavigation()
+            guard await adapter.restore(locatorJSON: place.locator, animated: false) else { return false }
+        default:
+            return false
+        }
+        dismissLinkReturn()
+        return true
+    }
+
+    var stripReversed: Bool {
+        guard case .readyEPUB = state else { return false }
+        switch appearance.writingDirection {
+        case .rtl: return true
+        case .ltr: return false
+        case .auto: return publicationSession.publication?.metadata.readingProgression == .rtl
         }
     }
 
+    func isVisibleReadingMark(_ mark: Bookmark) -> Bool {
+        guard let range = visiblePageRange, totalPages > 0 else { return false }
+        let page = tocIndex.pageNumber(forProgression: mark.position)
+            ?? max(1, min(totalPages, Int(round(mark.position * Double(totalPages)))))
+        return range.contains(page)
+    }
+
+    func passageResource(href: String) async -> Data? {
+        guard let publication = publicationSession.publication,
+              let link = publication.readingOrder.first(where: {
+                  ReaderTOCIndex.normalizedResourcePath($0.href) == ReaderTOCIndex.normalizedResourcePath(href)
+              }),
+              let resource = publication.get(link) else { return nil }
+        return try? await resource.read().get()
+    }
+
+    func previewChapter(at progress: Double) -> String? {
+        tocIndex.progressions.last { $0.progression <= progress + 0.000001 }?.entry.displayTitle
+    }
+
     func seek(toProgress progress: Double) async {
+        readingJump &+= 1
         await speedTracker.pause()
         switch state {
-        case .readyEPUB, .readyFoliate:
-            guard let adapter = readerEngineAdapter else { return }
-            guard await prepareUserEPUBNavigation() else { return }
-            clearPendingSelectionForNavigation()
-            _ = await adapter.navigate(toFraction: min(max(progress, 0), 1), animated: false)
+        case .readyEPUB:
+            await jump { adapter in
+                clearPendingSelectionForNavigation()
+                let origin = stripPlace
+                let chapter = currentSectionTitle
+                let moved = await adapter.navigate(toFraction: min(max(progress, 0), 1), animated: false)
+                if moved, let origin, let landing = stripPlace {
+                    journey.beginScrub(from: .init(locator: origin.locator, progress: origin.progress, chapter: chapter))
+                    journey.endScrub(at: .init(locator: landing.locator, progress: progress, chapter: currentSectionTitle))
+                }
+                return moved
+            }
+        case .readyPDF:
+            guard totalPages > 0 else { return }
+            let page = Int((min(max(progress, 0), 1) * Double(totalPages - 1)).rounded())
+            if let origin = stripPlace {
+                journey.beginScrub(from: .init(locator: origin.locator, progress: origin.progress, chapter: currentSectionTitle))
+                journey.endScrub(at: .init(locator: ReaderLocatorProgress.makePDFLocator(pageIndex: page), progress: progress, chapter: nil))
+            }
+            pagedContent.requestPDFPage(page)
         default:
             return
         }
@@ -1386,7 +1390,13 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         let bounded = min(max(progress, 0), 1)
         var parts: [String] = []
         if totalPages > 0 {
-            let page = max(1, min(totalPages, Int(round(bounded * Double(totalPages)))))
+            let page: Int
+            if case .readyPDF = state {
+                page = Int((bounded * Double(totalPages - 1)).rounded()) + 1
+            } else {
+                page = tocIndex.pageNumber(forProgression: bounded)
+                    ?? max(1, min(totalPages, Int(round(bounded * Double(totalPages)))))
+            }
             if let label = tocIndex.pageLabel(atPage: page) {
                 let lastPage = tocIndex.lastPageLabel ?? String(totalPages)
                 parts.append("Page \(label) of \(lastPage)")
@@ -1414,9 +1424,8 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     func pageForward() async {
-        guard !pageTurnAnimator.isTurning else { return }
         switch state {
-        case .readyEPUB, .readyFoliate:
+        case .readyEPUB:
             guard await prepareUserEPUBNavigation() else { return }
             clearPendingSelectionForNavigation()
             await turnEPUBPage(forward: true)
@@ -1432,9 +1441,8 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     func pageBackward() async {
-        guard !pageTurnAnimator.isTurning else { return }
         switch state {
-        case .readyEPUB, .readyFoliate:
+        case .readyEPUB:
             guard await prepareUserEPUBNavigation() else { return }
             clearPendingSelectionForNavigation()
             await turnEPUBPage(forward: false)
@@ -1450,21 +1458,44 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     private func turnEPUBPage(forward: Bool) async {
+        await liveCurl.retire()
         guard let adapter = readerEngineAdapter else { return }
         let operation: (Bool) async -> Bool = { animated in
             if forward { return await adapter.pageForward(animated: animated) }
             return await adapter.pageBackward(animated: animated)
         }
-        if appearance.pageTurnAnimation.usesCurl(scrolling: !isFixedLayoutBook && appearance.scrollEnabled, reduceMotion: reduceMotionEnabled()) {
-            _ = await pageTurnAnimator.turn(in: adapter.viewController.viewIfLoaded, forward: forward, operation: operation)
+        if appearance.pageTurnAnimation.usesCurl(scrolling: !isFixedLayoutBook && appearance.scrollEnabled, reduceMotion: quietPageTurns) {
+            let view = adapter.viewController.viewIfLoaded
+            _ = await pageTurnAnimator.turn(
+                in: view, forward: forward, isRightToLeft: stripReversed,
+                spine: wantsSpread ? (view?.bounds.width ?? 0) / 2 : 0,
+                paper: effectiveAppearance.shellBackgroundColor, operation: operation
+            )
         } else {
-            _ = await operation(!reduceMotionEnabled())
+            _ = await operation(!quietPageTurns)
         }
     }
 
+    func configureInteractivePDFTurns(_ controller: PDFReaderController, enabled: Bool) {
+        controller.pageTurnAnimator = pageTurnAnimator
+        controller.onTurn = { [weak self] forward in
+            guard let self else { return }
+            clearPendingSelectionForNavigation()
+            pagedContent.stepPDFPage(by: forward ? 1 : -1)
+        }
+        controller.isInteractiveCurlEnabled = enabled
+        controller.locksReferenceZoom = appearance.flatReferenceMode
+    }
+
     private func turnPDFPage(forward: Bool) async {
-        if appearance.pageTurnAnimation.usesCurl(scrolling: appearance.pdfScrollEnabled, reduceMotion: reduceMotionEnabled()) {
-            _ = await pageTurnAnimator.turn(in: pdfController?.viewIfLoaded, forward: forward) { [self] _ in
+        pdfController?.retireInteractiveTurn()
+        if appearance.pageTurnAnimation.usesCurl(scrolling: appearance.pdfScrollEnabled, reduceMotion: quietPageTurns) {
+            let paper = pdfController?.curlPaper
+            _ = await pageTurnAnimator.turn(
+                in: pdfController?.viewIfLoaded, forward: forward,
+                isRightToLeft: pdfController?.isRightToLeft ?? false,
+                spine: pdfController?.currentCurlSpine ?? 0, paper: paper?.color ?? .white, paperRect: paper?.rect
+            ) { [self] _ in
                 let previous = pdfController?.currentPageIndex()
                 pagedContent.stepPDFPage(by: forward ? 1 : -1)
                 return pdfController?.currentPageIndex() != previous
@@ -1485,8 +1516,11 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     private func markUserEPUBNavigation(afterRenderedMove: Bool = false) {
+        resume.userDidNavigate()
+        pendingSpread = nil
         pendingSingleTapTask?.cancel()
         readerLayoutTask?.cancel()
+        reflowCover.uncover()
         readerLayoutGeneration += 1
         readerLayoutInProgress = false
         userNavigationGeneration += 1
@@ -1509,36 +1543,32 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
 
     func navigateTo(link: ReadiumShared.Link) async {
         await speedTracker.pause()
-        guard let adapter = readerEngineAdapter else { return }
-        guard await prepareUserEPUBNavigation() else { return }
-        _ = await adapter.navigate(toHref: link.href, animated: false)
+        await jump { await $0.navigate(toHref: link.href, animated: false) }
     }
 
     func navigateToTOCEntry(_ entry: ClassicTOCEntry) async {
+        readingJump &+= 1
         await speedTracker.pause()
         switch state {
-        case .readyEPUB, .readyFoliate:
-            guard await prepareUserEPUBNavigation() else { return }
-            if let link = entry.link, let locator = await publicationSession.publication?.locate(link) {
-                _ = await readerEngineAdapter?.navigate(to: locator, animated: false)
-                return
+        case .readyEPUB:
+            await jump { adapter in
+                if let link = entry.link, let locator = await publicationSession.publication?.locate(link) {
+                    return await adapter.navigate(to: locator, animated: false)
+                }
+                return await adapter.navigate(toHref: entry.href, animated: false)
             }
-            _ = await readerEngineAdapter?.navigate(toHref: entry.href, animated: false)
         default:
             break
         }
     }
 
     func seekToBookmark(_ bookmark: Bookmark) async {
+        readingJump &+= 1
         await speedTracker.pause()
         switch state {
-        case .readyEPUB, .readyFoliate:
+        case .readyEPUB:
             guard let locatorJSON = bookmark.locator else { return }
-            guard await prepareUserEPUBNavigation() else { return }
-            _ = await readerEngineAdapter?.restore(
-                locatorJSON: locatorJSON,
-                animated: false
-            )
+            await jump { await $0.restore(locatorJSON: locatorJSON, animated: false) }
         case .readyPDF:
             pagedContent.seekPDFToBookmark(bookmark)
         case .readyComic:
@@ -1553,6 +1583,8 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     func stopAutoSaveTimer() {
+        unreadChapterTask?.cancel()
+        visibleStoryChapter = nil
         progress.stopAutoSaveTimer()
     }
 
@@ -1604,23 +1636,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
                 ) ?? locatorJSON,
                 chapterTitle: currentSectionTitle?.isEmpty == false ? currentSectionTitle : nil
             )
-        case .readyFoliate:
-            guard let locatorJSON = readerEngineAdapter?.currentLocatorJSON,
-                let locator = try? Locator(jsonString: locatorJSON)
-            else {
-                return nil
-            }
-            return ReaderArtifactLocation(
-                position: locator.locations.totalProgression
-                    ?? locator.locations.progression
-                    ?? currentProgress
-                    ?? 0,
-                locator: EpubLocationBridge.markingSourceEngine(
-                    .foliate,
-                    in: locatorJSON
-                ) ?? locatorJSON,
-                chapterTitle: currentSectionTitle?.isEmpty == false ? currentSectionTitle : nil
-            )
         case .readyPDF:
             return pagedContent.pdfArtifactLocation(
                 chapterTitle: currentSectionTitle?.isEmpty == false ? currentSectionTitle : nil
@@ -1635,9 +1650,10 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     func seekToAnnotation(_ annotation: ReaderAnnotation) async {
+        readingJump &+= 1
         await speedTracker.pause()
         switch state {
-        case .readyEPUB, .readyFoliate:
+        case .readyEPUB:
             break
         default:
             return
@@ -1678,14 +1694,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
             ttsNavigationTask?.cancel()
             ttsNavigationTask = nil
         }
-        if case .readyFoliate = state {
-            Task { [weak self] in
-                await self?.readerEngineAdapter?.applyTTSDecoration(
-                    locatorJSON: locatorJSON
-                )
-            }
-            return
-        }
         guard case .readyEPUB(let navigator) = state else { return }
         guard let locator else {
             navigator.apply(decorations: [], in: "tts-highlight")
@@ -1725,14 +1733,8 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     private func applyAnnotationDecorations() {
-        if case .readyFoliate = state {
-            Task { [weak self] in
-                guard let self else { return }
-                await readerEngineAdapter?.updateAnnotations(annotationController.annotations)
-            }
-            return
-        }
         guard case .readyEPUB(let navigator) = state else { return }
+        annotationController.highlightOpacity = appearance.studio.highlightOpacity
         let decorations = annotationController.readiumDecorations
         navigator.apply(decorations: decorations.annotations, in: ReaderAnnotationController.annotationDecorationGroup)
         navigator.apply(decorations: decorations.noteIndicators, in: ReaderAnnotationController.noteIndicatorDecorationGroup)
@@ -1748,9 +1750,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         return prefs
     }
 
-    // The reader screen asks for two facing pages when its canvas is shaped like an open book. The request
-    // turns the automatic column mode into two columns and lifts ReadiumCSS's width floor for the automatic
-    // and the explicit two-column modes alike; an explicit single column is never overridden.
+    // A spread can override automatic layout, but never an explicit single column.
     private(set) var spreadRequested = false
 
     func setSpreadRequested(_ requested: Bool) {
@@ -1758,13 +1758,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         spreadRequested = requested
         AppLogger.library.info("[Spread] requested=\(requested) state=\(self.state.isReady ? "ready" : "loading")")
         reapplyReflowableLayout(onLayoutSettled: {})
-    }
-
-    private func spreadAdjusted(_ appearance: ClassicReaderAppearance) -> ClassicReaderAppearance {
-        guard spreadRequested, appearance.columnMode == .auto, !appearance.scrollEnabled else { return appearance }
-        var adjusted = appearance
-        adjusted.columnMode = .two
-        return adjusted
     }
 
     private func makeConfig(from appearance: ClassicReaderAppearance) -> EPUBNavigatorViewController.Configuration {
@@ -1784,70 +1777,17 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     private func applyAppearance(_ value: ClassicReaderAppearance) {
-        AppLogger.library.info(
-            "[Font] applyAppearance: usesCustomFont=\(value.usesCustomFont) customFontFamilyName=\(value.customFontFamilyName ?? "nil") fontFamily=\(value.fontFamily.rawValue)"
-        )
-        if case .readyFoliate = state {
-            lastAppliedScrollEnabled = value.scrollEnabled
-            let engineAppearance = spreadAdjusted(value)
-            Task { [weak self] in
-                await self?.readerEngineAdapter?.applyAppearance(engineAppearance)
-            }
-        } else if case .readyEPUB(let nav) = state {
-            lastAppliedScrollEnabled = value.scrollEnabled
-            let anchor = locatorProgress.lastKnownLocatorJSON.flatMap { try? Locator(jsonString: $0) }
-                ?? locatorProgress.lastKnownLocator ?? nav.currentLocation
-            let preservePosition = !isFixedLayoutBook && !readAloud.isActive && !book.hasEPUB3MediaOverlay
-            if preservePosition {
-                readerLayoutTask?.cancel()
-                readerLayoutGeneration += 1
-                readerLayoutInProgress = true
-                locatorProgress.invalidateMeasurement()
-            }
-
-            nav.submitPreferences(
-                isFixedLayoutBook
-                    ? value.readiumPreferencesForFixedLayout
-                    : effectiveReflowablePreferences(value)
-            )
-
-            if preservePosition {
-                let generation = readerLayoutGeneration
-                readerLayoutTask = Task { [weak self] in
-                    guard let self else { return }
-                    defer {
-                        if readerLayoutGeneration == generation { readerLayoutInProgress = false }
-                    }
-                    await speedTracker.pause()
-                    try? await Task.sleep(for: .milliseconds(250))
-                    guard !Task.isCancelled, readerLayoutGeneration == generation else { return }
-                    _ = await nav.evaluateJavaScript(ReaderWideContentScript.remeasure)
-                    if let anchor { _ = await nav.go(to: anchor, options: .init(animated: false)) }
-                    try? await Task.sleep(for: .milliseconds(150))
-                }
-            }
-
-            let safeAreaCSS = """
-                (function(){
-                    if (!document.getElementById('enveeSafeAreaFix')) {
-                        var style = document.createElement('style');
-                        style.id = 'enveeSafeAreaFix';
-                        style.textContent = 'html { padding-top: 8px; } body { padding-top: 0; }';
-                        document.head.appendChild(style);
-                    }
-                })();
-                """
-            Task { _ = await nav.evaluateJavaScript(safeAreaCSS) }
-
-            injectCustomFontCSS(into: nav)
-            injectBionicReading(into: nav)
-            injectSpreadCSS(into: nav)
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                self?.applyAnnotationDecorations()
+        if case .readyEPUB(let nav) = state {
+            let preferences = isFixedLayoutBook ? value.readiumPreferencesForFixedLayout : effectiveReflowablePreferences(value)
+            let layout = ReaderLayoutState(value, preferences: preferences)
+            if lastLayout != layout {
+                applyLayout(layout, in: nav)
+            } else if annotationController.highlightOpacity != value.studio.highlightOpacity {
+                applyAnnotationDecorations()
             }
         }
 
+        pdfController?.locksReferenceZoom = value.flatReferenceMode
         pagedContent.applyAppearance(value)
 
         readAloud.applySyncOffset(value.readAloudSyncOffset)
@@ -1857,12 +1797,85 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         }
     }
 
-    // ReadiumCSS honours a two-column request only from 60em up, which the inner display of a folding
-    // phone falls just short of; while the spread is requested the floor is lifted for whichever mode
-    // produced the two columns. The screen only requests it on a book-shaped canvas, so narrower phones
-    // with an explicit two-column choice keep ReadiumCSS's own rule.
+    private func applyLayout(_ layout: ReaderLayoutState, in nav: EPUBNavigatorViewController) {
+        let showPreviousPage = lastLayout != nil && !readerLayoutInProgress
+        pendingSpread = nil
+        lastLayout = layout
+        lastAppliedScrollEnabled = appearance.scrollEnabled
+        let fallbackAnchor = locatorProgress.lastKnownLocatorJSON.flatMap { try? Locator(jsonString: $0) }
+            ?? locatorProgress.lastKnownLocator ?? nav.currentLocation
+        let preservePosition = !isFixedLayoutBook && !readAloud.isActive && !book.hasEPUB3MediaOverlay
+        let anchor = preservePosition ? resume.layoutAnchor(current: nav.currentLocation) ?? fallbackAnchor : fallbackAnchor
+        if preservePosition {
+            readerLayoutTask?.cancel()
+            readerLayoutGeneration += 1
+            readerLayoutInProgress = true
+            locatorProgress.invalidateMeasurement()
+        }
+
+        if preservePosition {
+            reflowCover.cover(nav.view, showPage: showPreviousPage) { [weak self, weak nav] in
+                guard let self, let nav, !isRetired, readerLayoutInProgress else { return }
+                readerLayoutTask?.cancel()
+                readerLayoutTask = nil
+                readerLayoutGeneration += 1
+                readerLayoutInProgress = false
+                guard let fallbackAnchor else { return }
+                let generation = userNavigationGeneration
+                Task { [weak self] in
+                    guard let self, !isRetired, userNavigationGeneration == generation else { return }
+                    _ = await nav.go(to: fallbackAnchor, options: .init(animated: false))
+                }
+            }
+        }
+        nav.submitPreferences(layout.preferences)
+
+        if preservePosition {
+            let generation = readerLayoutGeneration
+            readerLayoutTask = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    if readerLayoutGeneration == generation {
+                        readerLayoutInProgress = false
+                        reflowCover.uncover()
+                    }
+                }
+                await speedTracker.pause()
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, readerLayoutGeneration == generation else { return }
+                _ = await nav.evaluateJavaScript(ReaderWideContentScript.remeasure)
+                if let anchor { await resume.restore(anchor, fallback: fallbackAnchor, in: nav) }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+
+        let safeAreaCSS = """
+            (function(){
+                if (!document.getElementById('enveeSafeAreaFix')) {
+                    var style = document.createElement('style');
+                    style.id = 'enveeSafeAreaFix';
+                    style.textContent = 'html { padding-top: 8px; } body { padding-top: 0; }';
+                    document.head.appendChild(style);
+                }
+            })();
+            """
+        Task { _ = await nav.evaluateJavaScript(safeAreaCSS) }
+
+        injectCustomFontCSS(into: nav)
+        injectReadingEffects(into: nav)
+        injectSpreadCSS(into: nav)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.applyAnnotationDecorations()
+        }
+    }
+
+    // Override ReadiumCSS’s 60em cutoff only on a canvas that requested a spread.
+    private var wantsSpread: Bool {
+        spreadRequested && appearance.columnMode != .one && !appearance.scrollEnabled && !isFixedLayoutBook
+    }
+
     private func injectSpreadCSS(into nav: EPUBNavigatorViewController) {
-        let wantsSpread = spreadRequested && appearance.columnMode != .one && !appearance.scrollEnabled && !isFixedLayoutBook
         let script = """
             (function(){
                 var existing = document.getElementById('enveSpreadColumns');
@@ -1876,6 +1889,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
                     existing.remove();
                 }
             })();
+            \(ReaderSpreadScript.chapterStarts(enabled: wantsSpread && appearance.startChaptersOnSpread))
             """
         ReaderSpreadScript.evaluate(script, in: nav)
     }
@@ -1972,9 +1986,39 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         }
     }
 
-    private func injectBionicReading(into nav: EPUBNavigatorViewController) {
-        let js = ReaderBionicScript.makeScript(enabled: appearance.bionicReading)
-        Task { _ = await nav.evaluateJavaScript(js) }
+    func navigator(_ navigator: EPUBNavigatorViewController, setupUserScripts userContentController: WKUserContentController) {
+        // The initial layout can run before Readium has a visible chapter to evaluate scripts in.
+        func install(_ script: String) {
+            userContentController.addUserScript(WKUserScript(
+                source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true
+            ))
+        }
+
+        let look = effectiveAppearance
+        if look.bionicReading {
+            install(ReaderBionicScript.makeScript(enabled: true))
+        }
+        guard !isFixedLayoutBook else { return }
+        if ReaderReadingFocusScript.needsScript(look) {
+            install(ReaderReadingFocusScript.makeScript(for: look))
+        }
+        if look.minimumFontSize > 0 {
+            Task { [weak self, weak navigator] in
+                guard let self, let view = navigator?.viewIfLoaded else { return }
+                ReaderReadingFocusScript.applyMinimumFontSize(effectiveAppearance.minimumFontSize, under: view)
+            }
+        }
+    }
+
+    private func injectReadingEffects(into nav: EPUBNavigatorViewController) {
+        let look = effectiveAppearance
+        var script = ReaderBionicScript.makeScript(enabled: look.bionicReading)
+        if !isFixedLayoutBook {
+            ReaderReadingFocusScript.applyMinimumFontSize(look.minimumFontSize, under: nav.view)
+            // A preloaded chapter can still have dialogue ranges from before the settings changed.
+            script += "\n" + ReaderReadingFocusScript.makeScript(for: look)
+        }
+        Task { _ = await nav.evaluateJavaScript(script) }
     }
 
     private func injectWideContentFit(into nav: EPUBNavigatorViewController, anchor: Locator?) {
@@ -1988,7 +2032,10 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         readerLayoutTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                if readerLayoutGeneration == generation { readerLayoutInProgress = false }
+                if readerLayoutGeneration == generation {
+                        readerLayoutInProgress = false
+                        reflowCover.uncover()
+                    }
             }
             await speedTracker.pause()
             let result = ReaderWideContentScript.parse(
@@ -2018,6 +2065,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         epubBridgeSession?.close()
         epubBridgeSession = nil
         epubBridgeIdentity = nil
+        liveCurl.detach()
         readerEngineAdapter?.tearDown()
         readerEngineAdapter = nil
         readAloud.cleanup()
@@ -2047,6 +2095,22 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     var linkedReadAlongRemedy: ReaderLinkedReadAlongController.Remedy? { linkedReadAlong.remedy }
+
+    @discardableResult
+    func saveReaderPreset(named name: String, appearance includesAppearance: Bool, narration includesNarration: Bool) -> ReaderPreset? {
+        presetStore.save(
+            name: name,
+            appearance: includesAppearance ? appearance : nil,
+            narration: includesNarration ? ttsService.narrationSettings : nil
+        )
+    }
+
+    @discardableResult
+    func applyReaderPreset(_ preset: ReaderPreset) -> Bool {
+        if let saved = preset.appearance, saved != appearance { appearance = saved }
+        guard let narration = preset.narration else { return true }
+        return ttsService.applyNarrationSettings(narration)
+    }
 
     func resumeLinkedAudiobook() {
         Task { await linkedReadAlong.resumeLinkedAudiobook() }
@@ -2091,8 +2155,21 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         linkedReadAlong.downloadLinkedAudiobook()
     }
 
-    func listenFromHere(at point: CGPoint? = nil) async -> ReaderLinkedReadAlongController.ListenResult {
-        await linkedReadAlong.listenFromHere(at: point)
+    func listenFromHere(at point: CGPoint? = nil, spoken: Locator? = nil, preview: Bool = false) async -> ReaderLinkedReadAlongController.ListenResult {
+        await linkedReadAlong.listenFromHere(at: point, spoken: spoken, preview: preview)
+    }
+
+    private var handoffTask: Task<Void, Never>?
+
+    func highlightHandoff(_ locator: Locator) {
+        guard case .readyEPUB(let navigator) = state else { return }
+        handoffTask?.cancel()
+        let style = Decoration.Style.highlight(tint: UIColor(Hearth.accent).withAlphaComponent(0.32), isActive: true)
+        navigator.apply(decorations: [Decoration(id: "handoff", locator: locator, style: style)], in: "reader-handoff")
+        handoffTask = Task { [weak navigator] in
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { navigator?.apply(decorations: [], in: "reader-handoff") }
+        }
     }
 
     /// Reader dismissal: a Listen from here still in flight must never seek or start playback afterwards.
@@ -2294,58 +2371,13 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         )
     }
 
-    // WebKit doesn't emit `selectionchange` in Foliate's section frames while a selection handle is dragged.
-    func refreshEngineSelection() async {
-        guard let foliate = readerEngineAdapter as? FoliateReaderEngineAdapter else { return }
-        _ = await foliate.refreshSelection()
-    }
-
-    private func wireFoliateAdapter(_ adapter: FoliateReaderEngineAdapter) {
-        adapter.onRelocation = { [weak self] relocation in
-            self?.handleEngineRelocation(relocation, readiumNavigator: nil)
-        }
-        adapter.onSelectionChange = { [weak self] selection in
-            self?.pendingSelection = selection
-        }
-        adapter.onAnnotationResolution = { [weak self] resolution in
-            self?.annotationController.updateAnchorResolution(resolution)
-        }
-        adapter.onAnnotationActivated = { [weak self] id in
-            self?.annotationController.activateAnnotation(id: id)
-        }
-        adapter.onTap = { [weak self, weak adapter] point, size in
-            guard let self, !isTapSuppressed else { return }
-            pendingSingleTapTask?.cancel()
-            pendingSingleTapTask = Task { @MainActor [weak self] in
-                guard let self, !isTapSuppressed, let adapter else { return }
-                switch await adapter.tapTarget(at: point) {
-                case .link:
-                    return
-                case .annotation(let id):
-                    annotationController.activateAnnotation(id: id)
-                    return
-                case .illustration(let reference):
-                    if await presentIllustration(reference) { return }
-                case .none:
-                    break
-                }
-                guard !Task.isCancelled else { return }
-                tapHandler?(point, size)
-            }
-        }
-        adapter.onExternalLink = { url in
-            UIApplication.shared.open(url)
-        }
-        adapter.onInternalLinkNavigation = { [weak self] locatorJSON in
-            self?.noteLinkJump(from: locatorJSON)
-        }
-    }
-
     private func noteLinkJump(from locatorJSON: String?) {
         markUserEPUBNavigation()
         linkedReadAlong.userDidNavigate()
-        if linkReturnLocatorJSON == nil {
-            linkReturnLocatorJSON = locatorJSON
+        if let locatorJSON {
+            journey.recordDeparture(from: .init(locator: locatorJSON, progress: currentProgress ?? 0, chapter: currentSectionTitle, kind: .link))
+            recentPlaces.record(.init(locator: locatorJSON, chapter: currentSectionTitle, progress: currentProgress, visited: Date()))
+            if linkReturnLocatorJSON == nil { linkReturnLocatorJSON = locatorJSON }
         }
     }
 
@@ -2418,7 +2450,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         case .began:
             guard !isFixedLayoutBook else { return }
             switch state {
-            case .readyEPUB, .readyFoliate: break
+            case .readyEPUB: break
             default: return
             }
             pendingSingleTapTask?.cancel()
@@ -2539,9 +2571,17 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         readAloud.markManualNavigationIfNeeded(at: locator)
 
         if let readiumNavigator {
+            if !isFixedLayoutBook {
+                resume.noteRelocation(
+                    locator, in: readiumNavigator, isUserInitiated: relocation.isUserInitiated,
+                    isEligible: !readAloud.isActive && !ttsService.isPlaying && !ttsService.isPaused
+                        && !linkedReadAlong.isMovingPage && !book.hasEPUB3MediaOverlay
+                )
+            }
             progress.scheduleLocatorEnrichment(locator: locator, navigator: readiumNavigator)
         }
         progress.noteRelocation(relocation, readiumNavigator: readiumNavigator)
+        observeStoryChapter(locator.href.string)
 
         if let readiumNavigator {
             let resourcePath = ReaderTOCIndex.normalizedResourcePath(locator.href.string)
@@ -2550,7 +2590,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
                 return
             }
             injectCustomFontCSS(into: readiumNavigator)
-            injectBionicReading(into: readiumNavigator)
+            injectReadingEffects(into: readiumNavigator)
             injectSpreadCSS(into: readiumNavigator)
             injectWideContentFit(into: readiumNavigator, anchor: locator)
         }
@@ -2558,7 +2598,23 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         processLocationSideEffects(update: update)
     }
 
+    private var journeyCaptureTask: Task<Void, Never>?
+
+    func scheduleJourneyExcerpt() {
+        journeyCaptureTask?.cancel()
+        guard journey.collectsExcerpts, !isFixedLayoutBook, case .readyEPUB = state else { return }
+        journeyCaptureTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !Task.isCancelled, !isRetired, UIApplication.shared.applicationState == .active,
+                  let position = currentProgress, let chapter = currentSectionTitle,
+                  let text = await readerEngineAdapter?.currentPageText(), !Task.isCancelled,
+                  journey.collectsExcerpts, currentProgress == position else { return }
+            journey.noteSeen(text: text, chapter: chapter, progress: position)
+        }
+    }
+
     private func processLocationSideEffects(update: ReaderLocationPipeline.Update) {
+        scheduleJourneyExcerpt()
         companion.locationDidChange()
 
         readAloud.handleUserPageTurn()
@@ -2673,6 +2729,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     func navigator(_ navigator: any ViewportObservingNavigator, viewportDidChange viewport: NavigatorViewport?) {
+        if case .readyEPUB(let nav) = state, !isFixedLayoutBook { resume.noteViewportChange(in: nav) }
         guard !tocIndex.hasPageMarkers else { return }
         let range = navigatorWrapper.visiblePageRange(from: viewport)
         if visiblePageRange != range {
@@ -2758,8 +2815,6 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
                 } else {
                     activated = false
                 }
-            case .readyFoliate(let adapter):
-                activated = await adapter.activateFirstFootnoteForTesting()
             default:
                 return
             }
@@ -2769,15 +2824,12 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
     #endif
 
-    #if DEBUG
-    func readerFontProbeForTesting() async -> String? {
-        guard case .readyFoliate(let adapter) = state else { return nil }
-        return await adapter.readerFontProbeForTesting()
-    }
-    #endif
-
     func navigator(_ navigator: any ReadiumNavigator.Navigator, presentError error: ReadiumNavigator.NavigatorError) {
         state = .failed(error)
+    }
+
+    func comicSpread(at index: Int) -> ClosedRange<Int> {
+        pagedContent.comicSpread(at: index)
     }
 
     func setComicPage(_ index: Int, shouldRecordStats: Bool = true) {
@@ -2796,6 +2848,42 @@ extension ClassicReaderModel {
 
     func stopReadTogether() async {
         await companion.stop()
+    }
+}
+
+extension ClassicReaderModel: ReaderCurlLiveTurnHost {
+    var liveCurlConfiguration: ReaderCurlLiveTurnController.Configuration? {
+        guard case .readyEPUB = state, pendingSelection == nil, readerEngineAdapter?.currentSelection == nil,
+            !isRetired,
+            appearance.pageTurnAnimation.usesCurl(
+                scrolling: !isFixedLayoutBook && appearance.scrollEnabled, reduceMotion: quietPageTurns
+            )
+        else { return nil }
+        return ReaderCurlLiveTurnController.Configuration(
+            isRightToLeft: stripReversed,
+            showsSpread: wantsSpread,
+            paper: effectiveAppearance.shellBackgroundColor
+        )
+    }
+
+    var liveCurlLocation: String? { readerEngineAdapter?.currentLocatorJSON }
+
+    func liveCurlStep(forward: Bool) async -> Bool {
+        guard await prepareUserEPUBNavigation(), let adapter = readerEngineAdapter else { return false }
+        clearPendingSelectionForNavigation()
+        if forward { return await adapter.pageForward(animated: false) }
+        return await adapter.pageBackward(animated: false)
+    }
+
+    func liveCurlRestore(_ location: String?, forward: Bool) async {
+        guard !isRetired, let adapter = readerEngineAdapter else { return }
+        markUserEPUBNavigation()
+        if let location, await adapter.restore(locatorJSON: location, animated: false) { return }
+        if forward {
+            _ = await adapter.pageBackward(animated: false)
+        } else {
+            _ = await adapter.pageForward(animated: false)
+        }
     }
 }
 
@@ -2843,28 +2931,24 @@ extension ClassicReaderModel: ReaderCompanionHosting {
 
     private func reapplyReflowableLayout(onLayoutSettled: @escaping @MainActor () async -> Void) {
         guard !isFixedLayoutBook else { return }
-        if case .readyFoliate = state, let adapter = readerEngineAdapter {
-            var companionAppearance = spreadAdjusted(effectiveAppearance)
-            if companion.columnOverride != nil, !appearance.scrollEnabled {
-                companionAppearance.columnMode = .two
-            }
-            Task {
-                await adapter.applyAppearance(companionAppearance)
-                try? await Task.sleep(for: .milliseconds(200))
-                await onLayoutSettled()
-            }
-        } else if case .readyEPUB(let nav) = state {
-            nav.submitPreferences(effectiveReflowablePreferences(effectiveAppearance))
+        if case .readyEPUB(let nav) = state {
+            let preferences = effectiveReflowablePreferences(effectiveAppearance)
+            lastLayout = ReaderLayoutState(effectiveAppearance, preferences: preferences)
+            let current = nav.currentLocation
+            let token = UUID()
+            pendingSpread = token
+            let target = resume.layoutAnchor(current: current) ?? current
+            nav.submitPreferences(preferences)
             injectSpreadCSS(into: nav)
-            if let locator = nav.currentLocation {
-                let generation = userNavigationGeneration
-                Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(200))
-                    if self?.userNavigationGeneration == generation {
-                        _ = await nav.go(to: locator, options: .init(animated: false))
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                if let self, !isRetired, pendingSpread == token {
+                    pendingSpread = nil
+                    if let target, !readerLayoutInProgress {
+                        await resume.restore(target, fallback: current, in: nav)
                     }
-                    await onLayoutSettled()
                 }
+                await onLayoutSettled()
             }
         }
     }
@@ -2987,11 +3071,7 @@ extension ClassicReaderModel: ReaderReadAloudHosting {
         companion.readAloudStateDidChange()
     }
 
-    func readAloudDidDeactivate() {
-        // Stopping read-aloud drops an in-flight engine search, as it always has.
-        foliateSearchTask?.cancel()
-        foliateSearchTask = nil
-    }
+    func readAloudDidDeactivate() {}
 
     func readAloudDidAdvanceHighlight() async {
         await companion.broadcastHighlightFrameIfActive()

@@ -26,6 +26,14 @@ final class VocabularyEngine {
         await appState.bookStore.upsertVocabEntry(entry)
     }
 
+    func saveReview(_ entry: VocabEntry, previousReview: Date?) async throws {
+        try await appState.bookStore.saveVocabReview(entry, previousReview: previousReview)
+    }
+
+    func updateDefinition(id: String, definition: String?, onlyIfMissing: Bool) async throws {
+        try await appState.bookStore.updateVocabDefinition(id: id, definition: definition, onlyIfMissing: onlyIfMissing)
+    }
+
     func delete(_ entry: VocabEntry) async {
         await appState.bookStore.deleteVocabEntry(id: entry.id)
     }

@@ -1,6 +1,33 @@
 import Foundation
 import Logging
 
+final class PlexIdentityParser: NSObject, XMLParserDelegate {
+    private var sawRoot = false
+    private var identifier: String?
+
+    static func machineIdentifier(in data: Data) -> String? {
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return (object["MediaContainer"] as? [String: Any])?["machineIdentifier"] as? String
+        }
+        let parser = XMLParser(data: data)
+        let delegate = PlexIdentityParser()
+        parser.delegate = delegate
+        guard parser.parse(), parser.parserError == nil else { return nil }
+        return delegate.identifier
+    }
+
+    func parser(
+        _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+        qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]
+    ) {
+        guard !sawRoot else { return }
+        sawRoot = true
+        if elementName == "MediaContainer" {
+            identifier = attributeDict["machineIdentifier"]
+        }
+    }
+}
+
 extension PlexService {
     func parsePlexAudiobooksXML(data: Data, serverUrl: String, token: String, sectionKey: String, sectionTitle: String?) throws -> [Book] {
         let parser = XMLParser(data: data)

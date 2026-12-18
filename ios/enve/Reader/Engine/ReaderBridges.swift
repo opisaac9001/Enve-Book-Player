@@ -51,7 +51,6 @@ final class AnnotationResponderBridge: UIViewController {
     var onSelectionDismiss: (() -> Void)?
     var onDoubleTap: ((CGPoint) -> Void)?
     var isDoubleTapEnabled: Bool = false
-    var isScrollMode: Bool = false
     var isSelectionActive: Bool = false {
         didSet {
             guard isSelectionActive != oldValue else { return }
@@ -69,10 +68,6 @@ final class AnnotationResponderBridge: UIViewController {
     private var pinchGesture: UIPinchGestureRecognizer?
     private var doubleTapGesture: UITapGestureRecognizer?
     private var selectionDismissTapGesture: UITapGestureRecognizer?
-    private var foliateTapGesture: UITapGestureRecognizer?
-    private var foliatePagePanGesture: UIPanGestureRecognizer?
-    private var foliateSelectionLongPressGesture: UILongPressGestureRecognizer?
-    private var lastFoliatePagePanTranslation = CGPoint.zero
     private var lockedPagingScrollViews: [(view: UIScrollView, wasEnabled: Bool)] = []
     private var selectionPageHolds: [SelectionPageHold] = []
 
@@ -114,40 +109,6 @@ final class AnnotationResponderBridge: UIViewController {
         pinch.delegate = self
         view.addGestureRecognizer(pinch)
         pinchGesture = pinch
-
-        if adapter.kind == .foliate {
-            let foliateTap = UITapGestureRecognizer(
-                target: self,
-                action: #selector(handleFoliateTapGesture(_:))
-            )
-            foliateTap.cancelsTouchesInView = false
-            foliateTap.delegate = self
-            foliateTap.require(toFail: doubleTap)
-            view.addGestureRecognizer(foliateTap)
-            foliateTapGesture = foliateTap
-
-            let pagePan = UIPanGestureRecognizer(
-                target: self,
-                action: #selector(handleFoliatePagePanGesture(_:))
-            )
-            pagePan.cancelsTouchesInView = false
-            pagePan.maximumNumberOfTouches = 1
-            pagePan.delegate = self
-            view.addGestureRecognizer(pagePan)
-            foliatePagePanGesture = pagePan
-
-            let selectionLongPress = UILongPressGestureRecognizer(
-                target: self,
-                action: #selector(handleFoliateSelectionLongPressGesture(_:))
-            )
-            selectionLongPress.minimumPressDuration = 0.35
-            selectionLongPress.cancelsTouchesInView = false
-            selectionLongPress.delegate = self
-            view.addGestureRecognizer(selectionLongPress)
-            foliateSelectionLongPressGesture = selectionLongPress
-            pagePan.require(toFail: selectionLongPress)
-            foliateTap.require(toFail: selectionLongPress)
-        }
 
         let selectionDismissTap = UITapGestureRecognizer(target: self, action: #selector(handleSelectionDismissTap(_:)))
         selectionDismissTap.cancelsTouchesInView = false
@@ -222,64 +183,6 @@ final class AnnotationResponderBridge: UIViewController {
         }
     }
 
-    @objc private func handleFoliateTapGesture(_ gesture: UITapGestureRecognizer) {
-        guard gesture.state == .ended, !isSelectionActive else { return }
-        let point = gesture.location(in: readerController.view)
-        adapter.onTap?(point, readerController.view.bounds.size)
-    }
-
-    @objc private func handleFoliatePagePanGesture(_ gesture: UIPanGestureRecognizer) {
-        guard !isScrollMode,
-            !isSelectionActive,
-            let foliateAdapter = adapter as? FoliateReaderEngineAdapter
-        else {
-            return
-        }
-        let translation = gesture.translation(in: readerController.view)
-        switch gesture.state {
-        case .began:
-            lastFoliatePagePanTranslation = .zero
-        case .changed:
-            let delta = CGPoint(
-                x: translation.x - lastFoliatePagePanTranslation.x,
-                y: translation.y - lastFoliatePagePanTranslation.y
-            )
-            lastFoliatePagePanTranslation = translation
-            foliateAdapter.updateInteractivePageDrag(
-                delta: CGPoint(x: -delta.x, y: -delta.y)
-            )
-        case .ended, .cancelled:
-            let delta = CGPoint(
-                x: translation.x - lastFoliatePagePanTranslation.x,
-                y: translation.y - lastFoliatePagePanTranslation.y
-            )
-            foliateAdapter.updateInteractivePageDrag(
-                delta: CGPoint(x: -delta.x, y: -delta.y)
-            )
-            let velocity = gesture.velocity(in: readerController.view)
-            foliateAdapter.endInteractivePageDrag(
-                velocity: CGPoint(x: -velocity.x / 1000, y: -velocity.y / 1000)
-            )
-            lastFoliatePagePanTranslation = .zero
-        default:
-            break
-        }
-    }
-
-    @objc private func handleFoliateSelectionLongPressGesture(
-        _ gesture: UILongPressGestureRecognizer
-    ) {
-        guard gesture.state == .ended,
-            let foliateAdapter = adapter as? FoliateReaderEngineAdapter
-        else {
-            return
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(75))
-            _ = await foliateAdapter.refreshSelection()
-        }
-    }
-
     @objc private func handleSelectionDismissTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, isSelectionActive else { return }
         onSelectionDismiss?()
@@ -309,22 +212,6 @@ extension AnnotationResponderBridge: UIGestureRecognizerDelegate {
         if gestureRecognizer === pinchGesture {
             return isPinchResizeEnabled && !isSelectionActive
         }
-        if gestureRecognizer === foliateTapGesture {
-            return !isSelectionActive
-        }
-        if gestureRecognizer === foliatePagePanGesture {
-            guard !isScrollMode,
-                !isSelectionActive,
-                let pan = gestureRecognizer as? UIPanGestureRecognizer
-            else {
-                return false
-            }
-            let velocity = pan.velocity(in: readerController.view)
-            return abs(velocity.x) > abs(velocity.y) * 1.2
-        }
-        if gestureRecognizer === foliateSelectionLongPressGesture {
-            return adapter.kind == .foliate
-        }
         if gestureRecognizer === selectionDismissTapGesture {
             return isSelectionActive
         }
@@ -334,9 +221,7 @@ extension AnnotationResponderBridge: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === doubleTapGesture || other === doubleTapGesture {
             let peer = gestureRecognizer === doubleTapGesture ? other : gestureRecognizer
-            // From iOS 27, Foliate's WebKit tap recognizers end before this one and would otherwise fail it.
             return peer is UIPanGestureRecognizer
-                || (adapter.kind == .foliate && peer is UITapGestureRecognizer && peer.view !== view)
         }
         if gestureRecognizer === selectionDismissTapGesture || other === selectionDismissTapGesture {
             // WebKit also handles taps that collapse its native selection. Keep the
@@ -354,7 +239,6 @@ struct ReaderEngineControllerBridge: UIViewControllerRepresentable {
     let onSelectionDismiss: () -> Void
     var onDoubleTap: ((CGPoint) -> Void)?
     var isDoubleTapEnabled: Bool = false
-    var isScrollMode: Bool = false
     var isSelectionActive: Bool = false
     var isPinchResizeEnabled: Bool = false
     var onPinchResize: ((ReaderPinchResizeEvent) -> Void)?
@@ -366,7 +250,6 @@ struct ReaderEngineControllerBridge: UIViewControllerRepresentable {
         bridge.onSelectionDismiss = onSelectionDismiss
         bridge.onDoubleTap = onDoubleTap
         bridge.isDoubleTapEnabled = isDoubleTapEnabled
-        bridge.isScrollMode = isScrollMode
         bridge.isSelectionActive = isSelectionActive
         bridge.isPinchResizeEnabled = isPinchResizeEnabled
         bridge.onPinchResize = onPinchResize
@@ -379,7 +262,6 @@ struct ReaderEngineControllerBridge: UIViewControllerRepresentable {
         vc.onSelectionDismiss = onSelectionDismiss
         vc.onDoubleTap = onDoubleTap
         vc.isDoubleTapEnabled = isDoubleTapEnabled
-        vc.isScrollMode = isScrollMode
         vc.isSelectionActive = isSelectionActive
         vc.isPinchResizeEnabled = isPinchResizeEnabled
         vc.onPinchResize = onPinchResize
@@ -413,6 +295,37 @@ final class PDFReaderController: UIViewController {
     private var layout: PDFReadingLayout
     private var fittedViewport = CGSize.zero
     private var fittedSpread: ClosedRange<Int>?
+    private var curlPan: UIPanGestureRecognizer?
+    private var curl: CurlSession?
+    private var pendingReferenceZoom: ReaderReferenceZoom?
+
+    private struct CurlSession {
+        let view: ReaderCurlView
+        let forward: Bool
+    }
+
+    weak var pageTurnAnimator: ReaderPageTurnAnimator?
+    var onTurn: ((Bool) -> Void)?
+    var isRightToLeft = false
+    var isInteractiveCurlEnabled = false {
+        didSet {
+            if !isInteractiveCurlEnabled { dropInteractiveTurn() }
+        }
+    }
+    var locksReferenceZoom = false {
+        didSet {
+            if !locksReferenceZoom { pendingReferenceZoom = nil }
+        }
+    }
+
+    // PDFKit lays a spread out left to right, so a right-to-left spread keeps the animated turn.
+    var isInteractiveCurlAvailable: Bool {
+        isInteractiveCurlEnabled && !scrollEnabled && !(layout.twoPageEnabled && isRightToLeft)
+            && !UIAccessibility.isReduceMotionEnabled && pendingInitialPageIndex == nil
+            && pdfView.scaleFactor <= pdfView.minScaleFactor * 1.01
+    }
+
+    var isInteractiveTurnActive: Bool { curl != nil }
 
     init(
         document: PDFKit.PDFDocument,
@@ -439,10 +352,24 @@ final class PDFReaderController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .black
         installPDFView()
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleCurlPan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+        curlPan = pan
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        retireInteractiveTurn()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if let curl, curl.view.layout.size != pdfView.bounds.size {
+            retireInteractiveTurn()
+        }
         if let index = pendingInitialPageIndex {
             pendingInitialPageIndex = nil
             suppressNotifications = true
@@ -456,15 +383,34 @@ final class PDFReaderController: UIViewController {
     }
 
     func goToPage(_ index: Int) {
+        dropInteractiveTurn()
         let bounded = clampedIndex(index)
         guard let page = document.page(at: bounded) else { return }
         let wasSuppressing = suppressNotifications
         suppressNotifications = true
-        defer { suppressNotifications = wasSuppressing }
+        defer {
+            suppressNotifications = wasSuppressing
+            pendingReferenceZoom = nil
+        }
+        pendingReferenceZoom = currentReferenceZoom()
         pdfView.go(to: page)
         lastReportedIndex = bounded
         if viewIfLoaded?.window == nil { pendingInitialPageIndex = bounded }
         fitPagesIfNeeded()
+    }
+
+    private func currentReferenceZoom() -> ReaderReferenceZoom? {
+        guard locksReferenceZoom, !scrollEnabled, fittedSpread != nil, let scrollView = pdfScrollView else { return nil }
+        let content = ReaderPagedPagePolicy.pdfSpreadSize(pageSizes: spread(containing: lastReportedIndex).map(displayedSize(ofPageAt:)))
+        return ReaderReferenceZoom(
+            scale: pdfView.scaleFactor / max(pdfView.minScaleFactor, .ulpOfOne),
+            anchor: ReaderReferenceZoom.anchor(
+                contentOffset: scrollView.contentOffset,
+                viewport: scrollView.bounds.size,
+                contentSize: scrollView.contentSize
+            ),
+            pageSize: content
+        )
     }
 
     // Wide pages reserve horizontal swipes for panning.
@@ -484,6 +430,7 @@ final class PDFReaderController: UIViewController {
 
     func configure(scrollEnabled: Bool, layout: PDFReadingLayout) {
         guard scrollEnabled != self.scrollEnabled || layout != self.layout else { return }
+        dropInteractiveTurn()
         var pairing = layout
         pairing.pageAdjust = self.layout.pageAdjust
         if scrollEnabled == self.scrollEnabled, pairing == self.layout {
@@ -576,7 +523,21 @@ final class PDFReaderController: UIViewController {
         pdfView.minScaleFactor = scale
         pdfView.scaleFactor = scale
         pdfView.layoutIfNeeded()
-        centerOverflowingContent()
+        if let carried = pendingReferenceZoom?.carried(to: content), let scrollView = pdfScrollView {
+            pendingReferenceZoom = nil
+            pdfView.scaleFactor = min(scale * carried.scale, pdfView.maxScaleFactor)
+            pdfView.layoutIfNeeded()
+            let inset = scrollView.adjustedContentInset
+            let offset = carried.contentOffset(
+                contentSize: scrollView.contentSize,
+                viewport: scrollView.bounds.size,
+                leading: CGPoint(x: inset.left, y: inset.top),
+                trailing: CGPoint(x: inset.right, y: inset.bottom)
+            )
+            scrollView.setContentOffset(offset, animated: false)
+        } else {
+            centerOverflowingContent()
+        }
     }
 
     private func displayedSize(ofPageAt index: Int) -> CGSize {
@@ -637,8 +598,203 @@ final class PDFReaderController: UIViewController {
         fitPagesIfNeeded()
     }
 
+    // Lands a released curl on the outcome it was already settling toward, or drops a curl still under the finger.
+    func retireInteractiveTurn() {
+        guard let curl else { return }
+        if curl.view.isSettling {
+            curl.view.finishSettle()
+        } else {
+            dropInteractiveTurn()
+        }
+    }
+
+    private func dropInteractiveTurn() {
+        guard let curl else { return }
+        self.curl = nil
+        curl.view.invalidate()
+        curl.view.removeFromSuperview()
+        if let curlPan, curlPan.state != .possible {
+            curlPan.isEnabled = false
+            curlPan.isEnabled = true
+        }
+    }
+
+    private func isForwardCurl(translationX: CGFloat) -> Bool {
+        (isRightToLeft ? -translationX : translationX) < 0
+    }
+
+    private func curlSpreads(forward: Bool) -> (current: ClosedRange<Int>, destination: ClosedRange<Int>)? {
+        let current = spread(containing: currentPageIndex())
+        let target = forward ? current.upperBound + 1 : current.lowerBound - 1
+        guard (0..<document.pageCount).contains(target) else { return nil }
+        return (current, spread(containing: target))
+    }
+
+    // The fold sits between a spread's pages; a lone cover turns about its own leading edge.
+    var currentCurlSpine: CGFloat { curlSpine(for: spread(containing: currentPageIndex())) }
+
+    var curlPaper: (color: UIColor, rect: CGRect?) {
+        guard let page = document.page(at: currentPageIndex()) else { return (.white, nil) }
+        let rect = pdfView.convert(page.bounds(for: pdfView.displayBox), from: page).intersection(pdfView.bounds)
+        let sample = page.thumbnail(of: CGSize(width: 12, height: 16), for: pdfView.displayBox)
+        let paper = sample.cgImage.map(ReaderCurlView.averageColor(of:)) ?? .white
+        return (paper, layout.twoPageEnabled || rect.isEmpty ? nil : rect)
+    }
+
+    private func curlSpine(for spread: ClosedRange<Int>) -> CGFloat {
+        guard layout.twoPageEnabled else { return 0 }
+        let rects = spread.compactMap { document.page(at: $0) }.map {
+            pdfView.convert($0.bounds(for: pdfView.displayBox), from: $0)
+        }
+        let spine: CGFloat
+        if rects.count == 2 {
+            spine = (rects[0].maxX + rects[1].minX) / 2
+        } else if let rect = rects.first {
+            spine = spread.lowerBound == 0 && layout.showsCoverSeparately ? rect.minX : rect.maxX
+        } else {
+            spine = pdfView.bounds.midX
+        }
+        let width = pdfView.bounds.width
+        return spine > width * 0.25 && spine < width * 0.75 ? spine : width / 2
+    }
+
+    @objc private func handleCurlPan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            if !beginCurl(with: gesture) {
+                gesture.isEnabled = false
+                gesture.isEnabled = true
+            }
+        case .changed:
+            guard let curl else { return }
+            curl.view.track(gesture)
+        case .ended:
+            guard let curl else { return }
+            curl.view.track(gesture)
+            let velocity = gesture.velocity(in: curl.view).x
+            settleCurl(curl, committing: curl.view.shouldCommit(velocityX: velocity), velocityX: velocity)
+        case .cancelled, .failed:
+            guard let curl else { return }
+            settleCurl(curl, committing: false)
+        default:
+            break
+        }
+    }
+
+    private func beginCurl(with gesture: UIPanGestureRecognizer) -> Bool {
+        pageTurnAnimator?.retire()
+        let forward = isForwardCurl(translationX: gesture.translation(in: view).x)
+        guard curl == nil,
+            let spreads = curlSpreads(forward: forward),
+            let turnPage = renderSpread(spreads.destination)
+        else { return false }
+
+        let frame = pdfView.frame
+        let leaf = ReaderCurlLeafLayout(
+            size: frame.size, spine: curlSpine(for: spreads.current), isRightToLeft: isRightToLeft, forward: forward
+        )
+        let translation = gesture.translation(in: pdfView)
+        let start = gesture.location(in: pdfView)
+        let corner = ReaderCurlGeometry.corner(forTouchAt: CGPoint(x: start.x, y: start.y - translation.y), in: frame.size)
+        let initial = leaf.tracking(translation: translation, corner: corner)
+        let paper = curlPaper
+        let curlView = ReaderCurlView(
+            frame: frame, layout: leaf, paper: paper.color, geometry: initial, paperRect: paper.rect
+        )
+        curlView.setSource(pdfView.snapshotView(afterScreenUpdates: false)) {
+            pdfView.snapshotView(afterScreenUpdates: false)
+        }
+        curlView.setDestination { UIImageView(image: turnPage) }
+        view.insertSubview(curlView, aboveSubview: pdfView)
+        curl = CurlSession(view: curlView, forward: forward)
+        return true
+    }
+
+    private func settleCurl(_ curl: CurlSession, committing: Bool, velocityX: CGFloat = 0) {
+        curl.view.settle(committing: committing, velocityX: velocityX) { [weak self, curlView = curl.view] in
+            self?.endCurl(curlView, committing: committing)
+        }
+    }
+
+    private func endCurl(_ curlView: ReaderCurlView, committing: Bool) {
+        guard let curl, curl.view === curlView else { return }
+        self.curl = nil
+        curlView.invalidate()
+        guard committing else {
+            curlView.removeFromSuperview()
+            return
+        }
+        onTurn?(curl.forward)
+        // The overlay already shows the destination; fading hides PDFKit's first tile pass beneath it.
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.beginFromCurrentState]) {
+            curlView.alpha = 0
+        } completion: { _ in
+            curlView.removeFromSuperview()
+        }
+    }
+
+    // Renders the destination with the fit PDFKit will give it, centred where the visible page sits, without navigating.
+    private func renderSpread(_ spread: ClosedRange<Int>) -> UIImage? {
+        let pages = spread.compactMap { document.page(at: $0) }
+        guard !pages.isEmpty, let visible = document.page(at: currentPageIndex()) else { return nil }
+        let bounds = pdfView.bounds
+        let safe = bounds.inset(by: pdfView.safeAreaInsets)
+        let sizes = spread.map(displayedSize(ofPageAt:))
+        let content = ReaderPagedPagePolicy.pdfSpreadSize(pageSizes: sizes)
+        guard let scale = layout.pageAdjust.scale(fitting: content, in: safe.size) else { return nil }
+        let visibleRect = pdfView.convert(visible.bounds(for: pdfView.displayBox), from: visible)
+        let center = !layout.twoPageEnabled && visibleRect.intersects(bounds)
+            ? CGPoint(x: visibleRect.midX, y: visibleRect.midY)
+            : CGPoint(x: safe.midX, y: safe.midY)
+        let spreadSize = CGSize(width: content.width * scale, height: content.height * scale)
+        // Filled pages overflow the viewport; cap the page bitmaps near the viewport's pixel budget.
+        let budget = sqrt(max(bounds.width * bounds.height, 1) / max(spreadSize.width * spreadSize.height, 1))
+        let pixelScale = traitCollection.displayScale * min(1, budget * 1.25)
+
+        var x = center.x - spreadSize.width / 2
+        var drawn: [(UIImage, CGRect)] = []
+        for (page, size) in zip(pages, sizes) {
+            let pageSize = CGSize(width: size.width * scale, height: size.height * scale)
+            let thumbnail = page.thumbnail(
+                of: CGSize(width: pageSize.width * pixelScale, height: pageSize.height * pixelScale),
+                for: pdfView.displayBox
+            )
+            drawn.append((thumbnail, CGRect(x: x, y: center.y - pageSize.height / 2, width: pageSize.width, height: pageSize.height)))
+            x += pageSize.width
+        }
+
+        let format = UIGraphicsImageRendererFormat(for: traitCollection)
+        format.opaque = true
+        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
+            pdfView.backgroundColor.setFill()
+            context.fill(bounds)
+            for (thumbnail, rect) in drawn { thumbnail.draw(in: rect) }
+        }
+    }
+
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+}
+
+extension PDFReaderController: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === curlPan, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+        retireInteractiveTurn()
+        guard isInteractiveCurlAvailable, pdfView.currentSelection == nil else { return false }
+        let translation = pan.translation(in: view)
+        guard ReaderCurlLeafLayout.isTurnDirection(translation) else { return false }
+        return curlSpreads(forward: isForwardCurl(translationX: translation.x)) != nil
+    }
+
+    // PDFKit's own pans wait so a horizontal page drag is never split between two owners.
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        gestureRecognizer === curlPan
+            && otherGestureRecognizer is UIPanGestureRecognizer
+            && otherGestureRecognizer.view?.isDescendant(of: pdfView) == true
     }
 }
 
@@ -884,23 +1040,32 @@ final class ReaderGamepadPageTurnRelay {
             guard let gamepad = controller.extendedGamepad else { continue }
             // The handlers assume the main queue; background events stay off, the framework default.
             controller.handlerQueue = .main
+            for (input, save) in [(gamepad.dpad.up, true), (gamepad.dpad.down, false)] {
+                input.pressedChangedHandler = { @Sendable _, _, pressed in
+                    guard pressed else { return }
+                    MainActor.assumeIsolated {
+                        ReaderGamepadPageTurnRelay.shared.focusedReader?.onPlace(save)
+                    }
+                }
+                boundButtons.append(input)
+            }
             for button in ReaderGamepadPageTurnButton.allCases {
                 let input = button.input(on: gamepad)
                 input.pressedChangedHandler = { @Sendable _, _, pressed in
                     guard pressed else { return }
-                    MainActor.assumeIsolated { ReaderGamepadPageTurnRelay.shared.deliver(button) }
+                    MainActor.assumeIsolated { ReaderGamepadPageTurnRelay.shared.focusedReader?.turn(button.turn) }
                 }
                 boundButtons.append(input)
             }
         }
     }
 
-    private func deliver(_ button: ReaderGamepadPageTurnButton) {
+    private var focusedReader: ReaderHardwareNavigationCapture.HardwareCaptureController? {
         let candidates = captures.allObjects
         guard let target = ReaderHardwarePageTurnPolicy.gamepadTarget(
             focusedAt: candidates.map { $0.acceptsGamepadInput ? $0.focusedAt : nil }
-        ) else { return }
-        candidates[target].turn(button.turn)
+        ) else { return nil }
+        return candidates[target]
     }
 }
 
@@ -910,6 +1075,7 @@ struct ReaderHardwareNavigationCapture: UIViewControllerRepresentable {
     let gameControllersEnabled: Bool
     let onForward: () -> Void
     let onBackward: () -> Void
+    var onPlace: (Bool) -> Void = { _ in }
 
     func makeUIViewController(context: Context) -> HardwareCaptureController {
         let controller = HardwareCaptureController()
@@ -931,13 +1097,15 @@ struct ReaderHardwareNavigationCapture: UIViewControllerRepresentable {
         controller.gameControllersEnabled = gameControllersEnabled
         controller.onForward = onForward
         controller.onBackward = onBackward
-        controller.resumeNavigation()
+        controller.onPlace = onPlace
+        if !controller.isFirstResponder { controller.resumeNavigation() }
     }
 
     final class HardwareCaptureController: UIViewController {
         var isRightToLeft = false
         var keyboardEnabled = true
         var gameControllersEnabled = true
+        var onPlace: (Bool) -> Void = { _ in }
         var onForward: () -> Void = {}
         var onBackward: () -> Void = {}
         private(set) var focusedAt: Date?

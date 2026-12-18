@@ -29,7 +29,11 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
 internal const val GRIMMORY_COMPANION_AUDIOBOOK_ID_PREFIX = "grimmory-ab-"
@@ -93,6 +97,8 @@ internal fun LegacyBookloreBookDto.toBookDetailDto(): BookDetailDto {
         language = metadata?.language,
         goodreadsRating = metadata?.goodreadsRating,
         goodreadsReviewCount = metadata?.goodreadsReviewCount,
+        hardcoverId = metadata?.hardcoverId,
+        hardcoverBookId = metadata?.hardcoverBookId,
         libraryId = libraryId,
         libraryName = libraryName,
         thumbnailUrl = metadata?.thumbnailUrl,
@@ -170,6 +176,8 @@ internal fun BookSummaryDto.withFormatInventory(inventory: LegacyBookloreBookDto
         ageRating = ageRating ?: inventory.metadata?.ageRating,
         contentRating = contentRating ?: inventory.metadata?.contentRating,
         goodreadsRating = goodreadsRating ?: inventory.metadata?.goodreadsRating,
+        hardcoverId = hardcoverId ?: inventory.metadata?.hardcoverId,
+        hardcoverBookId = hardcoverBookId ?: inventory.metadata?.hardcoverBookId,
     )
     val files = listOfNotNull(inventory.primaryFile) + inventory.alternativeFormats.orEmpty()
     val ebook = files.firstOrNull { isGrimmoryEbookType(it.resolvedType()) }
@@ -295,6 +303,10 @@ internal fun ReadStatus.toGrimmoryWireStatus(): String = when (this) {
     ReadStatus.COMPLETED -> "READ"
 }
 
+internal fun grimmoryHardcoverBookId(raw: String?): Int? = raw?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+
+internal fun grimmoryHardcoverSlug(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }
+
 internal fun grimmoryPercentFraction(percent: Float?): Float? =
     percent?.let { (it / 100f).coerceIn(0f, 1f) }
 
@@ -308,6 +320,29 @@ private fun BookDetailDto.progressFraction(includeAudiobook: Boolean = false): F
         ?: grimmoryPercentFraction(pdfProgress?.percentage)
         ?: grimmoryPercentFraction(cbxProgress?.percentage)
         ?: 0f
+
+internal suspend fun GrimmoryApi.withLibraryBookCounts(libraries: List<LibraryDto>): List<LibraryDto> = coroutineScope {
+    if (libraries.all { it.bookCount != null }) return@coroutineScope libraries
+    val permits = Semaphore(4)
+    libraries.map { library ->
+        async {
+            if (library.bookCount != null) return@async library
+            val count = withTimeoutOrNull(4_000) {
+                permits.withPermit {
+                    runSuspendCatching {
+                        val response = getCatalogBooks(
+                            facets = listOf(grimmoryFacet("library", library.id)),
+                            sort = "-addedOn", page = 0, size = 1,
+                        ).catalogResponse()
+                        val page = (response.body() as? JsonObject)?.get("page") as? JsonObject
+                        (page?.get("totalElements") as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }
+                    }.getOrNull()
+                }
+            }
+            library.copy(bookCount = count)
+        }
+    }.awaitAll()
+}
 
 internal fun LibraryDto.toLibrary() = Library(
     id = id,
@@ -338,7 +373,7 @@ internal fun BookSummaryDto.toBook(serverUrl: String, token: String?, progressFr
         libraryId = libraryId,
         libraryName = libraryName,
         addedOn = parseServerDate(addedOn),
-        lastReadTime = parseServerDate(lastReadTime),
+        lastReadTime = grimmoryLocalReadTime(lastReadTime, mediaType),
         readProgress = progressFraction,
         readStatus = toReadStatus(readStatus),
         serverReadStatus = normalizedReadStatus,
@@ -351,6 +386,8 @@ internal fun BookSummaryDto.toBook(serverUrl: String, token: String?, progressFr
         hasEbook = hasEbook,
         publishedDate = publishedDate,
         goodreadsRating = goodreadsRating,
+        hardcoverBookId = grimmoryHardcoverBookId(hardcoverBookId),
+        hardcoverSlug = grimmoryHardcoverSlug(hardcoverId),
         pageCount = pageCount,
         publisher = publisher,
         categories = categories.orEmpty(),
@@ -378,12 +415,14 @@ internal fun BookDetailDto.toBook(serverUrl: String, token: String? = null): Boo
         isbn13 = isbn13,
         language = language,
         goodreadsRating = goodreadsRating,
+        hardcoverBookId = grimmoryHardcoverBookId(hardcoverBookId),
+        hardcoverSlug = grimmoryHardcoverSlug(hardcoverId),
         libraryId = libraryId,
         libraryName = libraryName,
         seriesName = seriesName,
         seriesNumber = seriesNumber,
         addedOn = parseServerDate(addedOn),
-        lastReadTime = parseServerDate(lastReadTime),
+        lastReadTime = grimmoryLocalReadTime(lastReadTime, mediaType),
         readProgress = progressFraction(),
         readStatus = toReadStatus(readStatus),
         serverReadStatus = normalizedReadStatus,
@@ -574,7 +613,7 @@ internal fun mergeListedAudiobook(
             isFinished = detailProgress >= FINISHED_PROGRESS_THRESHOLD || detail.readStatus == "READ" || detail.dateFinished != null || enriched.isFinished,
             hideFromContinue = detail.readStatus == "ABANDONED" || enriched.hideFromContinue,
             addedOn = parseServerDate(detail.addedOn).takeIf { it > 0 } ?: enriched.addedOn,
-            lastReadTime = parseServerDate(detail.lastReadTime).takeIf { it > 0 } ?: enriched.lastReadTime,
+            lastReadTime = grimmoryLocalReadTime(detail.lastReadTime, AppMediaType.AUDIOBOOK).takeIf { it > 0 } ?: enriched.lastReadTime,
             hasAudio = enriched.hasAudio || detail.hasAudioFormat(),
             hasEbook = enriched.hasEbook || detail.hasEbookFormat(),
         )
@@ -646,11 +685,18 @@ internal fun mergeListedEbook(book: Book, detail: BookDetailDto, serverUrl: Stri
         isFinished = rawProgress >= FINISHED_PROGRESS_THRESHOLD || detail.readStatus == "READ" || detail.dateFinished != null || book.isFinished,
         hideFromContinue = detail.readStatus == "ABANDONED" || book.hideFromContinue,
         addedOn = parseServerDate(detail.addedOn).takeIf { it > 0 } ?: book.addedOn,
-        lastReadTime = parseServerDate(detail.lastReadTime).takeIf { it > 0 } ?: book.lastReadTime,
+        lastReadTime = grimmoryLocalReadTime(detail.lastReadTime, AppMediaType.EBOOK).takeIf { it > 0 } ?: book.lastReadTime,
         libraryName = detail.libraryName ?: book.libraryName,
         hasAudio = book.hasAudio || detail.hasAudioFormat(),
         hasEbook = book.hasEbook || detail.hasEbookFormat(),
     )
+}
+
+private fun grimmoryLocalReadTime(value: String?, mediaType: AppMediaType): Long {
+    val timestamp = parseServerDate(value)
+    val now = System.currentTimeMillis()
+    if (timestamp <= now) return timestamp
+    return if (mediaType == AppMediaType.EBOOK) 0L else now
 }
 
 internal suspend fun resolveAmbiguousAudiobookTitles(

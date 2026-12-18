@@ -174,6 +174,58 @@ struct JournalRecap {
     }
 }
 
+struct JournalRecapMoment: Identifiable {
+    enum Kind: String, CaseIterable {
+        case passage, bookmark, word
+    }
+
+    let kind: Kind
+    let sourceID: String
+    let book: Book?
+    let text: String
+    let note: String?
+    let position: TimeInterval?
+    let locator: String?
+    let date: Date
+
+    var id: Kind { kind }
+
+    var readerLocator: String? {
+        guard kind != .bookmark, book?.mediaType == .ebook, let locator, !locator.isEmpty else { return nil }
+        return locator
+    }
+
+    var label: String {
+        switch kind {
+        case .passage: "Favorite passage"
+        case .bookmark: "Listening bookmark"
+        case .word: "Saved word"
+        }
+    }
+
+    var shareLine: String {
+        let title = book?.title
+        switch kind {
+        case .passage:
+            let quote = "\u{201C}\(text)\u{201D}"
+            return title.map { "\(label): \(quote) — \($0)" } ?? "\(label): \(quote)"
+        case .bookmark:
+            guard let title else { return "\(label): \(text)" }
+            let place = position.map { "\(title) at \(PlaybackTime.clock($0))" } ?? title
+            return "\(label): \(place)"
+        case .word:
+            return title.map { "\(label): \(text), from \($0)" } ?? "\(label): \(text)"
+        }
+    }
+}
+
+struct JournalRecapArtifacts {
+    var annotations: [String: [ReaderAnnotation]] = [:]
+    var bookmarks: [String: [Bookmark]] = [:]
+    var words: [VocabEntry] = []
+    var books: [String: Book] = [:]
+}
+
 struct JournalInsightsSnapshot {
     let thisWeekSeconds: TimeInterval
     let lastWeekSeconds: TimeInterval
@@ -309,6 +361,62 @@ enum JournalInsightsPolicy {
             activity: activity(periodSessions, booksByAlias: booksByAlias, calendar: calendar),
             busiestDay: busiestDay(periodSessions, calendar: calendar)
         )
+    }
+
+    static func moments(_ artifacts: JournalRecapArtifacts, period: JournalRecapPeriod) -> [JournalRecapMoment] {
+        guard period.scope == .month else { return [] }
+        let passage = artifacts.annotations
+            .flatMap { stableId, annotations in annotations.map { (stableId, $0) } }
+            .filter { !$0.1.isRemotePlaceholder && period.contains($0.1.createdAt) && !collapsed($0.1.text).isEmpty }
+            .max { lhs, rhs in
+                let left = (hasText(lhs.1.note) ? 1 : 0, lhs.1.createdAt), right = (hasText(rhs.1.note) ? 1 : 0, rhs.1.createdAt)
+                return left < right
+            }
+            .map { stableId, annotation in
+                JournalRecapMoment(
+                    kind: .passage, sourceID: annotation.id, book: artifacts.books[stableId],
+                    text: truncated(collapsed(annotation.text)), note: annotation.note, position: nil,
+                    locator: annotation.locator, date: annotation.createdAt
+                )
+            }
+        let bookmark = artifacts.bookmarks
+            .flatMap { stableId, bookmarks in bookmarks.map { (stableId, $0) } }
+            .filter { $0.1.mediaType != .ebook && !$0.1.isRemotePlaceholder && period.contains($0.1.timestamp) }
+            .max { lhs, rhs in
+                let left = (hasText(lhs.1.note) ? 1 : 0, lhs.1.timestamp), right = (hasText(rhs.1.note) ? 1 : 0, rhs.1.timestamp)
+                return left < right
+            }
+            .map { stableId, bookmark in
+                JournalRecapMoment(
+                    kind: .bookmark, sourceID: bookmark.id, book: artifacts.books[stableId],
+                    text: bookmark.chapterTitle ?? bookmark.title, note: bookmark.note, position: bookmark.position,
+                    locator: nil, date: bookmark.timestamp
+                )
+            }
+        let word = artifacts.words
+            .filter { period.contains($0.lookedUpAt) && !$0.word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .max { ($0.reviewStreak, $0.lookedUpAt) < ($1.reviewStreak, $1.lookedUpAt) }
+            .map { entry in
+                JournalRecapMoment(
+                    kind: .word, sourceID: entry.id, book: artifacts.books[entry.bookStableId],
+                    text: entry.word.trimmingCharacters(in: .whitespacesAndNewlines),
+                    note: entry.definitionSnapshot, position: nil, locator: entry.locator, date: entry.lookedUpAt
+                )
+            }
+        return [passage, bookmark, word].compactMap { $0 }
+    }
+
+    private static func hasText(_ value: String?) -> Bool {
+        !(value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    private static func collapsed(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func truncated(_ text: String, limit: Int = 280) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     static func earliestActivity(_ sessions: [HistorySession], now: Date = .now) -> Date? {
@@ -524,20 +632,29 @@ final class JournalRecapModel {
     private(set) var recap: JournalRecap
     private(set) var earliestActivity: Date?
     private(set) var isLoaded = false
+    private(set) var moments: [JournalRecapMoment] = []
+    var sharedMoments: Set<JournalRecapMoment.Kind> = []
 
     private var sessions: [HistorySession] = []
     private var booksByAlias: [String: Book] = [:]
+    private var artifacts = JournalRecapArtifacts()
     private var loadGeneration = 0
 
     private let history: HistorySessionStore
     private let lookupBooks: @MainActor (Set<String>) async -> [String: Book]
+    private let loadArtifacts: @MainActor () async -> JournalRecapArtifacts
     private let calendar: Calendar
 
     // Dependencies are captured here so a profile switch during a load cannot mix another profile's history in.
-    init(history: HistorySessionStore, lookupBooks: @escaping @MainActor (Set<String>) async -> [String: Book]) {
+    init(
+        history: HistorySessionStore,
+        lookupBooks: @escaping @MainActor (Set<String>) async -> [String: Book],
+        loadArtifacts: @escaping @MainActor () async -> JournalRecapArtifacts = { JournalRecapArtifacts() }
+    ) {
         let calendar = Calendar.current
         self.history = history
         self.lookupBooks = lookupBooks
+        self.loadArtifacts = loadArtifacts
         self.calendar = calendar
         let period = JournalRecapPeriod.containing(.now, scope: .month, calendar: calendar)
         self.period = period
@@ -547,9 +664,27 @@ final class JournalRecapModel {
     convenience init(profileSession: ProfileSession) {
         let books = profileSession.bookStore
         let progress = profileSession.bookProgress
-        self.init(history: profileSession.historyStore) { ids in
-            await JournalStatsBookLookup.build(ids: ids, books: books, progressCache: progress)
-        }
+        self.init(
+            history: profileSession.historyStore,
+            lookupBooks: { ids in
+                await JournalStatsBookLookup.build(ids: ids, books: books, progressCache: progress)
+            },
+            loadArtifacts: {
+                var artifacts = JournalRecapArtifacts()
+                for stableId in await books.readerArtifactBookStableIds() {
+                    artifacts.annotations[stableId] = await books.annotations(forBookStableId: stableId)
+                    artifacts.bookmarks[stableId] = await books.bookmarks(forBookStableId: stableId)
+                }
+                artifacts.words = await books.allVocabEntries()
+                let ids = Set(artifacts.annotations.keys).union(artifacts.bookmarks.keys).union(artifacts.words.map(\.bookStableId))
+                artifacts.books = await books.booksByStableIds(ids)
+                return artifacts
+            }
+        )
+    }
+
+    var selectedMoments: [JournalRecapMoment] {
+        moments.filter { sharedMoments.contains($0.kind) }
     }
 
     var scope: JournalRecapScope {
@@ -582,7 +717,7 @@ final class JournalRecapModel {
     }
 
     func shareText() -> String {
-        recap.shareText(now: .now, calendar: calendar)
+        ([recap.shareText(now: .now, calendar: calendar)] + selectedMoments.map(\.shareLine)).joined(separator: "\n")
     }
 
     func collageBooks(from start: Date, through end: Date) -> [JournalCollageBook] {
@@ -597,16 +732,25 @@ final class JournalRecapModel {
         async let reading = history.loadReadingSessions()
         let loaded = await listening + reading
         let books = await lookupBooks(Set(loaded.map(\.bookId)))
+        let loadedArtifacts = await loadArtifacts()
         guard generation == loadGeneration else { return }
         sessions = loaded
         booksByAlias = books
+        artifacts = loadedArtifacts
         earliestActivity = JournalInsightsPolicy.earliestActivity(loaded)
         isLoaded = true
         show(period)
     }
 
     private func show(_ period: JournalRecapPeriod) {
+        let updated = JournalInsightsPolicy.moments(artifacts, period: period)
+        sharedMoments = sharedMoments.filter { kind in
+            guard period == self.period, let prior = moments.first(where: { $0.kind == kind }),
+                  let next = updated.first(where: { $0.kind == kind }) else { return false }
+            return prior.sourceID == next.sourceID && prior.text == next.text && prior.note == next.note
+        }
         self.period = period
+        moments = updated
         recap = JournalInsightsPolicy.recap(
             sessions: sessions,
             booksByAlias: booksByAlias,

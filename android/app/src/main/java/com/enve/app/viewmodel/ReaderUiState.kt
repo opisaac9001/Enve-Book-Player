@@ -105,13 +105,27 @@ data class ReaderUiState(
 
 data class ReaderDefinition(
     val id: Long,
+    val language: String?,
+    val sentence: String,
     val term: String,
     val locator: Locator,
     val chapterTitle: String?,
     val text: String? = null,
     val loading: Boolean = true,
-    val saved: Boolean = false,
-)
+    val saving: Boolean = false,
+    val saveError: Boolean = false,
+    val savedEntryId: String? = null,
+    val likelyMeaning: String? = null,
+    val explanation: String? = null,
+    val explanationEngine: String? = null,
+    val explaining: Boolean = false,
+    val explainError: String? = null,
+    val consentEndpoint: String? = null,
+    val keptDefinition: String? = null,
+) {
+    val hasContextSentence: Boolean
+        get() = com.enve.app.data.vocab.ContextualDefinition.excerpt(term, sentence) != null
+}
 
 data class ReadAloudClipRow(
     val index: Int,

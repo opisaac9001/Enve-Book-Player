@@ -111,6 +111,7 @@ class PreferencesManager(
         val AUTO_SYNC_ON_LAUNCH = booleanPreferencesKey("enve.autoSyncOnLaunch")
         val SYNC_ON_CELLULAR = booleanPreferencesKey("enve.syncOnCellular")
         val DOWNLOAD_ON_CELLULAR = booleanPreferencesKey("enve.downloads.allowCellular")
+        val VOCAB_OFFLINE_ONLY = booleanPreferencesKey("enve.vocab.offlineOnly")
         val VOCAB_AUTO_LOG = booleanPreferencesKey("enve.vocab.autoLogLookups")
         val VOCAB_DAILY_NEW_LIMIT = androidx.datastore.preferences.core.intPreferencesKey("enve.vocab.dailyNewLimit")
         val VOCAB_SHOW_SENTENCE_FIRST = booleanPreferencesKey("enve.vocab.showSentenceFirst")
@@ -166,6 +167,10 @@ class PreferencesManager(
         LoginAttemptScope.get()?.let { attempt ->
             attempt.accessToken = accessToken
             attempt.refreshToken = refreshToken
+            if (attempt.source == BookSource.ENVE_LIBRARY) {
+                dataStore.edit { it[Keys.IS_CONNECTED] = true }
+                return
+            }
         }
         vault.put(CredentialVault.KEY_ACCESS_TOKEN, accessToken)
         if (refreshToken != null) vault.put(CredentialVault.KEY_REFRESH_TOKEN, refreshToken)
@@ -688,10 +693,15 @@ class PreferencesManager(
     val syncOnCellular: Flow<Boolean> = dataStore.data.map { it[Keys.SYNC_ON_CELLULAR] ?: false }
     val downloadOnCellular: Flow<Boolean> = dataStore.data.map { it[Keys.DOWNLOAD_ON_CELLULAR] ?: false }
 
+    val vocabOfflineOnly: Flow<Boolean> = dataStore.data.map { it[Keys.VOCAB_OFFLINE_ONLY] ?: false }
     val vocabAutoLogLookups: Flow<Boolean> = dataStore.data.map { it[Keys.VOCAB_AUTO_LOG] ?: true }
     val vocabDailyNewLimit: Flow<Int> = dataStore.data.map { it[Keys.VOCAB_DAILY_NEW_LIMIT] ?: 10 }
     val vocabShowSentenceFirst: Flow<Boolean> = dataStore.data.map { it[Keys.VOCAB_SHOW_SENTENCE_FIRST] ?: false }
     val vocabShuffleQueue: Flow<Boolean> = dataStore.data.map { it[Keys.VOCAB_SHUFFLE_QUEUE] ?: true }
+
+    suspend fun setVocabOfflineOnly(enabled: Boolean) {
+        dataStore.edit { it[Keys.VOCAB_OFFLINE_ONLY] = enabled }
+    }
 
     suspend fun setVocabAutoLogLookups(enabled: Boolean) {
         dataStore.edit { it[Keys.VOCAB_AUTO_LOG] = enabled }

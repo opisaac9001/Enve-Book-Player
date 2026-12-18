@@ -363,7 +363,7 @@ internal fun remoteCatalogMatches(book: Book, request: RemoteCatalogRequest): Bo
     }
     val finished = book.isFinished || book.readStatus == ReadStatus.COMPLETED ||
         book.serverReadStatus?.uppercase() in setOf("READ", "COMPLETED", "FINISHED")
-    val allowsContinue = book.source !in setOf(BookSource.GRIMMORY, BookSource.BOOKORBIT) || book.serverReadStatus == null ||
+    val allowsContinue = book.source !in setOf(BookSource.GRIMMORY, BookSource.BOOKORBIT, BookSource.ENVE_LIBRARY) || book.serverReadStatus == null ||
         book.serverReadStatus?.uppercase() in setOf("READING", "RE_READING", "IN_PROGRESS")
     val inProgress = !finished && allowsContinue && (book.readStatus == ReadStatus.IN_PROGRESS ||
         book.serverReadStatus?.uppercase() in setOf("READING", "RE_READING", "IN_PROGRESS") ||

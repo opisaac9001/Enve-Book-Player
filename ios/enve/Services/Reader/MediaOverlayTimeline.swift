@@ -263,7 +263,7 @@ struct MediaOverlayTimeline: Sendable {
 
         let href = locator["href"] as? String
         // A server spine index must be resolved against the publication before matching sentence IDs.
-        if locations["enveSpineIndex"] != nil, href?.isEmpty != false { return nil }
+        if locations["enveSpineIndex"] != nil { return nil }
         let type = (locator["type"] as? String)?.lowercased() ?? ""
         let fragments = Self.fragments(in: locations)
         let isAudioLocator =

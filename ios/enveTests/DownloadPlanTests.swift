@@ -19,8 +19,9 @@ struct DownloadPlanTests {
         }
     }
 
-    @Test func ebookProviderPlanDeclaresReaderDestinationAndValidation() throws {
-        let plan = try DownloadPlanRegistry.shared.plan(for: makeBook(source: .booklore, mediaType: .ebook))
+    @Test(arguments: [Book.BookSource.booklore, .emby])
+    func ebookProviderPlanDeclaresReaderDestinationAndValidation(source: Book.BookSource) throws {
+        let plan = try DownloadPlanRegistry.shared.plan(for: makeBook(source: source, mediaType: .ebook))
 
         #expect(plan.destination == .readerAsset)
         #expect(plan.files == [DownloadPlanFile(source: .providerSession, headers: [:], relativePath: nil)])
@@ -63,23 +64,16 @@ struct DownloadPlanTests {
         )
     }
 
-    @Test func mediaServerPlansBuildStaticAudioURLs() {
+    @Test func jellyfinBuildsStaticAudioURL() {
         let jellyfin = JellyfinDownloadPlanProvider.streamURL(
             baseURL: "https://jellyfin.example/",
             itemId: "item one",
-            token: "token"
-        )
-        let emby = EmbyDownloadPlanProvider.streamURL(
-            baseURL: "https://emby.example/emby/",
-            itemId: "item-two",
             token: "token"
         )
 
         #expect(jellyfin?.path == "/Audio/item one/stream")
         #expect(jellyfin?.query?.contains("static=true") == true)
         #expect(jellyfin?.query?.contains("api_key=token") == true)
-        #expect(emby?.path == "/emby/Audio/item-two/stream")
-        #expect(emby?.query?.contains("api_key=token") == true)
     }
 
     private func makeBook(source: Book.BookSource, mediaType: AppMediaType) -> Book {

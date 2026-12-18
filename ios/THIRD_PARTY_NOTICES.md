@@ -39,15 +39,21 @@ AMSMB2 declares Swift Atomics 1.2 or newer for its test target, and Readium decl
 | Vendored ZIPFoundation | `LocalPackages/StoryAlign/VendoredZIPFoundation/` | MIT | Copyright 2017-2024 Thomas Zoechling. |
 | RAR Swift adapter | `LocalPackages/UnrarKit/` | Project-local adapter with retained BSD-style UnrarKit notice | `Package.swift` and `RARArchive.swift` are Enve-local code rather than a vendored abbeycode/UnrarKit revision. See its `PROVENANCE.md`. |
 | UnRAR source 6.1.7, API 6.12 | `LocalPackages/UnrarKit/Sources/unrar-lib/` | UnRAR freeware license | Exact copy of the 147 portable source files in RARLAB archive `unrarsrc-6.1.7.tar.gz`, SHA-256 `de75b6136958173fdfc530d38a0145b72342cf0d3842bf7bb120d336602d88ed`, dated 2022-05-04. RARLAB distributes source archives rather than an authoritative Git history, so no commit applies. Copyright Alexander Roshal. It may be used for archive extraction but not to recreate the proprietary RAR compression algorithm. Modified redistribution must retain the paragraph required by `LocalPackages/UnrarKit/license.txt`. |
-| Foliate JS | `ThirdParty/foliate-js/` | MIT | [johnfactotum/foliate-js](https://github.com/johnfactotum/foliate-js), commit `6b11e1744346f60504b727984f7d42f0fef3ab54`. The runtime build disables publication scripts in two generated files. |
-| fflate | Pinned Foliate runtime | MIT | Copyright Arjun Barrett. The license is embedded in `FoliateRuntime.bundle/licenses/fflate-LICENSE.txt`. |
-| zip.js | Foliate runtime | BSD-3-Clause | [gildas-lormeau/zip.js](https://github.com/gildas-lormeau/zip.js), version 2.7.52. The license is embedded in `FoliateRuntime.bundle`. |
+| Foliate JS | `ThirdParty/foliate-js/` | MIT | [johnfactotum/foliate-js](https://github.com/johnfactotum/foliate-js), commit `6b11e1744346f60504b727984f7d42f0fef3ab54`. The pinned source remains available for reference. |
+| fflate | Foliate vendor directory | MIT | Copyright Arjun Barrett. [License](../android/BuildSupport/FoliateRuntime/fflate-LICENSE.txt). |
+| zip.js | Foliate vendor directory | BSD-3-Clause | [gildas-lormeau/zip.js](https://github.com/gildas-lormeau/zip.js), version 2.7.52. [License](../android/BuildSupport/FoliateRuntime/zip.js-LICENSE.txt). |
 | PDF.js | Foliate vendored source | Apache-2.0 | Copyright 2024 Mozilla Foundation. The PDF.js runtime files retain their license headers. |
 | Adobe CMaps | Foliate vendored source | BSD-3-Clause-style terms | Copyright 1990-2009 Adobe Systems Incorporated. See `ThirdParty/foliate-js/vendor/pdfjs/cmaps/LICENSE`. |
 | Foxit PDF standard fonts | Foliate vendored source | BSD-3-Clause | Copyright 2014 PDFium Authors. See `LICENSE_FOXIT`. |
 | Liberation Sans fonts | Foliate vendored source | SIL Open Font License 1.1 | Copyright 2010 Google Corporation and 2012 Red Hat, Inc. Reserved font names apply. See `LICENSE_LIBERATION`. |
 | Accessible DfA font | Readium resource bundle | SIL Open Font License 1.1 | Copyright Orange 2015, reserved font name Accessible-Dfa. The license is present in the Readium resource bundle. |
 | IA Writer Duospace / IBM Plex-derived font | Readium resource bundle | SIL Open Font License 1.1 and Apache-2.0 portions | Copyright 2017 IBM. The license is present in the Readium resource bundle. |
+
+## Word frequency data
+
+The reader uses six tables adapted from [wordfreq 3.1.1](https://pypi.org/project/wordfreq/3.1.1/) by Robyn Speer and contributors. The tables contain hashed word keys and Zipf scores for English, Finnish, French, German, Spanish and Swedish. They retain the [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) license. The [credits](enve/Resources/ReadingFrequencyCredits.txt) list the original sources and attribution.
+
+The [table generator](scripts/build-reading-frequencies.py) verifies the source wheel before conversion. Both apps ship the same tables.
 
 ## FluidAudio binary and model components
 

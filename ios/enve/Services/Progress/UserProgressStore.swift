@@ -282,8 +282,23 @@ final class UserProgressStore {
             hideFromContinue: Bool,
             epubLocator: String?,
             serverReadStatus: String?
-        )]
+        )],
+        knownThrough: Date? = nil
     ) async {
+        // An open reader can have a newer file position than the catalog snapshot used by the sync pass.
+        let updates = updates.filter { update in
+            guard update.book.source == .enveLibrary else { return true }
+            let cutoff = knownThrough ?? update.progress.lastUpdate
+            guard update.book.lastUpdate <= cutoff,
+                (entries[update.book.uniqueId]?.lastUpdate ?? .distantPast) <= cutoff
+            else { return false }
+            if update.book.mediaType == .audiobook, let local = progressCache.loadProgress(for: update.book),
+                local.lastUpdated > cutoff.timeIntervalSince1970
+            { return false }
+            let id = update.book.uniqueId
+            guard let current = library.hot.book(uniqueId: id) ?? library.book(uniqueId: id) else { return true }
+            return current.lastUpdate <= cutoff && current.matchesLibraryFiles(of: update.book)
+        }
         guard !updates.isEmpty else { return }
         var updatedSnapshots: [Book] = []
         updatedSnapshots.reserveCapacity(updates.count)
@@ -293,34 +308,29 @@ final class UserProgressStore {
                 let progress = update.progress
                 entries[progress.uniqueId] = progress
 
+                func apply(to book: inout Book) {
+                    if book.source == .enveLibrary, book.mediaType == .audiobook, progress.duration > 0 {
+                        book.duration = progress.duration
+                    }
+                    book.currentTime = progress.currentTime
+                    book.ebookProgress = progress.ebookProgress
+                    book.epubLocator = update.epubLocator
+                    book.isFinished = progress.isFinished
+                    book.lastUpdate = progress.lastUpdate
+                    book.hideFromContinue = update.hideFromContinue
+                    book.serverReadStatus = update.serverReadStatus
+                }
+
                 if let index = library.uniqueIdIndex[progress.uniqueId], index < library.books.count {
-                    library.books[index].currentTime = progress.currentTime
-                    library.books[index].ebookProgress = progress.ebookProgress
-                    library.books[index].epubLocator = update.epubLocator
-                    library.books[index].isFinished = progress.isFinished
-                    library.books[index].lastUpdate = progress.lastUpdate
-                    library.books[index].hideFromContinue = update.hideFromContinue
-                    library.books[index].serverReadStatus = update.serverReadStatus
+                    apply(to: &library.books[index])
                     updatedSnapshots.append(library.books[index])
                 } else if var cached = library.hot.book(uniqueId: progress.uniqueId) {
-                    cached.currentTime = progress.currentTime
-                    cached.ebookProgress = progress.ebookProgress
-                    cached.epubLocator = update.epubLocator
-                    cached.isFinished = progress.isFinished
-                    cached.lastUpdate = progress.lastUpdate
-                    cached.hideFromContinue = update.hideFromContinue
-                    cached.serverReadStatus = update.serverReadStatus
+                    apply(to: &cached)
                     updatedSnapshots.append(cached)
                 }
 
                 if var selected = session.currentBook, selected.uniqueId == progress.uniqueId {
-                    selected.currentTime = progress.currentTime
-                    selected.ebookProgress = progress.ebookProgress
-                    selected.epubLocator = update.epubLocator
-                    selected.isFinished = progress.isFinished
-                    selected.lastUpdate = progress.lastUpdate
-                    selected.hideFromContinue = update.hideFromContinue
-                    selected.serverReadStatus = update.serverReadStatus
+                    apply(to: &selected)
                     session.currentBook = selected
                 }
             }
@@ -345,13 +355,14 @@ final class UserProgressStore {
                 isFinished: $0.progress.isFinished,
                 lastUpdate: $0.progress.lastUpdate,
                 hideFromContinue: $0.hideFromContinue,
-                serverReadStatus: $0.serverReadStatus
+                serverReadStatus: $0.serverReadStatus,
+                knownThrough: knownThrough ?? ($0.book.source == .enveLibrary ? $0.progress.lastUpdate : nil)
             )
         }
         await bookStore.applyAuthoritativeProgress(persistenceUpdates)
     }
 
-    func resetToBeginning(for book: Book, observedAt: Date = Date()) {
+    func resetToBeginning(for book: Book, observedAt: Date = Date(), pushToProvider: Bool = true) {
         let hasTextPosition =
             book.mediaType == .ebook
             || book.isReadAloudBook
@@ -384,6 +395,7 @@ final class UserProgressStore {
             if hasTextPosition {
                 updated.ebookProgress = 0
             }
+            if !pushToProvider, book.source == .booklore { updated.serverReadStatus = "UNREAD" }
         }
         if let resetBook {
             library.hot.insert(resetBook)
@@ -392,6 +404,22 @@ final class UserProgressStore {
         let persistedBook = resetBook ?? book
         retainOperation(priority: .utility) { [self] in
             let store = bookStore
+            if !pushToProvider, persistedBook.source == .booklore {
+                await store.applyAuthoritativeProgress([
+                    AuthoritativeProgressUpdate(
+                        bookUniqueId: persistedBook.uniqueId,
+                        stableId: persistedBook.stableId,
+                        currentTime: 0,
+                        duration: persistedBook.duration ?? 0,
+                        ebookProgress: hasTextPosition ? 0 : nil,
+                        isFinished: false,
+                        lastUpdate: observedAt,
+                        serverReadStatus: "UNREAD",
+                        knownThrough: max(observedAt, book.lastUpdate)
+                    )
+                ])
+                return
+            }
             await store.updateProgress(
                 uniqueId: persistedBook.uniqueId,
                 currentTime: 0,
@@ -429,7 +457,7 @@ final class UserProgressStore {
             playback.seek(to: 0)
         }
 
-        if syncProgressToServer {
+        if syncProgressToServer, pushToProvider {
             var syncBook = resetBook ?? book
             syncBook.currentTime = 0
             syncBook.isFinished = false
@@ -447,24 +475,27 @@ final class UserProgressStore {
 
     }
 
-    func toggleFinished(for book: Book, observedAt: Date = Date()) {
+    func toggleFinished(for book: Book, observedAt: Date = Date(), pushToProvider: Bool = true) {
         let newFinished = !book.isFinished
         let hasTextPosition = book.mediaType == .ebook || book.hasEPUB3MediaOverlay
 
+        let keepPosition = newFinished && !pushToProvider && book.source == .booklore && book.mediaType == .ebook
+        let fraction = keepPosition ? book.grimmoryFinishPosition : (newFinished ? 1.0 : 0.0)
         let progress = UserMediaProgress(
             id: UUID().uuidString,
             libraryItemId: book.id,
             providerId: book.providerId,
             episodeId: nil,
             currentTime: newFinished ? (book.duration ?? 0) : 0,
-            progress: newFinished ? 1.0 : 0.0,
+            progress: fraction,
             isFinished: newFinished,
             duration: book.duration ?? 0,
             lastUpdate: observedAt,
-            ebookProgress: hasTextPosition ? (newFinished ? 1 : 0) : nil
+            ebookProgress: hasTextPosition ? fraction : nil,
+            epubLocator: keepPosition ? book.epubLocator : nil
         )
 
-        update(progress, preserveEbookPosition: book.source != .booklore || book.mediaType != .ebook)
+        update(progress, preserveEbookPosition: newFinished || book.source != .booklore || book.mediaType != .ebook)
         if book.isStorytellerReadAloud {
             let locator =
                 newFinished
@@ -474,7 +505,7 @@ final class UserProgressStore {
         }
         smartCollections.refresh()
 
-        if syncProgressToServer {
+        if syncProgressToServer, pushToProvider {
             var syncBook = library.bookInMemory(uniqueId: book.uniqueId) ?? book
             syncBook.currentTime = progress.currentTime
             syncBook.isFinished = newFinished
@@ -652,5 +683,12 @@ final class UserProgressStore {
             return
         }
         applyUserProgressMap(decoded)
+    }
+}
+
+extension Book {
+    var grimmoryFinishPosition: Double {
+        guard let epubLocator, !epubLocator.isEmpty else { return 1 }
+        return Self.progressFromEbookLocator(epubLocator) ?? canonicalEbookProgress
     }
 }

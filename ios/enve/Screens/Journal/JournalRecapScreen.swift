@@ -6,6 +6,7 @@ struct JournalRecapScreen: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.mantelInset) private var mantelInset
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(EnveEngine.self) private var engine
 
     private let profileSession: ProfileSession
     @State private var model: JournalRecapModel
@@ -42,6 +43,9 @@ struct JournalRecapScreen: View {
                     totalsCard
                     if hasLeaders {
                         leadersCard
+                    }
+                    if !model.moments.isEmpty {
+                        momentsCard
                     }
                     shareCard(title: title, text: shareText)
                 }
@@ -207,6 +211,139 @@ struct JournalRecapScreen: View {
         }
     }
 
+    private var momentsCard: some View {
+        JournalCard("Moments to revisit") {
+            Text("Private to you. Shared summaries and images include only the moments you turn on.")
+                .font(.hearthCaption)
+                .foregroundStyle(hearth.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(model.moments) { moment in
+                VStack(alignment: .leading, spacing: 10) {
+                    momentLink(moment)
+                    Toggle(isOn: sharesBinding(moment.kind)) {
+                        Text("Include in share")
+                            .font(.hearthUI(14, weight: .medium))
+                            .foregroundStyle(hearth.textSecondary)
+                    }
+                    .tint(hearth.ember)
+                    .accessibilityLabel("Include \(moment.label.lowercased()) in share")
+                }
+                if moment.kind != model.moments.last?.kind {
+                    Rectangle()
+                        .fill(hearth.hairline)
+                        .frame(height: 1)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func momentLink(_ moment: JournalRecapMoment) -> some View {
+        switch moment.kind {
+        case .bookmark:
+            if let book = moment.book, let position = moment.position {
+                Button {
+                    engine.playback.play(book, from: position)
+                } label: {
+                    momentRow(moment, glyph: "play.circle")
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityHint("Plays from this bookmark")
+            } else {
+                momentRow(moment, glyph: nil)
+            }
+        case .passage:
+            if let book = moment.book, let locator = moment.readerLocator {
+                reopenButton(book: book, locator: locator, moment: moment, hint: "Opens the book at this passage")
+            } else if let book = moment.book {
+                NavigationLink {
+                    BookDetailScreen(book: book)
+                } label: {
+                    momentRow(moment, glyph: "chevron.right")
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityHint("Opens the book")
+            } else {
+                momentRow(moment, glyph: nil)
+            }
+        case .word:
+            if let book = moment.book, let locator = moment.readerLocator {
+                reopenButton(book: book, locator: locator, moment: moment, hint: "Opens the book where you saved this word")
+            } else {
+                NavigationLink {
+                    VocabularyHubScreen()
+                } label: {
+                    momentRow(moment, glyph: "chevron.right")
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityHint("Opens your vocabulary")
+            }
+        }
+    }
+
+    private func reopenButton(book: Book, locator: String, moment: JournalRecapMoment, hint: String) -> some View {
+        Button {
+            engine.playback.openEbook(book, at: locator)
+        } label: {
+            momentRow(moment, glyph: "book")
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityHint(hint)
+    }
+
+    private func momentRow(_ moment: JournalRecapMoment, glyph: String?) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Overline(moment.label, color: hearth.textTertiary)
+                Text(moment.kind == .passage ? "\u{201C}\(moment.text)\u{201D}" : moment.text)
+                    .font(moment.kind == .bookmark ? .hearthUI(16, weight: .medium) : .hearthDisplay(17, weight: .regular))
+                    .foregroundStyle(hearth.text)
+                    .lineLimit(moment.kind == .passage ? 5 : 2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = momentDetail(moment) {
+                    Text(detail)
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            Spacer(minLength: 8)
+            if let glyph {
+                Image(systemName: glyph)
+                    .font(.hearthUI(14, weight: .medium))
+                    .foregroundStyle(hearth.ember)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private func momentDetail(_ moment: JournalRecapMoment) -> String? {
+        let note = moment.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [
+            moment.book?.title,
+            moment.position.map { PlaybackTime.clock($0) },
+            note?.isEmpty == false ? note : nil,
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func sharesBinding(_ kind: JournalRecapMoment.Kind) -> Binding<Bool> {
+        Binding {
+            model.sharedMoments.contains(kind)
+        } set: { included in
+            if included {
+                model.sharedMoments.insert(kind)
+            } else {
+                model.sharedMoments.remove(kind)
+            }
+        }
+    }
+
     private func shareCard(title: String, text: String) -> some View {
         JournalCard("Share") {
             Text(text)
@@ -221,7 +358,9 @@ struct JournalRecapScreen: View {
                 }
                 .textSelection(.enabled)
 
-            Text("Share this summary or an image of its totals and leading titles.")
+            Text(model.selectedMoments.isEmpty
+                ? "Share this summary or an image of its totals and leading titles. Your moments stay private."
+                : "Share this summary or an image of its totals, leading titles and the moments you included.")
                 .font(.hearthCaption)
                 .foregroundStyle(hearth.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -302,7 +441,8 @@ struct JournalRecapScreen: View {
                 title: title,
                 context: model.dateContext(),
                 activity: model.recap.activity,
-                tint: Hearth.accent
+                tint: Hearth.accent,
+                moments: model.selectedMoments
             )
         )
         renderer.scale = 3

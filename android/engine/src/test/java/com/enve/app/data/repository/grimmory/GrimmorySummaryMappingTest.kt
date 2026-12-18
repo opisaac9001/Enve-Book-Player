@@ -6,9 +6,20 @@ import com.enve.app.data.remote.dto.LegacyBookloreBookDto
 import com.enve.core.data.model.AppMediaType
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GrimmorySummaryMappingTest {
+    @Test
+    fun futureServerTimeDoesNotBecomeAFutureLocalCheckpoint() {
+        val record = BookSummaryDto(
+            id = "7", title = "Ebook", primaryFileType = "EPUB", lastReadTime = "2099-01-01T00:00:00Z",
+        )
+        val book = record.toBook("http://grimmory.test", null, 0f)
+
+        assertEquals(0L, book.lastReadTime)
+    }
+
     @Test
     fun audiobookUsesTopLevelPrimaryFileNameAndSummaryMetadata() {
         val book = BookSummaryDto(

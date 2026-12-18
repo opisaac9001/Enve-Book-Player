@@ -87,13 +87,9 @@ keeps the hinge's clearance on both sides), never at a presumed halfway line.
   on its own. The reader's chrome takes its Hearth palette from the reader's own colour scheme, so a
   midnight page in a light app keeps legible labels and buttons. The reader keeps the status bar on a
   folding phone: hiding it would collapse the column and reflow the pages on every chrome toggle. The
-  spine and the engine's spread request travel together (`ReaderSpreadPolicy.showsSpine`): a book-shaped
-  canvas with the automatic or the explicit two-column mode asks both engines for two columns, while an
-  explicit single column, scrolling, fixed layout, and accessibility text sizes never spread. ReadiumCSS
-  only honours two columns from 60em up, so `ClassicReaderModel` injects a stylesheet lifting the floor
-  while the spread is requested (`ReaderSpreadScript` retries it until Readium has loaded a resource, so a
-  request made before the first chapter loads is not lost), and the Foliate runtime caps a column at half
-  the view so its paginator splits the page.
+  spine follows the two-column request. Scrolling, fixed layout, accessibility type and an explicit
+  single column all keep a single page. For a spread, `ClassicReaderModel` overrides ReadiumCSS’s
+  60em minimum width. `ReaderSpreadScript` retries if the first chapter has yet to load.
 
 ## Reader spine verification — 2026-11-17
 

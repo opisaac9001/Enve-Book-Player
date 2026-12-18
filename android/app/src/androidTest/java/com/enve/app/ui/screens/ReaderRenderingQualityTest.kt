@@ -26,8 +26,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.enve.app.MainActivity
 import com.enve.app.R
+import com.enve.app.data.librarian.LibrarianEnginePreference
+import com.enve.app.data.librarian.LibrarianRemoteServerSettings
 import com.enve.app.data.repository.CustomFontRepository.Variant
 import com.enve.app.data.reader.ReaderPreferences
+import com.enve.app.data.reader.ReaderTheme
 import com.enve.app.profiles.ProfileActivityBinding
 import com.enve.app.viewmodel.ReaderViewModel
 import com.enve.app.viewmodel.TocEntry
@@ -38,6 +41,7 @@ import com.enve.core.data.model.BookSource
 import com.enve.core.reader.ReaderEngineKind
 import dagger.hilt.android.EntryPointAccessors
 import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -48,6 +52,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -92,7 +98,180 @@ class ReaderRenderingQualityTest {
     }
 
     @Test
-    fun oversizedContentIllustrationsAndPinchWorkInBothEngines() = runBlocking {
+    fun defineMatchesTheSelectedSentence() = runBlocking {
+        withRenderingFixture { scenario, reader, _ ->
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val profiles = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
+            val component = checkNotNull(profiles.activeRuntime.value).component
+            val dictionaries = component.installedDictionariesStore()
+            val slug = "context-test-" + UUID.randomUUID()
+            val directory = File(component.storageLocations().filesDirectory, "StarDict/$slug")
+            check(directory.mkdirs())
+            val word = "tarnwick"
+            val meaning = "A landing place beside a river."
+            val html = "<ol><li>An office that lends money.</li><li>$meaning</li></ol>".toByteArray()
+            val engines = component.librarianEngineManager()
+            val previousEngine = engines.selectedPreference()
+            val previousServer = engines.remoteServerSettings()
+            val offlineOnly = component.preferences().vocabOfflineOnly.first()
+            val originalAutoSave = component.preferences().vocabAutoLogLookups.first()
+            val repo = component.vocabRepository()
+            val existing = repo.getAll().filter { it.word == word }.map { it.id }.toSet()
+            val server = MockWebServer()
+            try {
+                engines.saveRemoteServerSettings(LibrarianRemoteServerSettings(server.url("/v1").toString(), "fixture"), null)
+                engines.savePreference(LibrarianEnginePreference.REMOTE_SERVER)
+                component.preferences().setVocabOfflineOnly(false)
+                directory.resolve("context.dict").writeBytes(html)
+                DataOutputStream(directory.resolve("context.idx").outputStream()).use {
+                    it.writeBytes(word)
+                    it.writeByte(0)
+                    it.writeInt(0)
+                    it.writeInt(html.size)
+                }
+                directory.resolve("context.ifo").writeText(
+                    "StarDict's dict ifo file\nversion=2.4.2\nwordcount=1\nidxfilesize=17\nbookname=Reader test\nsametypesequence=h\n",
+                )
+                dictionaries.refresh()
+                component.preferences().setVocabAutoLogLookups(false)
+                var target: Pair<WebView, JSONObject>? = null
+                await("word visible") {
+                    target = dom(scenario, rectScript("context-word"))
+                    target != null
+                }
+                val (x, y) = withContext(Dispatchers.Main) { windowPoint(checkNotNull(target)) }
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    scenario.onActivity { activity ->
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        activity.dispatchTouchEvent(event)
+                        event.recycle()
+                    }
+                    if (action == MotionEvent.ACTION_DOWN) delay(850)
+                }
+                await("selection toolbar") { reader.state.value.selectionText == word }
+                compose.onNodeWithContentDescription("Define").performClick()
+                await("contextual lookup") { reader.state.value.definition?.loading == false }
+                compose.onNodeWithText("Likely meaning", ignoreCase = true).assertExists()
+                compose.onNodeWithText(meaning).assertExists()
+                compose.onNodeWithText("Save meaning").performClick()
+                await("saved dictionary sense") { repo.getAll().any { it.word == word && it.definitionSnapshot == meaning && it.id !in existing } }
+                val card = repo.getAll().single { it.word == word && it.id !in existing }
+                compose.onNodeWithText("Explain in context").performClick()
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Allow and send").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Cancel").performClick()
+                assertEquals(0, server.requestCount)
+                val explanation = "Here it means the landing place by the river."
+                server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"$explanation"}}]}"""))
+                compose.onNodeWithText("Explain in context").performClick()
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Allow and send").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Allow and send").performClick()
+                compose.waitUntil(10_000) { compose.onAllNodesWithText(explanation).fetchSemanticsNodes().isNotEmpty() }
+                val request = server.takeRequest()
+                assertEquals("/v1/chat/completions", request.path)
+                val messages = JSONObject(request.body.readUtf8()).getJSONArray("messages")
+                assertEquals(2, messages.length())
+                val prompt = messages.getJSONObject(1).getString("content")
+                assertTrue(prompt.contains(word) && prompt.contains("river"))
+                assertTrue(!prompt.contains("Synthetic rendering fixture") && !prompt.contains("WIDEWIDE"))
+                compose.onNodeWithText("Save meaning").performClick()
+                await("model explanation saved") { repo.getAll().any { it.id == card.id && it.definitionSnapshot == explanation } }
+                assertEquals(card.copy(definitionSnapshot = explanation), repo.getAll().single { it.id == card.id })
+            } finally {
+                engines.saveRemoteServerSettings(previousServer, null)
+                engines.savePreference(previousEngine)
+                component.preferences().setVocabOfflineOnly(offlineOnly)
+                server.shutdown()
+                component.preferences().setVocabAutoLogLookups(originalAutoSave)
+                dictionaries.delete(slug)
+                repo.getAll().filter { it.word == word && it.id !in existing && it.bookStableId.startsWith("render-quality-") }
+                    .forEach { repo.delete(it.id) }
+            }
+        }
+    }
+
+    @Test
+    fun darkThemesKeepPublisherTextVisible() = runBlocking {
+        withRenderingFixture { scenario, reader, baseline ->
+            val preferences = baseline.copy(publisherStyles = true, studio = baseline.studio.copy(customTheme = null))
+            for (theme in listOf(ReaderTheme.DARK, ReaderTheme.OLED, ReaderTheme.LIGHT)) {
+                withContext(Dispatchers.Main) { reader.updatePreferences(preferences.copy(theme = theme)) }
+                val dark = theme != ReaderTheme.LIGHT
+                await("publisher text contrast in $theme") {
+                    val paint = dom(scenario, TEXT_PAINT)?.second ?: return@await false
+                    val expectedColor = if (dark) preferences.copy(theme = theme).primaryTextColor else Color.BLACK
+                    Color.parseColor(paint.getString("ink-inline")) == expectedColor &&
+                        listOf("ink-class", "ink-fill").all { id ->
+                            (Color.red(Color.parseColor(paint.getString(id))) >= 150) == dark
+                        }
+                }
+                val paint = checkNotNull(dom(scenario, TEXT_PAINT)).second
+                assertEquals("#000000", paint.getString("panel"))
+                assertEquals("rgb(20, 90, 50)", paint.getString("diagram"))
+            }
+        }
+    }
+
+    @Test
+    fun oversizedContentIllustrationsAndPinchWork() = runBlocking {
+        withRenderingFixture { scenario, reader, baseline ->
+            withContext(Dispatchers.Main) {
+                reader.updatePreferences(baseline.copy(publisherStyles = true, fontSize = 1f, scroll = false))
+            }
+            var metrics: JSONObject? = null
+            await("oversized DOM content fitted") {
+                metrics = dom(scenario, FIT_METRICS)?.second
+                val m = metrics ?: return@await false
+                m.optDouble("wideMax", 0.0) > 20 && m.optDouble("preMax", 0.0) > 20 &&
+                    m.optDouble("wideMax", Double.POSITIVE_INFINITY) <= m.optDouble("available", 0.0) + 2 &&
+                    m.optDouble("preMax", Double.POSITIVE_INFINITY) <= m.optDouble("preAvailable", 0.0) + 2
+            }
+            val fitted = checkNotNull(metrics)
+            assertTrue(fitted.getDouble("wideMax") > 20)
+            assertTrue(fitted.getDouble("preMax") > 20)
+            assertTrue(abs(fitted.getDouble("smallWidth") - 128.0) < 2.0)
+            assertEquals("auto", fitted.getString("smallLayout"))
+            assertTrue(!fitted.getBoolean("smallHasFitAttribute"))
+            assertEquals("7px", fitted.getString("smallInlineSpacing"))
+            withContext(Dispatchers.Main) {
+                reader.navigateTo(TocEntry("image-fixture", "Illustration", "image.xhtml", 0))
+            }
+            var image: Pair<WebView, JSONObject>? = null
+            await("raster image visible") {
+                image = dom(scenario, imageRectScript())
+                image != null
+            }
+            await("illustration location observed") { reader.state.value.currentTocEntryId?.contains("image.xhtml") == true }
+            delay(400)
+            val beforeViewer = withContext(Dispatchers.Main) { reader.currentReadingProgress() }
+            val beforeSection = reader.state.value.currentTocEntryId
+            val imageTarget = checkNotNull(image)
+            tap(scenario, imageTarget)
+            compose.waitUntil(timeoutMillis = 5_000L) {
+                compose.onAllNodesWithText("Synthetic figure caption").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Synthetic figure caption").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Synthetic raster diagram").assertIsDisplayed()
+            compose.onNodeWithContentDescription(ApplicationProvider.getApplicationContext<Context>().getString(R.string.close_illustration)).performClick()
+            await("reader restored after illustration dismissal") { dom(scenario, imageRectScript()) != null }
+            assertTrue("Viewer moved from $beforeViewer to ${reader.currentReadingProgress()}", abs(withContext(Dispatchers.Main) { reader.currentReadingProgress() } - beforeViewer) < 0.002)
+            assertEquals(beforeSection, reader.state.value.currentTocEntryId)
+            val text = checkNotNull(dom(scenario, textRectScript()))
+            val priorFont = text.second.getDouble("fontSize")
+            val priorScale = reader.state.value.prefs.fontSize
+            pinch(scenario, text)
+            await("pinch changed actual rendered text") {
+                val changed = dom(scenario, textRectScript())?.second ?: return@await false
+                reader.state.value.prefs.fontSize > priorScale && changed.getDouble("fontSize") > priorFont * 1.1
+            }
+            assertEquals(beforeSection, reader.state.value.currentTocEntryId)
+        }
+    }
+
+    private suspend fun withRenderingFixture(
+        verify: suspend (ActivityScenario<EbookReaderActivity>, ReaderViewModel, ReaderPreferences) -> Unit,
+    ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val coordinator = EntryPointAccessors.fromApplication(context,
             ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
@@ -103,111 +282,54 @@ class ReaderRenderingQualityTest {
         val component = runtime.component
         val lastOpened = component.lastOpenedBookStore()
         val previousLastOpened = lastOpened.lastOpenedBookKey.first()
-        for (engine in ReaderEngineKind.entries) {
-            val id = "render-quality-${UUID.randomUUID()}"
-            val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
-            check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
-            writeEPUB(file)
-            val book = Book(id = id, title = "Synthetic rendering fixture", source = BookSource.LOCAL,
-                mediaType = AppMediaType.EBOOK, primaryFileType = "EPUB")
-            component.bookCacheDao().upsert(listOf(book.toCachedBook()))
-            var original: ReaderPreferences? = null
-            var vm: ReaderViewModel? = null
-            val scenario = ActivityScenario.launch<EbookReaderActivity>(EbookReaderActivity.createIntent(
-                context, id, BookSource.LOCAL, title = book.title, author = "Enve tests", bookFormat = "EPUB",
-                epubLocator = null, epubProgress = 0f, readerEngine = engine))
-            try {
-                await("requested reader engine ready") {
-                    var matched = false
-                    scenario.onActivity { activity ->
-                        vm = ViewModelProvider(activity)[ReaderViewModel::class.java]
-                        val readium = activity.supportFragmentManager.fragments.any { it is EpubNavigatorFragment }
-                        val foliate = webViews(activity.window.decorView).any {
-                            it.isShown && it.url?.contains("/assets/foliate-reader.html") == true
-                        }
-                        matched = if (engine == ReaderEngineKind.READIUM) readium else foliate && !readium
-                    }
-                    matched && checkNotNull(vm).state.value.tocEntries.isNotEmpty()
+        val id = "render-quality-${UUID.randomUUID()}"
+        val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
+        check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
+        writeEPUB(file)
+        val book = Book(id = id, title = "Synthetic rendering fixture", source = BookSource.LOCAL,
+            mediaType = AppMediaType.EBOOK, primaryFileType = "EPUB")
+        component.bookCacheDao().upsert(listOf(book.toCachedBook()))
+        var original: ReaderPreferences? = null
+        var vm: ReaderViewModel? = null
+        val scenario = ActivityScenario.launch<EbookReaderActivity>(EbookReaderActivity.createIntent(
+            context, id, BookSource.LOCAL, title = book.title, author = "Enve tests", bookFormat = "EPUB",
+            epubLocator = null, epubProgress = 0f))
+        try {
+            await("reader ready") {
+                var matched = false
+                scenario.onActivity { activity ->
+                    vm = ViewModelProvider(activity)[ReaderViewModel::class.java]
+                    matched = activity.supportFragmentManager.fragments.any { it is EpubNavigatorFragment }
                 }
-                val reader = checkNotNull(vm)
-                val baseline = reader.state.value.prefs
-                original = baseline
-                withContext(Dispatchers.Main) {
-                    reader.updatePreferences(baseline.copy(publisherStyles = true, fontSize = 1f, scroll = false))
-                }
-                var metrics: JSONObject? = null
-                await("oversized DOM content fitted") {
-                    metrics = dom(scenario, FIT_METRICS)?.second
-                    val m = metrics ?: return@await false
-                    m.optDouble("wideMax", 0.0) > 20 && m.optDouble("preMax", 0.0) > 20 &&
-                        m.optDouble("wideMax", Double.POSITIVE_INFINITY) <= m.optDouble("available", 0.0) + 2 &&
-                        m.optDouble("preMax", Double.POSITIVE_INFINITY) <= m.optDouble("preAvailable", 0.0) + 2
-                }
-                val fitted = checkNotNull(metrics)
-                assertTrue(fitted.getDouble("wideMax") > 20)
-                assertTrue(fitted.getDouble("preMax") > 20)
-                assertTrue(abs(fitted.getDouble("smallWidth") - 128.0) < 2.0)
-                assertEquals("auto", fitted.getString("smallLayout"))
-                assertTrue(!fitted.getBoolean("smallHasFitAttribute"))
-                assertEquals("7px", fitted.getString("smallInlineSpacing"))
-
-                withContext(Dispatchers.Main) {
-                    reader.navigateTo(TocEntry("image-fixture", "Illustration", "image.xhtml", 0))
-                }
-                var image: Pair<WebView, JSONObject>? = null
-                await("raster image visible") {
-                    image = dom(scenario, imageRectScript())
-                    image != null
-                }
-                await("illustration location observed") { reader.state.value.currentTocEntryId?.contains("image.xhtml") == true }
-                delay(400)
-                val beforeViewer = withContext(Dispatchers.Main) { reader.currentReadingProgress() }
-                val beforeSection = reader.state.value.currentTocEntryId
-                val imageTarget = checkNotNull(image)
-                tap(scenario, imageTarget)
-                compose.waitUntil(timeoutMillis = 5_000L) {
-                    compose.onAllNodesWithText("Synthetic figure caption").fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.onNodeWithText("Synthetic figure caption").assertIsDisplayed()
-                compose.onNodeWithContentDescription("Synthetic raster diagram").assertIsDisplayed()
-                compose.onNodeWithContentDescription(context.getString(R.string.close_illustration)).performClick()
-                await("reader restored after illustration dismissal") { dom(scenario, imageRectScript()) != null }
-                assertTrue("Viewer moved from $beforeViewer to ${reader.currentReadingProgress()}", abs(withContext(Dispatchers.Main) { reader.currentReadingProgress() } - beforeViewer) < 0.002)
-                assertEquals(beforeSection, reader.state.value.currentTocEntryId)
-
-                val text = checkNotNull(dom(scenario, textRectScript()))
-                val priorFont = text.second.getDouble("fontSize")
-                val priorScale = reader.state.value.prefs.fontSize
-                pinch(scenario, text)
-                await("pinch changed actual rendered text") {
-                    val changed = dom(scenario, textRectScript())?.second ?: return@await false
-                    reader.state.value.prefs.fontSize > priorScale && changed.getDouble("fontSize") > priorFont * 1.1
-                }
-                assertEquals(beforeSection, reader.state.value.currentTocEntryId)
-            } finally {
-                val preferences = original
-                val reader = vm
-                if (preferences != null && reader != null) {
-                    withContext(Dispatchers.Main) { reader.updatePreferences(preferences) }
-                    delay(300)
-                }
-                scenario.close()
-                component.bookCacheDao().deleteByCacheKeys(listOf(book.uniqueKey))
-                component.database().openHelper.writableDatabase.delete(
-                    "epub_bridge_checkpoints", "bookKey LIKE ?", arrayOf("%|$id|%"))
-                file.delete()
-                val current = lastOpened.lastOpenedBookKey.first()
-                if (current == "LOCAL:$id") {
-                    if (previousLastOpened == null) lastOpened.forget(current)
-                    else lastOpened.record(previousLastOpened.substringAfter(':'), BookSource.LOCAL,
-                        previousLastOpened.substringBefore(':'))
-                }
+                matched && checkNotNull(vm).state.value.tocEntries.isNotEmpty()
+            }
+            val reader = checkNotNull(vm)
+            val baseline = reader.state.value.prefs
+            original = baseline
+            verify(scenario, reader, baseline)
+        } finally {
+            val preferences = original
+            val reader = vm
+            if (preferences != null && reader != null) {
+                withContext(Dispatchers.Main) { reader.updatePreferences(preferences) }
+                delay(300)
+            }
+            scenario.close()
+            component.bookCacheDao().deleteByCacheKeys(listOf(book.uniqueKey))
+            component.database().openHelper.writableDatabase.delete(
+                "epub_bridge_checkpoints", "bookKey LIKE ?", arrayOf("%|$id|%"))
+            file.delete()
+            val current = lastOpened.lastOpenedBookKey.first()
+            if (current == "LOCAL:$id") {
+                if (previousLastOpened == null) lastOpened.forget(current)
+                else lastOpened.record(previousLastOpened.substringAfter(':'), BookSource.LOCAL,
+                    previousLastOpened.substringBefore(':'))
             }
         }
     }
 
     @Test
-    fun importedFontCanBeSelectedInBothReaders() = runBlocking {
+    fun importedFontCanBeSelected() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val profiles = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
         ActivityScenario.launch(MainActivity::class.java).use { await("profile ready") { profiles.activeRuntime.value != null } }
@@ -227,39 +349,36 @@ class ReaderRenderingQualityTest {
                 context.assets.open("reader-fonts/$asset").use { input -> source.outputStream().use { input.copyTo(it) } }
                 fontId = fonts.addVariant(fontId, family, variant, Uri.fromFile(source)).getOrThrow().id
             }
-            for (engine in ReaderEngineKind.entries) {
-                val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL, title = "Font selection",
-                    author = "Enve tests", bookFormat = "EPUB", epubLocator = null, epubProgress = 0f, readerEngine = engine)
-                ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
-                    lateinit var reader: ReaderViewModel
-                    scenario.onActivity { reader = ViewModelProvider(it)[ReaderViewModel::class.java] }
-                    await("$engine ready") { reader.state.value.isReady && reader.state.value.totalPages > 0 }
-                    val original = reader.state.value.prefs
-                    try {
-                        scenario.onActivity { reader.showAppearance(true) }
-                        compose.onNodeWithText(family).performScrollTo().assertIsDisplayed().performClick()
-                        scenario.onActivity { reader.showAppearance(false) }
-                        await("$engine loads the selected font on the page") {
-                            val result = dom(scenario, """
-                                (() => {
-                                    const view = document.querySelector('foliate-view');
-                                    const docs = view?.renderer?.getContents?.().map(x => x.doc) ?? [document];
-                                    for (const doc of docs) {
-                                        const cell = doc.querySelector('#small-table td');
-                                        if (!cell) continue;
-                                        const selected = doc.defaultView.getComputedStyle(cell).fontFamily.includes('$family');
-                                        const loaded = Array.from(doc.fonts).some(f => f.family.includes('$family') && f.status === 'loaded');
-                                        return { applied: selected && loaded };
-                                    }
-                                    return null;
-                                })()
-                            """.trimIndent())
-                            result?.second?.getBoolean("applied") == true
-                        }
-                    } finally {
-                        scenario.onActivity { reader.updatePreferences(original) }
-                        await("restored font preference") { component.preferences().readerCustomFontName.first() == original.customFontName.orEmpty() }
+            val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL, title = "Font selection",
+                author = "Enve tests", bookFormat = "EPUB", epubLocator = null, epubProgress = 0f)
+            ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
+                lateinit var reader: ReaderViewModel
+                scenario.onActivity { reader = ViewModelProvider(it)[ReaderViewModel::class.java] }
+                await("reader ready") { reader.state.value.isReady && reader.state.value.totalPages > 0 }
+                val original = reader.state.value.prefs
+                try {
+                    scenario.onActivity { reader.showAppearance(true) }
+                    compose.onNodeWithText(family).performScrollTo().assertIsDisplayed().performClick()
+                    scenario.onActivity { reader.showAppearance(false) }
+                    await("reader loads the selected font on the page") {
+                        val result = dom(scenario, """
+                            (() => {
+                                const docs = [document];
+                                for (const doc of docs) {
+                                    const cell = doc.querySelector('#small-table td');
+                                    if (!cell) continue;
+                                    const selected = doc.defaultView.getComputedStyle(cell).fontFamily.includes('$family');
+                                    const loaded = Array.from(doc.fonts).some(f => f.family.includes('$family') && f.status === 'loaded');
+                                    return { applied: selected && loaded };
+                                }
+                                return null;
+                            })()
+                        """.trimIndent())
+                        result?.second?.getBoolean("applied") == true
                     }
+                } finally {
+                    scenario.onActivity { reader.updatePreferences(original) }
+                    await("restored font preference") { component.preferences().readerCustomFontName.first() == original.customFontName.orEmpty() }
                 }
             }
         } finally {
@@ -275,12 +394,7 @@ class ReaderRenderingQualityTest {
     }
 
     @Test
-    fun readiumRestoresBionicReadingOnReopen() = verifyBionicReopen(ReaderEngineKind.READIUM)
-
-    @Test
-    fun foliateRestoresBionicReadingOnReopen() = verifyBionicReopen(ReaderEngineKind.FOLIATE)
-
-    private fun verifyBionicReopen(engine: ReaderEngineKind) = runBlocking {
+    fun readiumRestoresBionicReadingOnReopen() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val profiles = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -290,6 +404,7 @@ class ReaderRenderingQualityTest {
         val lastOpened = component.lastOpenedBookStore()
         val previousLastOpened = lastOpened.lastOpenedBookKey.first()
         val original = component.preferences().readerBionicReading.first()
+        val originalClock = component.preferences().readerShowClock.first()
         val id = "bionic-reopen-${UUID.randomUUID()}"
         val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
         check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
@@ -297,46 +412,49 @@ class ReaderRenderingQualityTest {
         val book = Book(id = id, title = "Bionic reading fixture", source = BookSource.LOCAL, mediaType = AppMediaType.EBOOK, primaryFileType = "EPUB")
         component.bookCacheDao().upsert(listOf(book.toCachedBook()))
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL, title = book.title, author = "Enve tests",
-            bookFormat = "EPUB", epubLocator = null, epubProgress = 0f, readerEngine = engine)
+            bookFormat = "EPUB", epubLocator = null, epubProgress = 0f)
         fun open() = ActivityScenario.launch<EbookReaderActivity>(intent)
         suspend fun assertRendered(scenario: ActivityScenario<EbookReaderActivity>, enabled: Boolean) {
-            await("$engine Bionic Reading rendered=$enabled") {
+            await("Bionic Reading rendered=$enabled") {
                 val result = dom(scenario, """
                     (() => {
-                        const view = document.querySelector('foliate-view');
-                        const docs = view?.renderer?.getContents?.().map(x => x.doc) ?? [document];
-                        for (const doc of docs) {
-                            if (!doc.getElementById('small-table')) continue;
-                            const prefix = doc.querySelector('#small-table .br-bionic-focus');
-                            const bold = prefix && Number(doc.defaultView.getComputedStyle(prefix).fontWeight) >= 700;
-                            const ranges = doc.defaultView.CSS?.highlights?.get('enve-bionic')?.size ?? 0;
-                            return { active: Boolean(bold || ranges > 0) };
-                        }
-                        return null;
+                        const cell = document.querySelector('#small-table td');
+                        if (cell?.textContent !== 'Small') return null;
+                        const prefix = cell.querySelector('.br-bionic-focus');
+                        return {
+                            active: prefix?.textContent === 'Sm' && getComputedStyle(prefix).fontWeight === '700',
+                            plain: !cell.querySelector('.br-bionic-word')
+                        };
                     })()
                 """.trimIndent())?.second
-                result != null && result.getBoolean("active") == enabled
+                result != null && result.getBoolean(if (enabled) "active" else "plain")
             }
         }
         var scenario = open()
-        fun toggle(enabled: Boolean) = scenario.onActivity {
+        fun toggle(enabled: Boolean, clock: Boolean) = scenario.onActivity {
             val reader = ViewModelProvider(it)[ReaderViewModel::class.java]
             reader.updatePreferences(reader.state.value.prefs.copy(bionicReading = enabled))
+            reader.updatePreferences(reader.state.value.prefs.copy(showClock = clock))
         }
         try {
             assertRendered(scenario, original)
-            toggle(true)
-            assertRendered(scenario, true)
-            await("saved Bionic Reading") { component.preferences().readerBionicReading.first() }
+            toggle(!original, !originalClock)
             scenario.close()
             scenario = open()
-            assertRendered(scenario, true)
-            toggle(false)
-            assertRendered(scenario, false)
+            assertRendered(scenario, !original)
+            assertEquals(!original, component.preferences().readerBionicReading.first())
+            scenario.onActivity {
+                assertEquals(!originalClock, ViewModelProvider(it)[ReaderViewModel::class.java].state.value.prefs.showClock)
+            }
+            toggle(original, originalClock)
+            assertRendered(scenario, original)
         } finally {
             try {
-                toggle(original)
-                await("original preference restored") { component.preferences().readerBionicReading.first() == original }
+                toggle(original, originalClock)
+                await("original preferences restored") {
+                    component.preferences().readerBionicReading.first() == original &&
+                        component.preferences().readerShowClock.first() == originalClock
+                }
             } finally {
                 scenario.close()
                 component.bookCacheDao().deleteByCacheKeys(listOf(book.uniqueKey))
@@ -452,7 +570,27 @@ class ReaderRenderingQualityTest {
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
             "book.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">render-fixture</dc:identifier><dc:title>Rendering fixture</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-10-29T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="wide" href="wide.xhtml" media-type="application/xhtml+xml"/><item id="image" href="image.xhtml" media-type="application/xhtml+xml"/><item id="raster" href="diagram%23one.png" media-type="image/png"/></manifest><spine><itemref idref="wide"/><itemref idref="image"/></spine></package>""",
             "nav.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="wide.xhtml">Wide content</a></li><li><a href="image.xhtml">Illustration</a></li></ol></nav></body></html>""",
-            "wide.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Wide content</title></head><body><table id="wide-table" style="width:2400px;table-layout:auto"><tr><td>$wideWord</td><td>$wideWord</td></tr></table><table id="small-table" style="width:128px;table-layout:auto;border-collapse:separate;border-spacing:7px"><tr><td>Small</td><td>Table</td></tr></table><pre id="wide-pre" style="width:2400px;white-space:pre">$preText</pre></body></html>""",
+            "wide.xhtml" to """
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                <head><title>Wide content</title><style>body p.ink span {color:#000 !important} #small-table span {font-weight:normal !important}</style></head>
+                <body>
+                  <p>A boat passed the <span id="context-word">tarnwick</span> on the river.</p>
+                  <p class="ink">
+                    <span id="ink-inline" style="color:black!important">The first line.</span>
+                    <span id="ink-class">The next line.</span>
+                    <span id="ink-fill" style="-webkit-text-fill-color:#000!important">The last line.</span>
+                    <span id="panel" style="background-color:white!important;color:black!important">Inset.</span>
+                  </p>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+                    <rect id="diagram" width="16" height="16" fill="#145a32"/>
+                  </svg>
+                  <table id="wide-table" style="width:2400px;table-layout:auto"><tr><td>$wideWord</td><td>$wideWord</td></tr></table>
+                  <table id="small-table" style="width:128px;table-layout:auto;border-collapse:separate;border-spacing:7px">
+                    <tr><td>Small</td><td>Table</td></tr>
+                  </table>
+                  <pre id="wide-pre" style="width:2400px;white-space:pre">$preText</pre>
+                </body></html>
+            """.trimIndent(),
             "image.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Illustration</title></head><body><p id="pinch-text">Pinch this ordinary text to change its rendered size.</p><figure style="margin:100px auto 12px;text-align:center"><img id="fixture-image" src="diagram%23one.png" alt="Synthetic raster diagram" style="display:block;width:160px;height:80px;margin:0 auto"/><figcaption>Synthetic figure caption</figcaption></figure></body></html>""",
         )
         ZipOutputStream(file.outputStream()).use { zip ->
@@ -491,6 +629,22 @@ class ReaderRenderingQualityTest {
     """.trimIndent()
 
     private companion object {
+        val TEXT_PAINT = """
+            (() => {
+                const foliate = document.querySelector('foliate-view');
+                const docs = foliate?.renderer?.getContents?.().map(x => x.doc) ?? [document];
+                const doc = docs.find(d => d.getElementById('ink-class'));
+                if (!doc) return null;
+                const result = { diagram: doc.defaultView.getComputedStyle(doc.getElementById('diagram')).fill };
+                for (const id of ['ink-inline', 'ink-class', 'ink-fill', 'panel']) {
+                    const style = doc.defaultView.getComputedStyle(doc.getElementById(id));
+                    const rgb = style.webkitTextFillColor.match(/\d+/g);
+                    result[id] = '#' + rgb.slice(0, 3).map(n => Number(n).toString(16).padStart(2, '0')).join('');
+                }
+                return result;
+            })()
+        """.trimIndent()
+
         val FIT_METRICS = """
             (() => {
                 const foliate = document.querySelector('foliate-view');

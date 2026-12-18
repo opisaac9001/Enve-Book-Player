@@ -6,6 +6,15 @@ public struct UserPreferences: Codable, Equatable {
     public var podcastPlaybackSpeed: Double = 1.0
     public var skipForwardAmount: TimeInterval = 15
     public var skipBackwardAmount: TimeInterval = 15
+    public var interruptionRewind: TimeInterval = 3
+
+    func rewindSeconds(after pause: TimeInterval, interrupted: Bool) -> TimeInterval {
+        guard smartRewindEnabled else { return 0 }
+        if interrupted { return max(0, interruptionRewind) }
+        guard pause >= smartRewindShortPauseThreshold else { return 0 }
+        return max(0, pause >= smartRewindLongPauseThreshold ? smartRewindLongAmount : smartRewindShortAmount)
+    }
+
     public var smartRewindEnabled: Bool = true
     public var smartRewindShortPauseThreshold: TimeInterval = 30
     public var smartRewindLongPauseThreshold: TimeInterval = 300
@@ -22,7 +31,6 @@ public struct UserPreferences: Codable, Equatable {
     var showPlayerAutomatically: Bool = false
     var continuousPlaybackEnabled: Bool = true
     var autoPlayNextInSeries: Bool = false
-    var useBlurredPlayerBackground: Bool = false
     var showLockScreenProgressBar: Bool = true
     var disableAutoLockWhilePlaying: Bool = false
 
@@ -124,6 +132,7 @@ public struct UserPreferences: Codable, Equatable {
     public var obsidianLastSyncDates: [String: Date] = [:]
 
     public var vocabAutoLogLookups: Bool = true
+    public var vocabOfflineOnly: Bool = false
 
     public var studyDailyNewLimit: Int = 10
     public var studyShowSentenceFirst: Bool = false
@@ -544,10 +553,10 @@ public struct UserPreferences: Codable, Equatable {
         case playbackSpeed, podcastPlaybackSpeed
         case skipForwardAmount, skipBackwardAmount
         case smartRewindEnabled, smartRewindShortPauseThreshold, smartRewindLongPauseThreshold
-        case smartRewindShortAmount, smartRewindLongAmount
+        case smartRewindShortAmount, smartRewindLongAmount, interruptionRewind
         case volume
         case voiceBoostEnabled, voiceBoostPreset, basicVoiceMode, volumeLevelingStrength
-        case showPlayerAutomatically, continuousPlaybackEnabled, autoPlayNextInSeries, useBlurredPlayerBackground
+        case showPlayerAutomatically, continuousPlaybackEnabled, autoPlayNextInSeries
         case showLockScreenProgressBar, disableAutoLockWhilePlaying
         case sleepTimerFadeOutEnabled, sleepTimerFadeOutDuration
         case autoSleepEnabled, autoSleepStartMinutes, autoSleepEndMinutes, autoSleepTimerMinutes
@@ -577,7 +586,7 @@ public struct UserPreferences: Codable, Equatable {
         case obsidianSyncEnabled, obsidianAutoExportEnabled, obsidianVaultBookmarkData
         case obsidianSubfolder, obsidianUpdatePolicy, obsidianAtomicHighlights
         case obsidianTemplateBody, obsidianFilenameTemplate, obsidianLastSyncDates
-        case vocabAutoLogLookups
+        case vocabAutoLogLookups, vocabOfflineOnly
         case studyDailyNewLimit, studyShowSentenceFirst, studyShuffleQueue
     }
 
@@ -594,6 +603,7 @@ public struct UserPreferences: Codable, Equatable {
         if let v = decode(Double.self, .podcastPlaybackSpeed) { podcastPlaybackSpeed = v }
         if let v = decode(TimeInterval.self, .skipForwardAmount) { skipForwardAmount = v }
         if let v = decode(TimeInterval.self, .skipBackwardAmount) { skipBackwardAmount = v }
+        if let v = decode(TimeInterval.self, .interruptionRewind) { interruptionRewind = v }
         if let v = decode(Bool.self, .smartRewindEnabled) { smartRewindEnabled = v }
         if let v = decode(TimeInterval.self, .smartRewindShortPauseThreshold) { smartRewindShortPauseThreshold = v }
         if let v = decode(TimeInterval.self, .smartRewindLongPauseThreshold) { smartRewindLongPauseThreshold = v }
@@ -609,7 +619,6 @@ public struct UserPreferences: Codable, Equatable {
         if let v = decode(Bool.self, .showPlayerAutomatically) { showPlayerAutomatically = v }
         if let v = decode(Bool.self, .continuousPlaybackEnabled) { continuousPlaybackEnabled = v }
         if let v = decode(Bool.self, .autoPlayNextInSeries) { autoPlayNextInSeries = v }
-        if let v = decode(Bool.self, .useBlurredPlayerBackground) { useBlurredPlayerBackground = v }
         if let v = decode(Bool.self, .showLockScreenProgressBar) { showLockScreenProgressBar = v }
         if let v = decode(Bool.self, .disableAutoLockWhilePlaying) { disableAutoLockWhilePlaying = v }
 
@@ -636,7 +645,15 @@ public struct UserPreferences: Codable, Equatable {
         if let v = decode(Bool.self, .binauralEnabled) { binauralEnabled = v }
 
         if let v = decode(AppTheme.self, .theme) { theme = v }
-        if let v = decode(PlayerBackgroundStyle.self, .playerBackgroundStyle) { playerBackgroundStyle = v }
+        if let style = decode(PlayerBackgroundStyle.self, .playerBackgroundStyle) {
+            playerBackgroundStyle = style
+        } else {
+            enum LegacyBackground: CodingKey { case useBlurredPlayerBackground }
+            if let legacy = try? decoder.container(keyedBy: LegacyBackground.self),
+               let blurred = try? legacy.decode(Bool.self, forKey: .useBlurredPlayerBackground) {
+                playerBackgroundStyle = blurred ? .albumArt : .solid
+            }
+        }
         if let v = decode(ShellNavigationStyle.self, .shellNavigationStyle) { shellNavigationStyle = v }
         if let v = decode(PreferredStartTab.self, .preferredStartTab) { preferredStartTab = v }
         // Raw strings keep a saved order readable when it names a shelf this build doesn't know.
@@ -703,6 +720,7 @@ public struct UserPreferences: Codable, Equatable {
         if let v = decode(String.self, .obsidianFilenameTemplate) { obsidianFilenameTemplate = v }
         if let v = decode([String: Date].self, .obsidianLastSyncDates) { obsidianLastSyncDates = v }
 
+        if let v = decode(Bool.self, .vocabOfflineOnly) { vocabOfflineOnly = v }
         if let v = decode(Bool.self, .vocabAutoLogLookups) { vocabAutoLogLookups = v }
         if let v = decode(Int.self, .studyDailyNewLimit) { studyDailyNewLimit = v }
         if let v = decode(Bool.self, .studyShowSentenceFirst) { studyShowSentenceFirst = v }

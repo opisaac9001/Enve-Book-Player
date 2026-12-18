@@ -49,7 +49,7 @@ class KeepNextOfflineService @Inject constructor(
 
             val allowCellular = preferences.downloadOnCellular.first()
             missing.forEach { downloads.startAudiobookDownload(it, allowCellular) }
-            Log.i(TAG, "Queued ${missing.size} upcoming book(s) after ${current.title}")
+            Log.i(TAG, "Queued ${missing.size} upcoming books")
         }
     }
 

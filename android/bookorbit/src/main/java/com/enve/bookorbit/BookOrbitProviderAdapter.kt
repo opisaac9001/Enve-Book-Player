@@ -5,6 +5,7 @@ import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.Chapter
 import com.enve.core.data.model.Library
+import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.model.ReaderAnnotation
 import com.enve.core.data.provider.ProviderAdapter
 import com.enve.core.data.provider.ProviderEbookResource
@@ -17,9 +18,24 @@ import javax.inject.Singleton
 
 @Singleton
 class BookOrbitProviderAdapter @Inject constructor(
-    private val repository: BookOrbitRepository,
+    repository: BookOrbitRepository,
+) : LibraryApiAdapter(repository, BookSource.BOOKORBIT)
+
+@Singleton
+class EnveLibraryProviderAdapter @Inject constructor(
+    repository: BookOrbitRepository,
+    private val session: EnveLibrarySession,
+) : LibraryApiAdapter(repository, BookSource.ENVE_LIBRARY) {
+    override suspend fun revokeSession(connection: ProviderConnection) {
+        repository.clearEnvePlayback(connection.id)
+        session.logout(connection)
+    }
+}
+
+sealed class LibraryApiAdapter(
+    protected val repository: BookOrbitRepository,
+    final override val source: BookSource,
 ) : ProviderAdapter {
-    override val source: BookSource = BookSource.BOOKORBIT
     override val syncCapability: SyncCapability = SyncCapability.FULL
     override val supportsPersonalRating: Boolean = true
     override val readStatusOptions: List<String> = listOf(
@@ -74,7 +90,16 @@ class BookOrbitProviderAdapter @Inject constructor(
         locator: String?,
         page: Int?,
         pageCount: Int?,
-    ): Result<Unit> = repository.syncEbookProgress(bookId, percentage, locator)
+    ): Result<Unit> = repository.syncEbookProgress(bookId, percentage, locator, page)
+
+    override suspend fun syncEbookProgressAt(
+        bookId: String,
+        percentage: Float,
+        locator: String?,
+        page: Int?,
+        pageCount: Int?,
+        observedAt: Long,
+    ): Result<Unit> = repository.syncEbookProgress(bookId, percentage, locator, page, observedAt)
 
     override suspend fun fetchAudiobookProgress(book: Book): Result<SyncSnapshot?> =
         repository.fetchAudiobookProgress(book)

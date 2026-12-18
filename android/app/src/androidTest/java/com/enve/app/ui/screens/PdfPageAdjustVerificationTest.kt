@@ -100,7 +100,7 @@ class PdfPageAdjustVerificationTest {
 
         scenario.recreate()
         awaitPage(1)
-        compose.onNodeWithContentDescription("Appearance").performClick()
+        compose.onNodeWithContentDescription("Reader tools").performClick()
         awaitText("PAGE ADJUST")
         compose.onNodeWithText("Fill Width").performScrollTo().assertIsDisplayed()
         assertEquals(PdfPageAdjust.FILL_WIDTH, store.layout(book.uniqueKey).pageAdjust)
@@ -117,7 +117,7 @@ class PdfPageAdjustVerificationTest {
             }
             awaitPage(1)
         }
-        compose.onNodeWithContentDescription("Appearance").performClick()
+        compose.onNodeWithContentDescription("Reader tools").performClick()
         awaitText("PAGE ADJUST")
         compose.onNodeWithText("Fill Width").performScrollTo().assertIsDisplayed()
         capture("pdf-adjust-options")
@@ -159,7 +159,7 @@ class PdfPageAdjustVerificationTest {
     }
 
     private fun choose(adjust: PdfPageAdjust) {
-        compose.onNodeWithContentDescription("Appearance").performClick()
+        compose.onNodeWithContentDescription("Reader tools").performClick()
         awaitText("PAGE ADJUST")
         compose.onNodeWithText(adjust.label).performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("Done").assertIsDisplayed().performClick()

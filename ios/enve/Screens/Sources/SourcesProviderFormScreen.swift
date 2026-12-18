@@ -347,6 +347,12 @@ struct SourcesProviderFormScreen: View {
                     .foregroundStyle(hearth.textSecondary)
                 if capability.providerType == .booklore {
                     grimmoryRedirectPicker
+                } else if capability.providerType == .enveLibrary {
+                    Overline("Redirect URI")
+                    Text(AppAuthRedirectURI.enveLibrary)
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textTertiary)
+                        .textSelection(.enabled)
                 } else if capability.providerType == .bookOrbit {
                     bookOrbitRedirectNote
                 }
@@ -669,7 +675,7 @@ struct SourcesProviderFormScreen: View {
             statusMessage = nil
         }
 
-        let headers = effectiveHeaders
+        let headers = capability.providerType == .enveLibrary ? EnveLibrarySession.gatewayHeaders(effectiveHeaders) : effectiveHeaders
         let url = normalizedURL
         let usesPendingMTLS = mtlsEnabled
         if usesPendingMTLS, let host = URL(string: url)?.host {
@@ -694,7 +700,9 @@ struct SourcesProviderFormScreen: View {
                     customHeaders: headers.isEmpty ? nil : headers
                 )
 
-                if connection.password == nil, !password.isEmpty {
+                if connection.type == .enveLibrary {
+                    connection.password = nil
+                } else if connection.password == nil, !password.isEmpty {
                     connection.password = password
                 }
             case .token:

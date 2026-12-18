@@ -8,24 +8,22 @@ final class ReaderVisualInteractionUITests: XCTestCase {
 
     override func setUpWithError() throws { continueAfterFailure = false }
 
-    @MainActor func testReadiumIllustrationZoomAndReturn() throws { try verifyIllustration(engine: "readium") }
-    @MainActor func testFoliateIllustrationZoomAndReturn() throws { try verifyIllustration(engine: "foliate") }
-    @MainActor func testReadiumPinchChangesTextSize() throws { try verifyTextResize(engine: "readium") }
-    @MainActor func testFoliatePinchChangesTextSize() throws { try verifyTextResize(engine: "foliate") }
+    @MainActor func testReadiumIllustrationZoomAndReturn() throws { try verifyIllustration() }
+    @MainActor func testReadiumPinchChangesTextSize() throws { try verifyTextResize() }
 
     @MainActor
-    private func launch(engine: String) throws -> XCUIApplication {
+    private func launch() throws -> XCUIApplication {
         let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-visual-interactions", withExtension: "epub"))
         let app = XCUIApplication()
         app.launchEnvironment["ENVE_READER_FIXTURE_BASE64"] = try Data(contentsOf: fixture).base64EncodedString()
         app.launchArguments = ["-imagineScreen", "footnotefixture", "-imagineFixture",
-            "reader-visual-\(UUID().uuidString).epub", "--reader-engine=\(engine)"]
+            "reader-visual-\(UUID().uuidString).epub"]
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["reader-screen"].firstMatch.waitForExistence(timeout: 30))
         XCTAssertTrue(passage(in: app).waitForExistence(timeout: 30))
         wait("Initial passage is rendered") { self.passage(in: app).isHittable }
-        hideChrome(app, waitForAutoHide: true)
+        hideChrome(app)
         let sheet = openAppearance(app)
         for _ in 0..<26 {
             let size = try textSize(in: sheet)
@@ -40,15 +38,15 @@ final class ReaderVisualInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifyIllustration(engine: String) throws {
-        let app = try launch(engine: engine)
+    private func verifyIllustration() throws {
+        let app = try launch()
         defer { app.terminate() }
         let anchor = passage(in: app)
         let originalFrame = anchor.frame
         let illustration = app.webViews.images.matching(NSPredicate(format: "label == %@", imageAlt)).firstMatch
         XCTAssertTrue(illustration.waitForExistence(timeout: 10))
         wait("The illustration can be tapped") { illustration.isHittable }
-        attach(app, "\(engine)-illustration-before")
+        attach(app, "readium-illustration-before")
         illustration.tap()
         let viewer = app.descendants(matching: .any)["reader-image-viewer"].firstMatch
         let close = app.buttons["reader-image-viewer-close"].firstMatch
@@ -56,7 +54,7 @@ final class ReaderVisualInteractionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[caption].firstMatch.exists)
         XCTAssertTrue(app.images.matching(NSPredicate(format: "label == %@", imageAlt)).firstMatch.exists)
         let fit = try pixels(viewer.screenshot())
-        attach(app, "\(engine)-illustration-fit")
+        attach(app, "readium-illustration-fit")
         viewer.doubleTap()
         wait("Double tap changes the displayed image scale") {
             guard let current = try? self.pixels(viewer.screenshot()) else { return false }
@@ -64,7 +62,7 @@ final class ReaderVisualInteractionUITests: XCTestCase {
         }
         XCTAssertTrue(close.exists)
         let doubleTapped = try pixels(viewer.screenshot())
-        attach(app, "\(engine)-illustration-double-tap")
+        attach(app, "readium-illustration-double-tap")
         viewer.pinch(withScale: 1.5, velocity: 1)
         wait("Pinch further changes the displayed image scale") {
             guard let current = try? self.pixels(viewer.screenshot()) else { return false }
@@ -77,44 +75,44 @@ final class ReaderVisualInteractionUITests: XCTestCase {
             else { return false }
             return closeContrast > 60 && captionContrast > 60
         }
-        attach(app, "\(engine)-illustration-pinch")
+        attach(app, "readium-illustration-pinch")
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
         wait("Closing returns to the same passage") { anchor.isHittable }
         XCTAssertEqual(anchor.label, passageText)
         XCTAssertEqual(anchor.frame.minY, originalFrame.minY, accuracy: 3)
         XCTAssertEqual(anchor.frame.height, originalFrame.height, accuracy: 3)
-        attach(app, "\(engine)-illustration-returned")
+        attach(app, "readium-illustration-returned")
         let sheet = openAppearance(app)
         XCTAssertEqual(try textSize(in: sheet), 100, "Image zoom must not resize the reader text")
         dismissAppearance(sheet, app: app)
     }
 
     @MainActor
-    private func verifyTextResize(engine: String) throws {
-        let app = try launch(engine: engine)
+    private func verifyTextResize() throws {
+        let app = try launch()
         defer { app.terminate() }
         let anchor = passage(in: app)
         let originalHeight = anchor.frame.height
         let content = app.webViews.containing(.staticText, identifier: passageText).firstMatch
         XCTAssertTrue(content.exists)
-        attach(app, "\(engine)-text-before-pinch")
+        attach(app, "readium-text-before-pinch")
         content.pinch(withScale: 1.45, velocity: 1)
         let badge = app.descendants(matching: .any)["reader-pinch-resize-badge"].firstMatch
         if badge.exists {
             XCTAssertTrue(badge.label.hasPrefix("Text size "))
-            attach(app, "\(engine)-text-resize-badge")
+            attach(app, "readium-text-resize-badge")
         }
         XCTAssertFalse(app.buttons["reader-image-viewer-close"].firstMatch.exists)
         wait("Reader pinch increases the rendered passage height") {
             anchor.isHittable && anchor.frame.height > originalHeight + 2
         }
-        attach(app, "\(engine)-text-after-pinch")
+        attach(app, "readium-text-after-pinch")
         var sheet = openAppearance(app)
         let enlarged = try textSize(in: sheet)
         XCTAssertGreaterThan(enlarged, 100)
         XCTAssertLessThanOrEqual(enlarged, 300)
-        attach(app, "\(engine)-text-size-setting-enlarged")
+        attach(app, "readium-text-size-setting-enlarged")
         dismissAppearance(sheet, app: app)
         hideChrome(app)
         content.pinch(withScale: 0.72, velocity: -1)
@@ -123,7 +121,7 @@ final class ReaderVisualInteractionUITests: XCTestCase {
         }
         sheet = openAppearance(app)
         XCTAssertLessThan(try textSize(in: sheet), enlarged)
-        attach(app, "\(engine)-text-size-setting-reduced")
+        attach(app, "readium-text-size-setting-reduced")
         dismissAppearance(sheet, app: app)
         XCTAssertTrue(anchor.isHittable)
     }
@@ -161,10 +159,10 @@ final class ReaderVisualInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    private func hideChrome(_ app: XCUIApplication, waitForAutoHide: Bool = false) {
+    private func hideChrome(_ app: XCUIApplication) {
         let controls = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
         guard controls.exists else { return }
-        if !waitForAutoHide { passage(in: app).tap() }
+        passage(in: app).tap()
         XCTAssertTrue(controls.waitForNonExistence(timeout: 10))
     }
 

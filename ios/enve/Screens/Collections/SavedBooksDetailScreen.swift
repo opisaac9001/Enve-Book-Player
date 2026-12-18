@@ -6,7 +6,6 @@ struct SavedBooksDetailScreen: View {
     @Environment(\.profileSession) private var capturedSession
     @Environment(EnveEngine.self) private var engine
     @Environment(\.hearth) private var hearth
-    @Environment(\.mantelInset) private var mantelInset
 
     private var savedBooks: SavedBooksStore { (capturedSession ?? .owner).savedBooks }
     @State private var books: [Book] = []
@@ -41,9 +40,6 @@ struct SavedBooksDetailScreen: View {
                     }
                     .padding(.horizontal, 24)
 
-                    CollectionsSearchField(text: $query)
-                        .padding(.horizontal, 24)
-
                     if let syncError {
                         Text(syncError)
                             .font(.hearthUI(13))
@@ -75,10 +71,11 @@ struct SavedBooksDetailScreen: View {
                     }
                 }
                 .padding(.top, 8)
-                .padding(.bottom, mantelInset + 16)
+                .padding(.bottom, 16)
             }
             .scrollIndicators(.hidden)
         }
+        .hearthSearch(text: $query, prompt: "Find a story\u{2026}")
         .background(HearthBackground())
         .toolbarBackground(.hidden, for: .navigationBar)
         .hearthBackBar()

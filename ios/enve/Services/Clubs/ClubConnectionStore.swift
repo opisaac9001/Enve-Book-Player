@@ -18,6 +18,7 @@ final class ClubConnectionStore {
     @ObservationIgnored private var playbackSource: (() -> AnyPublisher<PlaybackSnapshot, Never>?)?
     private(set) var instances: [ClubInstance] = []
     private(set) var selectedOrigin: ClubOrigin?
+    private(set) var agendaRevision = 0
     private var storesByOrigin: [ClubOrigin: ClubsStore] = [:]
     @ObservationIgnored private var seededDefault: ClubOrigin?
     @ObservationIgnored private var retired = false
@@ -60,6 +61,7 @@ final class ClubConnectionStore {
     var stores: [ClubsStore] { instances.compactMap { storesByOrigin[$0.origin] } }
     var signedInStores: [ClubsStore] { stores.filter { $0.account != nil } }
     var hasSignedInInstance: Bool { stores.contains { $0.account != nil } }
+    var hasQueuedBook: Bool { pendingBook != nil }
 
     var selected: ClubsStore? {
         selectedOrigin.flatMap { storesByOrigin[$0] } ?? stores.first
@@ -126,6 +128,7 @@ final class ClubConnectionStore {
     }
 
     func refreshSignedInClubs() async {
+        agendaRevision += 1
         for store in signedInStores {
             try? await store.refreshClubs()
         }

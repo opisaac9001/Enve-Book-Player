@@ -6,6 +6,17 @@ import Testing
 
 @MainActor
 struct BookStoreRepositoryContractTests {
+    @Test func backgroundReadFetchesOutsideTheMainThread() async throws {
+        let store = try makeStore()
+        await store.upsertBooks([makeBook()])
+
+        let count = await store.readInBackground("background read test", fallback: nil) { context -> Int? in
+            #expect(!Thread.isMainThread)
+            return try context.fetchCount(FetchDescriptor<BookRecord>())
+        }
+        #expect(count == 1)
+    }
+
     @Test func rediscoverPagesPreserveProgressAndExcludeDeletedBooks() async throws {
         let store = try makeStore()
         let now = Date(timeIntervalSince1970: 1_800_000_000)

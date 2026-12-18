@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 struct Azw3ReaderTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ENVE_AZW3_FIXTURE_BASE64"] != nil))
-    func grimmoryAndLocalAzw3OpenWithoutConversionAndRestoreInFoliate() async throws {
+    func grimmoryAndLocalAzw3OpenThroughConversionAndRestoreInReadium() async throws {
         let encoded = try #require(ProcessInfo.processInfo.environment["ENVE_AZW3_FIXTURE_BASE64"])
         let data = try #require(Data(base64Encoded: encoded))
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -20,13 +20,12 @@ struct Azw3ReaderTests {
             )
             var book = fixture.book(id: id, source: source, url: fileURL)
             book.ebookProgress = 0.25
-            book.epubLocator = #"{"href":"OEBPS/chapter_0000.xhtml","type":"application/xhtml+xml","locations":{"totalProgression":0.25}}"#
             var model: ClassicReaderModel?
             var readerWindow: UIWindow?
             do {
                 for opening in 0..<2 {
                     let reader = ClassicReaderModel(
-                        book: book, readerEngineOverride: .readium,
+                        book: book,
                         providerResolver: NoProviders(), profileSession: fixture.session
                     )
                     model = reader
@@ -35,25 +34,25 @@ struct Azw3ReaderTests {
                     while case .loading = reader.state, ContinuousClock.now < deadline {
                         try await Task.sleep(for: .milliseconds(100))
                     }
-                    guard case .readyFoliate(let adapter) = reader.state else {
+                    guard case .readyEPUB(let navigator) = reader.state else {
                         if case .failed(let error) = reader.state { throw error }
-                        Issue.record("AZW3 did not open directly in Foliate")
+                        Issue.record("AZW3 did not open through KF8 conversion in Readium")
                         break
                     }
+                    let adapter = try #require(reader.activeReaderEngineAdapter)
                     let window = UIWindow(windowScene: scene)
                     window.frame = scene.coordinateSpace.bounds
-                    window.rootViewController = adapter
+                    window.rootViewController = navigator
                     window.makeKeyAndVisible()
                     readerWindow = window
                     window.layoutIfNeeded()
-                    adapter.view.layoutIfNeeded()
+                    navigator.view.layoutIfNeeded()
                     let initialDeadline = ContinuousClock.now.advanced(by: .seconds(5))
                     while adapter.currentLocatorJSON == nil, ContinuousClock.now < initialDeadline {
                         try await Task.sleep(for: .milliseconds(100))
                     }
-                    #expect(adapter.view.bounds.width > 0 && adapter.view.bounds.height > 0)
-                    #expect(reader.activeReaderEngineKind == .foliate)
-                    #expect(reader.readerEngineSelection.fallbackReason == nil)
+                    #expect(navigator.view.bounds.width > 0 && navigator.view.bounds.height > 0)
+                    #expect(reader.activeReaderEngineKind == .readium)
                     if opening == 0 {
                         await reader.seek(toProgress: 0.5)
                         let relocationDeadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -63,9 +62,9 @@ struct Azw3ReaderTests {
                         }
                         let locator: String = try #require(await adapter.flushPosition())
                         book.epubLocator = locator
-                        #expect(EpubLocationBridge.sourceEngine(from: locator) == .foliate)
                         let savedProgress: Double = try #require(EpubLocationBridge.extractGrimmoryLocation(from: locator).progression)
                         #expect(savedProgress >= 0.2)
+                        book.ebookProgress = savedProgress
                     } else {
                         let relocationDeadline = ContinuousClock.now.advanced(by: .seconds(5))
                         while (EpubLocationBridge.extractGrimmoryLocation(from: adapter.currentLocatorJSON).progression ?? 0) < 0.2,
@@ -76,8 +75,6 @@ struct Azw3ReaderTests {
                         let restored: Double = try #require(EpubLocationBridge.extractGrimmoryLocation(from: locator).progression)
                         #expect(restored >= 0.2)
                     }
-                    let files = FileManager.default.enumerator(at: fixture.root, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
-                    #expect(!files.contains { $0.pathExtension == "epub" })
                     await reader.retire()
                     model = nil
                     window.isHidden = true

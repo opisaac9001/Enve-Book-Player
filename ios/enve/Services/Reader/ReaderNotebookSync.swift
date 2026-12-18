@@ -54,7 +54,7 @@ final class ProviderReaderNotebookSync: ReaderNotebookSyncing {
         switch book.source {
         case .silo:
             return await pullSilo(mergingInto: localArtifacts)
-        case .bookOrbit:
+        case .enveLibrary, .bookOrbit:
             guard allowsExternalSync else { return .unchanged }
             return await syncBookOrbit()
         case .booklore:
@@ -80,7 +80,7 @@ final class ProviderReaderNotebookSync: ReaderNotebookSyncing {
                 AppLogger.general.error("Failed to sync bookmark bookDiagnosticID=\(bookDiagnosticID): \(error.localizedDescription)")
                 return .unchanged
             }
-        case .bookOrbit:
+        case .enveLibrary, .bookOrbit:
             guard allowsExternalSync else { return .unchanged }
             bookOrbitQueue?.enqueueBookmarkUpsert(book: book, localId: bookmark.id)
             return await syncBookOrbit()
@@ -112,7 +112,7 @@ final class ProviderReaderNotebookSync: ReaderNotebookSyncing {
                 AppLogger.general.error("Failed to update bookmark bookDiagnosticID=\(bookDiagnosticID): \(error.localizedDescription)")
                 return .unchanged
             }
-        case .bookOrbit:
+        case .enveLibrary, .bookOrbit:
             guard allowsExternalSync else { return .unchanged }
             bookOrbitQueue?.enqueueBookmarkUpsert(book: book, localId: bookmark.id)
             return await syncBookOrbit()
@@ -131,7 +131,7 @@ final class ProviderReaderNotebookSync: ReaderNotebookSyncing {
             guard let remoteID = bookmark.remoteID, let provider = bookloreProvider else { return .unchanged }
             try? await provider.deleteRemoteBookmark(id: remoteID)
             return .unchanged
-        case .bookOrbit:
+        case .enveLibrary, .bookOrbit:
             guard allowsExternalSync else { return .unchanged }
             guard let remoteID = bookmark.remoteID else { return .unchanged }
             bookOrbitQueue?.enqueueBookmarkDelete(book: book, remoteId: remoteID)
@@ -182,7 +182,7 @@ final class ProviderReaderNotebookSync: ReaderNotebookSyncing {
                 AppLogger.general.error("Failed to sync annotation bookDiagnosticID=\(bookDiagnosticID): \(error.localizedDescription)")
                 return .unchanged
             }
-        case .bookOrbit:
+        case .enveLibrary, .bookOrbit:
             guard allowsExternalSync else { return .unchanged }
             bookOrbitQueue?.enqueueAnnotationUpsert(book: book, localId: annotation.id)
             return await syncBookOrbit()
@@ -208,7 +208,7 @@ final class ProviderReaderNotebookSync: ReaderNotebookSyncing {
             guard let remoteID = annotation.remoteID else { return .unchanged }
             try? await provider.deleteRemoteAnnotation(id: remoteID)
             return .unchanged
-        case .bookOrbit:
+        case .enveLibrary, .bookOrbit:
             guard allowsExternalSync else { return .unchanged }
             guard let remoteID = annotation.remoteID else { return .unchanged }
             bookOrbitQueue?.enqueueAnnotationDelete(book: book, remoteId: remoteID)
@@ -561,7 +561,7 @@ final class ProviderReaderNotebookSync: ReaderNotebookSyncing {
     }
 
     private func syncBookOrbit() async -> ReaderNotebookSyncOutcome {
-        guard allowsExternalSync, let provider = providerResolver.provider(for: book.providerId) as? BookOrbitProvider else { return .unchanged }
+        guard allowsExternalSync, let provider = providerResolver.provider(for: book.providerId) as? LibraryServiceProvider else { return .unchanged }
         _ = await bookOrbitQueue?.sync(
             book: book,
             provider: provider,

@@ -4,6 +4,8 @@ import com.enve.core.di.ApplicationScope
 import com.enve.core.data.util.runSuspendCatching
 import android.util.Log
 import com.enve.core.data.sync.SyncCapability
+import com.enve.core.data.sync.SupersededAudioProgress
+import com.enve.core.data.sync.SupersededReadingProgress
 import com.enve.core.data.sync.SyncCapabilityFlag
 import com.enve.core.data.sync.SyncSnapshot
 import com.enve.core.data.model.AppMediaType
@@ -194,7 +196,9 @@ class SyncCoordinator @Inject constructor(
         }
 
         if (!serverSync.accepts(syncStartedAt)) return null
-        return ProgressResolutionPolicy.bestSnapshot(snapshots)
+        val resetCutoff = aggregatorRepository.grimmoryLocalResetCutoff(book)
+            ?: return ProgressResolutionPolicy.bestSnapshot(snapshots)
+        return ProgressResolutionPolicy.bestSnapshot(snapshots.filter { (it.updatedAt ?: 0L) > resetCutoff })
     }
 
     fun pushProgress(
@@ -370,6 +374,8 @@ class SyncCoordinator @Inject constructor(
                             observedAt = requestedAt,
                         )
                     }
+                    val conflict = result.exceptionOrNull()
+                    if (conflict is SupersededReadingProgress || conflict is SupersededAudioProgress) return@withLock
                     result.getOrThrow()
                     remoteWritten = true
                 }

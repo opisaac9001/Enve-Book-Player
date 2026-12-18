@@ -73,6 +73,18 @@ data class LibraryDownloadState(
         get() = status == LibraryDownloadStatus.QUEUED || status == LibraryDownloadStatus.DOWNLOADING
 }
 
+data class LibraryOfflineReadiness(
+    val listen: Boolean = false,
+    val read: Boolean = false,
+    val server: Boolean = false,
+    val serverWrites: Boolean = false,
+) {
+    val canListen: Boolean get() = listen || server
+    val canRead: Boolean get() = read || server
+
+    fun availableOffline(readingEnabled: Boolean): Boolean = listen || (readingEnabled && read)
+}
+
 data class LibraryEditionLink(val ebookKey: String, val audiobookKey: String)
 
 data class BookOrbitCollectionEdit(
@@ -210,6 +222,7 @@ interface LibraryFacade {
 
     fun downloadState(book: Book): Flow<LibraryDownloadState>
     fun downloadStates(books: List<Book>): Flow<Map<String, LibraryDownloadState>>
+    fun offlineReadiness(books: List<Book>): Flow<Map<String, LibraryOfflineReadiness>>
     fun supportsDownload(book: Book): Boolean
     suspend fun download(book: Book)
     suspend fun removeDownload(book: Book)

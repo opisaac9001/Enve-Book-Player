@@ -221,20 +221,16 @@ class KomgaRepository @Inject constructor(
             val normalizedUrl = serverUrl.trimEnd('/')
             val file = cacheFileForBooks(normalizedUrl, libraryId)
             if (!file.exists() || file.length() == 0L) {
-                android.util.Log.d("KomgaRepository", "Book cache not found for $normalizedUrl (lib: $libraryId)")
                 return@runCatching null
             }
             val payload = jsonSerializer.decodeFromString<KomgaBookCachePayload>(file.readText())
             if (payload.serverUrl.trimEnd('/') != normalizedUrl || payload.libraryId != libraryId) {
-                android.util.Log.d("KomgaRepository", "Book cache mismatch: ${payload.serverUrl} vs $normalizedUrl")
                 return@runCatching null
             }
 
             if (System.currentTimeMillis() - payload.savedAt > 3600_000) {
-                android.util.Log.d("KomgaRepository", "Book cache expired for $normalizedUrl")
                 return@runCatching null
             }
-            android.util.Log.d("KomgaRepository", "Loading ${payload.books.size} books from cache for $normalizedUrl")
             payload.books
         }.onFailure {
             android.util.Log.e("KomgaRepository", "Failed to load book cache", it)
@@ -284,21 +280,17 @@ class KomgaRepository @Inject constructor(
             val normalizedUrl = serverUrl.trimEnd('/')
             val file = cacheFileForLane(normalizedUrl, lane)
             if (!file.exists() || file.length() == 0L) {
-                android.util.Log.d("KomgaRepository", "Lane cache not found for $normalizedUrl ($lane)")
                 return@runCatching null
             }
             val text = file.readText()
             val payload = jsonSerializer.decodeFromString<KomgaLaneCachePayload>(text)
             if (payload.serverUrl.trimEnd('/') != normalizedUrl || payload.lane != lane) {
-                android.util.Log.d("KomgaRepository", "Lane cache mismatch: ${payload.serverUrl} vs $normalizedUrl")
                 return@runCatching null
             }
 
             if (System.currentTimeMillis() - payload.savedAt > 1800_000) {
-                android.util.Log.d("KomgaRepository", "Lane cache expired for $normalizedUrl ($lane)")
                 return@runCatching null
             }
-            android.util.Log.d("KomgaRepository", "Loading lane $lane from cache for $normalizedUrl")
             payload.books
         }.onFailure {
             android.util.Log.e("KomgaRepository", "Failed to load lane cache", it)

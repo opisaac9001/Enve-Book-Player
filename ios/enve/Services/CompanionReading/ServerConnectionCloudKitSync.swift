@@ -158,7 +158,10 @@ final class ServerConnectionCloudKitSync {
             if !resurrected.isEmpty {
                 await deleteRecords(for: resurrected)
             }
-            mergeIntoAppState(fetched.values.filter { !deleted.contains($0.id) })
+            applyPulledConnections(
+                fetched.values.filter { !deleted.contains($0.id) },
+                to: AppState.shared.providerConnections
+            )
             status = .lastSyncedAt(Date())
         } catch {
             AppLogger.sync.warning("[CKSync] pullAll failed: \(error.localizedDescription)")
@@ -279,30 +282,28 @@ final class ServerConnectionCloudKitSync {
         return connection
     }
 
-    private func mergeIntoAppState(_ fetched: [ServerConnection]) {
-        let existing = AppState.shared.providerConnections.connections
-        let existingById = Dictionary(grouping: existing, by: \.id).compactMapValues { $0.first }
-
-        var merged: [ServerConnection] = []
-        for remote in fetched {
-            if let local = existingById[remote.id] {
-                var combined = mergeSecrets(from: local, into: remote)
-                combined.knownLibraryIds = local.knownLibraryIds
-                merged.append(combined)
-            } else {
-                merged.append(remote)
-            }
+    func applyPulledConnections(_ fetched: [ServerConnection], to store: any ProviderConnectionEditing) {
+        let existing = store.connections
+        var remaining = Dictionary(fetched.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var merged = existing.map { local in
+            guard let remote = remaining.removeValue(forKey: local.id) else { return local }
+            return merge(remote, keepingDeviceStateFrom: local)
         }
-
-        let mergedIDs = Set(merged.map { $0.id })
-        for local in existing where !mergedIDs.contains(local.id) {
-            merged.append(local)
-        }
-        AppState.shared.providerConnections.connections = merged
+        merged.append(contentsOf: remaining.values.sorted { $0.id.uuidString < $1.id.uuidString })
+        guard merged != existing else { return }
+        store.connections = merged
     }
 
-    private func mergeSecrets(from local: ServerConnection, into remote: ServerConnection) -> ServerConnection {
+    private func merge(_ remote: ServerConnection, keepingDeviceStateFrom local: ServerConnection) -> ServerConnection {
         var combined = remote
+        combined.isConnected = local.isConnected
+        combined.lastVerified = local.lastVerified
+        combined.knownLibraryIds = local.knownLibraryIds
+        combined.grimmoryOIDCRedirectURI = local.grimmoryOIDCRedirectURI
+        combined.plexHomeUserId = local.plexHomeUserId
+        combined.plexHomeUserName = local.plexHomeUserName
+        combined.plexHomeUserThumb = local.plexHomeUserThumb
+        combined.plexHomeUserIsManaged = local.plexHomeUserIsManaged
         if combined.token == nil { combined.token = local.token }
         if combined.password == nil { combined.password = local.password }
         if combined.plexHomeUserToken == nil { combined.plexHomeUserToken = local.plexHomeUserToken }
@@ -320,7 +321,6 @@ final class ServerConnectionCloudKitSync {
         }
 
         combined.customHeaders = headers.isEmpty ? nil : headers
-        combined.persistSecretsToSharedKeychain()
         return combined
     }
 }

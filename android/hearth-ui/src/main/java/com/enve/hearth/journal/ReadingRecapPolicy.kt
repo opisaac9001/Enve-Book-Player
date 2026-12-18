@@ -204,13 +204,13 @@ internal object ReadingRecapFormat {
     fun bookTitle(entry: RecapBookEntry): String =
         entry.book?.title?.trim()?.takeIf(String::isNotEmpty) ?: "A book no longer in your library"
 
-    fun shareText(recap: ReadingRecap, locale: Locale): String = buildList {
+    fun shareText(recap: ReadingRecap, locale: Locale, moments: List<RecapMoment>): String = buildList {
         add("My ${title(recap.period, locale)} with books")
         add("${duration(recap.totalSeconds)} in total: ${duration(recap.listeningSeconds)} listening, ${duration(recap.readingSeconds)} reading")
         add("${recap.activeDays} active ${if (recap.activeDays == 1) "day" else "days"} across ${recap.sessions} ${if (recap.sessions == 1) "session" else "sessions"}")
         recap.busiestDay?.let { add("Busiest day: ${day(it.date, locale)} (${duration(it.seconds)})") }
         recap.topBooks.firstOrNull()?.let { add("Most time with: ${bookTitle(it)}") }
         recap.topAuthor?.let { add("Top author: ${it.name}") }
-
+        moments.forEach { add(RecapMomentPolicy.shareLine(it)) }
     }.joinToString("\n")
 }

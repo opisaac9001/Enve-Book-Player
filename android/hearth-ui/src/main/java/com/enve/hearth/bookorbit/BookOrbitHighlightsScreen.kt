@@ -88,7 +88,7 @@ fun BookOrbitHighlightsScreen(
 
     Box(Modifier.fillMaxSize()) {
         BookOrbitScreen(
-            overline = "BookOrbit",
+            overline = accounts.serverLabel(accountId),
             title = "Highlights",
             accounts = accounts,
             selectedAccountId = accountId,
@@ -125,16 +125,16 @@ fun BookOrbitHighlightsScreen(
                 when (state) {
                     BookOrbitLoad.Loading -> BookOrbitLoadingBlock()
                     BookOrbitLoad.NoAccount -> BookOrbitPlaceholder(
-                        headline = "No BookOrbit account",
-                        body = "Add a BookOrbit source to search every highlight your account holds.",
+                        headline = "No library account",
+                        body = "Connect your library server to search every highlight your account holds.",
                     )
                     BookOrbitLoad.Unavailable -> BookOrbitPlaceholder(
                         headline = "Highlight hub unavailable",
-                        body = "This BookOrbit server runs a build without the account-wide highlight API.",
+                        body = "This server runs a build without the account-wide highlight API.",
                         onRetry = vm::retry,
                     )
                     BookOrbitLoad.Failed -> BookOrbitPlaceholder(
-                        headline = "Couldn't reach BookOrbit",
+                        headline = "Couldn't reach your server",
                         body = "The server didn't answer. Check that the source is online and try again.",
                         onRetry = vm::retry,
                     )
@@ -186,7 +186,7 @@ fun BookOrbitHighlightsScreen(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Delete permanently?") },
-            text = { Text("This removes the highlight from BookOrbit and every synced device. It can't be undone.") },
+            text = { Text("This removes the highlight from your library and every synced device. It can't be undone.") },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     vm.deleteForever(highlight)
@@ -446,6 +446,6 @@ private fun HighlightAction(
 private fun String.originLabel(): String = when (lowercase()) {
     "koreader" -> "KOReader"
     "kobo" -> "Kobo"
-    "web" -> "BookOrbit"
+    "web" -> "Web reader"
     else -> replaceFirstChar { it.uppercase() }
 }

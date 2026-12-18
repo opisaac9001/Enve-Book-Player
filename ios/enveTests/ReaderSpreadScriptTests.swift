@@ -53,6 +53,41 @@ struct ReaderSpreadScriptTests {
         #expect(wrapped.contains("return before !== !!document.getElementById('enveSpreadColumns');"))
     }
 
+    @Test func chapterStartsCarryTheRequestedState() {
+        #expect(ReaderSpreadScript.chapterStarts(enabled: true).hasSuffix("})(true);"))
+        #expect(ReaderSpreadScript.chapterStarts(enabled: false).hasSuffix("})(false);"))
+    }
+
+    /// Only sections the book marks as chapters or parts move; ordinary headings never do.
+    @Test func chapterStartsFollowExplicitChapterSemantics() {
+        let script = ReaderSpreadScript.chapterStarts(enabled: true)
+        #expect(script.contains(#"/(^|\s)(chapter|part)(\s|$)/"#))
+        #expect(script.contains(#"/(^|\s)doc-(chapter|part)(\s|$)/"#))
+    }
+
+    /// The spacer stays out of text, selection and accessibility, so locators and indexes never land on it.
+    @Test func chapterStartGapsAreHiddenAndOnlyApplyToAnActualSpread() {
+        let script = ReaderSpreadScript.chapterStarts(enabled: true)
+        #expect(script.contains("spacer.setAttribute('aria-hidden', 'true')"))
+        #expect(script.contains("visibility:hidden !important"))
+        #expect(script.contains("computed.columnCount === '2'"))
+        #expect(script.contains("computed.writingMode === 'horizontal-tb'"))
+    }
+
+    /// Right-to-left spreads count columns from the right edge and scroll into negative offsets.
+    @Test func chapterStartsMirrorForRightToLeftSpreads() {
+        let script = ReaderSpreadScript.chapterStarts(enabled: true)
+        #expect(script.contains("state.rtl = getComputedStyle(root).direction === 'rtl'"))
+        #expect(script.contains("state.rtl ? -se.scrollLeft : se.scrollLeft"))
+        #expect(script.contains("se.scrollLeft = state.rtl ? -target : target"))
+    }
+
+    @Test func theSpreadScriptStillReportsAChangeWithChapterStartsAppended() {
+        let wrapped = ReaderSpreadScript.reportingChange(ReaderSpreadScript.chapterStarts(enabled: true))
+        #expect(wrapped.contains("data-enve-spread-gap"))
+        #expect(wrapped.hasSuffix("return before !== !!document.getElementById('enveSpreadColumns');\n})();"))
+    }
+
     @Test func aFirstTimeSuccessKeepsThePosition() async {
         let target = Target()
         await run(target) { _ in .success(true) }.value

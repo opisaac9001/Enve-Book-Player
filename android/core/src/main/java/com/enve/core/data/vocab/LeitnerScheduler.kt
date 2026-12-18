@@ -1,7 +1,6 @@
 package com.enve.core.data.vocab
 
 import java.util.Calendar
-import java.util.concurrent.TimeUnit
 
 object LeitnerScheduler {
 
@@ -27,7 +26,8 @@ object LeitnerScheduler {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        return cal.timeInMillis + TimeUnit.DAYS.toMillis(daysAhead.toLong())
+        cal.add(Calendar.DAY_OF_MONTH, daysAhead)
+        return cal.timeInMillis
     }
 
     fun apply(

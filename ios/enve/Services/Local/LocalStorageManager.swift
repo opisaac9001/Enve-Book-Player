@@ -67,7 +67,7 @@ final class LocalStorageManager {
         return storage.documentsDirectory.appendingPathComponent("Enve/Audiobooks", isDirectory: true)
     }
 
-    private var metadataDirectory: URL {
+    nonisolated private var metadataDirectory: URL {
         storage.applicationSupportDirectory.appendingPathComponent("Enve/Metadata", isDirectory: true)
     }
 
@@ -157,7 +157,7 @@ final class LocalStorageManager {
         audiobooksRoot.appendingPathComponent(LocalStorageManager.sanitizedId(for: bookId), isDirectory: true)
     }
 
-    private func candidateBookIds(for book: Book) -> [String] {
+    nonisolated private func candidateBookIds(for book: Book) -> [String] {
         var ids: [String] = []
 
         func appendUnique(_ value: String?) {
@@ -174,7 +174,7 @@ final class LocalStorageManager {
         case .plex:
             appendUnique("plex:\(book.id)")
             appendUnique("plex:\(book.ratingKey)")
-        case .audiobookshelf, .webdav, .jellyfin, .emby, .booklore, .realdebrid, .komga, .kavita, .opds, .storyteller, .bookOrbit, .silo, .oneDrive,
+        case .audiobookshelf, .webdav, .jellyfin, .emby, .booklore, .realdebrid, .komga, .kavita, .opds, .storyteller, .enveLibrary, .bookOrbit, .silo, .oneDrive,
             .torbox:
             appendUnique("\(book.source.rawValue):\(book.backendId ?? "unknown"):\(book.id)")
             appendUnique("\(book.source.rawValue):\(book.providerId.uuidString):\(book.id)")
@@ -189,7 +189,7 @@ final class LocalStorageManager {
         return ids
     }
 
-    func ownedCandidateBookIds(for book: Book) -> [String] {
+    nonisolated func ownedCandidateBookIds(for book: Book, downloadedIds: Set<String>? = nil) -> [String] {
         if book.libraryId == "rescued-downloads" {
             var ids = [book.downloadKey]
             if book.stableId != book.downloadKey { ids.append(book.stableId) }
@@ -202,6 +202,9 @@ final class LocalStorageManager {
         let rawLegacyIds = Set([book.id, book.ratingKey].filter { !$0.isEmpty })
 
         return candidateBookIds(for: book).filter { candidateId in
+            if let downloadedIds, !downloadedIds.contains(Self.sanitizedId(for: candidateId)) {
+                return false
+            }
             guard rawLegacyIds.contains(candidateId),
                 candidateId != book.downloadKey,
                 candidateId != book.stableId
@@ -216,15 +219,22 @@ final class LocalStorageManager {
         }
     }
 
-    func isAudiobookDownloaded(_ bookId: String) -> Bool {
+    private static func isStoredAudioFile(_ url: URL, size: Int64) -> Bool {
+        if size >= 102_400 { return true }
+        // Only trust short chapters from atomically published downloads.
+        guard size > 1024, url.lastPathComponent.hasPrefix("chapter_"),
+            AtomicDownloadDirectory.attemptID(in: url.deletingLastPathComponent()) != nil,
+            let format = UnifiedDownloadService.detectExtensionFromMagicBytes(at: url)
+        else { return false }
+        return AudiobookFormat.from(fileExtension: format) != nil
+    }
 
+    func isAudiobookDownloaded(_ bookId: String) -> Bool {
         if isDownloadActive(bookId) {
             return false
         }
 
         let extensions = Set(AudiobookFormat.allExtensions + ["dat"])
-
-        let minimumFileSize: Int64 = 102400
 
         for audiobooksRoot in candidateAudiobooksDirectories() {
             let bookDir = bookAudioDirectory(for: bookId, in: audiobooksRoot)
@@ -239,7 +249,7 @@ final class LocalStorageManager {
                 var isDir: ObjCBool = false
                 if fileManager.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
                     if let attrs = try? fileManager.attributesOfItem(atPath: url.path),
-                        let size = attrs[.size] as? Int64, size >= minimumFileSize
+                        let size = attrs[.size] as? Int64, Self.isStoredAudioFile(url, size: size)
                     {
                         return true
                     }
@@ -253,7 +263,7 @@ final class LocalStorageManager {
                 let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
                 let isDir = values?.isDirectory ?? false
                 let size = Int64(values?.fileSize ?? 0)
-                return !isDir && size >= minimumFileSize
+                return !isDir && Self.isStoredAudioFile(url, size: size)
             }) {
                 return true
             }
@@ -294,8 +304,6 @@ final class LocalStorageManager {
 
     func localAudiobookFilesIfExists(bookId: String) -> [URL]? {
         let extensions = Set(AudiobookFormat.allExtensions + ["dat"])
-        let minimumFileSize: Int64 = 102400
-
         for audiobooksRoot in candidateAudiobooksDirectories() {
             let bookDir = bookAudioDirectory(for: bookId, in: audiobooksRoot)
             var isDir: ObjCBool = false
@@ -314,7 +322,7 @@ final class LocalStorageManager {
                 let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
                 let isDirectory = values?.isDirectory ?? false
                 let size = Int64(values?.fileSize ?? 0)
-                return !isDirectory && size >= minimumFileSize
+                return !isDirectory && Self.isStoredAudioFile(url, size: size)
             }
 
             guard !audioFiles.isEmpty else { continue }
@@ -398,8 +406,8 @@ final class LocalStorageManager {
         return false
     }
 
-    func isAudiobookDownloaded(_ book: Book, downloadedIds: Set<String>) -> Bool {
-        ownedCandidateBookIds(for: book).contains { downloadedIds.contains(Self.sanitizedId(for: $0)) }
+    nonisolated func isAudiobookDownloaded(_ book: Book, downloadedIds: Set<String>) -> Bool {
+        ownedCandidateBookIds(for: book, downloadedIds: downloadedIds).contains { downloadedIds.contains(Self.sanitizedId(for: $0)) }
     }
 
     @discardableResult
@@ -603,7 +611,7 @@ final class LocalStorageManager {
         }
     }
 
-    func metadataOverridePath(for bookId: String) -> URL {
+    nonisolated func metadataOverridePath(for bookId: String) -> URL {
         let safeId = LocalStorageManager.sanitizedId(for: bookId)
         return metadataDirectory.appendingPathComponent("\(safeId)_metadata.json", isDirectory: false)
     }
@@ -614,7 +622,7 @@ final class LocalStorageManager {
         try encoded.write(to: path, options: .atomic)
     }
 
-    func loadMetadataOverride<T: Decodable>(_ type: T.Type, for bookId: String) throws -> T {
+    nonisolated func loadMetadataOverride<T: Decodable>(_ type: T.Type, for bookId: String) throws -> T {
         let override = metadataOverridePath(for: bookId)
         let path = fileManager.fileExists(atPath: override.path)
             ? override

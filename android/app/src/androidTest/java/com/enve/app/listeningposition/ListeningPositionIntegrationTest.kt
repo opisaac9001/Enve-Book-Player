@@ -124,16 +124,16 @@ class ListeningPositionIntegrationTest {
             val key = ReaderCheckpointIdentity.key(book.source, book.connectionId, book.id, resource.providerFileId, "fixture-publication")
             val otherKey = ReaderCheckpointIdentity.key(book.source, "two", book.id, resource.providerFileId, "fixture-publication")
             for (bookKey in listOf(key, otherKey)) {
-                val lease = store.beginSession(bookKey, "fixture-publication", resource.providerFileId, ReaderEngineKind.FOLIATE)
+                val lease = store.beginSession(bookKey, "fixture-publication", resource.providerFileId, ReaderEngineKind.READIUM)
                 assertNotNull(store.commit(lease, EpubBridgeCheckpoint(publicationSha256 = "fixture-publication", providerFileId = "file",
-                    writerEpoch = lease.writerEpoch, observedAt = 100, sourceEngine = ReaderEngineKind.FOLIATE,
-                    href = "OPS/old.xhtml", epubCfi = "epubcfi(/6/2!/4/2:0)", totalProgression = 0.8)))
+                    writerEpoch = lease.writerEpoch, observedAt = 100, sourceEngine = ReaderEngineKind.READIUM,
+                    href = "OPS/old.xhtml", totalProgression = 0.8)))
             }
             component.listeningPosition().apply(ListeningPositionPayload(0, 0, book.title,
                 readingLocation = SharedReadingLocation("epub", 0)), book)
             val vm = withContext(Dispatchers.Main) {
                 factory = ProfileViewModelFactory(component)
-                factory!!.create(ReaderViewModel::class.java).also {
+                factory.create(ReaderViewModel::class.java).also {
                     models.put("reader", it)
                     it.init(book.id, book.source, book.connectionId, book.title)
                 }
@@ -142,11 +142,11 @@ class ListeningPositionIntegrationTest {
             assertEquals(0f, cached.progress, 0f)
             assertTrue(SharedReadingLocation.isSharedPosition(cached.locator))
             assertTrue(cached.updatedAt > 100)
-            val plan = vm.prepareEpubEngineOpen(ReaderEngineKind.FOLIATE, resource, "fixture-publication", cached.locator,
+            val plan = vm.prepareEpubEngineOpen(resource, "fixture-publication", cached.locator,
                 cached.progress, cached.updatedAt, OpenRemoteProgress(null, OpenProgressAuthority.LOCAL))
             assertEquals(0.0, plan.initialCheckpoint!!.totalProgression!!, 0.0)
-            assertNull(plan.initialCheckpoint!!.href)
-            assertNull(plan.initialCheckpoint!!.epubCfi)
+            assertNull(plan.initialCheckpoint.href)
+            assertNull(plan.initialCheckpoint.epubCfi)
             assertEquals(0.8, store.checkpoint(otherKey)!!.totalProgression!!, 0.0)
         } finally {
             withContext(Dispatchers.Main) { models.clear(); factory?.retire() }

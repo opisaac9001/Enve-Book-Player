@@ -45,6 +45,9 @@ import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.Overline
 import com.enve.hearth.design.hearthDisplay
 
+internal fun List<BookOrbitAccount>.serverLabel(activeId: String?): String =
+    firstOrNull { it.connectionId == activeId }?.source?.displayName ?: "Library"
+
 sealed interface BookOrbitLoad<out T> {
     data object Loading : BookOrbitLoad<Nothing>
     data object NoAccount : BookOrbitLoad<Nothing>
@@ -65,17 +68,17 @@ internal fun Throwable.bookOrbitReason(): BookOrbitFailureReason =
     (this as? BookOrbitToolException)?.reason ?: BookOrbitFailureReason.UNREACHABLE
 
 internal fun BookOrbitFailureReason.headline(): String = when (this) {
-    BookOrbitFailureReason.UNAUTHORIZED -> "Sign in to BookOrbit again"
+    BookOrbitFailureReason.UNAUTHORIZED -> "Sign in again"
     BookOrbitFailureReason.FORBIDDEN -> "Your account can't open this"
     BookOrbitFailureReason.UNSUPPORTED -> "Not available on this server"
-    BookOrbitFailureReason.REJECTED -> "BookOrbit refused the request"
-    BookOrbitFailureReason.UNREACHABLE -> "Couldn't reach BookOrbit"
+    BookOrbitFailureReason.REJECTED -> "The server refused the request"
+    BookOrbitFailureReason.UNREACHABLE -> "Couldn't reach your server"
 }
 
 internal fun BookOrbitFailureReason.explanation(): String = when (this) {
     BookOrbitFailureReason.UNAUTHORIZED -> "This source's sign-in has expired. Sign in again from Sources, then retry."
-    BookOrbitFailureReason.FORBIDDEN -> "The server answered, but this BookOrbit account lacks the permission it needs. Ask the server admin."
-    BookOrbitFailureReason.UNSUPPORTED -> "This BookOrbit server runs a build without this feature."
+    BookOrbitFailureReason.FORBIDDEN -> "The server answered, but this account lacks the permission it needs. Ask the server admin."
+    BookOrbitFailureReason.UNSUPPORTED -> "This server does not support this feature."
     BookOrbitFailureReason.REJECTED -> "The server didn't accept the request. Refresh and try again."
     BookOrbitFailureReason.UNREACHABLE -> "The server didn't answer. Check that the source is online and try again."
 }

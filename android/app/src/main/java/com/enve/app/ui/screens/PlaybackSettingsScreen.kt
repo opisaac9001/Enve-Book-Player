@@ -1,5 +1,6 @@
 package com.enve.app.ui.screens
 
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,14 +24,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MicNone
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
@@ -42,15 +47,22 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.enve.app.playback.PlaybackService
+import com.enve.app.playback.smartrewind.SmartRewindSettings
 import com.enve.app.ui.components.ScreenBackButton
 import com.enve.app.ui.components.SettingsCard
 import com.enve.app.ui.components.SettingsScreenLayout
@@ -59,6 +71,12 @@ import com.enve.app.ui.theme.DS
 import com.enve.app.ui.theme.EnveTheme
 import com.enve.app.ui.theme.rememberAdaptiveMetrics
 import com.enve.app.ui.theme.scaled
+import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.io.IOException
+
+private const val SMART_REWIND_TAG = "PlaybackSettings"
 
 @Composable
 fun PlaybackSettingsScreen(
@@ -216,6 +234,8 @@ fun PlaybackSettingsScreen(
                     )
                 }
             }
+
+            SmartRewindCard(modifier = Modifier.padding(horizontal = DS.Spacing.LG.scaled(metrics)))
 
             SettingsCard(modifier = Modifier.padding(horizontal = DS.Spacing.LG.scaled(metrics))) {
                 PlaybackToggleRow(
@@ -389,6 +409,116 @@ fun PlaybackSettingsScreen(
                     }
                     Icon(Icons.Default.ChevronRight, null, tint = colors.tertiaryText)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartRewindCard(modifier: Modifier) {
+    val context = LocalContext.current
+    val profiles = remember(context) {
+        EntryPointAccessors.fromApplication(
+            context.applicationContext,
+            PlaybackService.PlaybackServiceEntryPoint::class.java,
+        ).profileCoordinator()
+    }
+    val runtime by profiles.activeRuntime.collectAsState()
+    val component = runtime?.component ?: return
+    val store = remember(component) { component.audioPlayback().smartRewind }
+    val profileScope = remember(component) { component.resources().scope }
+    LaunchedEffect(store) {
+        try {
+            store.load()
+        } catch (error: IOException) {
+            Log.w(SMART_REWIND_TAG, "Unable to load smart rewind settings", error)
+        }
+    }
+    val settings by store.settings.collectAsState()
+    val update: ((SmartRewindSettings) -> SmartRewindSettings) -> Unit = { transform ->
+        profileScope.launch {
+            try {
+                store.update(transform)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: IOException) {
+                Log.w(SMART_REWIND_TAG, "Unable to save smart rewind settings", error)
+            }
+        }
+    }
+    val colors = EnveTheme.colors
+    val metrics = rememberAdaptiveMetrics()
+    val dividerColor = colors.separator.copy(alpha = 0.5f)
+    val rewindTint = Color(0xFF64748B)
+    val pauseTint = Color(0xFF6F8F6A)
+
+    SettingsCard(modifier = modifier) {
+        Column(modifier = Modifier.padding(DS.Spacing.LG.scaled(metrics))) {
+            PlaybackToggleRow(
+                icon = Icons.Default.Replay,
+                tint = colors.accent,
+                title = "Smart Rewind",
+                subtitle = "Back up a little when you resume after a pause or interruption",
+                checked = settings.enabled,
+                onCheckedChange = { enabled -> update { it.copy(enabled = enabled) } },
+                rowPadding = false,
+            )
+            if (settings.enabled) {
+                val divider = @Composable {
+                    Spacer(Modifier.height(DS.Spacing.MD.scaled(metrics)))
+                    HorizontalDivider(color = dividerColor)
+                    Spacer(Modifier.height(DS.Spacing.MD.scaled(metrics)))
+                }
+                divider()
+                SkipIntervalRow(
+                    label = "Calls & interruptions",
+                    value = settings.interruptionRewindSeconds,
+                    options = listOf(1, 2, 3, 5, 10, 15),
+                    unit = "s",
+                    onValueChange = { seconds -> update { it.copy(interruptionRewindSeconds = seconds) } },
+                    icon = Icons.Default.Call,
+                    tint = rewindTint,
+                )
+                divider()
+                SkipIntervalRow(
+                    label = "Short pause after",
+                    value = settings.shortPauseThresholdSeconds,
+                    options = listOf(10, 20, 30, 45, 60, 90),
+                    unit = "s",
+                    onValueChange = { seconds -> update { it.copy(shortPauseThresholdSeconds = seconds) } },
+                    icon = Icons.Default.Pause,
+                    tint = pauseTint,
+                )
+                divider()
+                SkipIntervalRow(
+                    label = "Short pause rewind",
+                    value = settings.shortPauseRewindSeconds,
+                    options = listOf(2, 3, 5, 10, 15, 20),
+                    unit = "s",
+                    onValueChange = { seconds -> update { it.copy(shortPauseRewindSeconds = seconds) } },
+                    icon = Icons.Default.FastRewind,
+                    tint = rewindTint,
+                )
+                divider()
+                SkipIntervalRow(
+                    label = "Long pause after",
+                    value = settings.longPauseThresholdSeconds / 60,
+                    options = listOf(2, 5, 10, 15, 30, 60),
+                    unit = "m",
+                    onValueChange = { minutes -> update { it.copy(longPauseThresholdSeconds = minutes * 60) } },
+                    icon = Icons.Default.Timer,
+                    tint = pauseTint,
+                )
+                divider()
+                SkipIntervalRow(
+                    label = "Long pause rewind",
+                    value = settings.longPauseRewindSeconds,
+                    options = listOf(10, 15, 20, 30, 45, 60),
+                    unit = "s",
+                    onValueChange = { seconds -> update { it.copy(longPauseRewindSeconds = seconds) } },
+                    icon = Icons.Default.FastRewind,
+                    tint = rewindTint,
+                )
             }
         }
     }

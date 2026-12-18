@@ -23,6 +23,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
+import com.enve.core.data.model.LibraryClub
+import com.enve.engine.clubs.LibraryClubAccount
+import com.enve.engine.clubs.LibraryClubsFacade
 import com.enve.engine.clubs.ClubCheckpoint
 import com.enve.engine.clubs.ClubCopyLink
 import com.enve.engine.clubs.ClubDetails
@@ -34,7 +38,12 @@ import com.enve.hearth.design.Overline
 import com.enve.hearth.design.QuietButton
 import kotlinx.coroutines.CancellationException
 
-data class ClubThreadTarget(val clubID: String, val readID: String, val checkpointID: String?)
+data class ClubThreadTarget(
+    val clubID: String,
+    val readID: String?,
+    val checkpointID: String?,
+    val library: LibraryClubAccount? = null,
+)
 
 internal data class ClubBookSummary(
     val clubName: String,
@@ -83,8 +92,19 @@ fun ClubBookSection(
     onStartClub: () -> Unit,
     onOpenThread: (ClubThreadTarget) -> Unit,
 ) {
-    val state = if (clubs == null) null else rememberLinkedClubs(clubs, book.uniqueKey)
-    val canHost = if (clubs == null) false else rememberClubHostingPermission(clubs) == true
+    if (clubs == null) return
+    if (book.source == BookSource.ENVE_LIBRARY) {
+        val accounts by clubs.library.accounts.collectAsState(initial = emptyList())
+        val account = accounts.firstOrNull { it.id == book.connectionId }
+        val id = book.id.toIntOrNull()
+        if (account != null && id != null) {
+            LibraryBookSection(clubs.library, account, id, onStartClub, onOpenThread)
+            return
+        }
+    }
+    if (!clubs.available) return
+    val state = rememberLinkedClubs(clubs, book.uniqueKey)
+    val canHost = rememberClubHostingPermission(clubs) == true
     Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
         state?.summaries?.forEach { summary ->
             ClubBookCard(summary.clubName, clubCheckpointLine(summary), "Open discussion") { onOpenThread(summary.target) }
@@ -97,6 +117,34 @@ fun ClubBookSection(
         if (canHost) {
             TextButton(onClick = onStartClub) { Text("Start a Club") }
         }
+    }
+}
+
+@Composable
+private fun LibraryBookSection(
+    library: LibraryClubsFacade,
+    account: LibraryClubAccount,
+    book: Int,
+    onStartClub: () -> Unit,
+    onOpenThread: (ClubThreadTarget) -> Unit,
+) {
+    var memberships by remember(library, account, book) { mutableStateOf(emptyList<LibraryClub>()) }
+    LaunchedEffect(library, account, book) {
+        memberships = try {
+            library.session(account).reading(book)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+        memberships.forEach { club ->
+            ClubBookCard(club.name, "Reading this book", "Open discussion") {
+                onOpenThread(ClubThreadTarget(club.id.toString(), null, null, account))
+            }
+        }
+        TextButton(onClick = onStartClub) { Text("Read with a club") }
     }
 }
 

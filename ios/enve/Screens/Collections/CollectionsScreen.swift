@@ -201,7 +201,7 @@ struct CollectionsScreen: View {
             .enveEnvironment()
         }
         .alert(
-            "BookOrbit collections",
+            "Server collections",
             isPresented: Binding(
                 get: { collectionError != nil },
                 set: { if !$0 { collectionError = nil } }
@@ -294,7 +294,7 @@ struct CollectionsScreen: View {
             if bookOrbitCollectionConnections.isEmpty {
                 ShelfHeader(title: "From your servers")
             } else {
-                ShelfHeader(title: "From your servers", actionTitle: "New BookOrbit") {
+                ShelfHeader(title: "From your servers", actionTitle: "New collection") {
                     bookOrbitCollectionToEdit = nil
                     bookOrbitEditorShown = true
                 }

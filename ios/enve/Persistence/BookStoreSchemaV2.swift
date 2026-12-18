@@ -18,4 +18,29 @@ enum BookStoreSchemaV2: VersionedSchema {
             LibrarySyncCursor.self,
         ]
     }
+
+    @Model
+    final class VocabEntryRecord {
+        var id: String = ""
+        var bookStableId: String = ""
+        var word: String = ""
+        var sentence: String = ""
+        var sentenceBefore: String = ""
+        var sentenceAfter: String = ""
+        var locator: String?
+        var position: Double = 0
+        var chapterTitle: String?
+        var definitionSnapshot: String?
+        var userNote: String?
+        var lookedUpAt: Date = Date()
+        var tags: String = ""
+        var sourceLanguage: String?
+
+        var studyBox: Int = 0
+        var nextReviewAt: Date?
+        var lastReviewedAt: Date?
+        var reviewStreak: Int = 0
+
+        init() {}
+    }
 }

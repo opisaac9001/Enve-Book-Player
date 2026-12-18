@@ -350,8 +350,11 @@ object ReadiumPortableAnchorScript {
                 const chars = [];
                 const points = [];
                 let pendingSpace = null;
+                let length = 0;
                 while (walker.nextNode()) {
                     const node = walker.currentNode;
+                    const nodeOffset = length;
+                    length += node.data.length;
                     for (const match of node.data.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
                         const source = match[0];
                         const normalized = source.normalize('NFC');
@@ -359,7 +362,7 @@ object ReadiumPortableAnchorScript {
                         const endOffset = startOffset + source.length;
                         if (/^\s+$/u.test(normalized)) {
                             if (chars.length && chars[chars.length - 1] !== ' ' && !pendingSpace) {
-                                pendingSpace = { node, offset: startOffset, endOffset };
+                                pendingSpace = { node, offset: startOffset, endOffset, chapterOffset: nodeOffset + startOffset };
                             }
                         } else {
                             if (pendingSpace) {
@@ -369,12 +372,12 @@ object ReadiumPortableAnchorScript {
                             }
                             for (let index = 0; index < normalized.length; index += 1) {
                                 chars.push(normalized[index]);
-                                points.push({ node, offset: startOffset, endOffset });
+                                points.push({ node, offset: startOffset, endOffset, chapterOffset: nodeOffset + startOffset });
                             }
                         }
                     }
                 }
-                return { text: chars.join(''), points };
+                return { text: chars.join(''), points, length };
             }
 
             function rangeFromTextQuote() {
@@ -392,15 +395,21 @@ object ReadiumPortableAnchorScript {
                     const needle = searchResult ? exact : exact.toLocaleLowerCase();
                     const prefix = searchResult ? compact(target?.text?.before) : compact(target?.text?.before).toLocaleLowerCase();
                     const suffix = searchResult ? compact(target?.text?.after) : compact(target?.text?.after).toLocaleLowerCase();
-                    const matches = [];
+                    const fraction = locations.progression;
+                    const targetOffset = !searchResult && scope === document.body &&
+                        Number.isFinite(fraction) && fraction >= 0 && fraction <= 1
+                        ? fraction * mapped.length : null;
+                    let bestOffset = -1;
+                    let bestScore = -1;
+                    let bestDistance = Infinity;
                     let cursor = 0;
                     while (cursor <= haystack.length - needle.length) {
                         const offset = haystack.indexOf(needle, cursor);
                         if (offset < 0) break;
                         let score = 0;
+                        const before = haystack.slice(Math.max(0, offset - prefix.length - 8), offset).trimEnd();
+                        const after = haystack.slice(offset + needle.length, offset + needle.length + suffix.length + 8).trimStart();
                         if (searchResult) {
-                            const before = haystack.slice(Math.max(0, offset - prefix.length - 8), offset).trimEnd();
-                            const after = haystack.slice(offset + needle.length, offset + needle.length + suffix.length + 8).trimStart();
                             for (let size = 1; size <= Math.min(prefix.length, before.length); size += 1) {
                                 if (prefix.slice(-size) !== before.slice(-size)) break;
                                 score += 1;
@@ -410,25 +419,18 @@ object ReadiumPortableAnchorScript {
                                 score += 1;
                             }
                         }
-                        if (
-                            prefix &&
-                            haystack.slice(Math.max(0, offset - prefix.length), offset) === prefix
-                        ) {
-                            score += 2;
+                        if (prefix && before.endsWith(prefix)) score += 2;
+                        if (suffix && after.startsWith(suffix)) score += 2;
+                        const distance = targetOffset === null ? 0 :
+                            Math.abs((mapped.points[offset]?.chapterOffset ?? Infinity) - targetOffset);
+                        if (score > bestScore || (score === bestScore && distance < bestDistance)) {
+                            bestOffset = offset;
+                            bestScore = score;
+                            bestDistance = distance;
                         }
-                        if (
-                            suffix &&
-                            haystack.slice(
-                                offset + needle.length,
-                                offset + needle.length + suffix.length
-                            ) === suffix
-                        ) {
-                            score += 2;
-                        }
-                        matches.push({ offset, score });
-                        cursor = offset + Math.max(1, needle.length);
+                        cursor = offset + (searchResult ? needle.length : 1);
                     }
-                    const offset = matches.sort((a, b) => b.score - a.score)[0]?.offset ?? -1;
+                    const offset = bestOffset;
                     if (offset < 0) return null;
                     const first = mapped.points[offset];
                     const last = mapped.points[offset + exact.length - 1];

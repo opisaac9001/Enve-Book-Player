@@ -29,7 +29,7 @@ final class ABSReconnectionUITests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
-        let experience = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Playback & experience")).firstMatch
+        let experience = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reading")).firstMatch
         XCTAssertTrue(experience.waitForExistence(timeout: 10))
         for _ in 0..<8 where experience.frame.midY > app.frame.height * 0.75 {
             app.scrollViews["settings-screen"].swipeUp()
@@ -40,6 +40,7 @@ final class ABSReconnectionUITests: XCTestCase {
         XCTAssertTrue(comic.waitForExistence(timeout: 10))
         app.buttons["Back"].firstMatch.tap()
         XCTAssertTrue(experience.waitForExistence(timeout: 10))
+        app.buttons["Sources & imports"].firstMatch.tap()
         let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Audiobookshelf", "127.0.0.1")).firstMatch
         XCTAssertTrue(fixture.waitForExistence(timeout: 10))
         for _ in 0..<8 where !fixture.isHittable { app.swipeDown() }

@@ -6,10 +6,15 @@ import com.enve.core.data.local.ProfileStorageLocations
 import android.net.Uri
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,7 +32,19 @@ class InstalledDictionariesStore @Inject constructor(
     )
 
     private val rootDir: File = File(locations.filesDirectory, "StarDict").apply { mkdirs() }
-    private val cache = mutableMapOf<String, StarDictDictionary>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, StarDictDictionary>()
+    private val packs = java.util.concurrent.ConcurrentHashMap<String, StarDictPackIndex>()
+    private val stagingRoot: File = File(locations.filesDirectory, "StarDictStaging")
+    private val packDownloader by lazy {
+        StarDictPackDownloader(
+            OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+        )
+    }
 
     private val _dictionaries = MutableStateFlow<List<InstalledDictionary>>(emptyList())
     val dictionaries: StateFlow<List<InstalledDictionary>> = _dictionaries.asStateFlow()
@@ -38,8 +55,28 @@ class InstalledDictionariesStore @Inject constructor(
         _dictionaries.value = scan()
     }
 
+    private fun index(entry: InstalledDictionary): StarDictPackIndex? {
+        packs[entry.slug]?.let { return it }
+        if (!entry.folder.resolve("lookup").isFile) return null
+        return try {
+            packs.computeIfAbsent(entry.slug) { StarDictPackIndex(entry.folder) }
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
+
+    fun contains(word: String): Boolean = _dictionaries.value.any { entry ->
+        val pack = index(entry)
+        if (pack != null) pack.find(word) != null else load(entry.slug)?.lookupFuzzy(word)?.isNotEmpty() == true
+    }
+
     fun lookup(word: String): StarDictDictionary.Definition? {
         for (entry in _dictionaries.value) {
+            val pack = index(entry)
+            if (pack != null) {
+                pack.lookup(word)?.let { return it }
+                continue
+            }
             val dict = load(entry.slug) ?: continue
             val hits = dict.lookupFuzzy(word)
             hits.firstOrNull()?.let { return it }
@@ -50,6 +87,7 @@ class InstalledDictionariesStore @Inject constructor(
     fun delete(slug: String) {
         val target = File(rootDir, slug)
         if (target.exists()) target.deleteRecursively()
+        packs.remove(slug)
         cache.remove(slug)
         refresh()
     }
@@ -88,6 +126,37 @@ class InstalledDictionariesStore @Inject constructor(
             ?: throw InstallException("Files were copied but the dictionary metadata could not be read.")
     }
 
+    suspend fun installPack(pack: StarDictPack, onProgress: (Float) -> Unit): InstalledDictionary =
+        withContext(Dispatchers.IO) {
+            if (File(rootDir, pack.slug).exists()) throw InstallException("This dictionary is already installed.")
+            val staging = File(stagingRoot, java.util.UUID.randomUUID().toString())
+            val unpacked = File(staging, "unpacked").apply { mkdirs() }
+            try {
+                val archive = File(staging, "pack.tar.gz")
+                packDownloader.download(
+                    url = pack.url,
+                    expectedSha256 = pack.sha256,
+                    maxBytes = pack.maxDownloadBytes,
+                    approximateBytes = pack.approximateBytes,
+                    destination = archive,
+                    onProgress = onProgress,
+                )
+                StarDictArchiveExtractor.extractTarGz(archive, unpacked, pack.maxUnpackedBytes)
+                StarDictPackIndex.build(unpacked, pack.maxUnpackedBytes)
+                ensureActive()
+                val target = File(rootDir, pack.slug)
+                if (!unpacked.renameTo(target)) {
+                    throw InstallException("Couldn't save the dictionary.")
+                }
+                refresh()
+                Log.i(TAG, "Installed StarDict pack: ${pack.slug}")
+                _dictionaries.value.firstOrNull { it.slug == pack.slug }
+                    ?: throw InstallException("The dictionary was saved but couldn't be read.")
+            } finally {
+                staging.deleteRecursively()
+            }
+        }
+
     class InstallException(message: String) : Exception(message)
 
     private fun load(slug: String): StarDictDictionary? {
@@ -110,12 +179,13 @@ class InstalledDictionariesStore @Inject constructor(
         return subdirs.mapNotNull { folder ->
             val ifo = folder.listFiles()?.firstOrNull { it.name.lowercase().endsWith(".ifo") }
                 ?: return@mapNotNull null
-            val dict = StarDictDictionary(ifo)
-            runCatching { dict.load() }
+            val info = try {
+                ifo.useLines { lines -> lines.take(100).associate { it.substringBefore('=') to it.substringAfter('=').trim() } }
+            } catch (_: java.io.IOException) { return@mapNotNull null }
             InstalledDictionary(
                 slug = folder.name,
-                displayName = dict.displayName,
-                wordCount = dict.wordCount,
+                displayName = info["bookname"] ?: ifo.nameWithoutExtension,
+                wordCount = info["wordcount"]?.toIntOrNull() ?: 0,
                 folder = folder,
             )
         }.sortedBy { it.displayName.lowercase() }

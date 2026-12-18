@@ -6,6 +6,7 @@ import com.enve.core.data.model.HistorySession
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 
 class JournalActivityPolicyTest {
@@ -52,6 +53,21 @@ class JournalActivityPolicyTest {
 
         assertEquals(0.5f, heatmap[heatmap.lastIndex - 1])
         assertEquals(1f, heatmap.last())
+    }
+
+    @Test
+    fun dailyActivityUsesLocalEndDateAndRemovesDuplicateOrFutureSessions() {
+        val now = instant("2026-07-29T12:00:00Z")
+        val zone = ZoneOffset.ofHours(-7)
+        val reading = session("reading", AppMediaType.EBOOK, "2026-07-29T02:00:00Z", 120L)
+        val listening = session("listening", AppMediaType.AUDIOBOOK, "2026-07-29T03:00:00Z", 240L)
+        val future = session("future", AppMediaType.EBOOK, "2026-07-29T15:00:00Z", 120L)
+
+        val daily = JournalActivityPolicy.dailySessions(listOf(reading, reading.copy(id = "duplicate"), listening, future), now, zone)
+
+        assertEquals(setOf(LocalDate.of(2026, 7, 28)), daily.keys)
+        assertEquals(listOf(listening.bookKey, reading.bookKey), daily.values.single().map(HistorySession::bookKey))
+        assertEquals(360L, daily.values.single().sumOf(HistorySession::activeDurationSeconds))
     }
 
     private fun session(

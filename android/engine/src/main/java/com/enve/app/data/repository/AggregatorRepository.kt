@@ -1,5 +1,7 @@
 package com.enve.app.data.repository
 
+import com.enve.app.data.reader.EnveReadingProgressStore
+import com.enve.core.data.sync.SupersededReadingProgress
 import com.enve.core.data.local.DEFAULT_ADULT_PROFILE_ID
 import com.enve.core.data.local.ProfileStorageLocations
 
@@ -96,8 +98,10 @@ class AggregatorRepository @Inject constructor(
     private val bookCacheDao: com.enve.core.data.local.BookCacheDao,
     private val uploadLinks: com.enve.app.data.sync.GrimmoryUploadLinks,
     private val pendingEbook: com.enve.core.data.local.PendingProgressPushDao,
+    private val enveReadingProgress: EnveReadingProgressStore,
     private val audiobookProgressPush: com.enve.app.data.sync.AudiobookProgressPushService,
     private val progressReset: com.enve.app.data.sync.ProgressResetService,
+    private val pendingBookMutations: com.enve.core.data.local.PendingBookMutationStore,
 
     private val providerAdapters: Set<@JvmSuppressWildcards ProviderAdapter>,
     private val komgaRepository: com.enve.komga.KomgaRepository,
@@ -770,7 +774,29 @@ class AggregatorRepository @Inject constructor(
 
     suspend fun fetchEbookProgress(book: com.enve.core.data.model.Book): Result<com.enve.core.data.sync.SyncSnapshot?> {
         if (!serverSync.isEnabled) return Result.success(null)
-        return withBookConnection(book) { it.fetchEbookProgress(book) }
+        val requestedAt = System.currentTimeMillis()
+        val result = withBookConnection(book) { it.fetchEbookProgress(book) }
+        if (book.source == BookSource.GRIMMORY) {
+            val snapshot = result.getOrNull() ?: return result
+            val remote = snapshot.updatedAt ?: return result
+            val observed = pendingBookMutations.grimmoryObservationTime(grimmoryReadStatusKey(book), remote, requestedAt)
+            return Result.success(snapshot.copy(updatedAt = observed))
+        }
+        val reset = result.getOrNull()?.takeIf { it.isReset && enveReadingProgress.supports(book) } ?: return result
+        return if (serverSync.accepts(requestedAt) && enveReadingProgress.applyReset(book, reset)) result
+            else Result.success(null)
+    }
+
+    private fun grimmoryReadStatusKey(book: Book) = com.enve.core.data.local.PendingBookMutationIdentity(
+        book.source.name, book.connectionId.orEmpty(),
+        connectionRegistry.getConnectionsSync().pendingBookMutationAccountKey(book.source.name, book.connectionId),
+        book.id, com.enve.core.data.local.PendingBookMutationKind.READ_STATUS,
+    )
+
+    internal suspend fun grimmoryLocalResetCutoff(book: Book): Long? {
+        if (book.source != BookSource.GRIMMORY || book.mediaType != AppMediaType.EBOOK) return null
+        val reset = pendingBookMutations.find(grimmoryReadStatusKey(book))?.takeIf { it.isGrimmoryUnread } ?: return null
+        return maxOf(reset.createdAt, bookCacheDao.getByCacheKey(book.uniqueKey)?.lastReadTime ?: 0L)
     }
 
     suspend fun fetchAnnotations(book: Book): Result<List<com.enve.core.data.model.ReaderAnnotation>> =
@@ -789,6 +815,9 @@ class AggregatorRepository @Inject constructor(
     suspend fun stageGrimmoryReaderCheckpoint(book: Book, percentage: Float, locator: String?, observedAt: Long) {
         if (!serverSync.accepts(observedAt)) return
         if (book.source != BookSource.GRIMMORY) {
+            if (enveReadingProgress.supports(book)) {
+                enveReadingProgress.stage(book, percentage, locator, observedAt, queue = true)
+            }
             uploadLinks.stage(book, percentage, providerEbookLocator(locator), observedAt)
             return
         }
@@ -816,7 +845,14 @@ class AggregatorRepository @Inject constructor(
         val connections = connectionRegistry.connections.first().filter { it.enabled }
         val connection = selectConnectionForSource(source, connectionId, connections)
 
-        if (persistLocalProgress) runSuspendCatching {
+        val book = Book(bookId, "", source = source, connectionId = connectionId, mediaType = AppMediaType.EBOOK)
+        val nativeBook = book.copy(connectionId = connection?.id ?: connectionId).takeIf(enveReadingProgress::supports)
+        if (persistLocalProgress) runSuspendCatching<Unit> {
+            if (nativeBook != null) {
+                return@runSuspendCatching enveReadingProgress.stage(
+                    nativeBook, percentage, locator, observedAt, queue = serverSync.accepts(observedAt),
+                )
+            }
             bookCacheDao.updateUnifiedProgress(
                 bookId = bookId,
                 connectionId = connectionId ?: connection?.id,
@@ -829,7 +865,6 @@ class AggregatorRepository @Inject constructor(
 
         if (!serverSync.isEnabled) return Result.success(Unit)
         val providerLocator = providerEbookLocator(locator)
-        val book = Book(bookId, "", source = source, connectionId = connectionId, mediaType = AppMediaType.EBOOK)
         val mirrored = uploadLinks.record(book, percentage, providerLocator, observedAt)
         val checkpoint = if (persistLocalProgress && source == BookSource.GRIMMORY && connection != null && serverSync.accepts(observedAt)) {
             com.enve.core.data.local.PendingProgressPush(bookId = bookId, source = source.name, connectionKey = connection.id,
@@ -857,11 +892,18 @@ class AggregatorRepository @Inject constructor(
         val result = if (source == BookSource.GRIMMORY) {
             val routedBook = book.copy(connectionId = connection?.id ?: connectionId)
             audiobookProgressPush.ordered(routedBook) {
-                val latest = bookCacheDao.getByCacheKey(routedBook.uniqueKey)
-                if (!serverSync.accepts(observedAt) || (latest?.lastReadTime ?: 0L) > observedAt) Result.success(Unit)
+                val lastReadAt = bookCacheDao.getByCacheKey(routedBook.uniqueKey)?.lastReadTime
+                val hasNewerProgress = lastReadAt != null && lastReadAt > observedAt &&
+                    lastReadAt <= System.currentTimeMillis()
+                if (!serverSync.accepts(observedAt) || hasNewerProgress) Result.success(Unit)
                 else write()
             }
         } else write()
+        val superseded = result.exceptionOrNull() as? SupersededReadingProgress
+        if (nativeBook != null && serverSync.accepts(observedAt)) {
+            if (superseded != null) enveReadingProgress.resolve(nativeBook, percentage, locator, observedAt, superseded)
+            else if (result.isSuccess) enveReadingProgress.acknowledge(nativeBook, percentage, locator, observedAt)
+        }
         if (result.isSuccess && checkpoint != null) {
             pendingEbook.deleteIfUnchanged(bookId, source.name, checkpoint.connectionKey, observedAt, percentage, checkpoint.mediaType, checkpoint.isFinished)
         }

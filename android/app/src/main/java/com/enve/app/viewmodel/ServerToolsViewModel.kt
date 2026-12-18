@@ -9,6 +9,7 @@ import com.enve.engine.servertools.ServerFeature
 import com.enve.engine.servertools.ServerFeatureUnsupportedException
 import com.enve.engine.servertools.ServerHighlight
 import com.enve.engine.servertools.ServerHistoryEntry
+import com.enve.engine.servertools.ServerReadingGoal
 import com.enve.engine.servertools.ServerStatGroup
 import com.enve.engine.servertools.ServerToolsFacade
 import com.enve.engine.servertools.ServerToolsTarget
@@ -39,12 +40,16 @@ data class ServerToolsState(
     val highlights: List<ServerHighlight> = emptyList(),
     val bookmarks: List<ServerBookmark> = emptyList(),
     val history: List<ServerHistoryEntry> = emptyList(),
+    val readingGoal: ServerReadingGoal? = null,
+    val editingGoal: Boolean = false,
+    val savingGoal: Boolean = false,
+    val goalError: String? = null,
     val failedFeatures: Set<ServerFeature> = emptySet(),
     val unsupported: Boolean = false,
 ) {
     val hasAnyContent: Boolean
         get() = stats.isNotEmpty() || achievements != null || highlights.isNotEmpty() ||
-            bookmarks.isNotEmpty() || history.isNotEmpty()
+            bookmarks.isNotEmpty() || history.isNotEmpty() || readingGoal != null
 }
 
 @HiltViewModel
@@ -72,10 +77,41 @@ class ServerToolsViewModel @Inject constructor(
             loaded.update { it.copy(loading = false) }
             return
         }
+        if (loaded.value.savingGoal) return
         viewModelScope.launch {
             loaded.update { it.copy(loading = true, failedFeatures = emptySet()) }
             val target = serverTools.targets.first().firstOrNull { it.connectionId == connectionId }
             loaded.value = loadServerToolsState(serverTools, connectionId, target?.features.orEmpty())
+        }
+    }
+
+    fun editGoal(editing: Boolean) {
+        loaded.update { it.copy(editingGoal = editing, goalError = null) }
+    }
+
+    fun saveGoal(target: Int?) {
+        val current = loaded.value
+        val goal = current.readingGoal ?: return
+        if (current.loading || current.savingGoal || !current.editingGoal || (target != null && target !in 1..1000)) return
+        loaded.update { it.copy(savingGoal = true, goalError = null) }
+        viewModelScope.launch {
+            try {
+                val saved = serverTools.saveReadingGoal(connectionId, goal, target)
+                val latest = serverTools.readingGoal(connectionId)
+                loaded.update {
+                    it.copy(
+                        readingGoal = latest,
+                        editingGoal = !saved && latest != null,
+                        goalError = if (saved) null else "Your goal changed on another device. Save again to confirm.",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                loaded.update { it.copy(goalError = "Could not save your reading goal.") }
+            } finally {
+                loaded.update { it.copy(savingGoal = false) }
+            }
         }
     }
 }
@@ -100,12 +136,16 @@ internal suspend fun loadServerToolsState(
     val history = async {
         loadFeature(ServerFeature.HISTORY, features, emptyList()) { serverTools.history(connectionId, HISTORY_LIMIT) }
     }
+    val goal = async {
+        loadFeature(ServerFeature.READING_GOAL, features, null) { serverTools.readingGoal(connectionId) }
+    }
     val results = mapOf(
         ServerFeature.STATS to stats.await(),
         ServerFeature.ACHIEVEMENTS to achievements.await(),
         ServerFeature.HIGHLIGHTS to highlights.await(),
         ServerFeature.BOOKMARKS to bookmarks.await(),
         ServerFeature.HISTORY to history.await(),
+        ServerFeature.READING_GOAL to goal.await(),
     ).filterKeys { it in features }
     ServerToolsState(
         loading = false,
@@ -114,6 +154,7 @@ internal suspend fun loadServerToolsState(
         highlights = highlights.await().value,
         bookmarks = bookmarks.await().value,
         history = history.await().value,
+        readingGoal = goal.await().value,
         failedFeatures = results.filterValues {
             it.error != null && it.error !is ServerFeatureUnsupportedException
         }.keys,

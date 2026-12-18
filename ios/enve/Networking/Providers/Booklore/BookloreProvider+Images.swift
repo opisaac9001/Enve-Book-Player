@@ -148,7 +148,7 @@ extension BookloreProvider {
 
                 if retryResponse.statusCode >= 300 {
                     AppLogger.network.warning(
-                        "[Booklore] Cover fetch retry failed HTTP \(retryResponse.statusCode) path=\(requestedURL.path)"
+                        "[Booklore] Cover fetch retry failed HTTP \(retryResponse.statusCode)"
                     )
                 }
 
@@ -157,7 +157,7 @@ extension BookloreProvider {
         }
 
         if status >= 300 {
-            AppLogger.network.warning("[Booklore] Cover fetch failed HTTP \(status) path=\(requestedURL.path)")
+            AppLogger.network.warning("[Booklore] Cover fetch failed HTTP \(status)")
         }
 
         return (data, status)

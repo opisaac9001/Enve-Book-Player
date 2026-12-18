@@ -212,23 +212,6 @@ internal suspend fun readiumTocLayout(
     return ReadiumTocLayout(counts, chapterMarks, entryStarts)
 }
 
-internal fun foliateTocPageCounts(
-    entries: List<TocEntry>,
-    progressions: List<Double?>,
-    totalPages: Int,
-): Map<String, TocPageCount> {
-    val total = totalPages.toDouble()
-    return tocPageCounts(
-        entries = entries,
-        starts = progressions.map { it?.times(total) },
-        bookEnd = total,
-    ) { start, end -> estimatedTocPageCount(start, end, total) }
-}
-
-internal fun foliateChapterMarks(entries: List<TocEntry>, progressions: List<Double?>): List<ChapterMark> =
-    readerChapterMarks(entries.zip(progressions)
-        .mapNotNull { (entry, start) -> start?.let { entry.depth to ChapterMark(it.toFloat(), entry.title) } })
-
 private fun fragmentFraction(html: String, fragment: String): Double? {
     val attribute = Regex("""\s(?:id|name)\s*=\s*(["'])${Regex.escape(fragment)}\1""").find(html) ?: return null
     val tagStart = html.lastIndexOf('<', attribute.range.first)

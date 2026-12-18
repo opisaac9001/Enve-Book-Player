@@ -1,12 +1,10 @@
 package com.enve.app.webimport
 
+import android.app.Application
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,8 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -35,13 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -51,11 +45,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.enve.app.data.fileimport.WebStoryFollowKind
 import com.enve.app.ui.webbrowser.WebStoryBrowser
 import com.enve.hearth.design.EmberButton
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthChip
 import com.enve.hearth.design.HearthText
+import com.enve.hearth.design.HearthToggleRow
 import com.enve.hearth.design.Overline
 import com.enve.hearth.design.QuietButton
 import com.enve.hearth.design.ScreenHeader
@@ -63,14 +59,43 @@ import com.enve.hearth.design.hearthDisplay
 import com.enve.hearth.design.hearthUI
 import java.io.File
 
+private enum class ImportMode(val label: String, val title: String) {
+    LINK("Link", "Import from link"),
+    QUEUE("Queue", "Import queue"),
+    TEXT("Text", "Import text"),
+    UPDATES("Updates", "Story updates"),
+}
+
 @Composable
-fun WebStoryImportScreen(onBack: () -> Unit, onImport: suspend (File) -> Unit) {
-    val viewModel: WebStoryImportViewModel = viewModel()
+internal fun WebStoryImportScreen(
+    onBack: () -> Unit,
+    onImport: suspend (File) -> String,
+    updates: WebStoryUpdateService,
+    onOpenBook: (String, String?) -> Unit,
+    appendService: TextStoryAppendService,
+    transfer: StoryTransfer,
+    syncFolder: StorySyncFolder,
+    queueFile: File,
+    openUpdates: Boolean = false,
+) {
+    val application = LocalContext.current.applicationContext as Application
+    val viewModel: WebStoryImportViewModel = viewModel(factory = WebStoryImportViewModel.factory(application, updates, queueFile))
+    val textViewModel: TextStoryImportViewModel = viewModel()
+    val updatesViewModel: WebStoryUpdatesViewModel = viewModel(factory = WebStoryUpdatesViewModel.factory(updates))
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val queueState by viewModel.queueState.collectAsStateWithLifecycle()
+    val follows by updatesViewModel.follows.collectAsStateWithLifecycle()
     val currentOnImport by rememberUpdatedState(onImport)
-    val commit = remember<suspend (File) -> Unit> { { file -> currentOnImport(file) } }
+    val commit = remember<suspend (File) -> String> { { file -> currentOnImport(file) } }
+    var mode by rememberSaveable { mutableStateOf(if (openUpdates) ImportMode.UPDATES else ImportMode.LINK) }
     var input by rememberSaveable { mutableStateOf("") }
     var browserUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var showLibrary by rememberSaveable { mutableStateOf(false) }
+
+    if (showLibrary) {
+        StoryTransferScreen(transfer, syncFolder, onBack = { showLibrary = false })
+        return
+    }
 
     browserUrl?.let { url ->
         WebStoryBrowser(
@@ -97,7 +122,7 @@ fun WebStoryImportScreen(onBack: () -> Unit, onImport: suspend (File) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.L),
     ) {
         ScreenHeader(
-            title = "Import from link",
+            title = mode.title,
             overline = "Web story",
             trailing = { CloseButton(onBack) },
         )
@@ -105,50 +130,131 @@ fun WebStoryImportScreen(onBack: () -> Unit, onImport: suspend (File) -> Unit) {
             Modifier.padding(horizontal = Hearth.Spacing.XL),
             verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.L),
         ) {
-            val current = state
-            val editable = current is WebStoryImportUiState.Entry || current is WebStoryImportUiState.Ready
-            val validUrl = remember(input) { runCatching { WebStoryUrls.parseInput(input) }.getOrNull() }
-            UrlField(
-                value = input,
-                enabled = editable,
-                onValueChange = { input = it },
-                onSubmit = { if (validUrl != null) viewModel.preview(input) },
-            )
-            if (editable) {
-                EntryActions(
-                    canUse = validUrl != null,
-                    onPreview = { viewModel.preview(input) },
-                    onOpenInBrowser = { validUrl?.let { browserUrl = it.toString() } },
+            val waiting = follows.sumOf { it.newChapters + it.pendingPosts.size }
+            ModeChips(mode, waiting) { mode = it }
+            when (mode) {
+                ImportMode.LINK -> LinkContent(
+                    updates = updates,
+                    state = state,
+                    input = input,
+                    onInput = { input = it },
+                    viewModel = viewModel,
+                    onOpenBrowser = { browserUrl = it },
+                    commit = commit,
+                    onDone = onBack,
+                    onEditPage = { page ->
+                        textViewModel.editPage(page)
+                        mode = ImportMode.TEXT
+                    },
+                    onQueue = { url ->
+                        viewModel.enqueue(url)
+                        viewModel.startOver()
+                        mode = ImportMode.QUEUE
+                    },
+                )
+                ImportMode.QUEUE -> WebStoryQueueContent(
+                    state = queueState,
+                    onAdd = viewModel::enqueue,
+                    onStart = { viewModel.startQueue(commit) },
+                    onPause = viewModel::pauseQueue,
+                    onRetry = { viewModel.retryQueue(commit) },
+                    onRemove = viewModel::removeQueued,
+                    onClearFinished = viewModel::clearFinishedQueue,
+                )
+                ImportMode.TEXT -> TextImportContent(textViewModel, commit, appendService, onDone = onBack)
+                ImportMode.UPDATES -> WebStoryUpdatesContent(
+                    viewModel = updatesViewModel,
+                    onOpenBook = onOpenBook,
+                    onSaveSeparately = { updatesViewModel.saveSeparately(it, commit) },
                 )
             }
-            when (current) {
-                is WebStoryImportUiState.Entry -> {
-                    current.error?.let { ErrorText(it) }
-                    Text(
-                        "Paste a web article, a Royal Road story or a direct ebook link. Use Open in browser for pages " +
-                            "that need sign-in or a verification step, then import the page you're viewing.",
-                        style = HearthText.Caption,
-                        color = palette.textSecondary,
-                    )
-                }
-                WebStoryImportUiState.Loading -> WorkingContent("Reading the page", null, onCancel = viewModel::cancel)
-                is WebStoryImportUiState.Ready -> ReadyContent(current) { scope -> viewModel.import(scope, commit) }
-                is WebStoryImportUiState.Importing -> WorkingContent(
-                    title = "Importing ${current.preview.metadata.title}",
-                    progress = current.progress,
-                    onCancel = viewModel::cancel,
-                )
-                is WebStoryImportUiState.Saving -> WorkingContent("Adding ${current.title} to the library", null, onCancel = null)
-                is WebStoryImportUiState.Saved -> SavedContent(
-                    state = current,
-                    onDone = onBack,
-                    onImportAnother = {
-                        input = ""
-                        viewModel.startOver()
-                    },
+            QuietButton(text = "Story library", onClick = { showLibrary = true })
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModeChips(mode: ImportMode, waiting: Int, onSelect: (ImportMode) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+        ImportMode.entries.forEach { option ->
+            val label = if (option == ImportMode.UPDATES && waiting > 0) "${option.label} · $waiting" else option.label
+            HearthChip(label = label, selected = option == mode, onClick = { onSelect(option) })
+        }
+    }
+}
+
+@Composable
+private fun LinkContent(
+    updates: WebStoryUpdateService,
+    state: WebStoryImportUiState,
+    input: String,
+    onInput: (String) -> Unit,
+    viewModel: WebStoryImportViewModel,
+    onOpenBrowser: (String) -> Unit,
+    commit: suspend (File) -> String,
+    onDone: () -> Unit,
+    onEditPage: (WebStoryPreview.Page) -> Unit,
+    onQueue: (String) -> Unit,
+) {
+    val palette = Hearth.palette
+    val editable = state is WebStoryImportUiState.Entry || state is WebStoryImportUiState.Ready
+    val validUrl = remember(input) { runCatching { WebStoryUrls.parseInput(input) }.getOrNull() }
+    ImportTextField(
+        label = "Web address",
+        value = input,
+        onValueChange = onInput,
+        placeholder = "https://",
+        enabled = editable,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
+        keyboardActions = KeyboardActions(onGo = { if (validUrl != null) viewModel.preview(input) }),
+    )
+    if (editable) {
+        EntryActions(
+            canUse = validUrl != null,
+            onPreview = { viewModel.preview(input) },
+            onOpenInBrowser = { validUrl?.let { onOpenBrowser(it.toString()) } },
+        )
+    }
+    when (state) {
+        is WebStoryImportUiState.Entry -> {
+            state.error?.let { ImportErrorText(it) }
+            Text(
+                "Paste a web article, a Royal Road story, a SpaceBattles or Sufficient Velocity reader link, or a direct ebook link. " +
+                    "Use Open in browser for pages that need sign-in or a verification step, then import the page you're viewing.",
+                style = HearthText.Caption,
+                color = palette.textSecondary,
+            )
+            WebStoryDiscoveryCard(onBrowse = onOpenBrowser)
+        }
+        WebStoryImportUiState.Loading -> WorkingContent("Reading the page", null, onCancel = viewModel::cancel)
+        is WebStoryImportUiState.Ready -> {
+            ReadyContent(state, updates) { scope, follow, range -> viewModel.import(scope, follow, range, commit) }
+            (state.preview as? WebStoryPreview.Page)?.let { page ->
+                QuietButton("Edit before importing", onClick = { onEditPage(page) }, modifier = Modifier.fillMaxWidth())
+            }
+            if (state.preview !is WebStoryPreview.Download) {
+                QuietButton(
+                    "Add to queue instead",
+                    onClick = { onQueue(state.preview.metadata.sourceUrl.toString()) },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
+        is WebStoryImportUiState.Importing -> WorkingContent(
+            title = "Importing ${state.preview.metadata.title}",
+            progress = state.progress,
+            onCancel = viewModel::cancel,
+        )
+        is WebStoryImportUiState.Saving -> WorkingContent("Adding ${state.title} to the library", null, onCancel = null)
+        is WebStoryImportUiState.Saved -> SavedContent(
+            state = state,
+            onDone = onDone,
+            onImportAnother = {
+                onInput("")
+                viewModel.startOver()
+            },
+        )
     }
 }
 
@@ -167,44 +273,6 @@ private fun CloseButton(onBack: () -> Unit) {
 }
 
 @Composable
-private fun UrlField(value: String, enabled: Boolean, onValueChange: (String) -> Unit, onSubmit: () -> Unit) {
-    val palette = Hearth.palette
-    val shape = cardShape()
-    Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
-        Overline("Web address")
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .alpha(if (enabled || Hearth.eink.active) 1f else 0.6f)
-                .clip(shape)
-                .background(palette.bgElevated)
-                .border(1.dp, palette.hairline, shape)
-                .padding(horizontal = 14.dp, vertical = 13.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (value.isEmpty()) {
-                Text("https://", style = hearthUI(15.sp), color = palette.textTertiary)
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = enabled,
-                singleLine = true,
-                textStyle = hearthUI(15.sp).copy(color = palette.text),
-                cursorBrush = SolidColor(palette.ember),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Go,
-                    autoCorrectEnabled = false,
-                ),
-                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
 private fun EntryActions(canUse: Boolean, onPreview: () -> Unit, onOpenInBrowser: () -> Unit) {
     val dimmed = Modifier.alpha(if (canUse || Hearth.eink.active) 1f else 0.4f)
     EmberButton("Preview", onClick = { if (canUse) onPreview() }, modifier = dimmed.fillMaxWidth())
@@ -213,18 +281,37 @@ private fun EntryActions(canUse: Boolean, onPreview: () -> Unit, onOpenInBrowser
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReadyContent(state: WebStoryImportUiState.Ready, onImport: (WebStoryScope) -> Unit) {
+private fun ReadyContent(
+    state: WebStoryImportUiState.Ready,
+    updates: WebStoryUpdateService,
+    onImport: (WebStoryScope, Boolean, IntRange?) -> Unit,
+) {
     val palette = Hearth.palette
     val preview = state.preview
     val serial = preview as? WebStoryPreview.Serial
     var scope by rememberSaveable(preview) {
         mutableStateOf(serial?.defaultScope ?: WebStoryScope.WHOLE_STORY)
     }
+    var choosing by rememberSaveable(preview) { mutableStateOf(false) }
+    var from by rememberSaveable(preview) { mutableStateOf("1") }
+    var to by rememberSaveable(preview) { mutableStateOf(serial?.chapters?.size?.toString().orEmpty()) }
+    val chosen = serial?.takeIf { choosing }?.let { WebStoryChapterSelection.range(from, to, it.chapters.size) }
+    val partial = chosen?.takeIf { WebStoryChapterSelection.isPartial(it, serial.chapters.size) }
+    val followKind = when (preview) {
+        is WebStoryPreview.Serial -> preview.series?.kind?.takeIf {
+            if (choosing) chosen != null && partial == null else scope == WebStoryScope.WHOLE_STORY
+        }
+        is WebStoryPreview.Collected -> preview.series.kind
+        is WebStoryPreview.Page -> preview.feedUrl?.let { WebStoryFollowKind.FEED }
+        is WebStoryPreview.Download -> null
+    }
+    var follow by rememberSaveable(preview) { mutableStateOf(preview !is WebStoryPreview.Page || preview.fromFeed) }
 
-    Card {
+    ImportCard {
         Overline(
             when (preview) {
                 is WebStoryPreview.Serial -> "${preview.chapters.size} chapters · ${preview.metadata.sourceUrl.host}"
+                is WebStoryPreview.Collected -> "${preview.chapters.size} threadmarks · ${preview.metadata.sourceUrl.host}"
                 is WebStoryPreview.Download -> "${preview.format.extension.uppercase()} file · ${preview.metadata.sourceUrl.host}"
                 is WebStoryPreview.Page -> preview.metadata.sourceUrl.host
             },
@@ -246,42 +333,93 @@ private fun ReadyContent(state: WebStoryImportUiState.Ready, onImport: (WebStory
     }
 
     if (serial != null) {
-        Card {
+        ImportCard {
             Overline("Import")
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
                 verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
             ) {
                 serial.scopes.forEach { option ->
-                    HearthChip(label = option.label(), selected = option == scope, onClick = { scope = option })
+                    HearthChip(
+                        label = option.label(),
+                        selected = !choosing && option == scope,
+                        onClick = {
+                            scope = option
+                            choosing = false
+                        },
+                    )
+                }
+                if (serial.chapters.size > 1) {
+                    HearthChip(label = "Choose chapters", selected = choosing, onClick = { choosing = true })
                 }
             }
-            val indices = serial.indices(scope)
+            if (choosing) {
+                ChapterRangeFields(serial.chapters, from, to, onFrom = { from = it }, onTo = { to = it })
+            } else {
+                val indices = serial.indices(scope)
+                Text(
+                    if (indices.first == indices.last) {
+                        serial.chapters[indices.first].title
+                    } else {
+                        "${serial.chapters[indices.first].title} → ${serial.chapters[indices.last].title}"
+                    },
+                    style = HearthText.Caption,
+                    color = palette.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    if (preview is WebStoryPreview.Serial && followKind == WebStoryFollowKind.ROYAL_ROAD) {
+        FollowSavedStory(preview, updates)
+    }
+    if (followKind != null) {
+        ImportCard {
+            HearthToggleRow(
+                label = if (followKind == WebStoryFollowKind.FEED) "Follow this site's feed" else "Follow for new chapters",
+                checked = follow,
+                onCheck = { follow = it },
+            )
             Text(
-                if (indices.first == indices.last) {
-                    serial.chapters[indices.first].title
+                if (followKind == WebStoryFollowKind.FEED) {
+                    "New posts are listed under Updates for review. You choose whether each one is added as a chapter or saved separately."
                 } else {
-                    "${serial.chapters[indices.first].title} → ${serial.chapters[indices.last].title}"
+                    "Enve checks for new chapters when you open the app and adds them to the end of this book. Earlier chapters, " +
+                        "your place, bookmarks and highlights stay as they are."
                 },
                 style = HearthText.Caption,
                 color = palette.textSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 
-    state.error?.let { ErrorText(it) }
+    state.error?.let { ImportErrorText(it) }
     val label = when (preview) {
         is WebStoryPreview.Serial -> {
-            val indices = preview.indices(scope)
-            val count = indices.last - indices.first + 1
+            val indices = if (choosing) chosen else preview.indices(scope)
+            val count = indices?.let { it.last - it.first + 1 } ?: 0
             if (count == 1) "Import 1 chapter" else "Import $count chapters"
         }
+        is WebStoryPreview.Collected -> if (preview.chapters.size == 1) "Import 1 chapter" else "Import ${preview.chapters.size} chapters"
         is WebStoryPreview.Download -> "Add file to library"
         is WebStoryPreview.Page -> "Import page"
     }
-    EmberButton(label, onClick = { onImport(scope) }, modifier = Modifier.fillMaxWidth())
+    val canImport = !choosing || chosen != null
+    EmberButton(
+        label,
+        onClick = {
+            when {
+                !canImport -> Unit
+                choosing -> onImport(WebStoryScope.WHOLE_STORY, follow && followKind != null, partial)
+                else -> onImport(scope, follow && followKind != null, null)
+            }
+        },
+        modifier = Modifier
+            .alpha(if (canImport || Hearth.eink.active) 1f else 0.4f)
+            .fillMaxWidth(),
+    )
     Text(
         "Imports are snapshots. Images are kept as their descriptions, and a missing or blocked chapter stops the import.",
         style = HearthText.Caption,
@@ -296,9 +434,9 @@ private fun WebStoryScope.label() = when (this) {
 }
 
 @Composable
-private fun WorkingContent(title: String, progress: WebStoryImportProgress?, onCancel: (() -> Unit)?) {
+internal fun WorkingContent(title: String, progress: WebStoryImportProgress?, onCancel: (() -> Unit)?) {
     val palette = Hearth.palette
-    Card {
+    ImportCard {
         Text(title, style = hearthUI(15.sp, FontWeight.SemiBold), color = palette.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
         progress?.let {
             Text("${it.completed} of ${it.total}", style = HearthText.Caption, color = palette.textSecondary)
@@ -323,7 +461,7 @@ private fun WorkingContent(title: String, progress: WebStoryImportProgress?, onC
 @Composable
 private fun SavedContent(state: WebStoryImportUiState.Saved, onDone: () -> Unit, onImportAnother: () -> Unit) {
     val palette = Hearth.palette
-    Card {
+    ImportCard {
         Overline("Added to the library", color = palette.ember)
         Text(state.title, style = hearthDisplay(19.sp, FontWeight.SemiBold), color = palette.text)
         if (state.chapters > 0) {
@@ -333,31 +471,9 @@ private fun SavedContent(state: WebStoryImportUiState.Saved, onDone: () -> Unit,
                 color = palette.textSecondary,
             )
         }
+        if (state.followed) Text("Following for updates", style = HearthText.Caption, color = palette.textSecondary)
+        state.note?.let { ImportErrorText(it) }
     }
     EmberButton("Done", onClick = onDone, modifier = Modifier.fillMaxWidth())
     QuietButton("Import another", onClick = onImportAnother, modifier = Modifier.fillMaxWidth())
 }
-
-@Composable
-private fun ErrorText(message: String) {
-    Text(message, style = HearthText.Caption, color = Hearth.palette.statusError)
-}
-
-@Composable
-private fun Card(content: @Composable ColumnScope.() -> Unit) {
-    val palette = Hearth.palette
-    val shape = cardShape()
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.bgElevated)
-            .border(1.dp, palette.hairline, shape)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M),
-        content = content,
-    )
-}
-
-@Composable
-private fun cardShape(): Shape = if (Hearth.eink.sharpCorners) RectangleShape else RoundedCornerShape(Hearth.Radius.Inner)

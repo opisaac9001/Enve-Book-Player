@@ -14,7 +14,7 @@ enve/
   Networking/          backend contracts, models, and providers
   Persistence/         SwiftData records, queries, and migrations
   Plugins/             provider, sync, and playback plugin contracts
-  Reader/Engine/       Readium and Foliate reader integration
+  Reader/Engine/       Readium navigation, PDF, comics and saved locations
   Screens/             feature screens and their local view models
   Services/            focused domain services and state stores
   Utilities/           small cross-cutting helpers

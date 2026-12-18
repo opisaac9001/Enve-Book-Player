@@ -24,6 +24,7 @@ import com.enve.engine.servertools.ServerToolsFacade
 import com.enve.engine.library.LibraryDownloadState
 import com.enve.engine.library.LibraryDownloadStatus
 import com.enve.engine.library.LibraryLinkCandidate
+import com.enve.engine.library.LibraryOfflineReadiness
 import com.enve.engine.library.AudiobookshelfHistoryCandidate
 import com.enve.engine.library.LibraryMetadataEdit
 import com.enve.engine.library.LibraryMetadataMatch
@@ -32,12 +33,15 @@ import com.enve.engine.prefs.PreferencesFacade
 import com.enve.hearth.MarkUnreadAction
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -121,6 +125,13 @@ class HearthDetailViewModel @Inject constructor(
     val bookOrbitRelated: StateFlow<BookOrbitRelated?> = _bookOrbitRelated
     private val _relatedBooks = MutableStateFlow<List<Book>>(emptyList())
     val relatedBooks: StateFlow<List<Book>> = _relatedBooks
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val offlineReadiness: StateFlow<Map<String, LibraryOfflineReadiness>> =
+        combine(_book, _linkedAudiobook, _linkedEbook) { book, audiobook, ebook -> listOfNotNull(book, audiobook, ebook) }
+            .distinctUntilChanged()
+            .flatMapLatest(library::offlineReadiness)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private var loadedKey: String? = null
     private var watchJob: Job? = null
@@ -219,7 +230,7 @@ class HearthDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _metadataEditSupported.value = library.supportsMetadataEdit(initial)
         }
-        if (initial.source == BookSource.BOOKORBIT) {
+        if (initial.source.usesLibraryApi) {
             viewModelScope.launch {
                 _bookOrbitCollections.value = library.bookOrbitCollectionsForBook(initial)
             }
@@ -263,7 +274,7 @@ class HearthDetailViewModel @Inject constructor(
                 null
             }
             if (book == null) {
-                _notice.value = "Couldn't open that book from BookOrbit."
+                _notice.value = "Couldn't open that book from your server."
             } else {
                 onOpened(book)
             }
@@ -273,6 +284,7 @@ class HearthDetailViewModel @Inject constructor(
     fun setBookOrbitCollectionMembership(collectionKey: String, containsBook: Boolean) {
         val book = _book.value ?: return
         val membership = _bookOrbitCollections.value.firstOrNull { it.collection.key == collectionKey } ?: return
+        if (offlineReadiness.value[book.uniqueKey]?.serverWrites == false) return
         viewModelScope.launch {
             val success = if (containsBook) {
                 library.addBookToBookOrbitCollection(membership.collection, book)
@@ -284,7 +296,7 @@ class HearthDetailViewModel @Inject constructor(
                     if (it.collection.key == collectionKey) it.copy(containsBook = containsBook) else it
                 }
             } else {
-                _notice.value = "Couldn't update the BookOrbit collection. An administrator account is required."
+                _notice.value = "Couldn't update the collection. Check your account permissions."
             }
         }
     }
@@ -449,6 +461,10 @@ class HearthDetailViewModel @Inject constructor(
         _notice.value = null
     }
 
+    fun mediumUnavailable(book: Book, listen: Boolean) {
+        _notice.value = mediumUnavailableMessage(book, listen)
+    }
+
     fun toggleDownload() {
         val b = _book.value ?: return
         val state = _downloadState.value
@@ -462,6 +478,10 @@ class HearthDetailViewModel @Inject constructor(
 
     private fun toggleDownload(b: Book, state: LibraryDownloadState) {
         if (b.isDownloaded || state.status == LibraryDownloadStatus.COMPLETED) return
+        if (!state.isActive && offlineReadiness.value[b.uniqueKey]?.server == false) {
+            _notice.value = "\"${b.title}\" can't download while its source is disabled or removed."
+            return
+        }
         viewModelScope.launch {
             try {
                 if (state.isActive) {

@@ -45,34 +45,54 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
+import androidx.core.graphics.drawable.toBitmap
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.enve.core.data.model.Book
+import com.enve.app.ui.screens.reader.ReaderPageCurlGeometry
 import com.enve.app.ui.theme.EnveTheme
 import com.enve.app.ui.theme.einkAwareBackground
 import com.enve.app.viewmodel.ComicPageFit
 import com.enve.app.viewmodel.ComicReaderSettings
 import com.enve.app.viewmodel.ComicReadingDirection
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
 
@@ -82,10 +102,15 @@ internal fun ComicHorizontalPager(
     pages: List<File>,
     entries: List<List<Int>>,
     availablePages: Set<Int>,
+    widePages: Set<Int>,
     currentPage: Int,
     spreadActive: Boolean,
     settings: ComicReaderSettings,
     bgColor: Color,
+    flatReference: Boolean,
+    curlEnabled: Boolean,
+    quiet: Boolean,
+    highContrast: Boolean,
     onPageChange: (Int) -> Unit,
     onToggleChrome: () -> Unit,
     tapZoneWidth: Float,
@@ -97,6 +122,8 @@ internal fun ComicHorizontalPager(
     }
 
     val ctx = LocalContext.current
+    val density = LocalDensity.current.density
+    val scope = rememberCoroutineScope()
 
     PrefetchComicPages(
         pages = pages,
@@ -107,55 +134,204 @@ internal fun ComicHorizontalPager(
     )
 
     val isRtl = settings.readingDirection == ComicReadingDirection.RIGHT_TO_LEFT
+    val singleScale = settings.pageFit.toContentScale()
+    val depth = if (flatReference) 0f else ReaderPageCurlGeometry.depth(bgColor.toArgb(), highContrast)
+    val stack = ComicSpreadNavigation.stackFractions(entryIndex, entries.size, isRtl)
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    var lockedZoom by remember { mutableStateOf<ComicLockedZoom?>(null) }
+    val turnImages = remember(pages) { mutableStateMapOf<Int, ImageBitmap>() }
 
-    key(entries, isRtl) {
-        val pagerState = rememberPagerState(
-            initialPage = entryIndex,
-            pageCount = { entries.size },
-        )
+    LaunchedEffect(flatReference) { if (!flatReference) lockedZoom = null }
 
-        LaunchedEffect(pagerState.currentPage, entries) {
-            val visible = entries.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
-            if (currentPage !in visible) {
-                onPageChange(visible.first())
-                (ctx as? ComicReaderActivity)?.refreshEinkAfterPageTurn()
-            }
+    LaunchedEffect(curlEnabled, entryIndex, entries, availablePages, viewport) {
+        if (!curlEnabled || viewport == IntSize.Zero) {
+            turnImages.clear()
+            return@LaunchedEffect
         }
-
-        LaunchedEffect(currentPage, entries) {
-            val target = entries.indexOfFirst { currentPage in it }
-            if (target >= 0 && target != pagerState.currentPage) {
-                pagerState.animateScrollToPage(target)
-            }
-        }
-
-        HorizontalPager(
-            state = pagerState,
-            modifier = modifier.background(bgColor),
-            reverseLayout = isRtl,
-            beyondViewportPageCount = 1,
-            key = { idx -> entries.getOrNull(idx)?.joinToString() ?: idx.toString() },
-        ) { pageIdx ->
-            val pageIndices = entries.getOrElse(pageIdx) { listOf(pageIdx.coerceIn(pages.indices)) }
-            LaunchedEffect(pageIndices) { onPagesNeeded(pageIndices) }
-            val displayIndices = spreadDisplayOrder(pageIndices, isRtl)
-
-            ZoomableComicSpread(
-                pageFiles = displayIndices.map { pages[it] },
-                pageAvailability = displayIndices.map { it in availablePages },
-                pageDescription = pageLabel(pageIndices, pages.size),
-                settings = settings,
-                bgColor = bgColor,
-                onPrevious = { entries.getOrNull(pagerState.currentPage - 1)?.let { onPageChange(it.first()) } },
-                onNext = { entries.getOrNull(pagerState.currentPage + 1)?.let { onPageChange(it.first()) } },
-                isRtl = isRtl,
-                onToggleChrome = onToggleChrome,
-                tapZoneWidth = tapZoneWidth,
-                modifier = Modifier.fillMaxSize(),
+        val wanted = (entryIndex - 1..entryIndex + 1)
+            .flatMap { entries.getOrNull(it).orEmpty() }
+            .filter { it in availablePages }
+        turnImages.keys.filter { it !in wanted }.forEach(turnImages::remove)
+        wanted.filter { it !in turnImages }.forEach { index ->
+            val result = ctx.imageLoader.execute(
+                ImageRequest.Builder(ctx)
+                    .data(pages[index])
+                    .size(viewport.width, viewport.height)
+                    .build(),
             )
+            (result as? SuccessResult)?.drawable?.toBitmap()?.asImageBitmap()?.let { turnImages[index] = it }
+        }
+    }
+
+    Box(modifier.onSizeChanged { viewport = it }) {
+        key(entries, isRtl) {
+            val pagerState = rememberPagerState(
+                initialPage = entryIndex,
+                pageCount = { entries.size },
+            )
+            val turn = remember { ComicTurnState() }
+            val latestEntry by rememberUpdatedState(entryIndex)
+            val latestCurl by rememberUpdatedState(curlEnabled)
+            val latestScale by rememberUpdatedState(singleScale)
+            val latestPageChange by rememberUpdatedState(onPageChange)
+            val latestDensity by rememberUpdatedState(density)
+
+            LaunchedEffect(viewport) { turn.cancel() }
+
+            LaunchedEffect(pagerState.settledPage, entries) {
+                val visible = entries.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+                if (currentPage !in visible) {
+                    onPageChange(visible.first())
+                    (ctx as? ComicReaderActivity)?.refreshEinkAfterPageTurn()
+                }
+            }
+
+            LaunchedEffect(currentPage, entries) {
+                val target = entries.indexOfFirst { currentPage in it }
+                if (target < 0 || target == pagerState.currentPage) return@LaunchedEffect
+                val inFlight = turn.active || pagerState.isScrollInProgress || abs(pagerState.currentPageOffsetFraction) > 0.001f
+                if (ComicSpreadNavigation.shouldAnimate(pagerState.currentPage, target, inFlight, quiet || flatReference)) {
+                    pagerState.animateScrollToPage(target)
+                } else {
+                    pagerState.scrollToPage(target)
+                }
+            }
+
+            fun frameFor(forward: Boolean, touchY: Float?): ComicTurnFrame? {
+                if (!latestCurl) return null
+                val from = latestEntry
+                val to = from + if (forward) 1 else -1
+                val fromEntry = entries.getOrNull(from) ?: return null
+                val toEntry = entries.getOrNull(to) ?: return null
+                return ComicTurnFrame.build(
+                    targetEntry = to,
+                    fromDisplay = spreadDisplayOrder(fromEntry, isRtl),
+                    toDisplay = spreadDisplayOrder(toEntry, isRtl),
+                    fromRight = ReaderPageCurlGeometry.curlsFromRight(forward, isRtl),
+                    touchY = touchY,
+                    viewport = viewport.toSize(),
+                    singleScale = latestScale,
+                    image = { turnImages[it] },
+                )
+            }
+
+            fun commit(frame: ComicTurnFrame) {
+                scope.launch {
+                    pagerState.scrollToPage(frame.targetEntry)
+                    latestPageChange(frame.targetPage)
+                }
+            }
+
+            val step: (Boolean, Boolean) -> Unit = remember(turn) {
+                { forward, curl ->
+                    val interrupted = turn.active
+                    turn.cancel()
+                    val targetIndex = latestEntry + if (forward) 1 else -1
+                    val target = entries.getOrNull(targetIndex)
+                    if (target != null) {
+                        val frame = if (curl && !interrupted) frameFor(forward, null) else null
+                        if (interrupted) {
+                            scope.launch {
+                                pagerState.scrollToPage(targetIndex)
+                                latestPageChange(target.first())
+                            }
+                        } else if (frame == null) {
+                            latestPageChange(target.first())
+                        } else {
+                            turn.play(scope, frame)
+                            commit(frame)
+                        }
+                    }
+                }
+            }
+
+            val gestures = remember(turn) {
+                ComicTurnGestures(
+                    begin = { forward, start ->
+                        turn.cancel()
+                        frameFor(forward, start.y)?.let { turn.begin(it, start) } != null
+                    },
+                    follow = turn::follow,
+                    release = { velocityX ->
+                        turn.frame?.let { frame ->
+                            val toward = ReaderPageCurlGeometry.towardTurn(velocityX, frame.fromRight)
+                            if (ReaderPageCurlGeometry.commits(turn.progress, toward / latestDensity)) {
+                                turn.settle(scope, commit = true)
+                                commit(frame)
+                            } else {
+                                turn.settle(scope, commit = false)
+                            }
+                        }
+                    },
+                    cancel = { turn.settle(scope, commit = false) },
+                )
+            }
+
+            val spreadWord = if (spreadActive) "spread" else "page"
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgColor)
+                    .semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction("Next $spreadWord") { step(true, false); true },
+                            CustomAccessibilityAction("Previous $spreadWord") { step(false, false); true },
+                        )
+                    },
+                reverseLayout = isRtl,
+                beyondViewportPageCount = 1,
+                userScrollEnabled = !turn.active,
+                key = { idx -> entries.getOrNull(idx)?.joinToString() ?: idx.toString() },
+            ) { pageIdx ->
+                val pageIndices = entries.getOrElse(pageIdx) { listOf(pageIdx.coerceIn(pages.indices)) }
+                LaunchedEffect(pageIndices) { onPagesNeeded(pageIndices) }
+                val displayIndices = spreadDisplayOrder(pageIndices, isRtl)
+                val shape = ComicSpreadNavigation.shape(pageIndices, widePages)
+
+                ZoomableComicSpread(
+                    pageFiles = displayIndices.map { pages[it] },
+                    pageAvailability = displayIndices.map { it in availablePages },
+                    pageDescription = pageLabel(pageIndices, pages.size),
+                    settings = settings,
+                    bgColor = bgColor,
+                    flatReference = flatReference,
+                    depth = depth,
+                    current = pageIdx == pagerState.settledPage,
+                    lockedZoom = if (flatReference) ComicSpreadNavigation.lockedZoomFor(lockedZoom, shape) else null,
+                    onZoomChange = { scale, offset ->
+                        if (flatReference) lockedZoom = if (scale <= 1.02f) null else ComicLockedZoom(shape, scale, offset)
+                    },
+                    onTurn = step,
+                    turnGestures = gestures,
+                    isRtl = isRtl,
+                    onToggleChrome = onToggleChrome,
+                    tapZoneWidth = tapZoneWidth,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            turn.frame?.let { frame ->
+                ComicTurnOverlay(
+                    frame = frame,
+                    finger = turn.finger,
+                    background = bgColor,
+                    depth = depth,
+                    edge = if (bgColor.luminance() < 0.5f) Color.White else Color.Black,
+                    stack = stack,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
+
+internal class ComicTurnGestures(
+    val begin: (forward: Boolean, start: Offset) -> Boolean,
+    val follow: (Offset) -> Unit,
+    val release: (velocityX: Float) -> Unit,
+    val cancel: () -> Unit,
+)
 
 internal fun buildPageEntries(pageCount: Int, spreadActive: Boolean, widePages: Set<Int>): List<List<Int>> {
     if (!spreadActive || pageCount <= 0) return (0 until pageCount).map { listOf(it) }
@@ -184,18 +360,32 @@ private fun ZoomableComicSpread(
     pageDescription: String,
     settings: ComicReaderSettings,
     bgColor: Color,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
+    flatReference: Boolean,
+    depth: Float,
+    current: Boolean,
+    lockedZoom: ComicLockedZoom?,
+    onZoomChange: (Float, Offset) -> Unit,
+    onTurn: (forward: Boolean, curl: Boolean) -> Unit,
+    turnGestures: ComicTurnGestures,
     isRtl: Boolean,
     onToggleChrome: () -> Unit,
     tapZoneWidth: Float,
     modifier: Modifier = Modifier,
 ) {
-    var scale by remember(pageFiles) { mutableFloatStateOf(1f) }
-    var offset by remember(pageFiles) { mutableStateOf(Offset.Zero) }
+    var scale by remember(pageFiles) { mutableFloatStateOf(lockedZoom?.scale ?: 1f) }
+    var offset by remember(pageFiles) { mutableStateOf(lockedZoom?.offset ?: Offset.Zero) }
     var swipeAccum by remember(pageFiles) { mutableFloatStateOf(0f) }
     var edgePull by remember(pageFiles) { mutableFloatStateOf(0f) }
     var edgePageTurnTriggered by remember(pageFiles) { mutableStateOf(false) }
+    val onPrevious = { onTurn(false, scale <= 1.02f) }
+    val onNext = { onTurn(true, scale <= 1.02f) }
+
+    LaunchedEffect(flatReference, current, lockedZoom) {
+        if (flatReference && !current) {
+            scale = lockedZoom?.scale ?: 1f
+            offset = lockedZoom?.offset ?: Offset.Zero
+        }
+    }
 
     Box(
         modifier = modifier
@@ -204,11 +394,9 @@ private fun ZoomableComicSpread(
                 detectTapGestures(
                     onDoubleTap = {
                         if (!settings.zoomEnabled) return@detectTapGestures
-                        if (scale > 1.05f) {
-                            scale = 1f; offset = Offset.Zero
-                        } else {
-                            scale = 2.5f; offset = Offset.Zero
-                        }
+                        scale = if (scale > 1.05f) 1f else 2.5f
+                        offset = Offset.Zero
+                        onZoomChange(scale, offset)
                     },
                     onTap = { position ->
                         when (ReaderTapZones.zoneAt(position.x, size.width.toFloat(), tapZoneWidth)) {
@@ -264,6 +452,7 @@ private fun ZoomableComicSpread(
 
                     scale = newScale
                     offset = if (newScale <= 1.02f) Offset.Zero else clampedOffset
+                    onZoomChange(scale, offset)
                 }
             },
         contentAlignment = Alignment.Center,
@@ -271,14 +460,36 @@ private fun ZoomableComicSpread(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .pointerInput(pageFiles, scale) {
+                .pointerInput(pageFiles, scale, isRtl, turnGestures) {
+                    var dragStart = Offset.Zero
+                    var curling: Boolean? = null
+                    val velocity = VelocityTracker()
                     detectHorizontalDragGestures(
+                        onDragStart = { start ->
+                            dragStart = start
+                            curling = null
+                            velocity.resetTracking()
+                        },
                         onHorizontalDrag = { change, dragAmount ->
                             if (scale > 1.02f) return@detectHorizontalDragGestures
                             change.consume()
-                            swipeAccum += dragAmount
+                            if (curling == null && dragAmount != 0f) {
+                                curling = turnGestures.begin(ReaderPageCurlGeometry.forwardForSwipe(dragAmount, isRtl), dragStart)
+                            }
+                            if (curling == true) {
+                                velocity.addPosition(change.uptimeMillis, change.position)
+                                turnGestures.follow(change.position)
+                            } else {
+                                swipeAccum += dragAmount
+                            }
                         },
                         onDragEnd = {
+                            if (curling == true) {
+                                curling = null
+                                swipeAccum = 0f
+                                turnGestures.release(velocity.calculateVelocity().x)
+                                return@detectHorizontalDragGestures
+                            }
                             if (scale > 1.02f) {
                                 swipeAccum = 0f
                                 return@detectHorizontalDragGestures
@@ -295,6 +506,8 @@ private fun ZoomableComicSpread(
                             swipeAccum = 0f
                         },
                         onDragCancel = {
+                            if (curling == true) turnGestures.cancel()
+                            curling = null
                             swipeAccum = 0f
                         },
                     )
@@ -307,6 +520,10 @@ private fun ZoomableComicSpread(
                 .graphicsLayer {
                     scaleX = scale; scaleY = scale
                     translationX = offset.x; translationY = offset.y
+                }
+                .drawWithContent {
+                    drawContent()
+                    if (pageFiles.size == 2) drawSpineCrease(size.width / 2f, 0f, size.height, depth)
                 },
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
@@ -327,13 +544,6 @@ private fun ZoomableComicSpread(
                         alignment = Alignment.CenterEnd,
                     )
                 }
-
-                Spacer(
-                    Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(Color.White.copy(alpha = 0.08f)),
-                )
 
                 Box(
                     modifier = Modifier

@@ -146,6 +146,39 @@ class EbookSearchServiceTest {
     }
 
     @Test
+    fun restoreRepeatedTextUsesChapterProgressionAfterMatchingContext() = runBlocking {
+        withContext(Dispatchers.Main) {
+            val webView = WebView(context)
+            try {
+                webView.settings.javaScriptEnabled = true
+                val ready = CompletableDeferred<Unit>()
+                webView.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) { ready.complete(Unit) }
+                }
+                val body = """<p id="first">Alpha identical paragraph.</p><p id="second">Bravo identical paragraph.</p><p id="last">Bravo identical paragraph.</p>"""
+                val script = """window.readium = { scrollToId: id => window.chapter = document.getElementById(id).closest('p').id };"""
+                webView.loadDataWithBaseURL(
+                    "https://reader.test/", "<html><body>$body<script>$script</script></body></html>",
+                    "text/html", "UTF-8", null,
+                )
+                withTimeout(10_000) { ready.await() }
+                suspend fun restore(before: String, progression: Double): String {
+                    val target = """{"text":{"highlight":"identical paragraph","before":"$before"},"locations":{"progression":$progression,"totalProgression":0.02}}"""
+                    val result = CompletableDeferred<String>()
+                    val restore = ReadiumPortableAnchorScript.restore(target)
+                    webView.evaluateJavascript("window.chapter = null; $restore window.chapter;") { result.complete(it) }
+                    return withTimeout(10_000) { result.await() }
+                }
+                assertEquals("\"last\"", restore("Bravo", 0.76))
+                assertEquals("\"second\"", restore("Bravo", 0.42))
+                assertEquals("\"first\"", restore("Alpha", 0.76))
+            } finally {
+                webView.destroy()
+            }
+        }
+    }
+
+    @Test
     fun immediatelyReplacesCancelledSearchDuringIndexing() = runBlocking {
         for (pause in listOf(50L, 200L, 500L)) {
             val file = fixture("<p>$pause ${"dictionary definition. ".repeat(40_000)}</p>")

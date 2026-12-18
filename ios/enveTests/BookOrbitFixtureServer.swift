@@ -8,6 +8,7 @@ nonisolated final class BookOrbitFixtureProtocol: URLProtocol, @unchecked Sendab
     nonisolated struct Reply {
         let status: Int
         let json: String
+        var headers: [String: String] = [:]
     }
 
     nonisolated final class Store: @unchecked Sendable {
@@ -57,7 +58,7 @@ nonisolated final class BookOrbitFixtureProtocol: URLProtocol, @unchecked Sendab
         }
         let reply = Self.store.next(recorded)
         let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: nil,
-                                       headerFields: ["Content-Type": "application/json"])!
+                                       headerFields: ["Content-Type": "application/json"].merging(reply.headers) { _, value in value })!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(reply.json.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -67,24 +68,24 @@ nonisolated final class BookOrbitFixtureProtocol: URLProtocol, @unchecked Sendab
 }
 
 @MainActor
-struct BookOrbitFixtureServer {
+struct LibraryFixtureServer<Provider: LibraryServiceProvider> {
     let host = UUID().uuidString.lowercased() + ".bookorbit.invalid"
     let session: URLSession
-    let provider: BookOrbitProvider
+    let provider: Provider
     let pendingEdits: PendingBookEditStore
     private let suiteName = "bookorbit-fixture-\(UUID().uuidString)"
 
-    init(_ replies: [BookOrbitFixtureProtocol.Reply], username: String = "fixture-reader") {
+    private init(_ replies: [BookOrbitFixtureProtocol.Reply], type: ProviderType, username: String,
+                 factory: (ServerConnection, URLSession, PendingBookEditStore) -> Provider) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [BookOrbitFixtureProtocol.self]
         session = URLSession(configuration: configuration)
         pendingEdits = PendingBookEditStore(defaults: UserDefaults(suiteName: suiteName)!)
-        provider = BookOrbitProvider(
-            connection: ServerConnection(
-                name: "Fixture", url: "https://\(host)", type: .bookOrbit, username: username, token: "fixture-token"
+        provider = factory(
+            ServerConnection(
+                name: "Fixture", url: "https://\(host)", type: type, username: username, token: "fixture-token"
             ),
-            session: session,
-            pendingEdits: pendingEdits
+            session, pendingEdits
         )
         BookOrbitFixtureProtocol.store.install(replies, host: host)
     }
@@ -100,5 +101,33 @@ struct BookOrbitFixtureServer {
         session.invalidateAndCancel()
         BookOrbitFixtureProtocol.store.remove(host)
         UserDefaults.standard.removePersistentDomain(forName: suiteName)
+    }
+}
+
+typealias BookOrbitFixtureServer = LibraryFixtureServer<BookOrbitProvider>
+typealias EnveLibraryFixtureServer = LibraryFixtureServer<EnveLibraryProvider>
+
+extension LibraryFixtureServer where Provider == BookOrbitProvider {
+    init(_ replies: [BookOrbitFixtureProtocol.Reply], username: String = "fixture-reader") {
+        self.init(replies, type: .bookOrbit, username: username) {
+            BookOrbitProvider(connection: $0, session: $1, pendingEdits: $2)
+        }
+    }
+}
+
+extension LibraryFixtureServer where Provider == EnveLibraryProvider {
+    init(_ replies: [BookOrbitFixtureProtocol.Reply], username: String = "fixture-reader") {
+        self.init(replies, type: .enveLibrary, username: username) {
+            EnveLibraryProvider(connection: $0, session: $1, pendingEdits: $2)
+        }
+    }
+}
+
+extension LibraryFixtureServer where Provider == LibraryServiceProvider {
+    init(_ replies: [BookOrbitFixtureProtocol.Reply], native: Bool) {
+        self.init(replies, type: native ? .enveLibrary : .bookOrbit, username: "fixture-reader") {
+            if native { return EnveLibraryProvider(connection: $0, session: $1, pendingEdits: $2) }
+            return BookOrbitProvider(connection: $0, session: $1, pendingEdits: $2)
+        }
     }
 }

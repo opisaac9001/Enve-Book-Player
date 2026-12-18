@@ -29,10 +29,24 @@ final class ReaderAnnotationController {
     var locationProvider: (() -> ReaderArtifactLocation?)?
     var contextProvider: (() -> Context?)?
     var clearSelection: (() -> Void)?
+    var markupPreferences: (() -> ReaderMarkupPreferences)?
 
     var editingAnnotation: ReaderAnnotation? {
         willSet { onChange?() }
     }
+
+    /// While armed, every finished text drag is marked with the last tool instead of opening the annotate bar.
+    var isPenArmed = false {
+        willSet { onChange?() }
+        didSet { if !isPenArmed { settler.cancel() } }
+    }
+
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
+
+    private var history = ReaderMarkupHistory()
+    private let settler: ReaderMarkupSelectionSettler
+    private var settledMark: (annotationID: String, locatorJSON: String)?
 
     var bookmarks: [Bookmark] { store.bookmarks }
     var annotations: [ReaderAnnotation] { store.annotations }
@@ -43,6 +57,7 @@ final class ReaderAnnotationController {
     private let store: any ReaderArtifactsStoring
     private let sync: any ReaderNotebookSyncing
     private let persistVocab: (VocabEntry) async -> Void
+    private let fillDefinition: (String, String) async -> Void
     private let defineWord: (String, String?) async -> String?
 
     private var bookDiagnosticID: String { DiagnosticLogSanitizer.identifier(for: book.stableId) }
@@ -52,16 +67,23 @@ final class ReaderAnnotationController {
         store: any ReaderArtifactsStoring,
         sync: any ReaderNotebookSyncing,
         persistVocab: @escaping (VocabEntry) async -> Void,
+        fillDefinition: @escaping (String, String) async -> Void,
         defineWord: @escaping (String, String?) async -> String? = {
             await DefinitionLookupService.shared.definition(for: $0, language: $1)
-        }
+        },
+        settler: ReaderMarkupSelectionSettler = ReaderMarkupSelectionSettler()
     ) {
         self.book = book
         self.store = store
         self.sync = sync
         self.persistVocab = persistVocab
+        self.fillDefinition = fillDefinition
         self.defineWord = defineWord
+        self.settler = settler
         self.store.onChange = { [weak self] in self?.onChange?() }
+        settler.onSettled = { [weak self] selection, trigger in
+            self?.markSettledSelection(selection, trigger: trigger)
+        }
     }
 
     func loadBookmarks() {
@@ -93,14 +115,66 @@ final class ReaderAnnotationController {
     func addAnnotation(text: String, note: String?, style: ReaderAnnotationStyle, colorHex: String) {
         guard let location = locationProvider?() else { return }
         let annotation = store.addAnnotation(text: text, note: note, style: style, colorHex: colorHex, location: location)
+        history.record(.added(annotation))
         onDecorationRefresh?()
         dispatch { await $0.annotationUpserted(annotation) }
     }
 
     func addAnnotationFromSelection(style: ReaderAnnotationStyle, colorHex: String, note: String? = nil) {
+        markSelection(style: style, colorHex: colorHex, note: note, clearsSelection: true)
+    }
+
+    func selectionDidChange(_ selection: ReaderSelectionSnapshot?) {
+        var trigger: ReaderMarkupSelectionSettler.Trigger?
+        if isPenArmed {
+            trigger = .pen
+        } else if markupPreferences?().autoHighlightsSettledSelection == true {
+            trigger = .settled
+        }
+        settler.selectionChanged(selection, trigger: trigger)
+        if selection == nil { settledMark = nil }
+    }
+
+    func undo() {
+        guard let edit = history.popUndo() else { return }
+        if !perform(edit) { history.discardLastMove(wasUndo: true) }
+        onChange?()
+    }
+
+    func redo() {
+        guard let edit = history.popRedo() else { return }
+        if !perform(edit) { history.discardLastMove(wasUndo: false) }
+        onChange?()
+    }
+
+    private func markSettledSelection(_ selection: ReaderSelectionSnapshot, trigger: ReaderMarkupSelectionSettler.Trigger) {
+        guard contextProvider?()?.selection?.locatorJSON == selection.locatorJSON else { return }
+        // Extending a selection that was already marked replaces that mark instead of stacking a second one.
+        if let settledMark, settledMark.locatorJSON != selection.locatorJSON,
+            let stale = annotations.first(where: { $0.id == settledMark.annotationID })
+        {
+            self.settledMark = nil
+            store.removeAnnotation(stale)
+            history.forget(annotationID: stale.id)
+            dispatch { await $0.annotationRemoved(stale) }
+        }
+        let tool = markupPreferences?().tool ?? .standard
+        // A settled highlight keeps the selection so copy, define and the annotate bar still work on it.
+        markSelection(style: tool.style, colorHex: tool.colorHex, note: nil, clearsSelection: trigger == .pen)
+    }
+
+    private func markSelection(style: ReaderAnnotationStyle, colorHex: String, note: String?, clearsSelection: Bool) {
         guard let context = contextProvider?(), let selection = context.selection else { return }
         let text = selection.locator.text.highlight ?? ""
         guard !text.isEmpty else { return }
+
+        if let settledMark, settledMark.locatorJSON == selection.locatorJSON,
+            let existing = annotations.first(where: { $0.id == settledMark.annotationID })
+        {
+            updateAnnotation(existing, style: style, colorHex: colorHex, note: note)
+            if clearsSelection { clearSelection?() }
+            return
+        }
 
         let position =
             selection.locator.locations.totalProgression
@@ -124,9 +198,26 @@ final class ReaderAnnotationController {
                 chapterTitle: context.chapterTitle?.isEmpty == false ? context.chapterTitle : nil
             )
         )
+        history.record(.added(annotation))
+        if markupPreferences?().capturesSelectedVocabulary == true, Self.isVocabularyCandidate(text),
+            let entry = vocabEntryFromSelection()
+        {
+            saveVocab(entry)
+        }
         onDecorationRefresh?()
-        clearSelection?()
+        if clearsSelection {
+            settledMark = nil
+            clearSelection?()
+        } else {
+            settledMark = (annotation.id, selection.locatorJSON)
+        }
         dispatch { await $0.annotationUpserted(annotation) }
+    }
+
+    static func isVocabularyCandidate(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = trimmed.split(whereSeparator: \.isWhitespace)
+        return (1...3).contains(words.count) && trimmed.count <= 40 && trimmed.contains(where: \.isLetter)
     }
 
     func updateAnnotation(
@@ -137,6 +228,7 @@ final class ReaderAnnotationController {
         replaceNote: Bool = false
     ) {
         guard
+            let before = annotations.first(where: { $0.id == annotation.id }),
             let updated = store.updateAnnotation(
                 annotation,
                 style: style,
@@ -146,14 +238,58 @@ final class ReaderAnnotationController {
                 chapterTitle: contextProvider?()?.chapterTitle
             )
         else { return }
+        if (before.style, before.colorHex, before.note) != (updated.style, updated.colorHex, updated.note) {
+            history.record(.changed(before: before, after: updated))
+        }
         onDecorationRefresh?()
         dispatch { await $0.annotationUpserted(updated) }
     }
 
     func removeAnnotation(_ annotation: ReaderAnnotation) {
+        let removed = annotations.first(where: { $0.id == annotation.id }) ?? annotation
         store.removeAnnotation(annotation)
+        history.record(.removed(removed))
+        if editingAnnotation?.id == annotation.id { editingAnnotation = nil }
         onDecorationRefresh?()
         dispatch { await $0.annotationRemoved(annotation) }
+    }
+
+    /// Applies a history edit without recording it. Returns false when sync has since made the edit meaningless.
+    private func perform(_ edit: ReaderMarkupEdit) -> Bool {
+        switch edit {
+        case .added(let annotation):
+            guard !annotations.contains(where: { $0.id == annotation.id }) else { return false }
+            // The provider deleted its copy, so the restored mark must be created again rather than updated.
+            var restored = annotation
+            restored.remoteID = nil
+            restored.isRemotePlaceholder = false
+            restored.updatedAt = Date()
+            store.replace(bookmarks: bookmarks, annotations: annotations + [restored])
+            onDecorationRefresh?()
+            dispatch { await $0.annotationUpserted(restored) }
+        case .removed(let annotation):
+            guard let current = annotations.first(where: { $0.id == annotation.id }) else { return false }
+            store.removeAnnotation(current)
+            if editingAnnotation?.id == current.id { editingAnnotation = nil }
+            if settledMark?.annotationID == current.id { settledMark = nil }
+            onDecorationRefresh?()
+            dispatch { await $0.annotationRemoved(current) }
+        case .changed(_, let target):
+            guard let current = annotations.first(where: { $0.id == target.id }),
+                let updated = store.updateAnnotation(
+                    current,
+                    style: target.style,
+                    colorHex: target.colorHex,
+                    note: target.note,
+                    replaceNote: true,
+                    chapterTitle: nil
+                )
+            else { return false }
+            if editingAnnotation?.id == updated.id { editingAnnotation = updated }
+            onDecorationRefresh?()
+            dispatch { await $0.annotationUpserted(updated) }
+        }
+        return true
     }
 
     func vocabEntryFromSelection() -> VocabEntry? {
@@ -183,16 +319,18 @@ final class ReaderAnnotationController {
         )
     }
 
-    func saveVocab(_ entry: VocabEntry) {
-        Task { @MainActor in
-            await persistVocab(entry)
-            guard entry.definitionSnapshot?.isEmpty ?? true else { return }
-            if let definition = await defineWord(entry.word, entry.sourceLanguage) {
-                var hydrated = entry
-                hydrated.definitionSnapshot = definition
-                await persistVocab(hydrated)
+    @discardableResult
+    func saveVocab(_ entry: VocabEntry) -> Task<Void, Never> {
+        let write = Task { await persistVocab(entry) }
+        if entry.definitionSnapshot?.isEmpty ?? true {
+            Task {
+                await write.value
+                if let definition = await defineWord(entry.word, entry.sourceLanguage) {
+                    await fillDefinition(entry.id, definition)
+                }
             }
         }
+        return write
     }
 
     func syncNotebookEntriesIfNeeded() async {
@@ -203,6 +341,8 @@ final class ReaderAnnotationController {
         })
         apply(outcome)
     }
+
+    var highlightOpacity = 0.4
 
     var readiumDecorations: (annotations: [Decoration], noteIndicators: [Decoration]) {
         var decorations: [Decoration] = []
@@ -218,7 +358,10 @@ final class ReaderAnnotationController {
             let style: Decoration.Style
             switch annotation.style {
             case .highlight:
-                style = .highlight(tint: tint, isActive: false)
+                style = Decoration.Style(
+                    id: "enve-saved-highlight",
+                    config: Decoration.Style.HighlightConfig(tint: tint.withAlphaComponent(highlightOpacity), isActive: false)
+                )
             case .underline:
                 style = .underline(tint: tint, isActive: false)
             case .strikethrough:
@@ -286,6 +429,15 @@ final class ReaderAnnotationController {
 
     private static func makeDecorationTemplates() -> [Decoration.Style.Id: HTMLDecorationTemplate] {
         var templates = HTMLDecorationTemplate.defaultTemplates()
+        // Readium's default template replaces the tint alpha with a fixed value.
+        templates["enve-saved-highlight"] = HTMLDecorationTemplate(
+            layout: .boxes,
+            element: { decoration in
+                let config = decoration.style.config as? Decoration.Style.HighlightConfig
+                let tint = config?.tint ?? UIColor.systemYellow.withAlphaComponent(0.4)
+                return "<div style=\"background-color:\(tint.cssValue()) !important;border-radius:2px;\" />"
+            }
+        )
         templates["strikethrough"] = HTMLDecorationTemplate(
             layout: .boxes,
             element: { decoration in

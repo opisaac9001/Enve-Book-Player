@@ -1,7 +1,8 @@
 package com.enve.bookorbit
 
 import com.enve.bookorbit.api.BookOrbitApi
-import com.enve.bookorbit.dto.BookOrbitAudiobookAssetDto
+import com.enve.bookorbit.dto.BookOrbitAudiobookPlaybackStateDto
+import com.enve.bookorbit.dto.EnveReadingProgressRequest
 import com.enve.bookorbit.dto.BookOrbitAudiobookManifestDto
 import com.enve.bookorbit.dto.BookOrbitAudiobookPlaybackStateRequest
 import com.enve.bookorbit.dto.BookOrbitBookCardDto
@@ -16,6 +17,7 @@ import com.enve.bookorbit.dto.BookOrbitCollectionOrderItem
 import com.enve.bookorbit.dto.BookOrbitCollectionOrderRequest
 import com.enve.bookorbit.dto.BookOrbitCollectionRequest
 import com.enve.bookorbit.dto.BookOrbitCreateAnnotationRequest
+import com.enve.bookorbit.dto.BookOrbitCurrentlyReadingWidgetDto
 import com.enve.bookorbit.dto.BookOrbitFileDto
 import com.enve.bookorbit.dto.BookOrbitPaginationRequest
 import com.enve.bookorbit.dto.BookOrbitReadingSessionRequest
@@ -24,6 +26,10 @@ import com.enve.bookorbit.dto.BookOrbitRatingRequest
 import com.enve.bookorbit.dto.BookOrbitSort
 import com.enve.bookorbit.dto.BookOrbitStatusRequest
 import com.enve.bookorbit.dto.BookOrbitUpdateAnnotationRequest
+import com.enve.core.data.local.BookCacheDao
+import com.enve.core.data.local.BookExtrasDao
+import com.enve.core.data.local.decodeAudioTracks
+import com.enve.core.data.local.toBook
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.AnnotationMedia
 import com.enve.core.data.model.AudioTrack
@@ -37,7 +43,10 @@ import com.enve.core.data.model.ReaderAnnotation
 import com.enve.core.data.provider.ProviderMutationException
 import com.enve.core.data.provider.ProviderPlaybackSession
 import com.enve.core.data.provider.ProviderEbookResource
+import com.enve.core.data.remote.ConnectionScope
 import com.enve.core.reader.EpubBridgeCheckpointCodec
+import com.enve.core.reader.enveReadiumLocator
+import com.enve.core.data.sync.SupersededReadingProgress
 import com.enve.core.data.sync.SyncSnapshot
 import com.enve.core.data.sync.AcceptedAnnotation
 import com.enve.core.data.sync.AnnotationsPushResult
@@ -47,6 +56,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
 import javax.inject.Inject
@@ -77,16 +87,19 @@ class BookOrbitRepository @Inject constructor(
     private val api: BookOrbitApi,
     private val endpoints: BookOrbitEndpoints,
     private val serverSync: com.enve.core.data.local.ProfileServerSyncStore,
+    private val bookExtras: BookExtrasDao,
+    private val bookCache: BookCacheDao,
+    private val enveAudio: EnveAudioProgressWriter = EnveAudioProgressWriter(api),
 ) {
     suspend fun isCurrentUserAdmin(): Result<Boolean> = runSuspendCatching {
         val response = api.me()
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit account lookup failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} account lookup failed", response))
         response.body()?.isSuperuser == true
     }
 
     suspend fun getCollections(bookIds: List<Int> = emptyList()): Result<List<BookOrbitCollectionDto>> = runSuspendCatching {
         val response = api.collections(bookIds.takeIf { it.isNotEmpty() }?.distinct()?.joinToString(","))
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit collections failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} collections failed", response))
         response.body().orEmpty().sortedWith(compareBy<BookOrbitCollectionDto> { it.displayOrder }.thenBy { it.name.lowercase() })
     }
 
@@ -97,7 +110,7 @@ class BookOrbitRepository @Inject constructor(
         query: String? = null,
     ): Result<BookOrbitCollectionPage> = runSuspendCatching {
         val response = api.collectionBooks(collectionId, page.coerceAtLeast(0), size.coerceIn(1, 100), query?.takeIf { it.isNotBlank() })
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit collection books failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} collection books failed", response))
         val body = response.body() ?: BookOrbitBooksPageDto()
         BookOrbitCollectionPage(
             items = body.items.map { it.toBook(libraryId = null) },
@@ -137,31 +150,32 @@ class BookOrbitRepository @Inject constructor(
         request: suspend () -> Response<BookOrbitCollectionDto>,
     ): Result<BookOrbitCollectionDto> = runSuspendCatching {
         val response = request()
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit collection update failed", response))
-        response.body() ?: error("BookOrbit returned an empty collection response")
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} collection update failed", response))
+        response.body() ?: error("${currentSource().displayName} returned an empty collection response")
     }
 
     private suspend fun collectionUnitMutation(request: suspend () -> Response<Unit>): Result<Unit> = runSuspendCatching {
         val response = request()
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit collection update failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} collection update failed", response))
     }
 
     private suspend fun collectionMembershipMutation(
         request: suspend () -> Response<BookOrbitCollectionDto>,
     ): Result<Unit> = runSuspendCatching {
         val response = request()
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit collection update failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} collection update failed", response))
     }
 
     suspend fun getLibraries(): Result<List<Library>> = runSuspendCatching {
         val response = api.libraries()
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit libraries failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} libraries failed", response))
+        val connection = currentConnection()
         response.body().orEmpty().map {
             Library(
                 id = it.id.toString(),
                 name = it.name,
-                source = BookSource.BOOKORBIT,
-                connectionId = currentConnection()?.id,
+                source = connection.source,
+                connectionId = connection.id,
             )
         }
     }
@@ -174,25 +188,7 @@ class BookOrbitRepository @Inject constructor(
         val libId = libraryId?.toIntOrNull()
             ?: getLibraries().getOrThrow().firstOrNull()?.id?.toIntOrNull()
             ?: return@runSuspendCatching emptyList()
-        val requestedSize = size.coerceAtLeast(1)
-        val requestedStart = page.coerceAtLeast(0).toLong() * requestedSize.toLong()
-        val maxReachable = (SERVER_PAGE_CEILING + 1L) * SERVER_PAGE_SIZE
-        if (requestedStart >= maxReachable) return@runSuspendCatching emptyList()
-
-        val firstServerPage = (requestedStart / SERVER_PAGE_SIZE).toInt()
-        val requestedEnd = requestedStart + requestedSize
-        val lastServerPage = ((requestedEnd - 1L) / SERVER_PAGE_SIZE).toInt().coerceAtMost(SERVER_PAGE_CEILING)
-        val cards = mutableListOf<BookOrbitBookCardDto>()
-
-        for (serverPage in firstServerPage..lastServerPage) {
-            val dto = fetchBooksPage(libId, serverPage, SERVER_PAGE_SIZE)
-            cards += dto.items
-            if (dto.items.size < SERVER_PAGE_SIZE || (serverPage + 1) * SERVER_PAGE_SIZE >= dto.total) break
-        }
-
-        val dropCount = (requestedStart - firstServerPage.toLong() * SERVER_PAGE_SIZE).toInt()
-        cards.drop(dropCount)
-            .take(requestedSize)
+        api.libraryBookCards(currentSource(), libId, page, size)
             .map { it.toBook(libraryId = libId.toString()) }
     }
 
@@ -204,72 +200,103 @@ class BookOrbitRepository @Inject constructor(
                 pagination = BookOrbitPaginationRequest(page = 0, size = finalLimit),
                 sort = listOf(BookOrbitSort("addedAt", "desc")),
             ))
-            if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit recent books failed", response))
+            if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} recent books failed", response))
             response.body()?.items.orEmpty().map { it.toBook(library.id) }
         }.sortedByDescending { it.addedOn }.take(finalLimit)
     }
 
     suspend fun getContinueListening(): Result<List<Book>> =
-        getCurrentlyReadingBooks(ContinueKind.LISTENING)
+        getCurrentlyReadingBooks(ContinueKind.LISTENING).map { it.books }
 
     suspend fun getContinueReading(): Result<List<Book>> =
-        getCurrentlyReadingBooks(ContinueKind.READING)
+        getCurrentlyReadingBooks(ContinueKind.READING).map { it.books }
+
+    internal suspend fun getContinueFeed(): Result<LibraryContinueFeed> = getCurrentlyReadingBooks(null)
+
+    private suspend fun currentlyReading(): BookOrbitCurrentlyReadingWidgetDto {
+        if (currentSource() == BookSource.ENVE_LIBRARY) {
+            val hearth = api.hearth()
+            if (hearth.isSuccessful) {
+                hearth.body()?.currentlyReading?.let { return it }
+            } else if (hearth.code() != 404) {
+                error(bookOrbitHttpMessage("Enve Library dashboard failed", hearth))
+            }
+        }
+        val response = api.currentlyReading()
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} currently-reading failed", response))
+        return BookOrbitCurrentlyReadingWidgetDto(books = response.body()?.books.orEmpty())
+    }
 
     private suspend fun getCurrentlyReadingBooks(
-        kind: ContinueKind,
-    ): Result<List<Book>> = runSuspendCatching {
-        val response = api.currentlyReading()
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit currently-reading failed", response))
-        coroutineScope {
-            response.body()?.books.orEmpty()
-                .mapIndexed { index, item ->
-                    async {
-                        val book = getBook(item.bookId.toString(), null).getOrNull() ?: return@async null
-                        val listening = item.fileFormat?.let(::isAudio) ?: (book.mediaType == AppMediaType.AUDIOBOOK)
-                        if ((kind == ContinueKind.LISTENING) != listening) return@async null
-                        val ebookFileId = if (listening) null else primaryEbookFileId(book.id)
-                        if (!listening && item.fileId != null && item.fileId != ebookFileId) return@async null
-                        val exact = if (listening) {
-                            runSuspendCatching { fetchDirectAudiobookProgress(book) }.getOrNull()
-                        } else {
-                            runSuspendCatching {
-                                ebookFileId?.let { fetchDirectEbookProgress(it) }
-                            }.getOrNull()
-                        }
-                        val widgetProgress = ((item.progress ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
-                        val progress = exact?.percentage ?: widgetProgress
-                        if (progress !in 0.001f..0.999f) return@async null
-                        val updatedAt = exact?.updatedAt ?: 0L
-                        val resolved = if (listening) {
-                            val current = exact?.positionMs?.div(1000L)
-                                ?: if (book.duration > 0L) (book.duration * progress).roundToLong() else 1L
-                            book.copy(currentTime = current, readProgress = progress, lastReadTime = updatedAt)
-                        } else {
-                            book.copy(
-                                mediaType = AppMediaType.EBOOK,
-                                duration = 0L,
-                                currentTime = 0L,
-                                epubProgress = progress,
-                                readProgress = progress,
-                                epubLocator = exact?.locatorJson ?: book.epubLocator,
-                                lastReadTime = updatedAt,
-                            )
-                        }
-                        IndexedValue(index, resolved)
+        kind: ContinueKind?,
+    ): Result<LibraryContinueFeed> = runSuspendCatching {
+        val connection = currentConnection()
+        val widget = currentlyReading()
+        val native = connection.source == BookSource.ENVE_LIBRARY
+        val resets = if (native && kind == null) widget.progressResets() else emptyList()
+        val keys = widget.books.filter { native && (it.positions.isNotEmpty() || it.audioPosition != null) }
+            .map { "${connection.id}:${it.bookId}" }.distinct()
+        val known = keys.chunked(500).flatMap { bookCache.getByCacheKeys(it) }
+            .filter { it.connectionId == connection.id && it.source == connection.source.name }
+            .associateBy { it.cacheKey }
+        val resetKeys = resets.filter { it.resetTracks.isNotEmpty() }.map { "${connection.id}:${it.bookId}" }
+        val tracks = (keys + resetKeys).distinct().chunked(500).flatMap { bookExtras.getByCacheKeys(it) }
+            .associate { it.cacheKey to it.decodeAudioTracks() }
+        val rows = coroutineScope {
+            widget.books.map { item ->
+                async {
+                    val exact = item.positions.isNotEmpty() || item.audioPosition != null
+                    val audio = item.fileFormat?.let(::isAudio)
+                    if (!exact && kind != null && audio != null && (kind == ContinueKind.LISTENING) != audio) {
+                        return@async LibraryContinueFeed()
                     }
+                    val key = "${connection.id}:${item.bookId}"
+                    val cached = tracks[key].orEmpty()
+                    val stored = known[key]?.toBook()
+                    if (stored != null) {
+                        val selected = bookOrbitActiveEpubFileId(stored.epubLocator)
+                        val sameText = item.positions.isEmpty() || (selected != null && item.positions.any { it.fileId == selected })
+                        val track = item.audioPosition?.currentFileId ?: item.audioFile?.id
+                        val sameAudio = item.audioPosition == null || (stored.mediaType == AppMediaType.AUDIOBOOK &&
+                            track != null && cached.any { it.fileId == track.toString() })
+                        if (sameText && sameAudio) {
+                            return@async item.continueFeed(stored.copy(audioTracks = cached), selected)
+                        }
+                    }
+                    val detail = runSuspendCatching { bookDetail(item.bookId) }.getOrNull() ?: return@async LibraryContinueFeed()
+                    val book = detail.toBook(null)
+                    val ebookFileId = preferredBookOrbitEbook(detail.files)?.id
+                    if (exact) return@async item.continueFeed(book, ebookFileId, cached)
+                    val listening = audio ?: (book.mediaType == AppMediaType.AUDIOBOOK)
+                    if (listening && !item.matchesAudioTrack(book, cached)) return@async LibraryContinueFeed()
+                    if (kind != null && (kind == ContinueKind.LISTENING) != listening) return@async LibraryContinueFeed()
+                    if (!listening && item.fileId != null && item.fileId != ebookFileId) return@async LibraryContinueFeed()
+                    val snapshot = runSuspendCatching {
+                        if (listening) fetchDirectAudiobookProgress(book) else ebookFileId?.let { fetchDirectEbookProgress(it) }
+                    }.getOrNull()
+                    val fallback = item.progress?.takeUnless { book.source == BookSource.ENVE_LIBRARY && book.hasAudio && book.hasEbook }
+                    LibraryContinueFeed(listOfNotNull(book.resumeAt(listening, snapshot, fallback)))
                 }
-                .awaitAll()
-                .filterNotNull()
-                .sortedWith(compareByDescending<IndexedValue<Book>> { it.value.lastReadTime }.thenBy { it.index })
-                .map(IndexedValue<Book>::value)
+            }.awaitAll()
         }
+        val books = rows.flatMap { it.books }.filter {
+            kind == null || (kind == ContinueKind.LISTENING) == (it.mediaType == AppMediaType.AUDIOBOOK)
+        }.sortedByDescending { it.lastReadTime }
+        val updates = if (native && kind == null) {
+            resets.filter { it.matchesTracks(tracks["${connection.id}:${it.bookId}"].orEmpty()) } + rows.flatMap { it.updates }
+        } else emptyList()
+        LibraryContinueFeed(books, updates)
     }
 
     suspend fun getBook(bookId: String, fallbackLibraryId: String?): Result<Book> = runSuspendCatching {
-        val id = bookId.toIntOrNull() ?: error("Invalid BookOrbit book id")
+        val id = bookId.toIntOrNull() ?: error("Invalid book id")
+        bookDetail(id).toBook(fallbackLibraryId)
+    }
+
+    private suspend fun bookDetail(id: Int): BookOrbitBookDetailDto {
         val response = api.book(id)
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit book detail failed", response))
-        response.body()?.toBook(fallbackLibraryId) ?: error("BookOrbit returned an empty book detail")
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} book detail failed", response))
+        return response.body() ?: error("${currentSource().displayName} returned an empty book detail")
     }
 
     suspend fun getAudioTracks(book: Book): Result<List<AudioTrack>> = runSuspendCatching {
@@ -279,9 +306,9 @@ class BookOrbitRepository @Inject constructor(
     suspend fun startPlaybackSession(book: Book): Result<ProviderPlaybackSession> = runSuspendCatching {
         val detailed = getBook(book.id, book.libraryId).getOrElse { book }
         val (tracks, manifest) = audiobookTracks(detailed)
-        if (tracks.isEmpty()) error("BookOrbit returned no playable audio tracks")
+        if (tracks.isEmpty()) error("${currentSource().displayName} returned no playable audio tracks")
         ProviderPlaybackSession(
-            sessionId = "bookorbit:${book.id}",
+            sessionId = "${book.source.name.lowercase()}:${book.id}",
             audioTracks = tracks,
             chapters = makeChapters(manifest.chapters, manifest.totalDurationMs / 1000L)
                 .ifEmpty { synthesizeChapters(tracks, manifest.totalDurationMs / 1000L) },
@@ -295,29 +322,46 @@ class BookOrbitRepository @Inject constructor(
     ): Result<Unit> = runSuspendCatching {
         val syncStartedAt = System.currentTimeMillis()
         if (!serverSync.isEnabled) return@runSuspendCatching
-        val bookId = book.id.toIntOrNull() ?: return@runSuspendCatching
-        val manifest = fetchAudiobookManifest(bookId)
-        val assets = manifest.assets.sortedBy { it.sequence }
-        val (asset, localPositionMs) = assetAndOffset(assets, currentTimeSec * 1000L)
-        val selected = asset ?: return@runSuspendCatching
-        val current = api.audiobookPlaybackState(bookId).let { response ->
-            if (response.code() == 404 || response.code() == 204) null
-            else if (response.isSuccessful) response.body()
-            else error(bookOrbitHttpMessage("BookOrbit audio progress pull failed", response))
+        if (book.source == BookSource.ENVE_LIBRARY) {
+            val scope = ConnectionScope.getConnectionId()
+            val id = book.connectionId ?: scope ?: error("Missing library connection")
+            check(scope == null || scope == id) { "Library connection changed" }
+            return@runSuspendCatching withContext(ConnectionScope.asContextElement(id)) {
+                val connection = currentConnection()
+                enveAudio.write(connection, book, currentTimeSec * 1000L, syncStartedAt) {
+                    serverSync.accepts(syncStartedAt) && endpoints.currentConnection() == connection
+                }
+            }
         }
-        if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
-        val response = api.updateAudiobookPlaybackState(
-            bookId = bookId,
-            request = BookOrbitAudiobookPlaybackStateRequest(
-                assetId = selected.assetId,
-                positionMs = localPositionMs,
-                capturedAt = Instant.now().toString(),
-                operationId = UUID.randomUUID().toString(),
-                baseRevision = current?.revision ?: 0,
-                manifestRevision = manifest.revision,
-            ),
-        )
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit audio progress sync failed", response))
+        val bookId = book.id.toIntOrNull() ?: error("Invalid book id")
+        val manifest = fetchAudiobookManifest(bookId)
+        val selected = manifest.assetAt(currentTimeSec * 1000L)
+        val capturedAt = book.lastReadTime.takeIf { it > 0L } ?: syncStartedAt
+        val operationId = UUID.randomUUID().toString()
+        repeat(2) { attempt ->
+            val current = playbackState(api.audiobookPlaybackState(bookId))
+            val remoteAt = bookOrbitDateMillis(current?.capturedAt)
+            if (current != null && remoteAt != null && remoteAt >= capturedAt) {
+                if (current.assetId == selected.assetId && current.positionMs == selected.positionMs) return@runSuspendCatching
+                error("A newer listening position is available on the server")
+            }
+            if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
+            val response = api.updateLegacyAudiobookPlaybackState(
+                bookId = bookId,
+                request = BookOrbitAudiobookPlaybackStateRequest(
+                    assetId = selected.assetId,
+                    positionMs = selected.positionMs,
+                    capturedAt = Instant.ofEpochMilli(capturedAt).toString(),
+                    operationId = operationId,
+                    baseRevision = current?.revision ?: 0,
+                    manifestRevision = manifest.revision,
+                ),
+            )
+            if (response.isSuccessful) return@runSuspendCatching
+            if (response.code() != 409 || attempt > 0) {
+                error(bookOrbitHttpMessage("${currentSource().displayName} audio progress sync failed", response))
+            }
+        }
     }
 
     suspend fun fetchAudiobookProgress(book: Book): Result<SyncSnapshot?> = runSuspendCatching {
@@ -325,43 +369,44 @@ class BookOrbitRepository @Inject constructor(
         fetchDirectAudiobookProgress(book) ?: fetchCurrentlyReadingAudiobookProgress(book)
     }
 
+    private fun playbackState(response: Response<BookOrbitAudiobookPlaybackStateDto>): BookOrbitAudiobookPlaybackStateDto? {
+        if (response.code() == 404 || response.code() == 204) return null
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} audio progress pull failed", response))
+        return response.body()
+    }
+
     private suspend fun fetchDirectAudiobookProgress(book: Book): SyncSnapshot? {
         val bookId = book.id.toIntOrNull() ?: return null
         val response = api.audiobookPlaybackState(bookId)
-        if (response.code() == 404 || response.code() == 204) return null
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit audio progress pull failed", response))
-        val dto = response.body() ?: return null
+        if (book.source == BookSource.ENVE_LIBRARY && response.code() == 204) {
+            val connection = currentConnection()
+            check(connection.source == book.source && (book.connectionId == null || book.connectionId == connection.id)) {
+                "Library connection changed"
+            }
+            val header = response.headers().values("X-Enve-Playback-Reset-At").singleOrNull() ?: return null
+            val resetAt = runCatching { Instant.parse(header).toEpochMilli() }.getOrNull()?.takeIf { it > 0L } ?: return null
+            return SyncSnapshot(
+                percentage = 0f, positionMs = 0L, updatedAt = resetAt, source = book.source.displayName, isReset = true,
+            )
+        }
+        val state = playbackState(response) ?: return null
         val manifest = fetchAudiobookManifest(bookId)
-        val assets = manifest.assets.sortedBy { it.sequence }
-        val trackIndex = assets.indexOfFirst { it.assetId == dto.assetId }
-        if (trackIndex < 0) return null
-        val globalMs = assets.take(trackIndex).sumOf { it.durationMs ?: 0L } + dto.positionMs.coerceAtLeast(0L)
-        val percentage = ((dto.percentage ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
-        val durationMs = manifest.totalDurationMs.takeIf { it > 0L } ?: assets.sumOf { it.durationMs ?: 0L }
-        return SyncSnapshot(
-            percentage = if (percentage > 0.001f || durationMs <= 0L) {
-                percentage
-            } else {
-                (globalMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-            },
-            positionMs = globalMs,
-            locatorJson = null,
-            updatedAt = null,
-            source = BookSource.BOOKORBIT.displayName,
-        )
+        val resolved = if (book.source == BookSource.ENVE_LIBRARY) manifest.withKnownDurations(book.audioTracks) else manifest
+        return resolved.snapshot(state, book.source)
     }
 
     private suspend fun fetchAudiobookManifest(bookId: Int): BookOrbitAudiobookManifestDto {
         val response = api.audiobookManifest(bookId)
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit audiobook manifest failed", response))
-        return response.body() ?: error("BookOrbit returned an empty audiobook manifest")
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} audiobook manifest failed", response))
+        return response.body() ?: error("${currentSource().displayName} returned an empty audiobook manifest")
     }
 
     private suspend fun audiobookTracks(book: Book): Pair<List<AudioTrack>, BookOrbitAudiobookManifestDto> {
-        val bookId = book.id.toIntOrNull() ?: error("Invalid BookOrbit book id")
-        val manifest = fetchAudiobookManifest(bookId)
-        var offsetMs = 0L
+        val bookId = book.id.toIntOrNull() ?: error("Invalid book id")
         val sourceTracks = book.audioTracks
+        val remote = fetchAudiobookManifest(bookId)
+        val manifest = if (book.source == BookSource.ENVE_LIBRARY) remote.withKnownDurations(sourceTracks) else remote
+        var offsetMs = 0L
         val tracks = manifest.assets.sortedBy { it.sequence }.mapIndexed { index, asset ->
             val durationMs = (asset.durationMs ?: 0L).coerceAtLeast(0L)
             AudioTrack(
@@ -379,26 +424,14 @@ class BookOrbitRepository @Inject constructor(
         return tracks to manifest
     }
 
-    private fun assetAndOffset(
-        assets: List<BookOrbitAudiobookAssetDto>,
-        globalPositionMs: Long,
-    ): Pair<BookOrbitAudiobookAssetDto?, Long> {
-        var elapsed = 0L
-        assets.forEachIndexed { index, asset ->
-            val duration = (asset.durationMs ?: 0L).coerceAtLeast(0L)
-            if (globalPositionMs < elapsed + duration || index == assets.lastIndex) {
-                return asset to (globalPositionMs - elapsed).coerceIn(0L, duration.takeIf { it > 0L } ?: Long.MAX_VALUE)
-            }
-            elapsed += duration
-        }
-        return null to globalPositionMs.coerceAtLeast(0L)
-    }
-
     private suspend fun fetchCurrentlyReadingAudiobookProgress(book: Book): SyncSnapshot? {
         val bookId = book.id.toIntOrNull() ?: return null
-        val response = api.currentlyReading()
-        if (!response.isSuccessful) return null
-        val entry = response.body()?.books.orEmpty().firstOrNull { it.bookId == bookId } ?: return null
+        val entry = currentlyReading().books.firstOrNull { it.bookId == bookId } ?: return null
+        if (book.source == BookSource.ENVE_LIBRARY &&
+            !entry.matchesAudioTrack(book, bookExtras.get(book.uniqueKey)?.decodeAudioTracks().orEmpty())
+        ) return null
+        entry.audioPosition?.snapshot()?.let { return it }
+        if (entry.positions.isNotEmpty() || entry.audioPosition != null || (book.source == BookSource.ENVE_LIBRARY && book.hasEbook)) return null
         val isListening = entry.fileFormat?.let(::isAudio) ?: (book.mediaType == AppMediaType.AUDIOBOOK)
         if (!isListening) return null
         return progressSnapshotFromPercentage(
@@ -425,7 +458,7 @@ class BookOrbitRepository @Inject constructor(
             },
             locatorJson = null,
             updatedAt = updatedAt,
-            source = BookSource.BOOKORBIT.displayName,
+            source = currentSource().displayName,
         )
     }
 
@@ -433,20 +466,40 @@ class BookOrbitRepository @Inject constructor(
         bookId: String,
         percentage: Float,
         locator: String?,
+        page: Int? = null,
+        observedAt: Long = System.currentTimeMillis(),
     ): Result<Unit> = runSuspendCatching {
         val syncStartedAt = System.currentTimeMillis()
         if (!serverSync.isEnabled) return@runSuspendCatching
+        if (currentSource() == BookSource.ENVE_LIBRARY) {
+            val file = enveReadingFile(bookDetail(bookId.toInt()).files, locator)
+                ?: error("Open this edition online before syncing its position")
+            val write = file.readingWrite(percentage, locator, page, observedAt)
+            if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
+            val response = api.saveReadingProgress(EnveReadingProgressRequest(listOf(write)))
+            val result = bookOrbitBody("Enve Library reading progress sync failed", response).results.single()
+            check(result.fileId == file.id && result.progress.fileId == file.id) { "Unexpected reading edition" }
+            if (result.status == "superseded") {
+                throw SupersededReadingProgress(file.id.toString(), result.progress.authoritativeSnapshot())
+            }
+            check(result.status == "saved") { "Unexpected reading progress result" }
+            return@runSuspendCatching
+        }
         val fileId = ebookFileIdForWrite(bookId, locator)
         if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
         val response = api.updateEbookProgress(
             fileId = fileId,
             request = bookOrbitEbookProgressRequest(percentage, locator),
         )
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit ebook progress sync failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} ebook progress sync failed", response))
     }
 
     suspend fun fetchEbookProgress(book: Book): Result<SyncSnapshot?> = runSuspendCatching {
         if (!serverSync.isEnabled) return@runSuspendCatching null
+        if (book.source == BookSource.ENVE_LIBRARY) {
+            val file = enveReadingFile(bookDetail(book.id.toInt()).files, book.epubLocator) ?: return@runSuspendCatching null
+            return@runSuspendCatching fetchDirectEbookProgress(file.id)
+        }
         val checkpoint = EpubBridgeCheckpointCodec.decode(book.epubLocator)
         val fileId = bookOrbitActiveEpubFileId(book.epubLocator)
             ?: (if (checkpoint == null) primaryEbookFileId(book.id) else null)
@@ -455,16 +508,20 @@ class BookOrbitRepository @Inject constructor(
     }
 
     private suspend fun fetchDirectEbookProgress(fileId: Int): SyncSnapshot? {
+        if (currentSource() == BookSource.ENVE_LIBRARY) {
+            val entries = bookOrbitBody("Enve Library reading progress pull failed", api.readingProgress(fileId))
+            return entries.items.singleOrNull { it.fileId == fileId }?.snapshot()
+        }
         val response = api.ebookProgress(fileId)
         if (response.code() == 404 || response.code() == 204) return null
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit ebook progress pull failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} ebook progress pull failed", response))
         val dto = response.body() ?: return null
-        return dto.toEbookSnapshot(fileId)
+        return dto.toEbookSnapshot(fileId)?.copy(source = currentSource().displayName)
     }
 
     suspend fun updateBookStatus(bookId: String, status: String): Result<Unit> = runSuspendCatching {
         if (!serverSync.isEnabled) return@runSuspendCatching
-        val id = bookId.toIntOrNull() ?: error("Invalid BookOrbit book id")
+        val id = bookId.toIntOrNull() ?: error("Invalid book id")
         val mapped = when (status.uppercase()) {
             "READ", "COMPLETED" -> "read"
             "IN_PROGRESS", "READING" -> "reading"
@@ -477,16 +534,13 @@ class BookOrbitRepository @Inject constructor(
         }
         val response = api.updateStatus(id, BookOrbitStatusRequest(mapped))
         if (!response.isSuccessful) {
-            throw ProviderMutationException(response.code(), bookOrbitHttpMessage("BookOrbit read status update failed", response))
+            throw ProviderMutationException(response.code(), bookOrbitHttpMessage("${currentSource().displayName} read status update failed", response))
         }
     }
 
     suspend fun updatePersonalRating(bookId: String, rating: Int): Result<Unit> = runSuspendCatching {
-        val id = bookId.toIntOrNull() ?: error("Invalid BookOrbit book id")
-        val response = api.updateRating(id, BookOrbitRatingRequest(rating.coerceIn(1, 5)))
-        if (!response.isSuccessful) {
-            throw ProviderMutationException(response.code(), bookOrbitHttpMessage("BookOrbit rating update failed", response))
-        }
+        val id = bookId.toIntOrNull() ?: error("Invalid book id")
+        api.saveRating(currentSource(), id, rating)
     }
 
     suspend fun pushAnnotations(
@@ -498,7 +552,7 @@ class BookOrbitRepository @Inject constructor(
         book: Book,
         annotations: List<ReaderAnnotation>,
     ): AnnotationsPushResult {
-        val bookId = book.id.toIntOrNull() ?: error("Invalid BookOrbit book id")
+        val bookId = book.id.toIntOrNull() ?: error("Invalid book id")
         val accepted = mutableListOf<AcceptedAnnotation>()
         val rejected = mutableListOf<RejectedAnnotation>()
 
@@ -508,22 +562,25 @@ class BookOrbitRepository @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                rejected += RejectedAnnotation(annotation.id, t.message ?: "BookOrbit reader-artifact sync failed")
+                rejected += RejectedAnnotation(annotation.id, t.message ?: "${currentSource().displayName} reader-artifact sync failed")
             }
         }
 
         for (annotation in annotations) {
-            when (annotation.bookOrbitArtifactPush()) {
+            when (annotation.bookOrbitArtifactPush(book.source.name.lowercase())) {
                 BookOrbitArtifactPush.FOREIGN ->
                     rejected += RejectedAnnotation(annotation.id, "Reader artifact belongs to another provider")
                 BookOrbitArtifactPush.UNSUPPORTED ->
-                    rejected += RejectedAnnotation(annotation.id, "BookOrbit cannot store this reader artifact")
+                    rejected += RejectedAnnotation(annotation.id, "${currentSource().displayName} cannot store this reader artifact")
                 BookOrbitArtifactPush.DELETE -> attempt(annotation) {
                     annotation.serverId?.let { deleteRemoteArtifact(bookId, it) }
                     AcceptedAnnotation(annotation.id, annotation.serverId)
                 }
-                BookOrbitArtifactPush.BOOKMARK -> attempt(annotation) { pushBookmark(bookId, annotation) }
-                BookOrbitArtifactPush.CREATE_HIGHLIGHT -> attempt(annotation) { createHighlight(bookId, annotation) }
+                BookOrbitArtifactPush.BOOKMARK -> attempt(annotation) {
+                    if (book.source == BookSource.ENVE_LIBRARY) api.saveEnveBookmark(book, annotation)
+                    else pushBookmark(bookId, annotation)
+                }
+                BookOrbitArtifactPush.CREATE_HIGHLIGHT -> attempt(annotation) { createHighlight(book, annotation) }
                 BookOrbitArtifactPush.UPDATE_HIGHLIGHT -> attempt(annotation) { updateHighlight(bookId, annotation) }
             }
         }
@@ -541,16 +598,19 @@ class BookOrbitRepository @Inject constructor(
                 positionSeconds = annotation.audioPositionMs?.div(1_000.0),
             ),
         )
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit bookmark sync failed", response))
-        val remote = response.body() ?: error("BookOrbit returned an empty bookmark response")
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} bookmark sync failed", response))
+        val remote = response.body() ?: error("${currentSource().displayName} returned an empty bookmark response")
         return AcceptedAnnotation(annotation.id, "bookmark:${remote.id}")
     }
 
-    private suspend fun createHighlight(bookId: Int, annotation: ReaderAnnotation): AcceptedAnnotation {
+    private suspend fun createHighlight(book: Book, annotation: ReaderAnnotation): AcceptedAnnotation {
+        val native = book.source == BookSource.ENVE_LIBRARY
         val response = api.createAnnotation(
-            bookId,
+            book.id.toInt(),
             BookOrbitCreateAnnotationRequest(
-                cfi = annotation.bookOrbitCfi()!!,
+                bookFileId = if (native) requireNotNull(bookOrbitActiveEpubFileId(book.epubLocator)) else null,
+                locator = if (native) requireNotNull(enveReadiumLocator(annotation.locatorJson)) else null,
+                cfi = if (native) null else requireNotNull(annotation.bookOrbitCfi()),
                 text = annotation.selectedText,
                 color = annotation.colorHex,
                 style = annotation.bookOrbitStyle(),
@@ -558,8 +618,8 @@ class BookOrbitRepository @Inject constructor(
                 chapterTitle = annotation.chapterId,
             ),
         )
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit annotation sync failed", response))
-        val remote = response.body() ?: error("BookOrbit returned an empty annotation response")
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} annotation sync failed", response))
+        val remote = response.body() ?: error("${currentSource().displayName} returned an empty annotation response")
         return AcceptedAnnotation(annotation.id, remote.id.toString())
     }
 
@@ -573,25 +633,35 @@ class BookOrbitRepository @Inject constructor(
                 style = annotation.bookOrbitStyle(),
             ),
         )
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit annotation sync failed", response))
-        val remote = response.body() ?: error("BookOrbit returned an empty annotation response")
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} annotation sync failed", response))
+        val remote = response.body() ?: error("${currentSource().displayName} returned an empty annotation response")
         return AcceptedAnnotation(annotation.id, remote.id.toString())
     }
 
     suspend fun fetchAnnotations(book: Book): Result<List<ReaderAnnotation>> = runSuspendCatching {
-        val bookId = book.id.toIntOrNull() ?: error("Invalid BookOrbit book id")
+        val bookId = book.id.toIntOrNull() ?: error("Invalid book id")
         coroutineScope {
-            val annotations = async { api.annotations(bookId) }
-            val bookmarks = async { api.bookmarks(bookId) }
-            val annotationRows = bookOrbitOptionalRows("BookOrbit annotations failed", annotations.await())
-            val bookmarkRows = bookOrbitOptionalRows("BookOrbit bookmarks failed", bookmarks.await())
-            annotationRows.mapNotNull { it.toReaderAnnotationOrNull(book.id) } +
-                bookmarkRows.mapNotNull { it.toReaderAnnotationOrNull(book.id) }
+            val native = book.source == BookSource.ENVE_LIBRARY
+            val readerFileId = bookOrbitActiveEpubFileId(book.epubLocator).takeIf { native }
+            val annotations = async { api.annotations(bookId, readerFileId) }
+            val bookmarks = async { api.bookmarks(bookId, readerFileId) }
+            val audio = if (native && (book.hasAudio || book.mediaType == AppMediaType.AUDIOBOOK)) async {
+                bookOrbitBody("Enve Library audio bookmarks failed", api.audioBookmarks(bookId))
+                    .filter { it.bookId == bookId }
+                    .map { it.toReaderAnnotation() }
+            } else null
+            val annotationRows = if (native) bookOrbitBody("Enve Library annotations failed", annotations.await())
+                else bookOrbitOptionalRows("BookOrbit annotations failed", annotations.await())
+            val bookmarkRows = if (native) bookOrbitBody("Enve Library bookmarks failed", bookmarks.await())
+                else bookOrbitOptionalRows("BookOrbit bookmarks failed", bookmarks.await())
+            annotationRows.mapNotNull { it.toReaderAnnotationOrNull(book.id, book.source.name.lowercase()) } +
+                bookmarkRows.mapNotNull { it.toReaderAnnotationOrNull(book.id, book.source.name.lowercase()) } +
+                audio?.await().orEmpty()
         }
     }
 
     suspend fun deleteRemoteAnnotation(book: Book, serverId: String): Result<Unit> = runSuspendCatching {
-        val bookId = book.id.toIntOrNull() ?: error("Invalid BookOrbit book id")
+        val bookId = book.id.toIntOrNull() ?: error("Invalid book id")
         deleteRemoteArtifact(bookId, serverId)
     }
 
@@ -614,12 +684,18 @@ class BookOrbitRepository @Inject constructor(
                 ebookFileIdForWrite(book.id, book.epubLocator)
             positionSec != null -> currentFileAndOffset(detailed, positionSec).first
             else -> detailed.audioTracks.firstOrNull()?.fileId?.toIntOrNull()
-        } ?: error("BookOrbit reading-session file unavailable")
+        } ?: error("${currentSource().displayName} reading-session file unavailable")
         if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
         val response = api.saveReadingSession(
             fileId,
             BookOrbitReadingSessionRequest(
                 sessionId = "enve-${sessionId}".take(64),
+                source = "android".takeIf { book.source == BookSource.ENVE_LIBRARY },
+                sessionType = when {
+                    book.source != BookSource.ENVE_LIBRARY -> null
+                    book.mediaType == AppMediaType.AUDIOBOOK -> "listen"
+                    else -> "read"
+                },
                 startedAt = startedAt.toString(),
                 endedAt = endedAt.toString(),
                 durationSeconds = durationSeconds,
@@ -627,19 +703,19 @@ class BookOrbitRepository @Inject constructor(
                 endProgress = endProgress?.times(100.0)?.coerceIn(0.0, 100.0),
             ),
         )
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit reading-session sync failed", response))
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} reading-session sync failed", response))
     }
 
     suspend fun fetchReadingSessions(book: Book): Result<List<BookOrbitReadingSessionRecord>> = runSuspendCatching {
         val syncStartedAt = System.currentTimeMillis()
         if (!serverSync.isEnabled) return@runSuspendCatching emptyList()
-        val bookId = book.id.toIntOrNull() ?: error("Invalid BookOrbit book id")
+        val bookId = book.id.toIntOrNull() ?: error("Invalid book id")
         val records = mutableListOf<BookOrbitReadingSessionRecord>()
         var page = 1
         while (true) {
             if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching emptyList()
             val response = api.readingSessions(bookId, page = page, pageSize = 100)
-            if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit reading sessions failed", response))
+            if (!response.isSuccessful) error(bookOrbitHttpMessage("${currentSource().displayName} reading sessions failed", response))
             val body = response.body() ?: break
             records += body.items.mapNotNull { it.toRecord(book.mediaType) }
             if (records.size >= body.total || body.items.isEmpty()) break
@@ -670,27 +746,14 @@ class BookOrbitRepository @Inject constructor(
     private fun audiobookAssetUrl(bookId: String, assetId: String): String =
         "${apiBaseUrl()}/audiobooks/$bookId/assets/$assetId/content"
 
-    fun invalidateCaches() = Unit
+    fun invalidateCaches() = enveAudio.invalidate()
 
-    private suspend fun fetchBooksPage(
-        libraryId: Int,
-        page: Int,
-        size: Int,
-    ): BookOrbitBooksPageDto {
-        val response = api.books(
-            libraryId = libraryId,
-            request = BookOrbitBooksPageRequest(
-                pagination = BookOrbitPaginationRequest(page = page, size = size),
-                sort = listOf(BookOrbitSort("addedAt", "asc")),
-            ),
-        )
-        if (!response.isSuccessful) error(bookOrbitHttpMessage("BookOrbit books failed", response))
-        return response.body() ?: BookOrbitBooksPageDto()
-    }
+    internal fun clearEnvePlayback(connectionId: String) = enveAudio.invalidate(connectionId)
 
     internal fun book(card: BookOrbitBookCardDto): Book = card.toBook(libraryId = null)
 
     private fun BookOrbitBookCardDto.toBook(libraryId: String?): Book {
+        val connection = currentConnection()
         val audioFiles = files.filter { it.isContent && it.isAudio }
         val ebookFiles = files.filter { it.isContent && it.isReadable }
         val ebookFile = preferredBookOrbitEbook(files)
@@ -711,7 +774,7 @@ class BookOrbitRepository @Inject constructor(
             narrator = narrators.joinToString(", ").ifBlank { null },
             coverUrl = if (hasCover == true) coverUrl(id) else null,
             duration = 0L,
-            source = BookSource.BOOKORBIT,
+            source = connection.source,
             mediaType = if (isAudiobook) AppMediaType.AUDIOBOOK else AppMediaType.EBOOK,
             readStatus = status,
             isFinished = status == ReadStatus.COMPLETED,
@@ -727,7 +790,7 @@ class BookOrbitRepository @Inject constructor(
             categories = (genres + tags).distinct(),
             primaryFileType = primaryFile?.format,
             libraryId = libraryId,
-            connectionId = currentConnection()?.id,
+            connectionId = connection.id,
             addedOn = bookOrbitDateMillis(addedAt) ?: 0L,
             audioTracks = tracks,
             hasAudio = isAudiobook || hasNarration,
@@ -737,6 +800,7 @@ class BookOrbitRepository @Inject constructor(
     }
 
     private fun BookOrbitBookDetailDto.toBook(fallbackLibraryId: String?): Book {
+        val connection = currentConnection()
         val audioFiles = files.filter { it.isContent && it.isAudio }
         val ebookFiles = files.filter { it.isContent && it.isReadable }
         val ebookFile = preferredBookOrbitEbook(files)
@@ -761,7 +825,7 @@ class BookOrbitRepository @Inject constructor(
             description = description,
             coverUrl = if (hasCover == true || coverSource != null) coverUrl(id) else null,
             duration = if (isAudiobook) totalDuration else 0L,
-            source = BookSource.BOOKORBIT,
+            source = connection.source,
             mediaType = if (isAudiobook) AppMediaType.AUDIOBOOK else AppMediaType.EBOOK,
             readStatus = status,
             isFinished = status == ReadStatus.COMPLETED,
@@ -778,7 +842,7 @@ class BookOrbitRepository @Inject constructor(
             primaryFileType = primaryFile?.format,
             libraryId = libraryId?.toString() ?: fallbackLibraryId,
             libraryName = libraryName,
-            connectionId = currentConnection()?.id,
+            connectionId = connection.id,
             addedOn = bookOrbitDateMillis(addedAt) ?: 0L,
             chapters = makeChapters(audioMetadata?.chapters.orEmpty(), totalDuration),
             audioTracks = tracks,
@@ -882,9 +946,9 @@ class BookOrbitRepository @Inject constructor(
 
     private suspend fun ebookFileIdForWrite(bookId: String, locator: String?): Int {
         bookOrbitActiveEpubFileId(locator)?.let { return it }
-        check(EpubBridgeCheckpointCodec.decode(locator) == null) { "Open this BookOrbit ebook online before syncing its position" }
-        val file = primaryEbookFile(bookId) ?: error("BookOrbit ebook file unavailable")
-        check(file.mediaOverlay?.available != true) { "Open this BookOrbit narrated ebook online before syncing its position" }
+        check(EpubBridgeCheckpointCodec.decode(locator) == null) { "Open this ebook online before syncing its position" }
+        val file = primaryEbookFile(bookId) ?: error("${currentSource().displayName} ebook file unavailable")
+        check(file.mediaOverlay?.available != true) { "Open this narrated ebook online before syncing its position" }
         return file.id
     }
 
@@ -904,14 +968,16 @@ class BookOrbitRepository @Inject constructor(
 
     private suspend fun deleteRemoteArtifact(bookId: Int, serverId: String) {
         val bookmarkId = serverId.removePrefix("bookmark:").toIntOrNull()
-        val response = if (serverId.startsWith("bookmark:") && bookmarkId != null) {
+        val response = if (serverId.startsWith(AUDIO_BOOKMARK_PREFIX)) {
+            api.deleteAudioBookmark(bookId, serverId.removePrefix(AUDIO_BOOKMARK_PREFIX))
+        } else if (serverId.startsWith("bookmark:") && bookmarkId != null) {
             api.deleteBookmark(bookId, bookmarkId)
         } else {
             val annotationId = serverId.toIntOrNull() ?: return
             api.deleteAnnotation(bookId, annotationId)
         }
         if (!response.isSuccessful && response.code() != 404) {
-            error(bookOrbitHttpMessage("BookOrbit reader-artifact deletion failed", response))
+            error(bookOrbitHttpMessage("${currentSource().displayName} reader-artifact deletion failed", response))
         }
     }
 
@@ -936,7 +1002,9 @@ class BookOrbitRepository @Inject constructor(
 
     private fun apiBaseUrl(): String = endpoints.apiBaseUrl()
 
-    private fun currentConnection(): ProviderConnection? = endpoints.currentConnection()
+    private fun currentSource(): BookSource = currentConnection().source
+
+    private fun currentConnection(): ProviderConnection = endpoints.currentConnection() ?: error("No library server configured")
 
     private fun String?.toReadStatus(): ReadStatus = when (this?.lowercase()) {
         "read" -> ReadStatus.COMPLETED
@@ -949,9 +1017,47 @@ class BookOrbitRepository @Inject constructor(
         format?.lowercase() in setOf("m4b", "mp3", "m4a", "opus", "ogg", "flac", "wav", "aac", "aax")
 
     private enum class ContinueKind { LISTENING, READING }
+}
 
-    private companion object {
-        const val SERVER_PAGE_SIZE = 200
-        const val SERVER_PAGE_CEILING = 250
+private const val SERVER_PAGE_SIZE = 200
+private const val ENVE_LIBRARY_MAX_OFFSET = 1_000_000
+private const val BOOKORBIT_MAX_OFFSET = 50_000
+
+internal suspend fun BookOrbitApi.libraryBookCards(
+    source: BookSource,
+    libraryId: Int,
+    page: Int,
+    size: Int,
+): List<BookOrbitBookCardDto> {
+    val requestedSize = size.coerceAtLeast(1)
+    val requestedStart = page.coerceAtLeast(0).toLong() * requestedSize
+    val maxOffset = if (source == BookSource.ENVE_LIBRARY) ENVE_LIBRARY_MAX_OFFSET else BOOKORBIT_MAX_OFFSET
+    val pageLimit = maxOffset / SERVER_PAGE_SIZE
+    if (requestedStart >= (pageLimit + 1L) * SERVER_PAGE_SIZE) return emptyList()
+
+    val firstServerPage = (requestedStart / SERVER_PAGE_SIZE).toInt()
+    val lastServerPage = ((requestedStart + requestedSize - 1L) / SERVER_PAGE_SIZE).toInt().coerceAtMost(pageLimit)
+    val cards = mutableListOf<BookOrbitBookCardDto>()
+    for (serverPage in firstServerPage..lastServerPage) {
+        val response = books(
+            libraryId,
+            BookOrbitBooksPageRequest(
+                pagination = BookOrbitPaginationRequest(page = serverPage, size = SERVER_PAGE_SIZE),
+                sort = listOf(BookOrbitSort("addedAt", "asc")),
+            ),
+        )
+        if (!response.isSuccessful) error(bookOrbitHttpMessage("${source.displayName} books failed", response))
+        val dto = response.body() ?: break
+        cards += dto.items
+        if (dto.items.size < SERVER_PAGE_SIZE || (serverPage + 1) * SERVER_PAGE_SIZE >= dto.total) break
+    }
+    return cards.drop((requestedStart % SERVER_PAGE_SIZE).toInt()).take(requestedSize)
+}
+
+internal suspend fun BookOrbitApi.saveRating(source: BookSource, bookId: Int, rating: Int) {
+    val request = BookOrbitRatingRequest(rating.coerceIn(1, 5))
+    val response = if (source == BookSource.ENVE_LIBRARY) updatePersonalRating(bookId, request) else updateRating(bookId, request)
+    if (!response.isSuccessful) {
+        throw ProviderMutationException(response.code(), bookOrbitHttpMessage("${source.displayName} rating update failed", response))
     }
 }

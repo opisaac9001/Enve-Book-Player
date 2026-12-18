@@ -21,7 +21,6 @@ struct AdminKavitaAnnotationsScreen: View {
             if unavailable {
                 AdminEmptyText("This Kavita server doesn't publish annotations.")
             } else {
-                searchField
                 exportRow
                 if filtered.isEmpty {
                     AdminEmptyText(isLoading ? "Gathering the margins…" : "Nothing in the margins yet.")
@@ -43,6 +42,7 @@ struct AdminKavitaAnnotationsScreen: View {
                 }
             }
         }
+        .hearthSearch(text: $search, prompt: "Search highlights and notes", enabled: !unavailable)
         .task {
             guard items.isEmpty, !unavailable else { return }
             await loadMore()
@@ -59,28 +59,6 @@ struct AdminKavitaAnnotationsScreen: View {
             $0.text.localizedCaseInsensitiveContains(needle)
                 || ($0.note ?? "").localizedCaseInsensitiveContains(needle)
                 || ($0.seriesName ?? "").localizedCaseInsensitiveContains(needle)
-        }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14))
-                .foregroundStyle(hearth.textTertiary)
-            TextField("Search highlights and notes", text: $search)
-                .font(.hearthUI(15))
-                .foregroundStyle(hearth.text)
-                .autocorrectionDisabled()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background {
-            RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                .fill(hearth.bgElevated)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                        .strokeBorder(hearth.hairline, lineWidth: 1)
-                )
         }
     }
 

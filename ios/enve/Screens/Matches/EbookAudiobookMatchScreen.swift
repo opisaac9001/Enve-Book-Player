@@ -30,10 +30,10 @@ struct EbookAudiobookMatchScreen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
-            CollectionsSearchField(text: $query)
             results
         }
         .padding(.horizontal, 24)
+        .hearthSearch(text: $query, prompt: "Find a story\u{2026}", aboveMantel: false)
         .hearthPresentationBackground()
         .presentationDragIndicator(.visible)
         .onChange(of: query) { _, _ in

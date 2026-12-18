@@ -1635,10 +1635,15 @@ final class ReaderReadAloudController {
         }
         var rawLocator = rawLocator
         var parsed = parsed
-        if parsed == nil, let publicationFileURL,
-            let resolved = await EpubCFI.resolvingMediaOverlayLocator(rawLocator, epubFileURL: publicationFileURL) {
-            rawLocator = resolved
-            parsed = try? Locator(jsonString: resolved)
+        let indexed = (EpubCFI.jsonObject(rawLocator)?["locations"] as? [String: Any])?["enveSpineIndex"] != nil
+        if parsed == nil || indexed {
+            if let publicationFileURL,
+               let resolved = await EpubCFI.resolvingMediaOverlayLocator(rawLocator, epubFileURL: publicationFileURL) {
+                rawLocator = resolved
+                parsed = try? Locator(jsonString: resolved)
+            } else if indexed {
+                return exactText
+            }
         }
         guard let clips = try? await EPUB3SMILParser.parse(publication: publication, epubFileURL: publicationFileURL),
             !clips.isEmpty

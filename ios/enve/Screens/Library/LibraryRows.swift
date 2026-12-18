@@ -9,17 +9,32 @@ struct LibraryBookContextMenu: View {
     @Environment(EnveEngine.self) private var engine
     private var savedBooks: SavedBooksStore { (capturedSession ?? .owner).savedBooks }
 
+    private var isDownloaded: Bool { engine.downloads.isLibraryDownloaded(book) }
+
+    private var plan: LibraryQuickActionPlan {
+        LibraryQuickActionPlan.make(
+            book: book,
+            isDownloaded: isDownloaded,
+            isConnectionReachable: !engine.library.unreachableCatalogProviderIds(for: .connection(book.providerId)).contains(book.providerId)
+        )
+    }
+
     var body: some View {
-        Button {
-            PlatformHaptics.impact(.light)
-            engine.playback.play(book)
-        } label: {
-            Label(
-                book.mediaType == .ebook ? "Read" : "Play",
-                systemImage: book.mediaType == .ebook ? "book" : "play.fill"
-            )
+        let plan = self.plan
+        let canOpen = plan.canUseOffline || plan.offersServerActions
+        if canOpen {
+            Button {
+                PlatformHaptics.impact(.light)
+                engine.playback.play(book)
+            } label: {
+                Label(
+                    book.mediaType == .ebook ? "Read" : "Play",
+                    systemImage: book.mediaType == .ebook ? "book" : "play.fill"
+                )
+            }
+            breakMenu(isAvailable: canOpen)
         }
-        if book.mediaType != .ebook {
+        if book.mediaType != .ebook, canOpen {
             Button {
                 PlatformHaptics.impact(.light)
                 engine.playback.addNext(book)
@@ -55,21 +70,6 @@ struct LibraryBookContextMenu: View {
             }
             .disabled(savedBooks.isUpdating(book.uniqueId, in: .later))
         }
-        if engine.downloads.isLibraryDownloaded(book) {
-            if book.source != .local {
-                Button(role: .destructive) {
-                    Task { await engine.downloads.removeLibraryDownload(for: book) }
-                } label: {
-                    Label("Remove download", systemImage: "arrow.down.circle.dotted")
-                }
-            }
-        } else if book.source != .local {
-            Button {
-                Task { await engine.downloads.download(book) }
-            } label: {
-                Label("Download for offline", systemImage: "arrow.down.circle")
-            }
-        }
         Button {
             _ = engine.library.toggleFinished(book)
         } label: {
@@ -77,6 +77,25 @@ struct LibraryBookContextMenu: View {
                 book.isFinished ? "Mark unfinished" : "Mark finished",
                 systemImage: book.isFinished ? "circle" : "checkmark.circle"
             )
+        }
+        if isDownloaded, book.source != .local {
+            Button(role: .destructive) {
+                Task { await engine.downloads.removeLibraryDownload(for: book) }
+            } label: {
+                Label("Remove download", systemImage: "arrow.down.circle.dotted")
+            }
+        }
+        if !isDownloaded, book.source != .local {
+            Divider()
+            if plan.offersServerActions {
+                Button {
+                    Task { await engine.downloads.download(book) }
+                } label: {
+                    Label("Download for offline", systemImage: "arrow.down.circle")
+                }
+            } else if let notice = plan.serverNotice {
+                Text(notice)
+            }
         }
         if onHide != nil || (book.source == .local && onDelete != nil) {
             Divider()
@@ -93,6 +112,38 @@ struct LibraryBookContextMenu: View {
                 onDelete(book)
             } label: {
                 Label("Delete from library", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func breakMenu(isAvailable: Bool) -> some View {
+        let rate = (capturedSession ?? .owner).playback.composition.controller.snapshot.playbackSpeed
+        let options = LibraryChapterFit.breakMinutes.compactMap { minutes in
+            LibraryChapterFit.choices(book: book, rate: rate, breakDuration: TimeInterval(minutes * 60), isAvailable: isAvailable)
+                .map { (minutes, $0) }
+        }
+        if options.contains(where: { !$0.1.isEmpty }) {
+            Menu {
+                ForEach(options, id: \.0) { option in
+                    let (minutes, choices) = option
+                    if let last = choices.last {
+                        Button {
+                            PlatformHaptics.impact(.light)
+                            engine.playback.play(book)
+                        } label: {
+                            Label(
+                                "\(minutes) min: through \(last.chapter.title)",
+                                systemImage: "clock"
+                            )
+                        }
+                        .accessibilityHint("\(choices.count) chapters, about \(Int((last.elapsedAtEnd / 60).rounded())) minutes at \(rate.formatted()) times speed")
+                    } else {
+                        Text("\(minutes) min: next chapter runs longer")
+                    }
+                }
+            } label: {
+                Label("Fit a break", systemImage: "timer")
             }
         }
     }
@@ -120,6 +171,7 @@ struct LibraryPlayAllButton: View {
 struct LibrarySelectionCircle: View {
     let isSelected: Bool
     @Environment(\.hearth) private var hearth
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -130,12 +182,15 @@ struct LibrarySelectionCircle: View {
                 Image(systemName: "checkmark")
                     .font(.hearthUI(12, weight: .bold))
                     .foregroundStyle(hearth.readableOnEmber)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.3).combined(with: .opacity))
             } else {
                 Circle()
                     .strokeBorder(.white.opacity(0.85), lineWidth: 1.5)
                     .frame(width: 26, height: 26)
             }
         }
+        .scaleEffect(isSelected && !reduceMotion ? 1.08 : 1)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.55), value: isSelected)
     }
 }
 
@@ -166,6 +221,7 @@ struct LibraryBookRow: View {
     let book: Book
     var workRef: LibraryWorkRef? = nil
     var isDownloaded = false
+    var offlineGap: String? = nil
     var isSelecting = false
     var isSelected = false
     var onToggleSelect: ((Book) -> Void)? = nil
@@ -175,6 +231,7 @@ struct LibraryBookRow: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(EnveEngine.self) private var engine
+    @Environment(\.libraryShelfContinuity) private var shelfContinuity
     @State private var confirmDelete = false
 
     var body: some View {
@@ -214,21 +271,29 @@ struct LibraryBookRow: View {
         }
     }
 
+    private var transitionID: String { "library|\(book.uniqueId)" }
+
     @ViewBuilder
     private var opener: some View {
         if let onOpen {
             Button {
+                shelfContinuity?.open(book.uniqueId)
                 onOpen(book, workRef)
             } label: {
                 rowContent
             }
         } else {
             NavigationLink {
-                if let workRef {
-                    WorkHubScreen(workKey: workRef.key, seed: book)
-                } else {
-                    BookDetailScreen(book: book)
+                Group {
+                    if let workRef {
+                        WorkHubScreen(workKey: workRef.key, seed: book)
+                    } else {
+                        BookDetailScreen(book: book)
+                    }
                 }
+                .coverTransitionDestination(transitionID)
+                .onAppear { shelfContinuity?.open(book.uniqueId) }
+                .environment(\.libraryShelfContinuity, nil)
             } label: {
                 rowContent
             }
@@ -249,6 +314,9 @@ struct LibraryBookRow: View {
         if isDownloaded {
             details.append("Downloaded")
         }
+        if let offlineGap {
+            details.append("Partly offline: \(offlineGap)")
+        }
         if let workRef, workRef.count > 1 {
             details.append("\(workRef.count) matching copies")
         }
@@ -261,6 +329,7 @@ struct LibraryBookRow: View {
                 LibrarySelectionCircle(isSelected: isSelected)
             }
             ShelfCoverCell(book: book, width: 46, showsProgress: false)
+                .coverTransitionSource(transitionID)
             VStack(alignment: .leading, spacing: 4) {
                 Text(book.title)
                     .font(.hearthDisplay(16, weight: .semibold))
@@ -272,6 +341,12 @@ struct LibraryBookRow: View {
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.textSecondary)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                }
+                if let offlineGap {
+                    Label(offlineGap, systemImage: "exclamationmark.icloud")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 2)
                 }
                 let fraction = book.canonicalProgress
                 if fraction > 0.001, !book.isFinished {
@@ -398,6 +473,7 @@ struct LibrarySelectionBar: View {
     let model: LibraryModel
     let onAddToCollection: ([Book]) -> Void
     @Environment(\.hearth) private var hearth
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -405,6 +481,8 @@ struct LibrarySelectionBar: View {
                 Text("\(model.selectedIds.count) chosen")
                     .font(.hearthUI(13, weight: .semibold))
                     .foregroundStyle(hearth.text)
+                    .contentTransition(reduceMotion ? .opacity : .numericText(value: Double(model.selectedIds.count)))
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: model.selectedIds.count)
                 Button {
                     PlatformHaptics.selection()
                     model.toggleSelectionScope()

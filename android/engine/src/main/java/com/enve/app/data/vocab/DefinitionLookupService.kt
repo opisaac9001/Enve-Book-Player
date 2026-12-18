@@ -50,6 +50,10 @@ class DefinitionLookupService @Inject constructor(
         File(locations.filesDirectory, "DefinitionCache").apply { mkdirs() }
     }
 
+    suspend fun offlineDefinition(word: String): String? = withContext(Dispatchers.IO) {
+        formatStarDict(installedDictionaries.lookup(normalize(word)))
+    }
+
     suspend fun definition(rawWord: String, language: String? = null): String? {
         val word = normalize(rawWord)
         if (word.isEmpty()) return null
@@ -83,6 +87,13 @@ class DefinitionLookupService @Inject constructor(
         mutex.withLock { memoryCache[key] = result }
         writeDisk(lang, word, result)
         return result
+    }
+
+    suspend fun readerDefinition(rawWord: String, language: String?): String? = withContext(Dispatchers.IO) {
+        val summary = definition(rawWord, language) ?: return@withContext null
+        val lang = languageTag(language)
+        val senses = readDisk("senses-$lang", normalize(rawWord))?.value
+        senses?.takeIf { it.startsWith(summary + "\n") } ?: summary
     }
 
     fun cached(rawWord: String, language: String? = null): String? {
@@ -138,10 +149,20 @@ class DefinitionLookupService @Inject constructor(
                 if (!response.isSuccessful) return@use null
                 val body = response.body?.string() ?: return@use null
                 val entries = json.decodeFromString<List<ApiEntry>>(body)
-                format(entries)
+                val summary = format(entries) ?: return@use null
+                val seen = summary.lines().toMutableSet()
+                val additional = entries.asSequence().flatMap { it.meanings }.flatMap { meaning ->
+                    meaning.definitions.mapNotNull { gloss(it.definition, meaning.partOfSpeech) }
+                }.filter(seen::add).take(30).toList()
+                if (additional.isNotEmpty()) {
+                    writeDisk("senses-$lang", word, (listOf(summary) + additional).joinToString("\n"))
+                }
+                summary
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "DefinitionLookup fetch failed for '$word': ${e.message}")
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Log.w(TAG, "Dictionary request failed")
             null
         }
     }
@@ -149,23 +170,16 @@ class DefinitionLookupService @Inject constructor(
     private fun formatStarDict(hit: StarDictDictionary.Definition?): String? {
         if (hit == null || hit.definition.isEmpty()) return null
         val cleaned = when (hit.type) {
-            'h', 'g' -> stripMarkup(hit.definition)
+            'h', 'g' -> dictionaryText(hit.definition)
             else -> hit.definition
         }
         return cleaned.trim().takeIf { it.isNotEmpty() }
     }
 
-    private fun stripMarkup(s: String): String {
-        val tagless = s.replace(Regex("<[^>]+>"), "")
-        val decoded = tagless
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&#39;", "'")
-            .replace("&nbsp;", " ")
-        return decoded.replace(Regex("\\s+"), " ")
+    private fun gloss(definition: String?, partOfSpeech: String?): String? {
+        val text = definition?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val pos = partOfSpeech?.trim().orEmpty()
+        return if (pos.isEmpty()) text else "($pos) $text"
     }
 
     private fun format(entries: List<ApiEntry>): String? {
@@ -173,10 +187,7 @@ class DefinitionLookupService @Inject constructor(
         val seen = mutableSetOf<String>()
         outer@ for (entry in entries) {
             for (meaning in entry.meanings) {
-                val first = meaning.definitions.firstOrNull()?.definition?.trim().orEmpty()
-                if (first.isEmpty()) continue
-                val pos = meaning.partOfSpeech?.trim().orEmpty()
-                val line = if (pos.isEmpty()) first else "($pos) $first"
+                val line = gloss(meaning.definitions.firstOrNull()?.definition, meaning.partOfSpeech) ?: continue
                 if (seen.add(line)) {
                     lines.add(line)
                     if (lines.size >= 3) break@outer
@@ -186,5 +197,22 @@ class DefinitionLookupService @Inject constructor(
         return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
     }
 
-    companion object { private const val TAG = "DefinitionLookup" }
+    companion object {
+        private const val TAG = "DefinitionLookup"
+
+        internal fun dictionaryText(html: String): String {
+            val tagless = html.replace(Regex("\\s+"), " ")
+                .replace(Regex("(?i)<(?:/?li\\b[^>]*|br\\b[^>]*)>"), "\n")
+                .replace(Regex("<[^>]+>"), "")
+            val decoded = tagless
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ")
+            return decoded.lineSequence().map(String::trim).filter(String::isNotEmpty).joinToString("\n")
+        }
+    }
 }

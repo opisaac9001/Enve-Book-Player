@@ -77,7 +77,7 @@ import java.time.format.FormatStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerSheets(sheet: PlayerSheet?, vm: HearthPlayerViewModel, onDismiss: () -> Unit) {
+fun PlayerSheets(sheet: PlayerSheet?, vm: HearthPlayerViewModel, practice: PlayerPracticeState, onDismiss: () -> Unit) {
     ClipDialogs(vm)
     if (sheet == null) return
     val palette = Hearth.palette
@@ -94,6 +94,10 @@ fun PlayerSheets(sheet: PlayerSheet?, vm: HearthPlayerViewModel, onDismiss: () -
                 PlayerSheet.BOOKMARKS -> BookmarksSheet(vm)
                 PlayerSheet.QUEUE -> QueueSheet(vm, onDismiss)
                 PlayerSheet.AMBIENT -> AmbientSheet(vm)
+                PlayerSheet.PRACTICE -> PlayerPracticeSheet(vm, practice)
+                PlayerSheet.RECOVERY -> PlayerRecoverySheet(vm, practice, onDismiss)
+                PlayerSheet.LANDMARKS -> PlayerLandmarksSheet(vm, practice, onDismiss)
+                PlayerSheet.STOPS -> PlayerStopsSheet(vm, practice, onDismiss)
             }
         }
     }
@@ -174,7 +178,21 @@ private fun QueueSheet(vm: HearthPlayerViewModel, onDismiss: () -> Unit) {
 @Composable
 private fun SpeedSheet(vm: HearthPlayerViewModel) {
     val transport by vm.transport.collectAsStateWithLifecycle()
+    val chapters by vm.chapters.collectAsStateWithLifecycle()
+    val index by vm.currentChapterIndex.collectAsStateWithLifecycle()
     Overline("Speed")
+    if (transport.speed > 0 && transport.durationMs > transport.positionMs) {
+        val remaining = ((transport.durationMs - transport.positionMs) / transport.speed.toDouble()).toLong()
+        val finish = java.util.Date(System.currentTimeMillis() + remaining)
+        val context = LocalContext.current
+        val date = DateFormat.getDateFormat(context).format(finish)
+        val time = DateFormat.getTimeFormat(context).format(finish)
+        Text("Finish $date $time", style = HearthText.Label, color = Hearth.palette.text)
+        chapters.getOrNull(index)?.endTime?.let { end ->
+            val seconds = ((end - transport.positionMs / 1000.0) / transport.speed).toLong()
+            if (seconds > 0) Text(fmtSec(seconds) + " left in chapter", style = HearthText.Caption, color = Hearth.palette.textSecondary)
+        }
+    }
     Spacer(Modifier.size(Hearth.Spacing.M))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
         listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f).forEach { s ->

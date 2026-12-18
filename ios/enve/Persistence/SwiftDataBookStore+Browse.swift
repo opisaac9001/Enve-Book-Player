@@ -72,7 +72,19 @@ extension SwiftDataBookStore {
     }
 
     func books(inSeries seriesName: String) async -> [Book] {
-        await read("books(inSeries)", fallback: []) { try await $0.fetchBooksInSeries(seriesName) }
+        await readInBackground("books(inSeries)", fallback: []) { context in
+            let normalizedSeries = NameNormalizer.normalizeSeriesName(seriesName)
+            let descriptor = FetchDescriptor<BookRecord>(
+                predicate: #Predicate { $0.series != nil && !$0.isDeleted }
+            )
+            let books = try context.fetch(descriptor)
+                .filter { record in
+                    guard let series = record.series else { return false }
+                    return NameNormalizer.normalizeSeriesName(series) == normalizedSeries
+                }
+                .compactMap { $0.toBook() }
+            return DetailSeriesOrder.sorted(books)
+        }
     }
 
     func books(inSeriesNames seriesNames: [String]) async -> [Book] {
@@ -324,22 +336,6 @@ extension SwiftDataBookStore.Worker {
         }
 
         return books.sorted(by: seriesOrder)
-    }
-
-    func fetchBooksInSeries(_ seriesName: String) throws -> [Book] {
-        let normalizedSeries = NameNormalizer.normalizeSeriesName(seriesName)
-        let descriptor = FetchDescriptor<BookRecord>(
-            predicate: #Predicate<BookRecord> { record in
-                record.series != nil && !record.isDeleted
-            }
-        )
-        return try modelContext.fetch(descriptor)
-            .filter { record in
-                guard let series = record.series else { return false }
-                return NameNormalizer.normalizeSeriesName(series) == normalizedSeries
-            }
-            .compactMap { $0.toBook() }
-            .sorted(by: seriesOrder)
     }
 
     func fetchBooksInSeriesNames(_ seriesNames: [String]) throws -> [Book] {

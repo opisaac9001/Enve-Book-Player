@@ -1,6 +1,6 @@
 import Foundation
 
-final class StarDictDictionary: @unchecked Sendable {
+nonisolated final class StarDictDictionary {
 
     struct Entry: Sendable {
         let word: String
@@ -94,7 +94,7 @@ final class StarDictDictionary: @unchecked Sendable {
         return results
     }
 
-    private func parseIfo() throws {
+    func parseIfo() throws {
         guard let raw = try? String(contentsOf: ifoURL, encoding: .utf8) else {
             throw LoadError.ifoUnreadable
         }
@@ -191,7 +191,7 @@ final class StarDictDictionary: @unchecked Sendable {
             return inflated
         }
         if FileManager.default.fileExists(atPath: dictURL.path),
-            let data = try? Data(contentsOf: dictURL)
+            let data = try? Data(contentsOf: dictURL, options: .mappedIfSafe)
         {
             dictBuffer = data
             return data

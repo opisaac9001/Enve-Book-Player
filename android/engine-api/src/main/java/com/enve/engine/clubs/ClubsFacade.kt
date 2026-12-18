@@ -90,6 +90,7 @@ data class ClubNextUp(val nominations: List<ClubNomination>, val polls: List<Clu
 data class ClubCopyLink(val clubID: String, val readID: String, val bookKey: String)
 
 interface ClubsFacade {
+    val library: LibraryClubsFacade
     val available: Boolean
     val account: StateFlow<ClubAccount?>
     val copies: StateFlow<Map<String, String>>

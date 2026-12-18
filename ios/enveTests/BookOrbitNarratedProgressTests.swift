@@ -104,6 +104,11 @@ struct BookOrbitNarratedProgressTests {
         let invalid = raw.replacingOccurrences(of: "\"enveSpineIndex\":2", with: "\"enveSpineIndex\":99")
         #expect(await EpubCFI.resolvingMediaOverlayLocator(invalid, epubFileURL: file) == nil)
         #expect(timeline.resolveEPUB3Locator(locatorJSON: invalid) == nil)
+        let wrongChapter = raw.replacingOccurrences(of: "two.xhtml", with: "one.xhtml")
+        #expect(wrongChapter != raw)
+        #expect(await EpubCFI.resolvingMediaOverlayLocator(wrongChapter, epubFileURL: file) == nil)
+        #expect(timeline.resolveEPUB3Locator(locatorJSON: wrongChapter) == nil)
+        #expect(await EpubCFI.resolvingMediaOverlayLocator(resolved, epubFileURL: file) == resolved)
     }
 
     @Test func laterTextMoveWinsOverAnOlderNarrationMarker() async throws {

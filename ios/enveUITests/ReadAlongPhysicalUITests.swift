@@ -100,7 +100,6 @@ final class ReadAlongPhysicalUITests: XCTestCase {
     @MainActor
     func testSeededFixtureListenAlongControls() throws {
         let app = try launchSeededFixture()
-        let renderer = ProcessInfo.processInfo.environment["ENVE_READER_ENGINE"] ?? "readium"
         let entry = app.buttons[ID.toggle]
         XCTAssertTrue(entry.waitForExistence(timeout: 30))
         entry.tap()
@@ -135,7 +134,7 @@ final class ReadAlongPhysicalUITests: XCTestCase {
         XCTAssertTrue(faster.waitForExistence(timeout: 5))
         faster.tap()
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "listen-along-shared-controls-\(renderer)"
+        screenshot.name = "listen-along-shared-controls"
         screenshot.lifetime = .keepAlways
         add(screenshot)
         speed.tap()
@@ -196,10 +195,8 @@ final class ReadAlongPhysicalUITests: XCTestCase {
         #else
         continueAfterFailure = false
         let app = XCUIApplication()
-        let renderer = ProcessInfo.processInfo.environment["ENVE_READER_ENGINE"] ?? "readium"
         app.launchArguments = [
             "-imagineScreen", "readerchrome", "-imagineOpenBook", "Enve Narration Controls Fixture",
-            "--reader-engine=\(renderer)",
         ]
         app.launch()
         let reader = app.descendants(matching: .any)["reader-screen"]
@@ -263,10 +260,9 @@ final class ReadAlongPhysicalUITests: XCTestCase {
         #else
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.enve.enve")
-        let renderer = ProcessInfo.processInfo.environment["ENVE_READER_ENGINE"] ?? "readium"
         app.launchArguments = [
             "-imagineScreen", "readerchrome",
-            "-imagineOpenBook", "The Lantern Keeper (Enve passage fixture)", "--reader-engine=\(renderer)",
+            "-imagineOpenBook", "The Lantern Keeper (Enve passage fixture)",
         ]
         app.launchArguments += ["-ebookTTS.engine", "apple", "-ebookTTS.rate", "1"]
         app.launch()

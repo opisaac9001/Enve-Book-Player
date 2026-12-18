@@ -1,5 +1,7 @@
 package com.enve.core.data.sync
 
+import com.enve.core.data.model.ProviderConnection
+
 data class ProviderSyncResult(
     val pulled: Int,
     val pushed: Int,
@@ -17,4 +19,6 @@ interface ProviderSyncStrategy {
     val displayName: String
 
     suspend fun sync(force: Boolean, launchOptimized: Boolean): ProviderSyncResult
+
+    suspend fun afterCatalogImport(connections: List<ProviderConnection>) = Unit
 }

@@ -25,6 +25,8 @@ struct AppRootView: View {
         uniqueKeysWithValues: HearthTab.allCases.map { ($0, UUID()) }
     )
     @State private var mantelBarHeight: CGFloat?
+    @State private var searchActive = false
+    @State private var dismissedSignIns: Set<UUID> = []
     @State private var shellBottomSafeArea: CGFloat = 0
     @State private var shellSize: CGSize = .zero
     @State private var shellFold: FoldLine?
@@ -58,10 +60,15 @@ struct AppRootView: View {
     }
 
     @State private var clubInvitation: ClubInvitation?
+    @State private var pendingSourceSetup: SourceSetupLink?
+    @State private var sourceSetup: SourceSetupLink?
     @State private var incomingBook: IncomingBookImportRequest?
     @State private var queuedIncomingBooks: [IncomingBookImportRequest] = []
     @State private var importedBookToOpen: Book?
     @State private var incomingPresentationTask: Task<Void, Never>?
+    @State private var hasExplicitLaunchDestination = false
+    @Namespace private var playerNamespace
+    private static var didConsiderStartupReopen = false
 
     init(profileSession: ProfileSession = .owner) {
         self.profileSession = profileSession
@@ -97,6 +104,9 @@ struct AppRootView: View {
         .fullScreenCover(isPresented: playerCoverPresented) {
             PlayerScreen()
                 .enveEnvironment(session: profileSession)
+                #if os(iOS)
+                .mantelPlayerDestination(in: playerNamespace)
+                #endif
         }
         .fullScreenCover(item: $presentation.selectedEbookForDetail) { book in
             ReaderScreen(book: book, providerResolver: appState.providerConnections, profileSession: profileSession)
@@ -172,6 +182,16 @@ struct AppRootView: View {
                     .hearthPresentationBackground()
             }
         }
+        // Held until bootstrap finishes and any file import is done, so cold launches present it once.
+        .sheet(item: Binding(
+            get: { appState.isBootstrapComplete && !profiles.isLocked && incomingBook == nil && queuedIncomingBooks.isEmpty ? sourceSetup : nil },
+            set: { sourceSetup = $0 }
+        )) { link in
+            if let capability = ConnectionCapability.capability(for: link.providerType) {
+                SourcesProviderFormScreen(capability: capability, prefilledURL: link.serverURL) { sourceSetup = nil }
+                    .enveEnvironment(session: profileSession)
+            }
+        }
         .alert(item: $presentation.userFacingError) { error in
             Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("OK")))
         }
@@ -185,7 +205,8 @@ struct AppRootView: View {
             )
         }
         .onChange(of: appState.isBootstrapComplete) { _, complete in
-            if complete, incomingBook == nil, queuedIncomingBooks.isEmpty,
+            if complete && profileSession.allowsSystemAccess { profileSession.widgetBridge.refreshShelf() }
+            if complete, incomingBook == nil, queuedIncomingBooks.isEmpty, pendingSourceSetup == nil, sourceSetup == nil,
                 !UserDefaults.standard.bool(forKey: "imagine.hasSeenTour"), !Self.isDebugRouteLaunch {
                 tourPresented = true
             }
@@ -205,8 +226,12 @@ struct AppRootView: View {
         .background { HingeStateObserver(store: HingeStateStore.shared) }
         .hearthRoot()
         .task { await restoreLastPlayedIntoMantel() }
+        .task(id: appState.isBootstrapComplete) { await reopenLastBookIfEnabled() }
         .task { await handleDebugRoute() }
         .task { await observePreferenceChanges() }
+        #if os(iOS)
+        .modifier(StorySyncForegroundHook(session: profileSession))
+        #endif
         .task(id: appState.isBootstrapComplete && incomingBook == nil && queuedIncomingBooks.isEmpty ? profileSession.ebookSystem.pendingRequest?.id : nil) {
             await openSystemEbook()
         }
@@ -215,7 +240,10 @@ struct AppRootView: View {
                 profileSession.playerState.saveLastPlayedBookId(newId)
             }
         }
-        .onChange(of: profileSession.lastOpened.stableId) { _, _ in EbookSpotlightIndex.shared.refresh() }
+        .onChange(of: profileSession.lastOpened.stableId) { _, _ in
+            EbookSpotlightIndex.shared.refresh()
+            if profileSession.allowsSystemAccess { profileSession.widgetBridge.refreshShelf() }
+        }
         .sheet(item: $incomingBook, onDismiss: finishIncomingBookImport) { request in
             IncomingBookImportScreen(request: request, profileSession: profileSession, isReady: appState.isBootstrapComplete) { book in
                 importedBookToOpen = book
@@ -227,6 +255,7 @@ struct AppRootView: View {
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
                 let bookID = EbookSpotlightIndex.bookID(from: identifier) else { return }
+            hasExplicitLaunchDestination = true
             Task {
                 do { try await profileSession.ebookSystem.requestOpen(bookID) }
                 catch { appState.presentation.userFacingError = UserFacingError(title: "Can't open ebook", message: error.localizedDescription) }
@@ -255,6 +284,11 @@ struct AppRootView: View {
 
     private func openEnveBookLink(_ url: URL) {
         guard !profileSession.isRetired else { return }
+        hasExplicitLaunchDestination = true
+        if url.scheme == "enve-book", url.host == "widget" {
+            Task { await openWidgetBook(url.lastPathComponent) }
+            return
+        }
         if url.isFileURL {
             queuedIncomingBooks.append(IncomingBookImportRequest(url: url))
             presentNextIncomingBook()
@@ -263,6 +297,11 @@ struct AppRootView: View {
         // OPDS sign-in can return through an app relaunch; let the pending flow handle it first.
         if OPDSAuthenticationService.isCallback(url) {
             profileSession.opdsLogin.handleCallback(url)
+            return
+        }
+        if let link = SourceSetupLink(url: url) {
+            guard profileSession.profile.role == .adult, !profiles.isLocked else { return }
+            presentSourceSetup(link)
             return
         }
         // Parsing never contacts the invitation's server; Book Clubs asks before connecting or signing in.
@@ -299,6 +338,23 @@ struct AppRootView: View {
         }
     }
 
+    private func presentSourceSetup(_ link: SourceSetupLink) {
+        pendingSourceSetup = link
+        sourceSetup = nil
+        tourPresented = false
+        appState.presentation.isPlayerPresented = false
+        appState.presentation.selectedEbookForDetail = nil
+        Task { @MainActor in
+            // Dismissing an active import sheet would advance its queue; the setup sheet waits for it instead.
+            if incomingBook == nil, queuedIncomingBooks.isEmpty {
+                await dismissPresentedControllers()
+            }
+            guard !profiles.isLocked, !profileSession.isRetired, pendingSourceSetup == link else { return }
+            pendingSourceSetup = nil
+            sourceSetup = link
+        }
+    }
+
     private func presentNextIncomingBook() {
         guard incomingBook == nil, incomingPresentationTask == nil, !queuedIncomingBooks.isEmpty else { return }
         resetForExternalBook()
@@ -307,6 +363,24 @@ struct AppRootView: View {
             await dismissPresentedControllers()
             guard !Task.isCancelled, !profileSession.isRetired, !queuedIncomingBooks.isEmpty else { return }
             incomingBook = queuedIncomingBooks.removeFirst()
+        }
+    }
+
+    private func openWidgetBook(_ key: String) async {
+        while !appState.isBootstrapComplete {
+            guard !Task.isCancelled, WidgetBookRouter.permitted(profileSession) else { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard let book = await WidgetBookRouter.resolve(key, session: profileSession) else { return }
+        resetForExternalBook()
+        await dismissPresentedControllers()
+        guard !Task.isCancelled, WidgetBookRouter.permitted(profileSession) else { return }
+        if book.mediaType == .ebook {
+            engine.playback.openEbook(book)
+        } else if engine.playback.currentBook?.uniqueId == book.uniqueId {
+            appState.presentation.isPlayerPresented = true
+        } else {
+            engine.playback.play(book)
         }
     }
 
@@ -329,6 +403,7 @@ struct AppRootView: View {
         tourPresented = false
         downloadsPresented = false
         reauthConnection = nil
+        dismissedSignIns.removeAll()
         showOrphanedMatcher = false
         sharedPositionLink = nil
         clubInvitation = nil
@@ -380,6 +455,59 @@ struct AppRootView: View {
             if engine.playback.restoreLastPlayedIntoMantelIfAvailable() { return }
             try? await Task.sleep(for: .milliseconds(200))
         }
+    }
+
+    private func reopenLastBookIfEnabled() async {
+        guard appState.isBootstrapComplete, !Self.didConsiderStartupReopen else { return }
+        Self.didConsiderStartupReopen = true
+        let startup = StartupReopenPreferences(defaults: profileSession.defaults)
+        guard startup.isEnabled, !Self.isDebugRouteLaunch,
+            UserDefaults.standard.bool(forKey: "imagine.hasSeenTour"),
+            let stableId = profileSession.lastOpened.stableId
+        else { return }
+        // Cold-launch URLs, Spotlight activities and shared files arrive shortly after bootstrap and take priority.
+        try? await Task.sleep(for: .milliseconds(500))
+        guard !Task.isCancelled, !launchHasOtherDestination,
+            let lastOpened = await engine.library.book(stableId: stableId)
+        else { return }
+        let prefersLocalReader = startup.format != .audiobook && StartupReopenPreferences.usesReader(lastOpened)
+            && profileSession.preferences.readingEnabled && profileSession.downloads.existingReaderAsset(for: lastOpened)?.isFileURL == true
+        let counterpart = prefersLocalReader ? nil : await engine.library.linkedCounterpart(for: lastOpened)
+        if [lastOpened, counterpart].contains(where: { $0.map { !StartupReopenPreferences.usesReader($0) } == true }) {
+            for _ in 0..<25 {
+                guard !Task.isCancelled, !launchHasOtherDestination, profileSession.playback.player.currentBook == nil else { break }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        guard !Task.isCancelled, !launchHasOtherDestination else { return }
+        let restored = profileSession.playback.player.currentBook
+        let downloads = profileSession.downloads
+        let readingEnabled = profileSession.preferences.readingEnabled
+        guard let target = StartupReopenPreferences.target(
+                lastOpened: lastOpened,
+                counterpart: counterpart,
+                format: startup.format,
+                canRead: { book in
+                    readingEnabled && downloads.existingReaderAsset(for: book)?.isFileURL == true
+                },
+                canPresentPlayer: { $0.stableId == restored?.stableId }
+            ),
+            startup.beginAttempt(stableId: target.book.stableId)
+        else { return }
+        switch target {
+        case .reader(let book): engine.playback.openEbook(book)
+        case .player: appState.presentation.isPlayerPresented = true
+        }
+        try? await Task.sleep(for: .seconds(10))
+        startup.finishAttempt()
+    }
+
+    private var launchHasOtherDestination: Bool {
+        profileSession.isRetired || hasExplicitLaunchDestination || tourPresented
+            || incomingBook != nil || !queuedIncomingBooks.isEmpty || profileSession.ebookSystem.pendingRequest != nil
+            || sharedPositionLink != nil || clubInvitation != nil
+            || appState.presentation.isPlayerPresented || appState.presentation.selectedEbookForDetail != nil
+            || engine.readerOpen.activity != nil || profileSession.playback.composition.controller.snapshot.isPlaying
     }
 
     private func observePreferenceChanges() async {
@@ -1882,6 +2010,8 @@ struct AppRootView: View {
                                 JournalScreen(isActive: tab == .journal)
                             }
                         }
+                        // Top-level tabs crossfade; book and player journeys keep their cover zooms.
+                        .animation(.easeInOut(duration: reduceMotion ? 0.12 : 0.2), value: tab)
                         .overlay(alignment: .bottom) {
                             if nightstandFold != nil {
                                 NightstandFoldFade()
@@ -1943,6 +2073,9 @@ struct AppRootView: View {
                         value: engine.downloads.activeTasks.isEmpty && failedDownloads == 0
                     )
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { mantelBarHeight = $0 }
+                    .opacity(searchActive ? 0 : 1)
+                    .allowsHitTesting(!searchActive)
+                    .accessibilityHidden(searchActive)
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -1973,7 +2106,11 @@ struct AppRootView: View {
             shellFold = fold
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: layout)
+        .onPreferenceChange(HearthSearchActiveKey.self) { searchActive = $0 }
         .environment(\.mantelInset, mantelInset)
+        #if os(iOS)
+        .environment(\.playerTransitionNamespace, playerNamespace)
+        #endif
         .environment(\.shellNavigationStyle, prefs.shellNavigationStyle)
         .environment(\.showDownloadedLibrary, showDownloadedLibrary)
     }
@@ -2016,14 +2153,25 @@ struct AppRootView: View {
 
     @ViewBuilder
     private var shellBanners: some View {
+        let pending = appState.providerConnections.connectionsNeedingReauth
+        let warning = pending.first { !dismissedSignIns.contains($0.id) }
         VStack(spacing: 8) {
-            if let connection = appState.providerConnections.connectionsNeedingReauth.first {
-                ShellBanner(
-                    kind: .warn,
-                    glyph: "lock.rotation",
-                    title: "\(connection.name) needs to sign in again"
-                ) {
-                    reauthConnection = connection
+            if let connection = warning {
+                HStack(spacing: 4) {
+                    ShellBanner(
+                        kind: .warn, glyph: "lock.rotation",
+                        title: "\(connection.name) needs to sign in again"
+                    ) {
+                        reauthConnection = connection
+                    }
+                    Button {
+                        dismissedSignIns.insert(connection.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.hearthUI(15, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Dismiss sign-in reminder for \(connection.name)")
                 }
             }
             if !appState.presentation.orphanedBooks.isEmpty {
@@ -2038,12 +2186,16 @@ struct AppRootView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, appState.providerConnections.connectionsNeedingReauth.isEmpty && appState.presentation.orphanedBooks.isEmpty ? 0 : 8)
+        .padding(.top, warning == nil && appState.presentation.orphanedBooks.isEmpty ? 0 : 8)
+        .onChange(of: pending.map(\.id)) { _, remaining in
+            dismissedSignIns.formIntersection(remaining)
+        }
         .animation(.smooth(duration: 0.3), value: appState.providerConnections.connectionsNeedingReauth.count)
         .animation(.smooth(duration: 0.3), value: appState.presentation.orphanedBooks.count)
     }
 
     private func selectTab(_ item: HearthTab) {
+        hasExplicitLaunchDestination = true
         tabResetTokens[item] = UUID()
         tab = item
     }
@@ -2102,6 +2254,7 @@ struct AppRootView: View {
             id: "debug-player-smoke",
             title: "The Ember Archive",
             author: "Enve Test Library",
+            thumb: Bundle.main.path(forResource: "AppIcon60x60@2x", ofType: "png"),
             duration: 28_800,
             chapters: [
                 Chapter(id: "debug-player-chapter-1", start: 0, end: 7_200, title: "The First Spark"),
@@ -2216,7 +2369,7 @@ struct SplashGlow: View {
     var body: some View {
         ZStack {
             hearth.bg.ignoresSafeArea()
-            EmberGlow(tint: Hearth.accent, isBreathing: true, intensity: 0.5)
+            EmberGlow(tint: Hearth.accent, isBreathing: false, intensity: 0.5)
                 .ignoresSafeArea()
 
             VStack(spacing: 18) {

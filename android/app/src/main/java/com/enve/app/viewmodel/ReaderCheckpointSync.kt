@@ -2,12 +2,7 @@ package com.enve.app.viewmodel
 
 import com.enve.core.reader.EpubBridgeCheckpoint
 import org.readium.r2.shared.publication.Locator
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class CheckpointCandidate(
@@ -31,9 +26,9 @@ internal fun selectCheckpointCandidate(candidates: List<CheckpointCandidate>): E
     ) ?: return null
     val local = candidates.firstOrNull(CheckpointCandidate::local) ?: return newest.checkpoint
     if (newest === local || local.checkpoint.revision <= 0L) return newest.checkpoint
-    val sameFoliateCfi = local.checkpoint.epubCfi != null &&
+    val sameEpubCfi = local.checkpoint.epubCfi != null &&
         local.checkpoint.epubCfi == newest.checkpoint.epubCfi
-    return if (sameFoliateCfi) {
+    return if (sameEpubCfi) {
         local.checkpoint.copy(observedAt = newest.observedAt)
     } else {
         newest.checkpoint
@@ -65,40 +60,6 @@ internal class ReaderPositionBaseline {
 
     fun reset() {
         confirmedLocatorJson = null
-    }
-}
-
-internal class FoliateCheckpointSync {
-    private val mutex = Mutex()
-    private var pending: EpubBridgeCheckpoint? = null
-
-    val hasPending: Boolean get() = pending != null
-
-    fun submit(checkpoint: EpubBridgeCheckpoint) {
-        pending = checkpoint
-    }
-
-    fun reset() {
-        pending = null
-    }
-
-    suspend fun flush(
-        commit: suspend (EpubBridgeCheckpoint) -> EpubBridgeCheckpoint?,
-        onCommitted: (EpubBridgeCheckpoint, EpubBridgeCheckpoint) -> Unit,
-        push: suspend (EpubBridgeCheckpoint) -> Result<Unit>,
-    ) = withContext(NonCancellable) {
-        mutex.withLock {
-            withTimeoutOrNull(15_000L) {
-                val checkpoint = pending ?: return@withTimeoutOrNull
-                val committed = commit(checkpoint) ?: return@withTimeoutOrNull
-                pending = if (pending === checkpoint) committed
-                else pending?.copy(revision = committed.revision)
-                onCommitted(checkpoint, committed)
-                val result = push(committed)
-                (result.exceptionOrNull() as? CancellationException)?.let { throw it }
-                if (result.isSuccess && pending === committed) pending = null
-            }
-        }
     }
 }
 

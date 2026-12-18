@@ -89,7 +89,7 @@ class OpdsProgressionSyncStrategy @Inject constructor(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "OPDS progression sync failed for \"${cached.title}\": ${e.javaClass.simpleName}")
+                        Log.w(TAG, "OPDS progression sync failed: ${e.javaClass.simpleName}")
                     }
                 }
             }
@@ -134,7 +134,7 @@ class OpdsProgressionSyncStrategy @Inject constructor(
             OpdsProgressionPushResult.Superseded -> pullSuperseded(book)
             OpdsProgressionPushResult.Skipped -> OpdsProgressionDecision.NONE
             is OpdsProgressionPushResult.Failed -> {
-                Log.w(TAG, "OPDS progression push rejected for \"${book.title}\": ${result.reason}")
+                Log.w(TAG, "OPDS progression push rejected")
                 OpdsProgressionDecision.NONE
             }
         }

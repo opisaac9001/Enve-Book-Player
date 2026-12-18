@@ -11,6 +11,8 @@ final class ComicWideSpreadUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["reader-screen"].firstMatch.waitForExistence(timeout: 30))
+        let start = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Page 1 of 6")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 12))
         let opened = XCTAttachment(screenshot: app.screenshot())
         opened.name = "Comic opened"
         opened.lifetime = .keepAlways
@@ -21,6 +23,7 @@ final class ComicWideSpreadUITests: XCTestCase {
             .matching(NSPredicate(format: "label == %@", "Page scrubber")).firstMatch
         if !scrubber.exists { app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         XCTAssertTrue(scrubber.waitForExistence(timeout: 10))
+        XCTAssertTrue(scrubber.isHittable)
         scrubber.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).tap()
         let widePage = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Page 3 of 6")).firstMatch
         XCTAssertTrue(widePage.waitForExistence(timeout: 10))

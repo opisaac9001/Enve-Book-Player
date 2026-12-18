@@ -2,7 +2,6 @@ import SwiftUI
 
 struct HardcoverSearchScreen: View {
     @Environment(\.hearth) private var hearth
-    @Environment(\.mantelInset) private var mantelInset
 
     @State private var query = ""
     @State private var searchingUsers = false
@@ -18,16 +17,10 @@ struct HardcoverSearchScreen: View {
             VStack(alignment: .leading, spacing: 24) {
                 HardcoverScreenHeader(overline: "Hardcover", title: "Search")
 
-                VStack(spacing: 14) {
-                    HardcoverSearchField(
-                        text: $query,
-                        placeholder: searchingUsers ? "Find a reader…" : "Find a story…"
-                    )
-                    HStack(spacing: 10) {
-                        HearthChip(title: "Books", isSelected: !searchingUsers) { hardcoverSetMode(users: false) }
-                        HearthChip(title: "Readers", isSelected: searchingUsers) { hardcoverSetMode(users: true) }
-                        Spacer()
-                    }
+                HStack(spacing: 10) {
+                    HearthChip(title: "Books", isSelected: !searchingUsers) { hardcoverSetMode(users: false) }
+                    HearthChip(title: "Readers", isSelected: searchingUsers) { hardcoverSetMode(users: true) }
+                    Spacer()
                 }
                 .padding(.horizontal, 24)
 
@@ -66,9 +59,14 @@ struct HardcoverSearchScreen: View {
                 }
             }
             .padding(.top, 8)
-            .padding(.bottom, mantelInset + 16)
+            .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
+        .hearthSearch(
+            text: $query,
+            prompt: searchingUsers ? "Find a reader…" : "Find a story…",
+            initiallyExpanded: true
+        )
         .background(HearthBackground())
         .toolbar(.hidden, for: .navigationBar)
         .hearthInteractiveBack()
@@ -89,6 +87,7 @@ struct HardcoverSearchScreen: View {
                         .foregroundStyle(hearth.text)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                    HardcoverAvailabilityBadge(bookID: book.id)
                     Text(book.authorDisplay)
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.textSecondary)

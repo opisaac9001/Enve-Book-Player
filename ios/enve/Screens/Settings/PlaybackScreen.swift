@@ -24,7 +24,7 @@ struct PlaybackScreen: View {
     private static let skipOptions = [5, 10, 15, 30, 45, 60, 90, 120]
     private static let rewindThresholds = [15, 30, 45, 60, 120, 300]
     private static let rewindShortAmounts = [0, 3, 5, 7, 10, 15]
-    private static let rewindLongAmounts = [15, 30, 45, 60]
+    private static let rewindLongAmounts = [0, 5, 10, 15, 30, 45, 60]
     private static let snoozeMinutes = [5, 10, 15, 20, 30]
     private static let fadeSeconds: [TimeInterval] = [10, 15, 20, 30, 45, 60]
 
@@ -38,8 +38,8 @@ struct PlaybackScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Playback & experience",
-            title: librarianOnly ? "Librarian setup" : "Playback",
+            overline: "Playback",
+            title: librarianOnly ? "Librarian setup" : "Playback controls",
             subtitle: librarianOnly
                 ? "Choose the model that answers questions about your books."
                 : "Speed, skips, smart rewind, and the sleep timer's habits."
@@ -124,8 +124,15 @@ struct PlaybackScreen: View {
                 )
             )
             if prefs.smartRewindEnabled {
-                SettingsMenuRow(title: "Short pause is under", value: "\(Int(prefs.smartRewindShortPauseThreshold))s") {
-                    ForEach(Self.rewindThresholds, id: \.self) { seconds in
+                SettingsMenuRow(title: "After an interruption", value: "\(Int(prefs.interruptionRewind))s") {
+                    ForEach(Self.rewindShortAmounts + [20, 30], id: \.self) { seconds in
+                        Button("\(seconds) seconds") {
+                            prefs = SettingsPrefs.mutate(in: session.preferences) { $0.interruptionRewind = TimeInterval(seconds) }
+                        }
+                    }
+                }
+                SettingsMenuRow(title: "Short pause starts at", value: "\(Int(prefs.smartRewindShortPauseThreshold))s") {
+                    ForEach(Self.rewindThresholds.filter { Double($0) < prefs.smartRewindLongPauseThreshold }, id: \.self) { seconds in
                         Button("\(seconds) seconds") {
                             prefs = SettingsPrefs.mutate(in: session.preferences) { $0.smartRewindShortPauseThreshold = TimeInterval(seconds) }
                         }
@@ -138,8 +145,8 @@ struct PlaybackScreen: View {
                         }
                     }
                 }
-                SettingsMenuRow(title: "Long pause is over", value: "\(Int(prefs.smartRewindLongPauseThreshold))s") {
-                    ForEach(Self.rewindThresholds, id: \.self) { seconds in
+                SettingsMenuRow(title: "Long pause starts at", value: "\(Int(prefs.smartRewindLongPauseThreshold))s") {
+                    ForEach((Self.rewindThresholds + [600, 1800]).filter { Double($0) > prefs.smartRewindShortPauseThreshold }, id: \.self) { seconds in
                         Button("\(seconds) seconds") {
                             prefs = SettingsPrefs.mutate(in: session.preferences) { $0.smartRewindLongPauseThreshold = TimeInterval(seconds) }
                         }
@@ -319,13 +326,6 @@ struct PlaybackScreen: View {
                 isOn: Binding(
                     get: { prefs.autoPlayNextInSeries },
                     set: { value in prefs = SettingsPrefs.mutate(in: session.preferences) { $0.autoPlayNextInSeries = value } }
-                )
-            )
-            SourcesToggleRow(
-                title: "Blurred cover behind the player",
-                isOn: Binding(
-                    get: { prefs.useBlurredPlayerBackground },
-                    set: { value in prefs = SettingsPrefs.mutate(in: session.preferences) { $0.useBlurredPlayerBackground = value } }
                 )
             )
             SourcesToggleRow(

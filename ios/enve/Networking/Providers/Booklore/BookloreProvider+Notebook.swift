@@ -21,9 +21,14 @@ extension BookloreProvider {
                 ]
             )
             let (data, response) = try await performAuthorizedRequest(request)
-            guard response.statusCode == 200 else { return entries }
+            if pageIndex == 0, [404, 405].contains(response.statusCode) { return [] }
+            guard response.statusCode == 200 else {
+                throw ProviderError.serverError("Notebook returned HTTP \(response.statusCode)")
+            }
             let page = try JSONDecoder().decode(BooklorePage<AppNotebookEntry>.self, from: data)
-            guard page.rejectedItems.isEmpty else { throw ProviderError.invalidResponse }
+            guard page.page == pageIndex, page.rejectedItems.isEmpty, !page.hasNext || !page.content.isEmpty else {
+                throw ProviderError.invalidResponse
+            }
             entries.append(contentsOf: page.content)
             guard page.hasNext else { break }
             pageIndex += 1

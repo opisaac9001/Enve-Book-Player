@@ -174,20 +174,8 @@ private struct ListeningPositionMatchView: View {
 
                     suggestions
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Overline("Search your library")
-                        TextField("Title, author, narrator or series", text: $query)
-                            .font(.hearthUI(15))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.search)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .background {
-                                RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                                    .fill(hearth.bgSunken)
-                            }
-                            .accessibilityLabel("Search your library for this book")
+                    if !query.isEmpty {
+                        Overline("Search results")
                         ForEach(model.searchResults) { candidate in
                             row(candidate)
                         }
@@ -208,6 +196,7 @@ private struct ListeningPositionMatchView: View {
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            .hearthSearch(text: $query, prompt: "Search your library for this book", aboveMantel: false)
             .task(id: query) {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
@@ -234,7 +223,7 @@ private struct ListeningPositionMatchView: View {
                     .frame(maxWidth: .infinity, minHeight: 60)
                     .accessibilityLabel("Finding matches")
             } else if model.suggestions.isEmpty {
-                Text("No compatible book in your library has the same title and author. Search below to choose one yourself.")
+                Text("No compatible book in your library has the same title and author. Tap Search to choose one yourself.")
                     .font(.hearthUI(13))
                     .foregroundStyle(hearth.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

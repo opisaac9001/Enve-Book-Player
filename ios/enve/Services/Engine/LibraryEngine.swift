@@ -265,17 +265,19 @@ final class LibraryEngine {
             await appState.bookStore.book(uniqueId: seed.uniqueId)
             ?? appState.bookInMemory(uniqueId: seed.uniqueId)
             ?? shown
+        if fresh.source == .enveLibrary, fresh.mediaType == .ebook,
+            let current = appState.bookInMemory(uniqueId: fresh.uniqueId),
+            current.audioFileIno == fresh.audioFileIno, current.lastUpdate > fresh.lastUpdate
+        {
+            fresh.ebookProgress = current.ebookProgress
+            fresh.epubLocator = current.epubLocator
+            fresh.lastUpdate = current.lastUpdate
+            fresh.isFinished = current.isFinished
+            fresh.serverReadStatus = current.serverReadStatus
+        }
         fresh.language = fresh.language ?? shown.language ?? seed.language
 
-        let counterpart: Book?
-        switch fresh.mediaType {
-        case .ebook:
-            counterpart = await (profileSession?.ebookLinker ?? EbookAudiobookLinker.shared).linkedAudiobookAsync(for: fresh)
-        case .audiobook:
-            counterpart = await (profileSession?.ebookLinker ?? EbookAudiobookLinker.shared).linkedEbookAsync(for: fresh)
-        case .podcast:
-            counterpart = nil
-        }
+        let counterpart = await linkedCounterpart(for: fresh)
 
         let siblings: [Book]
         if fresh.isComic, let aggregate = Self.seriesIdentity(for: fresh) {
@@ -293,6 +295,17 @@ final class LibraryEngine {
             inSeries: DetailSeriesOrder.sorted(siblings),
             workSummary: await workSummary(for: fresh)
         )
+    }
+
+    func linkedCounterpart(for book: Book) async -> Book? {
+        switch book.mediaType {
+        case .ebook:
+            await (profileSession?.ebookLinker ?? EbookAudiobookLinker.shared).linkedAudiobookAsync(for: book)
+        case .audiobook:
+            await (profileSession?.ebookLinker ?? EbookAudiobookLinker.shared).linkedEbookAsync(for: book)
+        case .podcast:
+            nil
+        }
     }
 
     func canDownload(_ book: Book) -> Bool {
@@ -581,73 +594,71 @@ final class LibraryEngine {
 
     func toggleFinished(_ book: Book) -> Book {
         let observedAt = Date()
-        progressStore.toggleFinished(for: book, observedAt: observedAt)
+        let grimmory = usesGrimmoryReadStatus(for: book)
+        if grimmory, book.isFinished {
+            resetGrimmoryProgress(for: book, observedAt: observedAt)
+        } else {
+            progressStore.toggleFinished(for: book, observedAt: observedAt, pushToProvider: !grimmory)
+        }
         var updated = book
         updated.isFinished.toggle()
         updated.currentTime = updated.isFinished ? (updated.duration ?? 0) : 0
         if updated.mediaType == .ebook {
-            updated.ebookProgress = updated.isFinished ? 1 : 0
-            updated.epubLocator = nil
+            if updated.isFinished, grimmory {
+                updated.ebookProgress = book.grimmoryFinishPosition
+            } else {
+                updated.ebookProgress = updated.isFinished ? 1 : 0
+                updated.epubLocator = nil
+            }
         }
         updated.lastUpdate = observedAt
-        Task {
-            await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared).setPairFinished(
-                from: updated,
-                finished: updated.isFinished,
-                observedAt: observedAt
-            )
-            await queueGrimmoryReadStatus(for: updated, finished: updated.isFinished, observedAt: observedAt)
+        if grimmory {
+            updated.serverReadStatus = updated.isFinished ? "READ" : "UNREAD"
+            if updated.isFinished {
+                let edits = profileSession?.bookEdits ?? .shared
+                _ = updateBook(uniqueId: book.uniqueId) { $0.serverReadStatus = "READ" }
+                if profileSession?.serverSyncEnabled != false, progressStore.syncProgressToServer {
+                    edits.submit(.readStatus("READ"), for: book, observedAt: observedAt)
+                    Task { await edits.flush() }
+                } else {
+                    edits.discard(book, kind: .readStatus)
+                }
+            }
+        } else {
+            Task {
+                await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared).setPairFinished(
+                    from: updated,
+                    finished: updated.isFinished,
+                    observedAt: observedAt
+                )
+            }
         }
         return updated
     }
 
     func resetProgressToBeginning(for book: Book) {
         let observedAt = Date()
+        if usesGrimmoryReadStatus(for: book) {
+            resetGrimmoryProgress(for: book, observedAt: observedAt)
+            return
+        }
         progressStore.resetToBeginning(for: book, observedAt: observedAt)
         Task {
             await (profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared)
                 .resetPair(from: book, observedAt: observedAt)
-            await queueGrimmoryReadStatus(for: book, finished: false, observedAt: observedAt)
         }
     }
 
-    // Grimmory progress writes cannot lower a finished status.
-    private func queueGrimmoryReadStatus(for book: Book, finished: Bool, observedAt: Date) async {
-        guard profileSession?.serverSyncEnabled != false else { return }
-        var targets: [Book] = []
-        if carriesGrimmoryReadStatus(book) { targets.append(book) }
-        let linked = profileSession?.linkedProgress ?? LinkedBookProgressCoordinator.shared
-        if let pairedId = await linked.pairedStableId(for: book),
-            let paired = await appState.bookStore.book(stableId: pairedId),
-            carriesGrimmoryReadStatus(paired),
-            !targets.contains(where: { $0.stableId == paired.stableId })
-        {
-            targets.append(paired)
-        }
-        guard !targets.isEmpty else { return }
-
+    private func resetGrimmoryProgress(for book: Book, observedAt: Date) {
+        // Grimmory cannot condition a destructive reset on the last observed server position.
         let edits = profileSession?.bookEdits ?? .shared
-        let status = (finished ? BookloreProvider.GrimmoryReadStatus.read : .unread).rawValue
-        for target in targets {
-            let stored = await appState.bookStore.book(uniqueId: target.uniqueId)
-            let cached = appState.bookInMemory(uniqueId: target.uniqueId)
-            guard stored.map({ $0.lastUpdate <= observedAt }) ?? true,
-                cached.map({ $0.lastUpdate <= observedAt }) ?? true,
-                edits.submit(.readStatus(status), for: target, observedAt: observedAt) != nil
-            else { continue }
-            if updateBook(uniqueId: target.uniqueId, { $0.serverReadStatus = status }) == nil, var updated = stored {
-                updated.serverReadStatus = status
-                await appState.bookStore.upsertBooks([updated])
-            }
-        }
-        await edits.flush()
+        edits.submit(.grimmoryReset, for: book, observedAt: observedAt)
+        progressStore.resetToBeginning(for: book, observedAt: observedAt, pushToProvider: false)
     }
 
-    private func carriesGrimmoryReadStatus(_ book: Book) -> Bool {
-        guard book.source == .booklore, book.mediaType == .ebook,
-            !book.id.hasPrefix(BookloreProvider.companionAudiobookIDPrefix),
-            let provider = appState.getProvider(book.providerId) as? BookloreProvider
-        else { return false }
+    private func usesGrimmoryReadStatus(for book: Book) -> Bool {
+        guard book.source == .booklore else { return false }
+        guard let provider = appState.getProvider(book.providerId) as? BookloreProvider else { return true }
         return !provider.useLegacyRestAPI && !provider.useKomgaFallback
     }
 
@@ -659,7 +670,10 @@ final class LibraryEngine {
             session: appState,
             playback: session.playback.composition.controller,
             forgetRestoredBook: { session.playback.player.forgetRestoredBook(stableId: $0) },
-            pairedStableId: { await session.linkedProgress.pairedStableId(for: $0) },
+            pairedStableId: { [self] book in
+                guard !usesGrimmoryReadStatus(for: book) else { return nil }
+                return await session.linkedProgress.pairedStableId(for: book)
+            },
             resetProgress: { [self] in resetProgressToBeginning(for: $0) }
         )
     }
@@ -2217,15 +2231,16 @@ final class LibraryEngine {
         size: Int = 60,
         query: String? = nil
     ) async throws -> BookOrbitProvider.CollectionPage {
-        guard let provider = bookOrbitProvider(for: collection), let remoteId = collection.remoteId else {
-            throw ProviderError.invalidResponse
-        }
+        guard let providerId = collection.providerId,
+            let provider = appState.getProvider(providerId) as? LibraryServiceProvider,
+            let remoteId = collection.remoteId
+        else { throw ProviderError.invalidResponse }
         return try await provider.fetchCollectionBooks(collectionId: remoteId, page: page, size: size, query: query)
     }
 
     func bookOrbitCollectionConnections() async -> [ServerConnection] {
         var result: [ServerConnection] = []
-        for connection in appState.providerConnections.connections where connection.type == .bookOrbit && connection.isConnected && !connection.isArchived {
+        for connection in appState.providerConnections.connections where connection.type.usesLibraryAPI && connection.isConnected && !connection.isArchived {
             if let provider = appState.getProvider(connection.id) as? BookOrbitProvider,
                 (try? await provider.validateConnection()) == true
             {
@@ -2425,12 +2440,14 @@ final class LibraryEngine {
     func homeDownloadedBooks(limit: Int) async -> [Book] {
         let ebooks = await appState.bookStore.downloadedEbooks(limit: limit)
         let storage = (profileSession?.localStorage ?? LocalStorageManager.shared)
-        let downloadedIds = await Task.detached(priority: .userInitiated) {
-            Set(storage.downloadedAudiobookIds())
+        let books = appState.allBooks
+        let audiobooks: [Book] = await Task.detached(priority: .userInitiated) {
+            let downloadedIds = Set(storage.downloadedAudiobookIds())
+            guard !downloadedIds.isEmpty else { return [] }
+            return books.filter {
+                $0.mediaType == .audiobook && storage.isAudiobookDownloaded($0, downloadedIds: downloadedIds)
+            }
         }.value
-        let audiobooks = appState.allBooks.filter {
-            $0.mediaType == .audiobook && storage.isAudiobookDownloaded($0, downloadedIds: downloadedIds)
-        }
         var seen = Set<String>()
         return Array(
             (ebooks + audiobooks)
@@ -2817,9 +2834,7 @@ final class LibraryEngine {
         return books
     }
 
-    /// The whole series in its displayed source, library, and media scope, in reading order. A remote-catalog library
-    /// stores only the pages browsed so far, so each is asked for the exact series and followed to its last page.
-    /// Comics are fully stored and come back in store order; their section and volume order is the caller's to apply.
+    // Remote catalogs cache only visited pages. Fetch the complete series within the selected library and format.
     func seriesDownloadListing(for aggregate: BrowseSeriesAggregate, mediaScope: [String]) async -> SeriesDownloadListing {
         let stored = await books(forSeries: aggregate, mediaScope: mediaScope)
         guard !aggregate.isComic, NetworkPolicyService.shared.isConnected else { return SeriesDownloadListing(books: stored) }

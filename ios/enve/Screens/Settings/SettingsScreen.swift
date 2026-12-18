@@ -3,8 +3,8 @@ import SwiftUI
 struct SettingsScreen: View {
     @Environment(EnveEngine.self) private var engine
     @Environment(\.hearth) private var hearth
-    @Environment(\.mantelInset) private var mantelInset
     @Environment(\.profileSession) private var profileSession
+
     @Environment(ProfileSwitchCoordinator.self) private var profiles
 
     @State private var showTour = false
@@ -18,8 +18,9 @@ struct SettingsScreen: View {
     @State private var metadataKeysDetailText: String?
     @State private var rejectedContentStore: RejectedContentStore
     @State private var searchText = ""
-    @State private var isSearchPresented = false
-    @FocusState private var isSearchFocused: Bool
+    @State private var searchExpanded = false
+    @FocusState private var searchFocused: Bool
+    @Environment(\.mantelInset) private var mantelInset
 
     init(profileSession: ProfileSession = .owner) {
         _rejectedContentStore = State(initialValue: profileSession.rejectedContent)
@@ -31,11 +32,11 @@ struct SettingsScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 header
-                if !isSearchPresented || searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    connectedServicesGroup
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     settingsHub
                 } else {
                     searchResults
+                        .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
                 }
             }
             .padding(.horizontal, 24)
@@ -49,14 +50,11 @@ struct SettingsScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .hearthInteractiveBack()
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            searchDock
-                .padding(.horizontal, 24)
-                .padding(.bottom, isSearchFocused ? 8 : mantelInset)
-        }
-        .onChange(of: isSearchPresented) { _, presented in
-            if presented {
-                isSearchFocused = true
-            }
+            HearthFloatingSearch(
+                text: $searchText, expanded: $searchExpanded, focused: $searchFocused,
+                restInset: mantelInset, prompt: "Search settings", label: "Search settings",
+                focusOnPresentation: searchText.isEmpty
+            )
         }
         .fullScreenCover(isPresented: $showTour) {
             HearthTour().enveEnvironment()
@@ -116,215 +114,143 @@ struct SettingsScreen: View {
         #endif
     }
 
+    @ViewBuilder
     private var settingsHub: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Overline("Browse")
             SourcesCard {
-                NavigationLink {
-                    ProfilesScreen()
-                } label: {
-                    SettingsLinkRow(
-                        title: "Profiles",
-                        subtitle: "Separate libraries and positions for each person",
-                        systemImage: "person.2.fill"
-                    )
+                entry(.sources)
+                entry(.profiles)
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Overline("Preferences")
+            SourcesCard {
+                categoryLink("Appearance & navigation", "Theme, Home, library layout and accessibility", "paintbrush.fill") {
+                    group(nil, [.appearance, .home, .libraryDisplay, .accessibility])
                 }
-                if showsBookClubs {
-                    Button {
-                        showBookClubs = true
-                    } label: {
-                        SettingsLinkRow(
-                            title: "Book Clubs",
-                            subtitle: "Connect a server, join clubs, and manage your account",
-                            systemImage: "person.3.fill"
-                        )
+                categoryLink("Reading", "Text, themes, voices and dictionaries", "book.fill") {
+                    group(nil, [.readerDefaults, .narratorModels, .comicReader, .restReminder])
+                    group("Words", [.dictionaries, .vocabulary])
+                }
+                categoryLink("Playback", "Speed, skips, sleep timer and podcasts", "play.circle.fill") {
+                    group(nil, [.playback, .librarian, .podcastRoutines])
+                }
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Overline("Library")
+            SourcesCard {
+                categoryLink("Books & metadata", "Pair editions, organize and recover books", "books.vertical.fill") {
+                    group("Organize", [.collections, .bookSync, .storyAlign])
+                    group("Catalogs & matching", [.metadataMatching, .pendingMatches, .externalServices, .metadataKeys])
+                    group("Cleanup & recovery", [.duplicates, .hiddenBooks, .recentlyDeleted, .rejectedContent, .orphanedBooks])
+                }
+                categoryLink("Connected apps", session.isOwner ? "KOReader, Hardcover, Obsidian and Readwise" : "Export highlights to Readwise", "link") {
+                    group(nil, [.koReader, .hardcover, .obsidian, .readwise])
+                }
+                if showsBookClubs { entry(.bookClubs) }
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Overline("Data & support")
+            SourcesCard {
+                if session.isOwner {
+                    categoryLink("Sync & transfer", "iCloud, QR codes and encrypted backups", "arrow.left.arrow.right") {
+                        group(nil, [.sync, .settingsBackup])
                     }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityIdentifier("settings-book-clubs")
                 }
-                settingsNav(
-                    settingsCategory(
-                        title: "Imports & companion apps",
-                        subtitle: "Bring in books and podcasts, or find a companion app"
-                    ) { sourceUtilitiesGroup }
-                ) {
-                    SettingsLinkRow(
-                        title: "Imports & companion apps",
-                        subtitle: "Podcasts, OPDS catalogs, and the Enve video app",
-                        systemImage: "square.and.arrow.down.on.square.fill"
-                    )
+                categoryLink("Downloads & storage", "Offline books, automatic downloads and cleanup", "arrow.down.circle.fill", detail: activeDownloadDetail) {
+                    group(nil, [.downloads, .storage, .dataManagement])
                 }
-                settingsNav(
-                    settingsCategory(
-                        title: "Library & content",
-                        subtitle: "How books are organized, matched, and connected"
-                    ) { libraryGroup }
-                ) {
-                    SettingsLinkRow(
-                        title: "Library & content",
-                        subtitle: "Display, metadata, collections, and reading tools",
-                        systemImage: "books.vertical.fill"
-                    )
-                }
-                settingsNav(
-                    settingsCategory(
-                        title: "Playback & experience",
-                        subtitle: "Tune how Enve looks, sounds, and behaves"
-                    ) { experienceGroup }
-                ) {
-                    SettingsLinkRow(
-                        title: "Playback & experience",
-                        subtitle: "Home, playback, appearance, and accessibility",
-                        systemImage: "play.circle.fill"
-                    )
-                }
-                settingsNav(
-                    settingsCategory(
-                        title: "Downloads & sync",
-                        subtitle: "Offline files, storage, and iCloud sync"
-                    ) { storageGroup }
-                ) {
-                    SettingsLinkRow(
-                        title: "Downloads & sync",
-                        subtitle: "Downloads, storage, data, and iCloud",
-                        detail: activeDownloadDetail,
-                        systemImage: "icloud.fill"
-                    )
-                }
-                settingsNav(
-                    settingsCategory(
-                        title: "Stats & history",
-                        subtitle: "Milestones and listening history from other apps"
-                    ) { statsGroup }
-                ) {
-                    SettingsLinkRow(
-                        title: "Stats & history",
-                        subtitle: "Achievements and imported listening history",
-                        systemImage: "chart.bar.fill"
-                    )
-                }
-                settingsNav(
-                    SettingsParentGate {
-                        settingsCategory(
-                            title: "Advanced",
-                            subtitle: "Server administration, API keys, and recovery tools"
-                        ) { adminGroup }
+                categoryLink("Health & support", "Library status, history and reporting", "heart.text.square.fill") {
+                    group(nil, [.libraryHealth, .playbackHistory, .reportIssue])
+                    #if DEBUG
+                    if session.isOwner {
+                        SourcesCard {
+                            settingsNav(SettingsParentGate { DiagnosticsScreen() }) {
+                                SettingsLinkRow(title: "Diagnostics", subtitle: "Synthetic library tooling", systemImage: "ladybug.fill")
+                            }
+                        }
                     }
-                ) {
-                    SettingsLinkRow(
-                        title: "Advanced",
-                        subtitle: "Server tools, API keys, and diagnostics",
-                        systemImage: "gearshape.2.fill"
-                    )
+                    #endif
                 }
-                settingsNav(
-                    settingsCategory(
-                        title: "About Enve",
-                        subtitle: "Version, news, support, and the welcome tour"
-                    ) { aboutGroup }
-                ) {
-                    SettingsLinkRow(
-                        title: "About Enve",
-                        subtitle: "Version \(Self.versionString), news, and support",
-                        systemImage: "info.circle.fill"
-                    )
+                categoryLink("About Enve", "Version \(Self.versionString), news and tour", "info.circle.fill") {
+                    group(nil, [.news, .tour, .video, .tipJar])
                 }
-                settingsNav(TipJarScreen()) {
-                    SettingsLinkRow(title: "Tip jar", subtitle: "Entirely optional", systemImage: "heart.circle.fill")
+            }
+        }
+    }
+
+    private var sourceSummary: String {
+        let count = activeConnections.count + smbSources.count
+        let failures = activeConnections.filter { sourcesSnapshot.reauthConnectionIds.contains($0.id) }.count
+        if let progress = sourcesSnapshot.importProgress, !progress.isComplete { return progress.displayText }
+        guard count > 0 else { return "Add a source or import books" }
+        let label = count == 1 ? "1 source" : "\(count) sources"
+        guard failures > 0 else { return label + " · Add or manage sources" }
+        return label + (failures == 1 ? " · 1 needs sign-in" : " · \(failures) need sign-in")
+    }
+
+    private func categoryLink<Content: View>(
+        _ title: String, _ subtitle: String, _ icon: String, detail: String? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        NavigationLink {
+            SettingsScaffold(overline: "Settings", title: title, subtitle: subtitle, content: content)
+        } label: {
+            SettingsLinkRow(title: title, subtitle: subtitle, detail: detail, systemImage: icon)
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    @ViewBuilder
+    private func group(_ name: String?, _ destinations: [SettingsSearchDestination]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let name { Overline(name) }
+            SourcesCard {
+                ForEach(destinations, id: \.self) { destination in
+                    entry(destination)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private var searchDock: some View {
-        if isSearchPresented {
-            HStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.hearthUI(15, weight: .medium))
-                        .foregroundStyle(hearth.textTertiary)
-                    TextField("Search settings", text: $searchText)
-                        .font(.hearthBody)
-                        .foregroundStyle(hearth.text)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .focused($isSearchFocused)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.hearthUI(16))
-                                .foregroundStyle(hearth.textTertiary)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear search")
-                    }
-                }
-                .padding(.leading, 15)
-                .padding(.trailing, searchText.isEmpty ? 15 : 3)
-                .frame(minHeight: 50)
-                .background {
-                    Capsule()
-                        .fill(hearth.bgElevated)
-                        .overlay(Capsule().strokeBorder(hearth.hairline, lineWidth: 1))
-                        .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
-                }
-
-                Button {
-                    dismissSearch()
-                } label: {
-                    Text("Done")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .font(.hearthUI(14, weight: .semibold))
-                .foregroundStyle(hearth.ember)
-                .buttonStyle(.plain)
+    private func entry(_ destination: SettingsSearchDestination) -> some View {
+        if let item = SettingsSearchItem.byDestination[destination], destination.isAvailable(owner: session.isOwner, clubs: showsBookClubs) {
+            let row = SettingsLinkRow(
+                title: item.title, subtitle: destination == .sources ? sourceSummary : item.subtitle,
+                detail: detail(for: destination), systemImage: item.systemImage
+            )
+            switch destination {
+            case .tour:
+                Button { showTour = true } label: { row }
+                    .buttonStyle(PressableStyle())
+            case .bookClubs:
+                Button { showBookClubs = true } label: { row }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityIdentifier("settings-book-clubs")
+            default:
+                settingsNav(self.searchDestination(destination)) { row }
             }
-            .transition(.move(edge: .trailing).combined(with: .opacity))
-        } else {
-            HStack {
-                Spacer()
-                Button {
-                    withAnimation(.snappy) {
-                        isSearchPresented = true
-                    }
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 18 * Hearth.visionFactor, weight: .semibold))
-                        .foregroundStyle(hearth.text)
-                        .frame(width: 52, height: 52)
-                        .background {
-                            Circle()
-                                .fill(hearth.bgElevated)
-                                .overlay(Circle().strokeBorder(hearth.hairline, lineWidth: 1))
-                                .shadow(color: .black.opacity(0.14), radius: 14, y: 5)
-                        }
-                }
-                .buttonStyle(PressableStyle())
-                .accessibilityLabel("Search settings")
-                .accessibilityShowsLargeContentViewer()
-            }
-            .transition(.scale(scale: 0.8, anchor: .trailing).combined(with: .opacity))
         }
     }
 
-    private func dismissSearch() {
-        isSearchFocused = false
-        searchText = ""
-        withAnimation(.snappy) {
-            isSearchPresented = false
+    private func detail(for destination: SettingsSearchDestination) -> String? {
+        switch destination {
+        case .sync: syncDetail
+        case .koReader: koReaderDetail
+        case .hardcover: hardcoverDetail
+        case .downloads: activeDownloadDetail
+        case .metadataKeys: metadataKeysDetailText
+        case .rejectedContent: rejectedContentStore.entries.isEmpty ? nil : String(rejectedContentStore.entries.count)
+        default: nil
         }
     }
 
     @ViewBuilder
     private var searchResults: some View {
-        let results = filteredSearchItems
+        let results = SettingsSearchItem.matches(searchText, owner: session.isOwner, clubs: showsBookClubs)
         if results.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("No settings found")
@@ -339,51 +265,10 @@ struct SettingsScreen: View {
             VStack(alignment: .leading, spacing: 12) {
                 Overline(results.count == 1 ? "1 result" : "\(results.count) results")
                 SourcesCard {
-                    ForEach(results) { item in
-                        if item.destination == .tour || item.destination == .bookClubs {
-                            Button {
-                                if item.destination == .tour {
-                                    showTour = true
-                                } else {
-                                    isSearchFocused = false
-                                    showBookClubs = true
-                                }
-                            } label: {
-                                SettingsLinkRow(
-                                    title: item.title,
-                                    subtitle: item.subtitle,
-                                    systemImage: item.systemImage
-                                )
-                            }
-                            .buttonStyle(PressableStyle())
-                        } else {
-                            settingsNav(searchDestination(item.destination)) {
-                                SettingsLinkRow(
-                                    title: item.title,
-                                    subtitle: item.subtitle,
-                                    systemImage: item.systemImage
-                                )
-                            }
-                        }
-                    }
+                    ForEach(results) { entry($0.destination) }
                 }
             }
-        }
-    }
-
-    private var filteredSearchItems: [SettingsSearchItem] {
-        let words = searchText
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .split(whereSeparator: \.isWhitespace)
-        guard !words.isEmpty else { return [] }
-        return SettingsSearchItem.all.filter { item in
-            guard session.isOwner || !item.destination.isOwnerOnly else { return false }
-            guard item.destination != .bookClubs || showsBookClubs else { return false }
-            let haystack = item.searchableText.folding(
-                options: [.diacriticInsensitive, .caseInsensitive],
-                locale: .current
-            )
-            return words.allSatisfy { haystack.localizedStandardContains(String($0)) }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -392,7 +277,11 @@ struct SettingsScreen: View {
         switch destination {
         case .profiles: ProfilesScreen()
         case .sources:
-            settingsCategory(title: "Sources & servers", subtitle: "Connections, imports, and server libraries") { sourcesGroup }
+            AnyView(SettingsScaffold(overline: "Settings", title: "Sources & imports", subtitle: sourceSummary) {
+                connectionsCard
+                group("Bring in a library", [.opds, .dragAndDrop, .podcastTransfer, .statsImport])
+                group("Manage", [.advanced])
+            })
         case .libraryHealth: LibraryHealthScreen(profileSession: session)
         case .opds: SettingsParentGate { SourcesOPDSBrowseScreen() }
         case .video: VideoPromoScreen()
@@ -416,6 +305,8 @@ struct SettingsScreen: View {
         case .home: HomePreferencesScreen(profileSession: session)
         case .comicReader: ComicReaderSettingsScreen()
         case .restReminder: StoredRestReminderSettingsScreen()
+        case .readerDefaults: ReaderDefaultsScreen()
+        case .librarian: PlaybackScreen(profileSession: session, librarianOnly: true)
         case .playback: PlaybackScreen(profileSession: session)
         case .appearance: AppearanceScreen(profileSession: session)
         case .accessibility: AccessibilityScreen(profileSession: session)
@@ -430,7 +321,7 @@ struct SettingsScreen: View {
         case .statsImport: StatsImportScreen()
         case .advanced:
             SettingsParentGate {
-                settingsCategory(title: "Advanced", subtitle: "Server administration, API keys, and recovery tools") { adminGroup }
+                SettingsScaffold(overline: "Sources & imports", title: "Server tools", subtitle: "Manage supported servers") { adminGroup }
             }
         case .podcastTransfer: SettingsParentGate { PodcastTransferScreen() }
         case .podcastRoutines: PodcastRoutinesScreen()
@@ -443,49 +334,6 @@ struct SettingsScreen: View {
         case .reportIssue: ReportIssueScreen()
         case .bookClubs, .tour:
             EmptyView()
-        }
-    }
-
-    private var connectedServicesGroup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Overline("Connected services")
-            connectionsCard
-        }
-    }
-
-    private var sourcesGroup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            connectionsCard
-            sourceUtilitiesGroup
-        }
-    }
-
-    private var sourceUtilitiesGroup: some View {
-        SourcesCard {
-            settingsNav(SettingsParentGate { PodcastTransferScreen() }) {
-                SettingsLinkRow(
-                    title: "Move your podcasts",
-                    subtitle: "Import and export subscriptions and listening history",
-                    systemImage: "arrow.left.arrow.right"
-                )
-            }
-            settingsNav(PodcastRoutinesScreen()) {
-                SettingsLinkRow(
-                    title: "Listening routines",
-                    subtitle: "Queues that pick fresh episodes from your shows",
-                    systemImage: "list.bullet.rectangle"
-                )
-            }
-            settingsNav(SettingsParentGate { SourcesOPDSBrowseScreen() }) {
-                SettingsLinkRow(
-                    title: "OPDS catalogue",
-                    subtitle: "Browse a feed, search it, and download",
-                    systemImage: "tray.and.arrow.down.fill"
-                )
-            }
-            settingsNav(VideoPromoScreen()) {
-                SettingsLinkRow(title: "Video player", subtitle: "Now its own free app", systemImage: "play.tv.fill")
-            }
         }
     }
 
@@ -505,6 +353,22 @@ struct SettingsScreen: View {
                     }
                 }
             }
+
+            NavigationLink {
+                SettingsParentGate { SourcesQuickConnectScreen() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus")
+                        .font(.hearthUI(15, weight: .semibold))
+                    Text("Add a source")
+                        .font(.hearthUI(16, weight: .semibold))
+                }
+                .foregroundStyle(hearth.readableOnEmber)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(hearth.ember, in: Capsule())
+            }
+            .buttonStyle(PressableStyle())
 
             if activeConnections.isEmpty && smbSources.isEmpty {
                 Text("Nothing connected yet.")
@@ -560,206 +424,6 @@ struct SettingsScreen: View {
                     }
                 }
             }
-
-            NavigationLink {
-                SettingsParentGate { SourcesQuickConnectScreen() }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus")
-                        .font(.hearthUI(15, weight: .semibold))
-                    Text("Add a source")
-                        .font(.hearthUI(16, weight: .semibold))
-                }
-                .foregroundStyle(hearth.readableOnEmber)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .background(hearth.ember, in: Capsule())
-            }
-            .buttonStyle(PressableStyle())
-            .padding(.top, 4)
-        }
-    }
-
-    private var libraryGroup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SourcesCard {
-                settingsNav(LibraryDisplayScreen(profileSession: session)) {
-                    SettingsLinkRow(title: "Library display", subtitle: "Cards, titles, grouping", systemImage: "text.book.closed.fill")
-                }
-                settingsNav(SettingsParentGate { ExternalServicesScreen() }) {
-                    SettingsLinkRow(
-                        title: "External services",
-                        subtitle: "Choose which public catalogs Enve can contact",
-                        systemImage: "hand.raised.fill"
-                    )
-                }
-                settingsNav(MetadataBatchScreen()) {
-                    SettingsLinkRow(
-                        title: "Bulk metadata matching",
-                        subtitle: "Match an entire library at once",
-                        systemImage: "wand.and.stars"
-                    )
-                }
-                settingsNav(PendingMatchesScreen()) {
-                    SettingsLinkRow(title: "Pending matches", subtitle: "Review uncertain metadata matches", systemImage: "checklist")
-                }
-                settingsNav(CollectionsScreen()) {
-                    SettingsLinkRow(title: "Collections", subtitle: "Smart and handmade shelves", systemImage: "rectangle.stack.fill")
-                }
-                settingsNav(WorkSuggestionsScreen()) {
-                    SettingsLinkRow(
-                        title: "Possible duplicates",
-                        subtitle: "Review copies that share an identifier",
-                        systemImage: "square.on.square"
-                    )
-                }
-                settingsNav(BookSyncScreen()) {
-                    SettingsLinkRow(title: "Book sync", subtitle: "Ebook and audiobook, joined", systemImage: "arrow.left.arrow.right")
-                }
-                settingsNav(StoryAlignScreen()) {
-                    SettingsLinkRow(title: "StoryAlign", subtitle: "Make read-aloud EPUBs", systemImage: "waveform")
-                }
-                if session.isOwner {
-                    settingsNav(KOReaderScreen()) {
-                        SettingsLinkRow(
-                            title: "KOReader",
-                            subtitle: "Share positions with your e-reader",
-                            detail: koReaderDetail,
-                            systemImage: "book.pages"
-                        )
-                    }
-                    settingsNav(HardcoverHubScreen()) {
-                        SettingsLinkRow(
-                            title: "Hardcover",
-                            subtitle: "Profile, goals, friends, trending",
-                            detail: hardcoverDetail,
-                            systemImage: "book.closed.fill"
-                        )
-                    }
-                }
-            }
-            SourcesCard {
-                settingsNav(VocabularyHubScreen()) {
-                    SettingsLinkRow(title: "Vocabulary", subtitle: "Saved words and flashcards", systemImage: "character.book.closed.fill")
-                }
-                settingsNav(DictionariesScreen()) {
-                    SettingsLinkRow(title: "Dictionaries", subtitle: "Offline StarDict lookups", systemImage: "character.book.closed")
-                }
-                if session.isOwner {
-                    settingsNav(ObsidianScreen()) {
-                        SettingsLinkRow(title: "Obsidian", subtitle: "Notes as Markdown, into your vault", systemImage: "doc.text.fill")
-                    }
-                }
-                settingsNav(ReadwiseScreen()) {
-                    SettingsLinkRow(title: "Readwise", subtitle: "Send a book's highlights when you choose", systemImage: "highlighter")
-                }
-                settingsNav(DragAndDropScreen()) {
-                    SettingsLinkRow(title: "Drag & drop", subtitle: "Files dropped in from a computer", systemImage: "arrow.down.doc.fill")
-                }
-                settingsNav(HiddenBooksScreen(profileSession: session)) {
-                    SettingsLinkRow(title: "Hidden books", systemImage: "eye.slash")
-                }
-                settingsNav(RecentlyDeletedScreen()) {
-                    SettingsLinkRow(title: "Recently deleted", systemImage: "trash")
-                }
-                settingsNav(RejectedContentScreen(profileSession: session)) {
-                    SettingsLinkRow(
-                        title: "Rejected content",
-                        subtitle: "Items a source couldn't import",
-                        detail: rejectedContentStore.entries.isEmpty ? nil : "\(rejectedContentStore.entries.count)",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                }
-            }
-        }
-    }
-
-    private var experienceGroup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SourcesCard {
-                settingsNav(HomePreferencesScreen(profileSession: session)) {
-                    SettingsLinkRow(title: "Home & startup", subtitle: "Start tab and Hearth shelf order", systemImage: "house.fill")
-                }
-                settingsNav(ComicReaderSettingsScreen()) {
-                    SettingsLinkRow(
-                        title: "Comic reader",
-                        subtitle: "Streaming, preloading, and page cache",
-                        systemImage: "books.vertical.fill"
-                    )
-                }
-                settingsNav(StoredRestReminderSettingsScreen()) {
-                    SettingsLinkRow(title: "Rest your eyes", subtitle: "Reading break reminders", systemImage: "eye")
-                }
-                settingsNav(PlaybackScreen(profileSession: session)) {
-                    SettingsLinkRow(title: "Playback", subtitle: "Speed, skips, smart rewind, sleep timer", systemImage: "play.circle.fill")
-                }
-                settingsNav(AppearanceScreen(profileSession: session)) {
-                    SettingsLinkRow(title: "Appearance", subtitle: "Theme, accent, navigation", systemImage: "paintbrush.fill")
-                }
-                settingsNav(AccessibilityScreen(profileSession: session)) {
-                    SettingsLinkRow(title: "Accessibility", subtitle: "Vision-impaired mode, VoiceOver", systemImage: "accessibility")
-                }
-            }
-        }
-    }
-
-    private var storageGroup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SourcesCard {
-                settingsNav(LibraryHealthScreen(profileSession: session)) {
-                    SettingsLinkRow(
-                        title: "Library health",
-                        subtitle: "Sources, sync, downloads, and this phone",
-                        systemImage: "heart.text.square.fill"
-                    )
-                }
-                settingsNav(PlaybackHistoryScreen(profileSession: session)) {
-                    SettingsLinkRow(
-                        title: "Playback & sync history",
-                        subtitle: "Recent listening, sync results, and problems",
-                        systemImage: "clock.arrow.circlepath"
-                    )
-                }
-                settingsNav(DownloadsScreen()) {
-                    SettingsLinkRow(
-                        title: "Downloads",
-                        subtitle: "Active, failed, and finished",
-                        detail: activeDownloadDetail,
-                        systemImage: "arrow.down.circle.fill"
-                    )
-                }
-                settingsNav(NarratorModelsScreen()) {
-                    SettingsLinkRow(
-                        title: "Narrator models",
-                        subtitle: "Offline voices, downloads, and storage",
-                        systemImage: "waveform"
-                    )
-                }
-                settingsNav(SettingsParentGate { StorageScreen(profileSession: session) }) {
-                    SettingsLinkRow(
-                        title: "Storage",
-                        subtitle: "What's on the phone, and the cleanup rules",
-                        systemImage: "internaldrive.fill"
-                    )
-                }
-                settingsNav(SettingsParentGate { DataManagementScreen() }) {
-                    SettingsLinkRow(
-                        title: "Data management",
-                        subtitle: "Clear caches, metadata, or downloads",
-                        systemImage: "trash.circle.fill"
-                    )
-                }
-                if session.isOwner {
-                    settingsNav(SyncScreen()) {
-                        SettingsLinkRow(
-                            title: "Sync",
-                            subtitle: "iCloud progress and library sources",
-                            detail: syncDetail,
-                            systemImage: "icloud.and.arrow.up.fill"
-                        )
-                    }
-                }
-            }
         }
     }
 
@@ -770,25 +434,8 @@ struct SettingsScreen: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var statsGroup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SourcesCard {
-                settingsNav(AchievementsScreen()) {
-                    SettingsLinkRow(title: "Achievements", subtitle: "Levels and milestones", systemImage: "trophy.fill")
-                }
-                settingsNav(StatsImportScreen()) {
-                    SettingsLinkRow(
-                        title: "Import listening history",
-                        subtitle: "Bring stats in from elsewhere",
-                        systemImage: "square.and.arrow.down"
-                    )
-                }
-            }
-        }
-    }
-
     private static let serverHubTypes: Set<ProviderType> = [
-        .audiobookshelf, .plex, .jellyfin, .emby, .komga, .booklore, .silo, .kavita, .bookOrbit,
+        .audiobookshelf, .plex, .jellyfin, .emby, .komga, .booklore, .silo, .kavita, .enveLibrary, .bookOrbit,
         .storyteller,
     ]
 
@@ -812,83 +459,6 @@ struct SettingsScreen: View {
                             SettingsLinkRow(title: connection.name, subtitle: "Server tools", systemImage: "server.rack")
                         }
                     }
-                }
-
-                Divider().overlay(hearth.hairline)
-
-                if session.isOwner {
-                    settingsNav(MetadataKeysScreen()) {
-                        SettingsLinkRow(
-                            title: "Metadata API keys",
-                            subtitle: "Google Books and ComicVine",
-                            detail: metadataKeysDetailText,
-                            systemImage: "key.fill"
-                        )
-                    }
-                }
-                settingsNav(OrphanedBookMatcherScreen()) {
-                    SettingsLinkRow(
-                        title: "Orphaned books",
-                        subtitle: "Re-home progress from removed sources",
-                        systemImage: "questionmark.folder"
-                    )
-                }
-                #if DEBUG
-                if session.isOwner {
-                    settingsNav(DiagnosticsScreen()) {
-                        SettingsLinkRow(title: "Diagnostics", subtitle: "Synthetic library tooling", systemImage: "ladybug.fill")
-                    }
-                }
-                #endif
-            }
-        }
-    }
-
-    private var aboutGroup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SourcesCard {
-                HStack {
-                    Text("Enve")
-                        .font(.hearthBody)
-                        .foregroundStyle(hearth.text)
-                    Spacer()
-                    Text(Self.versionString)
-                        .font(.hearthCaption)
-                        .foregroundStyle(hearth.textSecondary)
-                }
-                settingsNav(NewsScreen()) {
-                    SettingsLinkRow(title: "News", subtitle: "Notes from the developer", systemImage: "newspaper.fill")
-                }
-                settingsNav(ReportIssueScreen()) {
-                    SettingsLinkRow(
-                        title: "Report an issue",
-                        subtitle: "Logs included, secrets scrubbed",
-                        systemImage: "exclamationmark.bubble.fill"
-                    )
-                }
-                Button {
-                    showTour = true
-                } label: {
-                    SettingsLinkRow(
-                        title: "Replay the tour",
-                        subtitle: "See the welcome walkthrough again",
-                        systemImage: "questionmark.circle.fill"
-                    )
-                }
-                .buttonStyle(PressableStyle())
-            }
-            SourcesCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    Image(systemName: "flame")
-                        .font(.hearthUI(18))
-                        .foregroundStyle(hearth.ember)
-                    Text(
-                        "This version of Enve is a complete rework of the iOS app, with the same feature set and a quieter Hearth interface."
-                    )
-                    .font(.hearthDisplay(16, weight: .regular))
-                    .foregroundStyle(hearth.textSecondary)
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -921,25 +491,15 @@ struct SettingsScreen: View {
     }
 
     private func settingsNav<Destination: View, Label: View>(
-        _ destination: Destination,
+        _ destination: @autoclosure @escaping () -> Destination,
         @ViewBuilder label: () -> Label
     ) -> some View {
         NavigationLink {
-            AnyView(destination)
+            destination()
         } label: {
             label()
         }
         .buttonStyle(PressableStyle())
-    }
-
-    private func settingsCategory<Content: View>(
-        title: String,
-        subtitle: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        SettingsScaffold(overline: "Settings", title: title, subtitle: subtitle) {
-            content()
-        }
     }
 
     private func loadBookCounts() async {
@@ -949,19 +509,24 @@ struct SettingsScreen: View {
     }
 }
 
-private enum SettingsSearchDestination: String {
+enum SettingsSearchDestination: String, CaseIterable {
+    case readerDefaults, librarian
     case profiles, bookClubs, sources, libraryHealth, opds, video, libraryDisplay, metadataMatching, pendingMatches, collections, duplicates
     case bookSync, storyAlign, koReader, hardcover, vocabulary, dictionaries, obsidian, readwise, dragAndDrop
     case hiddenBooks, recentlyDeleted, rejectedContent, home, comicReader, restReminder, playback, appearance, accessibility
     case playbackHistory, downloads, narratorModels, storage, dataManagement, settingsBackup, sync, achievements, statsImport, advanced, metadataKeys
     case podcastTransfer, podcastRoutines, externalServices, orphanedBooks, news, tipJar, reportIssue, tour
 
-    var isOwnerOnly: Bool {
-        [.koReader, .hardcover, .obsidian, .settingsBackup, .sync, .metadataKeys].contains(self)
+    func isAvailable(owner: Bool, clubs: Bool) -> Bool {
+        (owner || !isOwnerOnly) && (self != .bookClubs || clubs)
+    }
+
+    private var isOwnerOnly: Bool {
+        [.koReader, .hardcover, .obsidian, .settingsBackup, .sync, .metadataKeys, .librarian].contains(self)
     }
 }
 
-private struct SettingsSearchItem: Identifiable {
+struct SettingsSearchItem: Identifiable {
     let destination: SettingsSearchDestination
     let title: String
     let subtitle: String
@@ -971,22 +536,41 @@ private struct SettingsSearchItem: Identifiable {
     var id: String { destination.rawValue }
     var searchableText: String { "\(title) \(subtitle) \(keywords)" }
 
+    static func matches(_ searchText: String, owner: Bool, clubs: Bool) -> [SettingsSearchItem] {
+        let words = searchText
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return [] }
+        return SettingsSearchItem.all.filter { item in
+            guard item.destination.isAvailable(owner: owner, clubs: clubs) else { return false }
+            let haystack = item.searchableText.folding(
+                options: [.diacriticInsensitive, .caseInsensitive],
+                locale: .current
+            )
+            return words.allSatisfy { haystack.localizedStandardContains(String($0)) }
+        }
+    }
+
+    static let byDestination = Dictionary(uniqueKeysWithValues: all.map { ($0.destination, $0) })
+
     static let all: [SettingsSearchItem] = [
+        item(.readerDefaults, "Reader defaults", "Theme, text size, spacing and bionic reading", "textformat.size", "font minimum size line height ebook typography ereader"),
+        item(.librarian, "Librarian setup", "Choose how Enve answers questions about your books", "books.vertical", "AI server apple intelligence provider model"),
         item(.profiles, "Profiles", "Separate libraries and positions for each person", "person.2.fill", "family child kids users accounts switch people household"),
-        item(.bookClubs, "Book Clubs", "Connect a server, join clubs, and manage your account", "person.3.fill", "book clubs join server invitation account"),
-        item(.sources, "Sources & servers", "Connections and server libraries", "server.rack", "add source smb plex jellyfin emby audiobookshelf komga kavita booklore silo bookorbit"),
+        item(.bookClubs, "Book Clubs", "Read together, vote and discuss books with your library", "person.3.fill", "book clubs join server invitation account"),
+        item(.sources, "Sources & imports", "Connections and server libraries", "server.rack", "add source smb plex jellyfin emby audiobookshelf komga kavita booklore silo enve library bookorbit sources servers login sign in local files"),
         item(.libraryHealth, "Library health", "Sources, sync, downloads, and this phone", "heart.text.square.fill", "status check catalog reading progress failed refresh retry reconnect problems errors"),
-        item(.podcastTransfer, "Move your podcasts", "Subscriptions and listening history", "arrow.left.arrow.right", "podcast import export migration opml overcast pocket casts"),
-        item(.podcastRoutines, "Listening routines", "Episode queues from your shows", "list.bullet.rectangle", "podcasts newest next episodes unplayed playlist"),
+        item(.podcastTransfer, "Move your shows", "Subscriptions and listening history", "arrow.left.arrow.right", "podcast import export migration opml overcast pocket casts move your podcasts"),
+        item(.podcastRoutines, "Podcast routines", "Episode queues from your shows", "list.bullet.rectangle", "podcasts newest next episodes unplayed playlist listening routines"),
         item(.opds, "OPDS catalogue", "Browse a feed, search it, and download", "tray.and.arrow.down.fill", "catalog feed opds search"),
         item(.video, "Video player", "The companion video app", "play.tv.fill", "plex movies television"),
         item(.libraryDisplay, "Library display", "Cards, titles, and grouping", "text.book.closed.fill", "covers shelves sort audiobooks only reading"),
-        item(.externalServices, "External services", "Catalog and metadata privacy", "hand.raised.fill", "privacy audible apple itunes google books open library comicvine network"),
+        item(.externalServices, "Catalog privacy", "Catalog and metadata privacy", "hand.raised.fill", "privacy audible apple itunes google books open library comicvine network external services"),
         item(.metadataMatching, "Bulk metadata matching", "Match an entire library", "wand.and.stars", "google books comicvine isbn"),
         item(.pendingMatches, "Pending matches", "Review uncertain metadata", "checklist", "metadata review"),
         item(.collections, "Collections", "Smart and handmade shelves", "rectangle.stack.fill", "groups shelves"),
         item(.duplicates, "Possible duplicates", "Review duplicate books", "square.on.square", "copies identifiers"),
-        item(.bookSync, "Book sync", "Join ebook and audiobook editions", "arrow.left.arrow.right", "readaloud progress"),
+        item(.bookSync, "Pair ebook & audio", "Join ebook and audiobook editions", "arrow.left.arrow.right", "readaloud progress book sync pair linking"),
         item(.storyAlign, "StoryAlign", "Make read-aloud EPUBs", "waveform", "alignment audio text epub"),
         item(.koReader, "KOReader", "Share positions with your e-reader", "book.pages", "kosync progress"),
         item(.hardcover, "Hardcover", "Profile, goals, friends, and trending", "book.closed.fill", "social sync"),
@@ -998,24 +582,24 @@ private struct SettingsSearchItem: Identifiable {
         item(.hiddenBooks, "Hidden books", "Manage books hidden from the library", "eye.slash", "visibility"),
         item(.recentlyDeleted, "Recently deleted", "Recover removed books", "trash", "restore"),
         item(.rejectedContent, "Rejected content", "Items a source couldn't import", "exclamationmark.triangle.fill", "broken malformed skipped error"),
-        item(.home, "Home & startup", "Start tab and Hearth shelf order", "house.fill", "launch start screen"),
+        item(.home, "Home & startup", "Start tab, last book and Hearth shelf order", "house.fill", "launch start screen reopen resume last book"),
         item(.comicReader, "Comic reader", "Streaming, preloading, and page cache", "books.vertical.fill", "cbz manga pages"),
         item(.restReminder, "Rest your eyes", "Reading break reminders", "eye", "eye strain break health timer look away"),
-        item(.playback, "Playback", "Speed, skips, smart rewind, and sleep timer", "play.circle.fill", "audio shake snooze sleep health"),
-        item(.appearance, "Appearance", "Theme, accent, and navigation", "paintbrush.fill", "dark light oled color"),
+        item(.playback, "Playback controls", "Speed, skips, smart rewind, and sleep timer", "play.circle.fill", "audio shake snooze sleep health autoplay auto play continuous playback lock screen"),
+        item(.appearance, "Appearance", "Theme, accent, and navigation", "paintbrush.fill", "dark light oled color dark mode light mode player background cover blur"),
         item(.accessibility, "Accessibility", "Vision-impaired mode and VoiceOver", "accessibility", "text size reduce motion"),
         item(.playbackHistory, "Playback & sync history", "Recent listening, sync results, and problems", "clock.arrow.circlepath", "activity log events errors conflicts progress resume failed"),
         item(.downloads, "Downloads", "Active, failed, and finished", "arrow.down.circle.fill", "offline queue"),
         item(.narratorModels, "Narrator models", "Offline voices, downloads, and storage", "waveform", "tts kokoro supertonic pocket speech narration"),
-        item(.storage, "Storage", "Files on this phone and cleanup rules", "internaldrive.fill", "disk cache space"),
+        item(.storage, "Storage", "Files on this phone and cleanup rules", "internaldrive.fill", "disk cache space auto-download automatic downloads keep next items offline auto download"),
         item(.dataManagement, "Data management", "Clear caches, metadata, or downloads", "trash.circle.fill", "erase reset cleanup"),
         item(.settingsBackup, "Backup & transfer", "Move settings between devices or save a backup", "arrow.left.arrow.right", "import export restore qr code six digits sign-in migration sources"),
-        item(.sync, "Sync", "iCloud across your devices", "icloud.and.arrow.up.fill", "cloud backup progress apple tv servers connections"),
+        item(.sync, "iCloud sync", "iCloud across your devices", "icloud.and.arrow.up.fill", "cloud backup progress apple tv servers connections device progress"),
         item(.achievements, "Achievements", "Levels and milestones", "trophy.fill", "goals awards journal"),
         item(.statsImport, "Import listening history", "Bring stats in from another app", "square.and.arrow.down", "statistics data"),
         item(.advanced, "Server tools", "Administration and recovery", "gearshape.2.fill", "advanced developer diagnostics admin"),
         item(.metadataKeys, "Metadata API keys", "Google Books and ComicVine", "key.fill", "credentials"),
-        item(.orphanedBooks, "Orphaned books", "Re-home progress from removed sources", "questionmark.folder", "recovery missing"),
+        item(.orphanedBooks, "Recover progress from removed sources", "Re-home progress from removed sources", "questionmark.folder", "recovery missing orphaned books"),
         item(.news, "News", "Notes from the developer", "newspaper.fill", "updates changelog"),
         item(.tipJar, "Tip jar", "Support Enve", "heart.circle.fill", "donate"),
         item(.reportIssue, "Report an issue", "Send logs with secrets scrubbed", "exclamationmark.bubble.fill", "bug support feedback"),

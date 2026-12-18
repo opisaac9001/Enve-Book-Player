@@ -661,7 +661,7 @@ private fun CredentialsContent(
         onValueChange = onUsernameChange,
         label = when (source) {
             BookSource.STORYTELLER -> "Username or Email"
-            BookSource.KOMGA, BookSource.KAVITA, BookSource.BOOKORBIT, BookSource.SILO, BookSource.OPDS, BookSource.WEBDAV -> "Username / Email"
+            BookSource.KOMGA, BookSource.KAVITA, BookSource.ENVE_LIBRARY, BookSource.BOOKORBIT, BookSource.SILO, BookSource.OPDS, BookSource.WEBDAV -> "Username / Email"
             else -> "Username"
         },
         placeholder = "Enter username",
@@ -882,6 +882,7 @@ private fun SsoContent(
         val redirectUri = when (source) {
             BookSource.AUDIOBOOKSHELF -> com.enve.core.auth.OAuthRedirectUris.AUDIOBOOKSHELF
             BookSource.GRIMMORY -> com.enve.core.auth.OAuthRedirectUris.GRIMMORY
+            BookSource.ENVE_LIBRARY -> com.enve.core.auth.OAuthRedirectUris.ENVE_LIBRARY
             BookSource.BOOKORBIT -> com.enve.core.auth.OAuthRedirectUris.BOOKORBIT
             else -> null
         }
@@ -1187,6 +1188,11 @@ private fun serviceInfo(source: BookSource, accent: Color): ServiceMeta = when (
     BookSource.EMBY -> ServiceMeta(iconRes = R.drawable.ic_emby, tint = Color(0xFF4CAF7D), description = "Connect to your Emby media server.")
     BookSource.KOMGA -> ServiceMeta(iconRes = R.drawable.ic_komga, tint = Color(0xFF6C7AE0), description = "Komga is a self-hosted comics and manga server.")
     BookSource.KAVITA -> ServiceMeta(iconRes = R.drawable.ic_kavita, tint = Color(0xFF4CAF7D), description = "Kavita is a self-hosted reading server.")
+    BookSource.ENVE_LIBRARY -> ServiceMeta(
+        iconRes = R.drawable.ic_enve_library,
+        tint = accent,
+        description = "Sign in to your Enve Library server to read, listen and sync your place.",
+    )
     BookSource.BOOKORBIT -> ServiceMeta(iconRes = R.drawable.ic_bookorbit, tint = Color(0xFF4F8BFF), description = "Connect to your self-hosted BookOrbit server for ebooks, audiobooks, and progress sync.")
     BookSource.SILO -> ServiceMeta(iconRes = R.drawable.ic_silo, tint = Color(0xFF14B8A6), description = "Connect to your Silo server for ebooks, audiobooks, progress sync, chapters, and annotations.")
     BookSource.OPDS -> ServiceMeta(iconRes = R.drawable.ic_opds, tint = Color(0xFF26A69A), description = "Connect to any OPDS-compatible catalog feed.")

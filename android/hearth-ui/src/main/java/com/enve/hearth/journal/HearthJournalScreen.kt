@@ -36,6 +36,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,19 +64,29 @@ fun HearthJournalScreen(
     onSelectBook: (Book) -> Unit,
     onOpenCompletions: () -> Unit,
     onOpenInsights: () -> Unit,
+    onOpenVocabulary: () -> Unit,
     onOpenRecaps: () -> Unit,
     onOpenStatsHub: () -> Unit,
     onOpenSleep: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenNotebook: ((Book) -> Unit)? = null,
 ) {
     val vm: HearthJournalViewModel = profileViewModel()
     val stats by vm.stats.collectAsStateWithLifecycle()
     val mantel by vm.mantel.collectAsStateWithLifecycle()
     val heatmap by vm.heatmap.collectAsStateWithLifecycle()
+    val activity by vm.dailyActivity.collectAsStateWithLifecycle()
     val achievements by vm.achievements.collectAsStateWithLifecycle()
     val goalVm: ReadingGoalViewModel = profileViewModel()
     val goalProgress by goalVm.progress.collectAsStateWithLifecycle()
+    val goalReminder by goalVm.reminder.collectAsStateWithLifecycle()
     val palette = Hearth.palette
+    var activityOpen by rememberSaveable { mutableStateOf(false) }
+
+    if (activityOpen) {
+        val books by vm.books.collectAsStateWithLifecycle()
+        JournalActivitySheet(activity, books, onDismiss = { activityOpen = false })
+    }
 
     LazyColumn(
         Modifier.fillMaxSize().background(palette.bg),
@@ -113,16 +126,19 @@ fun HearthJournalScreen(
             item {
                 ReadingGoalSection(
                     progress = progress,
+                    reminder = goalReminder,
                     onSave = goalVm::save,
                     onDisable = goalVm::disable,
+                    onPauseReminders = goalVm::pauseReminders,
+                    onResumeReminders = goalVm::resumeReminders,
                     modifier = Modifier.padding(horizontal = Hearth.Spacing.XL),
                 )
             }
         }
 
-        if (heatmap.any { it > 0f }) {
+        if (activity.isNotEmpty()) {
             item {
-                PastYear(heatmap)
+                PastYear(heatmap) { activityOpen = true }
             }
         }
 
@@ -146,7 +162,8 @@ fun HearthJournalScreen(
             }
         }
 
-        item { CloserLook(stats, onOpenCompletions, onOpenInsights, onOpenRecaps, onOpenStatsHub, onOpenSleep) }
+        if (onOpenNotebook != null) item { JournalNotebooks(vm, onOpenNotebook) }
+        item { CloserLook(stats, onOpenCompletions, onOpenInsights, onOpenVocabulary, onOpenRecaps, onOpenStatsHub, onOpenSleep) }
 
         if (achievements.available > 0) {
             item { MilestonesSection(achievements) }
@@ -252,12 +269,19 @@ private fun WeekMetric(value: String, label: String, modifier: Modifier = Modifi
 }
 
 @Composable
-private fun PastYear(heatmap: List<Float>) {
+private fun PastYear(heatmap: List<Float>, onOpenActivity: () -> Unit) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val monochrome = HearthPalette.eink()
+    val hasRecentActivity = heatmap.any { it > 0f }
     Column(Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
-        Overline("The past year")
+        JournalLinkRow(
+            title = "Activity by day",
+            subtitle = if (hasRecentActivity) "The past year" else "Reading and listening history",
+            icon = Icons.Outlined.CalendarMonth,
+            onClick = onOpenActivity,
+        )
+        if (!hasRecentActivity) return@Column
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             repeat(7) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -304,6 +328,7 @@ private fun CloserLook(
     stats: JournalStats,
     onOpenCompletions: () -> Unit,
     onOpenInsights: () -> Unit,
+    onOpenVocabulary: () -> Unit,
     onOpenRecaps: () -> Unit,
     onOpenStatsHub: () -> Unit,
     onOpenSleep: () -> Unit,
@@ -333,6 +358,21 @@ private fun CloserLook(
                 onClick = onOpenInsights,
             )
             JournalDivider()
+            JournalLinkRow(
+                Icons.AutoMirrored.Outlined.LibraryBooks, "Vocabulary", "Review saved words and practice by book",
+                onClick = onOpenVocabulary,
+            )
+            JournalDivider()
+            val insights = com.enve.hearth.shell.LocalBookInsights.current
+            if (insights != null) {
+                val open = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                JournalLinkRow(
+                    Icons.Outlined.Book, "Library insights", "Compare writing, reading levels and vocabulary",
+                    onClick = { open.value = true },
+                )
+                if (open.value) insights(null) { open.value = false }
+                JournalDivider()
+            }
             JournalLinkRow(
                 Icons.Outlined.CalendarMonth,
                 "Recaps",
@@ -399,4 +439,36 @@ private fun JournalDivider() {
             .size(height = 1.dp, width = 1.dp)
             .background(Hearth.palette.hairline),
     )
+}
+
+@Composable
+private fun JournalNotebooks(vm: HearthJournalViewModel, open: (Book) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val books by vm.books.collectAsStateWithLifecycle()
+    val titles = androidx.compose.runtime.remember(books) {
+        books.filter { it.mediaType == com.enve.core.data.model.AppMediaType.EBOOK && it.primaryFileType.equals("EPUB", true) }
+            .sortedByDescending { it.lastReadTime }
+    }
+    if (titles.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL)) {
+        JournalLinkRow(
+            Icons.AutoMirrored.Outlined.LibraryBooks, "Notebooks",
+            "Open highlights, notes and recordings by book",
+            onClick = { expanded = !expanded },
+        )
+        if (expanded) {
+            androidx.compose.material3.OutlinedTextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                label = { Text("Title or author") }, modifier = Modifier.fillMaxWidth(),
+            )
+            val matches = titles.asSequence().filter {
+                it.title.contains(query.trim(), true) || it.author.orEmpty().contains(query.trim(), true)
+            }.take(12).toList()
+            if (matches.isEmpty()) Text("No matching books", color = Hearth.palette.textSecondary)
+            matches.forEach { book ->
+                JournalLinkRow(Icons.Outlined.Book, book.title, book.author ?: book.source.displayName, onClick = { open(book) })
+            }
+        }
+    }
 }

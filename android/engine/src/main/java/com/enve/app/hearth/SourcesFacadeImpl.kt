@@ -95,6 +95,10 @@ class SourcesFacadeImpl @Inject constructor(
     }
 
     override suspend fun remove(id: String) {
+        registry.connections.first().firstOrNull { it.id == id }?.let { connection ->
+            val adapter = providers.firstOrNull { it.source == connection.source }
+            runSuspendCatching { adapter?.revokeSession(connection) }
+        }
         vault.remove(CredentialVault.accessTokenKey(id))
         vault.remove(CredentialVault.refreshTokenKey(id))
         vault.remove(CredentialVault.passwordKey(id))

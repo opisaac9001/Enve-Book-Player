@@ -30,6 +30,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -42,6 +43,11 @@ class WidgetRoutingTest {
         connectionId = "test-library", epubLocator = "saved-locator", epubProgress = 0.42f,
         lastReadTime = 1234L,
     )
+
+    @Before
+    fun openProfile() {
+        runBlocking { context.widgetProfiles().initialize() }
+    }
 
     @Test
     fun widgetReaderBackReturnsToHearth() {
@@ -88,11 +94,39 @@ class WidgetRoutingTest {
     }
 
     @Test
-    fun onlyOneWidgetIsRegistered() {
+    fun hearthCoverAndShelfWidgetsAreRegistered() {
         val receivers = context.packageManager.queryBroadcastReceivers(
             Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).setPackage(context.packageName), 0,
         )
-        assertEquals(listOf(BookPlayerWidgetReceiver::class.java.name), receivers.map { it.activityInfo.name })
+        assertEquals(
+            setOf(BookPlayerWidgetReceiver::class.java.name, CoverWidgetReceiver::class.java.name, ShelfWidgetReceiver::class.java.name),
+            receivers.map { it.activityInfo.name }.toSet(),
+        )
+        assertEquals(3, receivers.size)
+    }
+
+    @Test
+    fun newWidgetsAreConfigurableAndHearthIsNot() {
+        val providers = AppWidgetManager.getInstance(context).getInstalledProvidersForPackage(context.packageName, null)
+            .associateBy { it.provider.className }
+        assertEquals(null, providers.getValue(BookPlayerWidgetReceiver::class.java.name).configure)
+        for (receiver in listOf(CoverWidgetReceiver::class.java, ShelfWidgetReceiver::class.java)) {
+            assertEquals(WidgetConfigureActivity::class.java.name, providers.getValue(receiver.name).configure?.className)
+        }
+        val configure = context.packageManager.queryIntentActivities(
+            Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).setPackage(context.packageName), 0,
+        )
+        assertEquals(listOf(WidgetConfigureActivity::class.java.name), configure.map { it.activityInfo.name })
+    }
+
+    @Test
+    fun widgetCommandIntentCarriesExactBookAndProfile() {
+        val intent = BookWidgetCommandReceiver.intent(context, BookWidgetCommandReceiver.COMMAND_TOGGLE,
+            book.uniqueKey, null, "owner", 3L)
+        assertEquals(BookWidgetCommandReceiver::class.java.name, intent.component?.className)
+        assertEquals(book.uniqueKey, intent.getStringExtra(BookWidgetCommandReceiver.EXTRA_BOOK_KEY))
+        assertEquals("owner", intent.getStringExtra(com.enve.app.profiles.ProfileActivityBinding.EXTRA_PROFILE_ID))
+        assertEquals(3L, intent.getLongExtra(com.enve.app.profiles.ProfileActivityBinding.EXTRA_GENERATION, -1L))
     }
 
     @Test

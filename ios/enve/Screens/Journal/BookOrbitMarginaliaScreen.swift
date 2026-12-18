@@ -17,7 +17,6 @@ struct BookOrbitMarginaliaScreen: View {
                 header
 
                 if model.state != .unavailable {
-                    searchField
                     scopeChips
                 }
 
@@ -26,7 +25,7 @@ struct BookOrbitMarginaliaScreen: View {
                     JournalLoadingNote(text: "Gathering the margins…")
                 case .unavailable:
                     BookOrbitUnavailableCard(
-                        line: "This BookOrbit server doesn't publish an account-wide highlight hub. Update the server to see it here."
+                        line: "This server doesn't publish an account-wide highlight hub. Update the server to see it here."
                     )
                 case .failed(let message):
                     BookOrbitErrorCard(message: message) {
@@ -50,6 +49,7 @@ struct BookOrbitMarginaliaScreen: View {
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
+        .hearthSearch(text: $model.search, prompt: "Search highlights and notes", enabled: model.state != .unavailable)
         .background(HearthBackground())
         .hearthBackBar()
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -64,7 +64,7 @@ struct BookOrbitMarginaliaScreen: View {
             BookOrbitShareSheet(items: [file.url])
         }
         .alert(
-            "BookOrbit highlights",
+            "Server highlights",
             isPresented: Binding(
                 get: { model.actionMessage != nil },
                 set: { if !$0 { model.actionMessage = nil } }
@@ -102,38 +102,6 @@ struct BookOrbitMarginaliaScreen: View {
         }
         .disabled(exporting || model.state != .ready)
         .accessibilityLabel("Export highlights")
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14))
-                .foregroundStyle(hearth.textTertiary)
-            TextField("Search highlights and notes", text: $model.search)
-                .font(.hearthUI(15))
-                .foregroundStyle(hearth.text)
-                .autocorrectionDisabled()
-            if !model.search.isEmpty {
-                Button {
-                    model.search = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.hearthUI(14))
-                        .foregroundStyle(hearth.textTertiary)
-                }
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background {
-            RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                .fill(hearth.bgElevated)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                        .strokeBorder(hearth.hairline, lineWidth: 1)
-                )
-        }
     }
 
     private var scopeChips: some View {
@@ -211,7 +179,7 @@ struct BookOrbitMarginaliaScreen: View {
 
     private func entry(_ item: BookOrbitProvider.AnnotationHubItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            JournalQuoteView(text: item.text, attribution: item.chapterTitle ?? item.bookTitle ?? "BookOrbit")
+            JournalQuoteView(text: item.text, attribution: item.chapterTitle ?? item.bookTitle ?? "Library")
             if let note = item.note, !note.isEmpty {
                 Text(note)
                     .font(.hearthUI(14))
@@ -294,7 +262,7 @@ enum BookOrbitMarginaliaFormat {
 
     static func origin(_ raw: String) -> String {
         switch raw {
-        case "web": "BookOrbit"
+        case "web": "Web"
         case "koreader": "KOReader"
         case "kobo": "Kobo"
         default: raw.capitalized

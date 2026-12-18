@@ -52,7 +52,6 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.audiobookshelfRepository(),
             component.opdsRepository(),
             component.storytellerRepository(),
-            component.bookOrbitRepository(),
             component.libraryListResolver(),
             component.aggregator(),
             component.libraryCache(),
@@ -94,6 +93,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.preferences(),
             component.grimmoryRepository(),
             component.bookOrbitHistorySessionSync(),
+            component.enveHistorySync(),
             component.aggregator(),
             component.syncManager(),
             component.einkManager(),
@@ -104,6 +104,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.tagIndexStore(),
             component.customFontRepository(),
             component.definitionLookupService(),
+            component.vocabExplanationService(),
             component.audioPlayback(),
             component.readAloud(),
             component.readAloudCheckpoints(),
@@ -112,6 +113,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.history(),
             component.ebookSearchService(),
             component.readerSearchPreferences(),
+            component.readerStudioStore(),
             component.resources().scope,
             component.database(),
             component.readium(),
@@ -121,6 +123,10 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.bookLinks(),
             component.playback(),
             component.clubs(),
+            component.readerPlacesStore(),
+            component.pronunciationStore(),
+            component.librarySearchService(),
+            component.readerPresetStore(),
         )
         com.enve.app.viewmodel.DictionariesSettingsViewModel::class.java -> com.enve.app.viewmodel.DictionariesSettingsViewModel(
             component.installedDictionariesStore(),
@@ -134,6 +140,16 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.connections(),
             component.storytellerHubRepository(),
             extras.createSavedStateHandle(),
+        )
+        com.enve.app.viewmodel.HardcoverReconciliationViewModel::class.java -> com.enve.app.viewmodel.HardcoverReconciliationViewModel(
+            component.hardcoverReconciliation(),
+        )
+        com.enve.app.viewmodel.HardcoverInsightsViewModel::class.java -> com.enve.app.viewmodel.HardcoverInsightsViewModel(
+            component.hardcoverService(),
+            component.hardcoverInsightsSocial(),
+            component.hardcoverInsightsStore(),
+            component.hardcoverInsightsNotifier(),
+            component.playback(),
         )
         com.enve.app.viewmodel.HardcoverHubViewModel::class.java -> com.enve.app.viewmodel.HardcoverHubViewModel(
             component.hardcoverService(),
@@ -175,9 +191,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.connections(),
             component.libraryCache(),
             component.aggregator(),
-            component.preferences(),
-            component.vault(),
-            component.mtlsManager(),
+            component.sources(),
             component.serverTools(),
         )
         com.enve.app.viewmodel.SiloAdminViewModel::class.java -> com.enve.app.viewmodel.SiloAdminViewModel(
@@ -192,9 +206,12 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.aggregator(),
             component.bookCacheDao(),
         )
+        com.enve.app.ui.screens.reader.BilingualSession::class.java ->
+            com.enve.app.ui.screens.reader.BilingualSession(component.resources().profilePreferences.enve)
         com.enve.app.viewmodel.VocabViewModel::class.java -> com.enve.app.viewmodel.VocabViewModel(
             component.vocabRepository(),
             component.preferences(),
+            com.enve.core.data.local.VocabPracticeStore(component.resources().profilePreferences.enve),
         )
         com.enve.app.viewmodel.ComicReaderViewModel::class.java -> com.enve.app.viewmodel.ComicReaderViewModel(
             component.resources().context,
@@ -243,6 +260,9 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
         com.enve.hearth.journal.ReadingGoalViewModel::class.java -> com.enve.hearth.journal.ReadingGoalViewModel(
             component.library(), component.preferencesFacade(), component.readingGoalStore(),
         )
+        com.enve.hearth.journal.RecapMomentsViewModel::class.java -> com.enve.hearth.journal.RecapMomentsViewModel(
+            component.library(), component.annotations(),
+        )
         com.enve.hearth.journal.ReadingRecapViewModel::class.java -> com.enve.hearth.journal.ReadingRecapViewModel(component.library())
         com.enve.hearth.readwise.ReadwiseViewModel::class.java -> com.enve.hearth.readwise.ReadwiseViewModel(component.readwise())
         com.enve.hearth.journal.HearthInsightsViewModel::class.java -> com.enve.hearth.journal.HearthInsightsViewModel(
@@ -281,6 +301,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             markUnreadAction(),
             component.resources().context,
             component.sources(),
+            component.playback(),
         )
         com.enve.hearth.opds.HearthOpdsCatalogViewModel::class.java -> com.enve.hearth.opds.HearthOpdsCatalogViewModel(
             component.opdsCatalog(),
@@ -358,6 +379,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.sleepDataFacade(),
             component.library(),
             component.playerExtras(),
+            com.enve.hearth.player.PlayerRecallStore(component.storageLocations()),
         )
         com.enve.app.ui.auth.AuthViewModel::class.java -> com.enve.app.ui.auth.AuthViewModel(
             component.grimmoryRepository(),

@@ -23,6 +23,10 @@ object ProgressResolutionPolicy {
         localLocatorJson: String? = null,
         localPositionMs: Long? = null,
     ): Decision {
+        if (remote.isReset) {
+            val resetAt = remote.updatedAt ?: return Decision.NONE
+            return if (localUpdatedAt == null || localUpdatedAt <= resetAt) Decision.PULL else Decision.PUSH
+        }
         val remoteNarration = EpubBridgeCheckpointCodec.narration(remote.locatorJson)
         val localNarration = EpubBridgeCheckpointCodec.narration(localLocatorJson)
         val narrationUpdatedAt = remote.updatedAt

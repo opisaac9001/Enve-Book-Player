@@ -151,6 +151,59 @@ struct DownloadLifecycleTests {
         await fixture.close()
     }
 
+    @Test func shortChaptersRequirePublishedAudio() async throws {
+        let fixture = try DownloadLifecycleFixture()
+        let storage = fixture.session.localStorage
+        let directory = storage.bookAudioDirectory(for: "short")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try PlaybackTestAudioFixture.wave(seconds: 2).write(to: directory.appendingPathComponent("chapter_0.wav"))
+        #expect(!storage.isAudiobookDownloaded("short"))
+        #expect(storage.localAudiobookFilesIfExists(bookId: "short") == nil)
+
+        let attempt = try AtomicDownloadDirectory(destination: directory)
+        try Data(repeating: 0, count: 4096).write(to: attempt.staging.appendingPathComponent("chapter_0.wav"))
+        try attempt.publish()
+        #expect(!storage.isAudiobookDownloaded("short"))
+        #expect(storage.localAudiobookFilesIfExists(bookId: "short") == nil)
+        await fixture.close()
+    }
+
+    @Test(arguments: [[], ["track-1"], ["track-1", "track-2"]] as [[String]])
+    func embyDownloadsPlayableItems(childIDs: [String]) async throws {
+        let items = childIDs.map { ["Id": $0, "Name": $0, "Type": "Audio"] }
+        let response = try JSONSerialization.data(withJSONObject: ["Items": items])
+        let audio = PlaybackTestAudioFixture.wave(seconds: 2)
+        let server = try DownloadFixtureServer(audio: audio, libraryItem: response)
+        let port = try await server.start()
+        defer { server.stop() }
+        let fixture = try DownloadLifecycleFixture()
+        let connection = ServerConnection(name: "Emby", url: "http://127.0.0.1:\(port)/emby/", type: .emby,
+            token: "fixture-download", userId: "reader", isConnected: true)
+        fixture.session.providerConnections.connections = [connection]
+        fixture.session.providerConnections[connection.id] = EmbyProvider(connection: connection)
+        let itemID = childIDs.isEmpty ? "standalone" : "album"
+        let book = Book(id: itemID, ratingKey: itemID, title: "Emby fixture", source: .emby,
+            providerId: connection.id, libraryId: "library")
+
+        try await fixture.startNetwork()
+        await fixture.session.downloads.download(book: book)
+
+        let expected = childIDs.isEmpty ? [itemID] : childIDs
+        let streams = server.requests.filter { $0.hasPrefix("GET /emby/Audio/") }
+        #expect(streams.count == expected.count)
+        for id in expected {
+            #expect(streams.contains { $0.hasPrefix("GET /emby/Audio/\(id)/stream?static=true&api_key=fixture-download ") })
+        }
+        #expect(fixture.session.downloads.tasks.first?.status == .completed)
+        #expect(fixture.session.localStorage.isAudiobookDownloaded(book))
+        let files = fixture.session.localStorage.localAudiobookFilesIfExists(for: book) ?? []
+        #expect(files.count == expected.count)
+        for file in files {
+            #expect(try Data(contentsOf: file) == audio)
+        }
+        await fixture.close()
+    }
+
     @Test(arguments: [Book.BookSource.jellyfin, .emby]) func asynchronousPlanCachesMetadataAndCoverAfterTransfer(source: Book.BookSource) async throws {
         let cover = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { context in
             UIColor.orange.setFill()
@@ -468,7 +521,7 @@ nonisolated final class DownloadFixtureServer: @unchecked Sendable {
             if let path, let location = redirects[path] {
                 let data = Data("HTTP/1.1 302 Found\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
                 connection.send(content: data, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
-            } else if let libraryItem, path == "/api/items/abs-files" {
+            } else if let libraryItem, path == "/api/items/abs-files" || path == "/emby/Users/reader/Items" {
                 var data = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(libraryItem.count)\r\nConnection: close\r\n\r\n".utf8)
                 data.append(libraryItem)
                 connection.send(content: data, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })

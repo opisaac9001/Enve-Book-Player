@@ -14,11 +14,15 @@ struct CoverTile: View {
 
     var badges: Bool = true
     var corner: CGFloat = Hearth.radiusCover
+    var featured = false
 
     @Environment(\.hearth) private var hearth
     @State private var imageRatio: CGFloat?
+    @State private var hasArtwork = false
+    @State private var designedCoverDue = false
 
     private var showBadges: Bool { badges && width >= 64 }
+    private var isDense: Bool { !featured && width < 90 }
     private var coverRatio: CGFloat {
         book.mediaType == .ebook ? min(imageRatio ?? book.hearthCoverRatio, book.hearthCoverRatio) : book.hearthCoverRatio
     }
@@ -31,10 +35,32 @@ struct CoverTile: View {
             book: book,
             onImageSizeChange: { size in
                 imageRatio = size.map { $0.height / $0.width }
+            },
+            onImageChange: { image in
+                hasArtwork = image != nil
             }
         )
         .aspectRatio(1 / coverRatio, contentMode: .fill)
         .frame(width: width, height: width * coverRatio)
+        .overlay {
+            if !hasArtwork, designedCoverDue {
+                DesignedCover(title: book.title, author: book.author, seed: book.stableId, width: width)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: designedCoverDue && !hasArtwork)
+        .task(id: book.coverURL) {
+            designedCoverDue = false
+            // Cached art arrives a frame after appearing; waiting keeps scrolling grids from flashing the designed cover.
+            if book.coverURL != nil {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+            }
+            designedCoverDue = true
+        }
+        .overlay {
+            if featured && book.mediaType == .ebook { spineHighlight }
+        }
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .overlay {
             if showBadges, book.isFinished {
@@ -66,9 +92,46 @@ struct CoverTile: View {
                 .strokeBorder(hearth.hairline, lineWidth: 1)
         }
         .background {
-            if hearth.decorated { binding }
+            if (featured && book.mediaType == .ebook) || (hearth.decorated && !isDense) { binding }
         }
-        .shadow(color: .black.opacity(hearth.isInk ? 0.45 : 0.18), radius: 14, y: 8)
+        .background(alignment: .bottom) {
+            if featured { contactShadow }
+        }
+        .shadow(
+            color: .black.opacity((hearth.isInk ? 0.45 : 0.18) * (isDense ? 0.6 : 1)),
+            radius: isDense ? 5 : 14,
+            y: isDense ? 3 : 8
+        )
+    }
+
+    private var spineHighlight: some View {
+        let edge = max(3, width * 0.07)
+        return HStack(spacing: 0) {
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.28), location: 0),
+                    .init(color: .white.opacity(0.22), location: 0.35),
+                    .init(color: .black.opacity(0.16), location: 0.7),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(width: edge)
+            Spacer(minLength: 0)
+        }
+        .blendMode(.overlay)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var contactShadow: some View {
+        Ellipse()
+            .fill(.black.opacity(hearth.isInk ? 0.55 : 0.3))
+            .frame(width: width * 0.86, height: max(6, width * 0.07))
+            .blur(radius: max(3, width * 0.035))
+            .offset(y: max(3, width * 0.03))
+            .accessibilityHidden(true)
     }
 
     // Drawn behind the art and offset past its trailing and bottom edges so no artwork is covered.

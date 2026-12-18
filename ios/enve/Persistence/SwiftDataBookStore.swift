@@ -174,6 +174,22 @@ final class SwiftDataBookStore: BookStoreRepository, @unchecked Sendable {
         }
     }
 
+    func readInBackground<Value: Sendable>(
+        _ operation: String,
+        fallback: Value,
+        _ fetch: @escaping @Sendable (ModelContext) throws -> Value
+    ) async -> Value {
+        let container = container
+        do {
+            return try await Task.detached {
+                try fetch(ModelContext(container))
+            }.value
+        } catch {
+            AppLogger.general.error("BookStore.\(operation) failed: \(error)")
+            return fallback
+        }
+    }
+
     func makeWorker() -> Worker {
         Worker(modelContainer: container)
     }
@@ -258,3 +274,10 @@ final class SwiftDataBookStore: BookStoreRepository, @unchecked Sendable {
         }
     }
 }
+
+#if !os(tvOS)
+extension SwiftDataBookStore {
+    @MainActor
+    func storyRevisionContext() -> ModelContext { ModelContext(container) }
+}
+#endif

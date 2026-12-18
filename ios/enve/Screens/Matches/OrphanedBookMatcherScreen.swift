@@ -6,7 +6,6 @@ struct OrphanedBookMatcherScreen: View {
     @Environment(EnveEngine.self) private var engine
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.mantelInset) private var mantelInset
 
     private var orphanedBooks: [Book] {
         engine.matches.orphanedBooks
@@ -57,7 +56,7 @@ struct OrphanedBookMatcherScreen: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.bottom, mantelInset + 16)
+            .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
         .background(HearthBackground())
@@ -230,8 +229,6 @@ private struct MatchesOrphanMatchSheet: View {
             }
             .padding(.top, 24)
 
-            CollectionsSearchField(text: $query)
-
             if !loaded {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -265,6 +262,7 @@ private struct MatchesOrphanMatchSheet: View {
             }
         }
         .padding(.horizontal, 24)
+        .hearthSearch(text: $query, prompt: "Find a story\u{2026}", aboveMantel: false)
         .hearthPresentationBackground()
         .presentationDragIndicator(.visible)
         .task(id: query) {

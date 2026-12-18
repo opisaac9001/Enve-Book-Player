@@ -14,6 +14,7 @@ nonisolated struct WebStoryImportProgress: Sendable {
 nonisolated struct WebStoryStaging: Sendable {
     let url: URL
     let directory: URL
+    var manifest: WebStoryEPUBManifest? = nil
 
     func remove() { try? FileManager.default.removeItem(at: directory) }
 }
@@ -21,6 +22,8 @@ nonisolated struct WebStoryStaging: Sendable {
 @MainActor
 @Observable
 final class WebStoryImportService {
+    static let chapterDelay: Duration = .milliseconds(800)
+
     private let loader: WebStoryPageLoader
     private let session: URLSession
     private var pages: [String: WebStoryPage] = [:]
@@ -32,17 +35,17 @@ final class WebStoryImportService {
 
     init(loader: WebStoryPageLoader = WebStoryPageLoader(), session: URLSession? = nil) {
         self.loader = loader
-        if let session {
-            self.session = session
-        } else {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpCookieStorage = nil
-            configuration.urlCredentialStorage = nil
-            configuration.timeoutIntervalForRequest = 45
-            configuration.timeoutIntervalForResource = 1800
-            self.session = URLSession(configuration: configuration)
-        }
+        self.session = session ?? Self.makeSession()
         loader.onURLChange = { [weak self] url in self?.currentURL = url }
+    }
+
+    static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForRequest = 45
+        configuration.timeoutIntervalForResource = 1800
+        return URLSession(configuration: configuration)
     }
 
     static func validatedURL(from text: String) throws -> URL {
@@ -61,10 +64,57 @@ final class WebStoryImportService {
         if Self.supportsFile(url.lastPathComponent) {
             return try filePreview(WebStoryRemoteFile(url: url, filename: url.lastPathComponent))
         }
+        if let thread = WebForumThread(url: url) {
+            return try await forumPreview(thread)
+        }
         switch try await loader.load(url) {
         case .page(let page): return try await preview(page: page)
         case .file(let file): return try filePreview(file)
+        case .document: throw WebStoryImportError.unreadablePage
         }
+    }
+
+    private func forumPreview(_ thread: WebForumThread) async throws -> WebStoryPreview {
+        defer { progress = nil }
+        let walk = try await walkThreadmarks(WebForumThreadmarkWalk(thread: thread)) { page, count in
+            progress = WebStoryImportProgress(completedChapters: page, totalChapters: count, chapterTitle: thread.siteName)
+        }
+        for post in walk.posts {
+            let page = walk.page(for: post)
+            guard !page.html.isEmpty else { throw WebStoryImportError.accessRequired }
+            pages[page.chapter.id] = page
+        }
+        let chapters = walk.chapters()
+        return WebStoryPreview(
+            title: walk.title, author: walk.author, siteName: thread.siteName, sourceURL: thread.threadURL,
+            excerpt: "", wordCount: walk.posts.reduce(0) { $0 + $1.wordCount }, chapters: chapters, currentChapterIndex: 0,
+            isStoryIndex: true, isDirectFile: false, followSource: .forum(thread, pageSize: walk.pageSize)
+        )
+    }
+
+    func walkThreadmarks(
+        _ start: WebForumThreadmarkWalk,
+        onPage: (Int, Int) -> Void = { _, _ in }
+    ) async throws -> WebForumThreadmarkWalk {
+        var walk = start
+        var next: Int? = start.startPage
+        while let page = next {
+            try Task.checkCancellation()
+            if page > start.startPage { try await Task.sleep(for: Self.chapterDelay) }
+            let data = try await loader.document(at: walk.thread.readerURL(page: page), script: WebForumThreadmarkWalk.script)
+            guard let reader = try? JSONDecoder().decode(WebForumReaderPage.self, from: data) else { throw WebStoryImportError.unreadablePage }
+            next = try walk.accept(reader, requested: page)
+            onPage(page, reader.pageCount)
+        }
+        return walk
+    }
+
+    func render(html: String, baseURL: URL?) async throws -> WebStoryPage {
+        try await loader.render(html: html, baseURL: baseURL)
+    }
+
+    func load(_ url: URL) async throws -> WebStoryPageResult {
+        try await loader.load(url)
     }
 
     func previewCurrentPage() async throws -> WebStoryPreview {
@@ -111,12 +161,28 @@ final class WebStoryImportService {
         let current = chapters.firstIndex { $0.id == page.chapter.id } ?? 0
         let isIndex = !page.chapters.isEmpty && !page.url.path.contains("/chapter/")
         guard isIndex || !page.html.isEmpty else { throw WebStoryImportError.unreadablePage }
+        let fictionURL = index.chapters.isEmpty ? nil : index.url
+        let followSource = fictionURL.flatMap { url -> WebStoryFollowSource? in
+            guard let fictionID = WebStorySourceTrust.royalRoadFictionID(url),
+                chapters.allSatisfy({ WebStorySourceTrust.isRoyalRoadChapter($0.url, fictionID: fictionID) })
+            else { return nil }
+            return .royalRoad(fictionURL: url)
+        }
+        let coverURL = (index.coverURL ?? page.coverURL).flatMap { url in
+            followSource == nil || WebStorySourceTrust.isRoyalRoadCover(url) ? url : nil
+        }
         return WebStoryPreview(
             title: index.chapters.isEmpty ? (page.storyTitle.isEmpty ? page.title : page.storyTitle) : index.storyTitle,
             author: page.author ?? index.author, siteName: page.siteName, sourceURL: page.storyURL ?? page.url,
             excerpt: page.excerpt, wordCount: page.wordCount, chapters: chapters,
-            currentChapterIndex: current, isStoryIndex: isIndex, isDirectFile: false
+            currentChapterIndex: current, isStoryIndex: isIndex, isDirectFile: false,
+            coverURL: coverURL.flatMap { WebStorySourceTrust.isWebLink($0) ? $0 : nil }, followSource: followSource
         )
+    }
+
+    func coverData(from url: URL?) async -> Data? {
+        guard let url else { return nil }
+        return try? await WebBoundedDownload.data(from: url, session: session, maxBytes: WebStoryEPUBBuilder.maxCoverBytes, accept: "image/*").0
     }
 
     func stage(preview: WebStoryPreview, chapters: Range<Int>) async throws -> WebStoryStaging {
@@ -143,30 +209,36 @@ final class WebStoryImportService {
                 return WebStoryStaging(url: url, directory: directory)
             }
             let builder = try await WebStoryEPUBBuilder(directory: directory, preview: preview)
+            if let cover = await coverData(from: preview.coverURL) {
+                try await builder.setCover(imageData: cover)
+            }
             for (completed, index) in chapters.enumerated() {
                 try Task.checkCancellation()
                 let chapter = preview.chapters[index]
                 progress = WebStoryImportProgress(completedChapters: completed, totalChapters: chapters.count, chapterTitle: chapter.title)
-                let page: WebStoryPage
-                if let cached = pages[chapter.id] {
-                    page = cached
-                } else {
-                    if completed > 0 { try await Task.sleep(for: .milliseconds(800)) }
-                    guard case .page(let loaded) = try await loader.load(chapter.url), loaded.chapter.id == chapter.id else {
-                        throw WebStoryImportError.missingChapter
-                    }
-                    page = loaded
-                }
-                guard !page.html.isEmpty else { throw WebStoryImportError.accessRequired }
+                let page = try await chapterPage(chapter, isFirst: completed == 0)
                 try await builder.append(page: page)
                 progress = WebStoryImportProgress(completedChapters: completed + 1, totalChapters: chapters.count, chapterTitle: chapter.title)
             }
             try Task.checkCancellation()
-            return WebStoryStaging(url: try await builder.finish(), directory: directory)
+            return WebStoryStaging(url: try await builder.finish(), directory: directory, manifest: builder.manifest)
         } catch {
             try? FileManager.default.removeItem(at: directory)
             throw error
         }
+    }
+
+    func chapterPage(_ chapter: WebStoryChapter, isFirst: Bool) async throws -> WebStoryPage {
+        if let cached = pages[chapter.id] {
+            guard !cached.html.isEmpty else { throw WebStoryImportError.accessRequired }
+            return cached
+        }
+        if !isFirst { try await Task.sleep(for: Self.chapterDelay) }
+        guard case .page(let loaded) = try await loader.load(chapter.url), loaded.chapter.id == chapter.id else {
+            throw WebStoryImportError.missingChapter
+        }
+        guard !loaded.html.isEmpty else { throw WebStoryImportError.accessRequired }
+        return loaded
     }
 
     func openInBrowser(_ url: URL) { loader.open(url) }

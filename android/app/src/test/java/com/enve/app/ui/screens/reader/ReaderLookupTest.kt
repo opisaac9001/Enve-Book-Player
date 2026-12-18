@@ -56,4 +56,14 @@ class ReaderLookupTest {
         assertEquals("fil", ReaderLookup.language(Locale.forLanguageTag("fil-PH")))
         assertEquals("zh", ReaderLookup.language(Locale.forLanguageTag("zh-Hant-TW")))
     }
+
+    @Test
+    fun languageNameDescribesTheBookLanguageInTheReadersLocale() {
+        assertEquals("French", ReaderLookup.languageName("fr", Locale.ENGLISH))
+        assertEquals("Japanese", ReaderLookup.languageName("ja-JP", Locale.ENGLISH))
+        assertEquals("Anglais", ReaderLookup.languageName("en", Locale.FRENCH))
+        assertNull(ReaderLookup.languageName(null, Locale.ENGLISH))
+        assertNull(ReaderLookup.languageName(" ", Locale.ENGLISH))
+        assertNull(ReaderLookup.languageName("und", Locale.ENGLISH))
+    }
 }

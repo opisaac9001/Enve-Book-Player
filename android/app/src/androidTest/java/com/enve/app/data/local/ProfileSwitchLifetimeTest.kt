@@ -414,7 +414,7 @@ class ProfileSwitchLifetimeTest {
         }
     }
 
-    private class SwitchTestContext(base: Context) : ContextWrapper(base) {
+    internal class SwitchTestContext(base: Context) : ContextWrapper(base) {
         private val prefix = "switch-lifetime-${UUID.randomUUID()}-"
         private val root = File(base.cacheDir, prefix).also { check(it.mkdirs()) }
         private val preferences = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
