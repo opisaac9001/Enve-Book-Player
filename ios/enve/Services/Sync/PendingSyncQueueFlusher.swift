@@ -55,6 +55,12 @@ final class ProviderPendingSyncTransport: PendingSyncTransporting {
         guard var book = await bookLookup(stableId) else {
             return entry.source == .local || entry.source == .smb ? .remove : .retain
         }
+        if entry.source == .enveLibrary, entry.domain == .ebook {
+            guard book.source == .enveLibrary, book.stableId == stableId, book.mediaType == .ebook,
+                entry.ebookFileID == nil || entry.ebookFileID == book.audioFileIno,
+                book.lastUpdate.timeIntervalSince1970 <= entry.updatedAt
+            else { return .remove }
+        }
         guard let provider = providerResolver.provider(for: book) else { return .retain }
         guard provider.syncCapability.contains(.pushProgress) else { return .remove }
         guard providerSink.isApplicable(to: book, domain: entry.domain) else { return .remove }
@@ -106,6 +112,7 @@ final class ProviderPendingSyncTransport: PendingSyncTransporting {
 final class PendingSyncQueueFlusher {
     var onValidationFailure: (@MainActor (String, String) -> Void)?
     var onDownloadedConflict: (@MainActor (String, TimeInterval) -> Void)?
+    var onSupersededPosition: (@MainActor (LibraryProgressSuperseded.Position) async -> Void)?
 
     private let store: PendingSyncQueueStore
     private let transport: any PendingSyncTransporting
@@ -165,6 +172,14 @@ final class PendingSyncQueueFlusher {
             }
         } catch {
             guard store.entries[stableId] == entry else { return }
+            if let superseded = error as? LibraryProgressSuperseded {
+                if let position = superseded.position, position.domain == entry.domain, position.submitted.stableId == stableId {
+                    await onSupersededPosition?(position)
+                    guard store.entries[stableId] == entry else { return }
+                }
+                store.remove(stableId: stableId)
+                return
+            }
             if let validation = error as? ProgressValidationError {
                 let message = validation.localizedDescription
                 store.suspend(stableId: stableId, validationFailureMessage: message)

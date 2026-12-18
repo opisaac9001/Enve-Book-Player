@@ -14,7 +14,7 @@ final class StartupRecoveryUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 30))
         XCTAssertFalse(app.alerts["Playback storage unavailable"].exists)
         settings.tap()
-        let experience = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Playback & experience")).firstMatch
+        let experience = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reading")).firstMatch
         XCTAssertTrue(experience.waitForExistence(timeout: 10))
         experience.tap()
         let comic = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Comic reader")).firstMatch

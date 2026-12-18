@@ -7,6 +7,7 @@ import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.enve.app.data.fileimport.ImportFolder
+import com.enve.app.data.fileimport.ImportPlanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -26,6 +27,14 @@ data class CloudEntry(
 
 data class CloudListing(
     val entries: List<CloudEntry>,
+    val truncated: Boolean,
+    val providerStillLoading: Boolean,
+)
+
+data class CloudScannedFile(val entry: CloudEntry, val folders: List<ImportFolder>)
+
+data class CloudScan(
+    val files: List<CloudScannedFile>,
     val truncated: Boolean,
     val providerStillLoading: Boolean,
 )
@@ -72,6 +81,38 @@ class CloudDocumentBrowser(private val resolver: ContentResolver) {
         } ?: CloudListing(emptyList(), truncated = false, providerStillLoading = false)
     }
 
+    suspend fun scan(tree: Uri, folder: CloudEntry): CloudScan {
+        val files = ArrayList<CloudScannedFile>()
+        val pending = ArrayDeque(listOf(folder to emptyList<ImportFolder>()))
+        var supported = 0
+        var visited = 0
+        var truncated = false
+        var providerStillLoading = false
+        while (pending.isNotEmpty()) {
+            if (supported >= MAX_SCAN_FILES || visited >= MAX_SCAN_FOLDERS) {
+                truncated = true
+                break
+            }
+            val (directory, ancestors) = pending.removeFirst()
+            visited++
+            val listing = children(tree, directory)
+            truncated = truncated || listing.truncated
+            providerStillLoading = providerStillLoading || listing.providerStillLoading
+            for (entry in listing.entries) {
+                val path = ancestors + checkNotNull(entry.parent)
+                when {
+                    entry.isDirectory && path.size < MAX_SCAN_DEPTH -> pending.addLast(entry to path)
+                    entry.isDirectory -> truncated = true
+                    else -> {
+                        files += CloudScannedFile(entry, path)
+                        if (entry.isImportable) supported++
+                    }
+                }
+            }
+        }
+        return CloudScan(files, truncated, providerStillLoading)
+    }
+
     suspend fun describe(uris: List<Uri>): List<CloudEntry> = withContext(Dispatchers.IO) {
         uris.mapNotNull { uri ->
             currentCoroutineContext().ensureActive()
@@ -104,5 +145,8 @@ class CloudDocumentBrowser(private val resolver: ContentResolver) {
 
     private companion object {
         const val MAX_ENTRIES = 2_000
+        const val MAX_SCAN_FILES = ImportPlanner.MAX_FILES
+        const val MAX_SCAN_FOLDERS = 1_000
+        const val MAX_SCAN_DEPTH = 8
     }
 }

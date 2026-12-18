@@ -83,25 +83,6 @@ final class ReaderLocatorProgress {
                 source: .epub
             )
 
-        case .readyFoliate(let adapter):
-            let liveLocatorJSON = adapter.currentLocatorJSON
-            let liveLocator = liveLocatorJSON.flatMap { try? Locator(jsonString: $0) }
-            let liveProgression =
-                liveLocator?.locations.totalProgression
-                ?? liveLocator?.locations.progression
-            if let liveProgression {
-                return Snapshot(
-                    progression: liveProgression,
-                    locatorJSON: liveLocatorJSON,
-                    source: .epub
-                )
-            }
-            return Snapshot(
-                progression: currentProgress ?? 0,
-                locatorJSON: liveLocatorJSON ?? lastKnownLocatorJSON,
-                source: .epub
-            )
-
         case .readyPDF:
             let stablePageIndex = pdfController?.currentPageIndex() ?? lastStablePDFPageIndex
             return Snapshot(

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
 import com.enve.engine.clubs.*
 import com.enve.hearth.design.Hearth
 import java.text.DateFormat
@@ -62,17 +63,29 @@ import kotlinx.coroutines.launch
 @Composable
 fun BookClubsScreen(
     clubs: ClubsFacade,
+    accounts: List<LibraryClubAccount>,
     inventory: Flow<List<Book>>,
     invitation: String?,
     firstBook: Book?,
     onClose: () -> Unit,
     onOpenBook: (Book, Long?) -> Unit,
+    onRead: ((Book) -> Unit)?,
     onFindPassage: (Book, String) -> Unit,
     thread: ClubThreadTarget? = null,
 ) {
     val palette = Hearth.palette
     val scope = rememberCoroutineScope()
     val account by clubs.account.collectAsState()
+    val legacyTarget = invitation != null || (thread != null && thread.library == null) ||
+        (firstBook != null && firstBook.source != BookSource.ENVE_LIBRARY)
+    var standalone by remember(clubs, invitation, thread, firstBook) { mutableStateOf(legacyTarget) }
+    if (!standalone && accounts.isNotEmpty()) {
+        LibraryClubHome(
+            clubs.library, accounts, firstBook, thread, onClose, onOpenBook, onRead,
+            onStandalone = if (clubs.available && account != null) ({ standalone = true }) else null,
+        )
+        return
+    }
     val canHost = rememberClubHostingPermission(clubs)
     val books by inventory.collectAsState(initial = emptyList())
     val supported = remember(books) { books.filter { it.mediaType in setOf(AppMediaType.AUDIOBOOK, AppMediaType.EBOOK) } }
@@ -130,6 +143,9 @@ fun BookClubsScreen(
         return
     }
     ClubPage("Book Clubs", onClose) {
+        if (accounts.isNotEmpty() && !legacyTarget) {
+            TextButton({ standalone = false }) { Text("Use Enve Library") }
+        }
         if (account == null) {
             Text("Read the same book with friends", color = palette.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
             Text("Members see your display name and what you choose to share in the club.", color = palette.textSecondary)

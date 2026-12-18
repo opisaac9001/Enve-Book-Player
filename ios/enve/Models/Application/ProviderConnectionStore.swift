@@ -303,9 +303,9 @@ final class ProviderConnectionStore: ProviderConnectionAccessing, ProviderConnec
                                     provider.connection = updated
                                 }
                             }
-                            AppLogger.general.info("Auth refreshed for: \(connection.name)")
+                            AppLogger.general.info("Authentication refreshed")
                         } else {
-                            AppLogger.general.info("Auth validation returned false for \(connection.name)")
+                            AppLogger.general.info("Authentication validation failed")
                         }
                     } catch {
                         AppLogger.general.error(
@@ -341,7 +341,7 @@ final class ProviderConnectionStore: ProviderConnectionAccessing, ProviderConnec
                     try await provider.refreshCoverImageSession()
                     try await provider.ensureCloudflareSessionValid()
                 }
-                AppLogger.general.info("Auth refreshed for: \(connection.name)")
+                AppLogger.general.info("Authentication refreshed")
             } catch {
                 AppLogger.general.error(
                     "Booklore auth refresh failed for \(connection.name): \(error.localizedDescription)"
@@ -411,7 +411,7 @@ final class ProviderConnectionStore: ProviderConnectionAccessing, ProviderConnec
         (provider as? AudiobookshelfProvider)?.onTokenUpdated = callback
         (provider as? BookloreProvider)?.onTokenUpdated = callback
         (provider as? StorytellerProvider)?.onTokenUpdated = callback
-        (provider as? BookOrbitProvider)?.onTokenUpdated = callback
+        (provider as? LibraryServiceProvider)?.onTokenUpdated = callback
         (provider as? SiloProvider)?.onTokenUpdated = callback
     }
 
@@ -442,8 +442,14 @@ final class ProviderConnectionStore: ProviderConnectionAccessing, ProviderConnec
             return
         }
 
-        guard isOwnerProfile, PlatformRuntime.cloudKitEnabled else { return }
         let removedIDs = Set(previous.map(\.id)).subtracting(snapshot.map(\.id))
+        for connection in previous where connection.type == .enveLibrary && removedIDs.contains(connection.id) {
+            let provider = providers[connection.id] ?? providerFactory(connection)
+            (provider as? EnveLibraryProvider)?.endNativeSession()
+            keychain.deleteAll(forConnectionId: connection.id.uuidString)
+        }
+
+        guard isOwnerProfile, PlatformRuntime.cloudKitEnabled else { return }
         Task { @MainActor [snapshot] in
             for id in removedIDs {
                 await ServerConnectionCloudKitSync.shared.deleteConnection(id: id)

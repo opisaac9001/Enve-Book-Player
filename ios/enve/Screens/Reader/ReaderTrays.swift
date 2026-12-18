@@ -18,37 +18,64 @@ struct ReaderContentsTray: View {
     @State private var annotationColorFilter: String?
     @State private var bookmarkEditor: ReaderBookmarkEditorPresentation?
     @State private var annotationEditor: ReaderAnnotationEditorPresentation?
+    @State private var libraryPassage: LibraryClubPassage?
     @State private var clubAnnotation: ReaderAnnotation?
-
+    @State private var studySheet: ReaderStudySheet?
+    @State private var studyCollection: UUID?
+    @State private var study = ReaderStudyState()
+    @State private var showingCopy = false
+    @State private var showingPresets = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                ForEach(ReaderContentsTab.allCases, id: \.self) { item in
-                    HearthChip(title: item.title, isSelected: tab == item) {
-                        PlatformHaptics.selection()
-                        tab = item
+            HStack(spacing: 6) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(ReaderContentsTab.allCases, id: \.self) { item in
+                            HearthChip(title: item.title, isSelected: tab == item) {
+                                PlatformHaptics.selection()
+                                tab = item
+                            }
+                        }
                     }
                 }
-                Spacer()
+                .scrollIndicators(.hidden)
+                .fixedSize(horizontal: false, vertical: true)
+                GlyphButton(systemImage: "slider.horizontal.3", label: "Reading profiles") {
+                    showingPresets = true
+                }
+                .accessibilityIdentifier("reader-presets-button")
+                .sheet(isPresented: $showingPresets) {
+                    ReaderPresetsSheet(model: model)
+                        .presentationDetents([.medium, .large])
+                        .enveEnvironment(session: profileSession)
+                }
+                if let publication = model.progressPublication, !publication.readingOrder.isEmpty {
+                    GlyphButton(systemImage: "doc.on.doc", label: "Copy chapters") { showingCopy = true }
+                        .sheet(isPresented: $showingCopy) {
+                            ReaderCopySheet(publication: publication, entries: model.tocEntries)
+                                .enveEnvironment(session: profileSession)
+                        }
+                }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 14)
             .padding(.top, 22)
             .padding(.bottom, 8)
-
-            if tab != .toc {
-                artifactSearchField
-            }
 
             switch tab {
             case .toc: tocList
             case .bookmarks: bookmarksList
             case .notes: notesList
+            case .notebook:
+                ReaderNotebookView(model: model, profileSession: profileSession, query: query) { annotation in
+                    annotationEditor = ReaderAnnotationEditorPresentation(annotation: annotation)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader-contents-tray")
+        .hearthSearch(text: $query, prompt: tab.searchPrompt, aboveMantel: false, enabled: tab != .toc)
         .background(hearth.bg)
         .hearthPresentationBackground()
         .sheet(item: $bookmarkEditor) { presentation in
@@ -64,6 +91,16 @@ struct ReaderContentsTray: View {
             .presentationDragIndicator(.visible)
             .hearthPresentationBackground()
             .enveEnvironment()
+        }
+        .sheet(item: $libraryPassage) { passage in
+            if model.book.stableId == passage.stableID,
+               LibraryClubSource.available(in: profileSession).contains(passage.source) {
+                LibraryClubSharePassage(passage: passage, session: profileSession)
+                    .enveEnvironment(session: profileSession)
+                    .hearthPresentationBackground()
+            } else {
+                Button("Close") { libraryPassage = nil }
+            }
         }
         .sheet(item: $clubAnnotation) { annotation in
             if let clubs = profileSession.clubs {
@@ -124,6 +161,11 @@ struct ReaderContentsTray: View {
                                 Text(entry.displayTitle)
                                     .font(.hearthDisplay(entry.depth == 0 ? 17 : 15, weight: .regular))
                                     .foregroundStyle(isCurrent(entry) ? ambient : hearth.text)
+                                if model.book.source == .local, profileSession.engine.sources.webFollows.follows.contains(where: {
+                                    $0.book?.bookID == model.book.id && $0.isUnread(entry.href)
+                                }) {
+                                    Text("New").font(.hearthCaption.weight(.semibold)).foregroundStyle(ambient)
+                                }
                                 if let pages = lengths.pages[entry.id] {
                                     tocLengthText(pages: pages, isEstimated: lengths.isEstimated)
                                 }
@@ -184,6 +226,28 @@ struct ReaderContentsTray: View {
                     )
                 }
                 Spacer()
+                let places = model.recentPlaces.places
+                if !places.isEmpty {
+                    Menu {
+                        ForEach(places) { place in
+                            Button {
+                                model.navigateTo(locatorJSON: place.locator)
+                                dismiss()
+                            } label: {
+                                Text(place.chapter ?? model.book.title)
+                                if let progress = place.progress {
+                                    Text(progress, format: .percent.precision(.fractionLength(1)))
+                                }
+                                Text(place.visited, style: .relative)
+                            }
+                        }
+                    } label: {
+                        Label("Recent places", systemImage: "clock.arrow.circlepath")
+                            .font(.hearthUI(14, weight: .medium))
+                            .foregroundStyle(hearth.ember)
+                            .frame(minHeight: 44)
+                    }
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
@@ -300,6 +364,11 @@ struct ReaderContentsTray: View {
             VStack(spacing: 0) {
                 annotationFilterBar
 
+                ReaderStudyBar(state: study, collection: $studyCollection, dueCount: study.dueCount(reviewItems)) {
+                    studySheet = .review(title: "Review highlights", items: reviewItems)
+                }
+                .padding(.bottom, 4)
+
                 if filteredAnnotations.isEmpty {
                     emptyNote("No notes match.")
                 } else {
@@ -310,7 +379,34 @@ struct ReaderContentsTray: View {
                     .scrollContentBackground(.hidden)
                 }
             }
+            .onAppear { study = ReaderStudyState(store: studyStore) }
+            .readerStudySheets($studySheet, store: studyStore, profileSession: profileSession) { item in
+                Task {
+                    await model.seekToAnnotation(item.annotation)
+                    dismiss()
+                }
+            } onChange: {
+                study = ReaderStudyState(store: studyStore)
+            }
         }
+    }
+
+    private var palette: ReaderMarkupPalette { ReaderMarkupPalette(defaults: profileSession.defaults) }
+    private var studyStore: ReaderStudyStore { ReaderStudyStore(defaults: profileSession.defaults) }
+
+    private func studyItem(_ annotation: ReaderAnnotation) -> ReaderStudyItem {
+        ReaderStudyItem(annotation: annotation, bookStableID: model.book.stableId, bookTitle: model.book.title, author: model.book.author)
+    }
+
+    private var reviewItems: [ReaderStudyItem] {
+        let reading = ReaderNotebookReadingPosition(
+            progress: model.currentProgress,
+            chapterTitle: model.currentSectionTitle,
+            chapterOrder: model.tocEntries.map(\.displayTitle)
+        )
+        return filteredAnnotations
+            .filter { !$0.isRemotePlaceholder && !ReaderNotebook.isAhead(ReaderNotebookEntry(content: .annotation($0)), of: reading) }
+            .map(studyItem)
     }
 
     private func annotationRow(_ annotation: ReaderAnnotation) -> some View {
@@ -321,17 +417,19 @@ struct ReaderContentsTray: View {
             }
         } label: {
             HStack(alignment: .top, spacing: 12) {
-                Circle()
-                    .fill(Color(legacyHexString: annotation.colorHex) ?? hearth.ember)
+                Image(systemName: ReaderInkMeaning.shapeSymbol(forHex: annotation.colorHex))
+                    .font(.hearthUI(10))
+                    .foregroundStyle(Color(legacyHexString: annotation.colorHex) ?? hearth.ember)
                     .frame(width: 10, height: 10)
                     .padding(.top, 5)
+                    .accessibilityLabel(palette.label(forHex: annotation.colorHex))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(annotation.text)
                         .font(.hearthDisplay(15, weight: .regular))
                         .foregroundStyle(hearth.text)
                         .lineLimit(3)
                     if let note = annotation.note, !note.isEmpty {
-                        Text(note)
+                        Text(ReaderStudyMarkdown.attributed(note))
                             .font(.hearthCaption)
                             .foregroundStyle(hearth.textSecondary)
                             .lineLimit(2)
@@ -372,9 +470,19 @@ struct ReaderContentsTray: View {
             .tint(hearth.statusOK)
         }
         .contextMenu {
-            if let clubs = profileSession.clubs, !clubs.linkedCopies(for: model.book).isEmpty,
-               !annotation.text.clubTrimmed.isEmpty {
-                Button { clubAnnotation = annotation } label: { Label("Share with a Club", systemImage: "person.2") }
+            if !annotation.isRemotePlaceholder {
+                ReaderStudyMenuItems(item: studyItem(annotation), sheet: $studySheet)
+            }
+            if let clubs = profileSession.clubs, !annotation.text.clubTrimmed.isEmpty {
+                let source = LibraryClubSource.available(in: profileSession).first { $0.id == model.book.providerId }
+                if let source, let passage = LibraryClubPassage(source: source, book: model.book, annotation: annotation) {
+                    Button { libraryPassage = passage } label: { Label("Share with a Club", systemImage: "person.2") }
+                }
+                if !clubs.linkedCopies(for: model.book).isEmpty {
+                    Button { clubAnnotation = annotation } label: {
+                        Label(source == nil ? "Share with a Club" : "Share with a Standalone Club", systemImage: "person.2")
+                    }
+                }
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -421,9 +529,10 @@ struct ReaderContentsTray: View {
                                 PlatformHaptics.selection()
                                 annotationColorFilter = annotationColorFilter == hex ? nil : hex
                             } label: {
-                                Circle()
-                                    .fill(Color(legacyHexString: hex) ?? hearth.ember)
-                                    .frame(width: 24, height: 24)
+                                Image(systemName: ReaderInkMeaning.shapeSymbol(forHex: hex))
+                                    .font(.hearthUI(15))
+                                    .foregroundStyle(Color(legacyHexString: hex) ?? hearth.ember)
+                                    .frame(width: 30, height: 30)
                                     .overlay {
                                         Circle().strokeBorder(
                                             annotationColorFilter == hex ? hearth.text : hearth.hairline,
@@ -434,7 +543,7 @@ struct ReaderContentsTray: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(PressableStyle())
-                            .accessibilityLabel("Show \(readerInkName(hex).lowercased()) annotations")
+                            .accessibilityLabel("Show \(palette.label(forHex: hex).lowercased()) annotations")
                             .accessibilityAddTraits(annotationColorFilter == hex ? .isSelected : [])
                         }
                     }
@@ -460,13 +569,17 @@ struct ReaderContentsTray: View {
                 annotationColorFilter == nil || annotation.colorHex == annotationColorFilter
             }
             .filter { annotation in
+                guard let studyCollection, let members = study.collections.first(where: { $0.id == studyCollection }) else { return true }
+                return members.contains(studyItem(annotation).id)
+            }
+            .filter { annotation in
                 matchesQuery([
                     annotation.text,
                     annotation.note,
                     annotation.chapterTitle,
                     annotation.style.label,
                     annotation.formattedTimestamp,
-                ])
+                ] + study.collections.filter { $0.contains(studyItem(annotation).id) }.map(\.name))
             }
             .sorted { $0.position < $1.position }
     }
@@ -482,48 +595,6 @@ struct ReaderContentsTray: View {
         }
         parts.append(annotation.formattedTimestamp)
         return parts.joined(separator: " · ")
-    }
-
-    private var artifactSearchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14, weight: .medium))
-                .foregroundStyle(hearth.textSecondary)
-            TextField(
-                "",
-                text: $query,
-                prompt: Text(tab == .bookmarks ? "Search bookmarks…" : "Search notes…").font(.hearthDisplay(15, weight: .regular))
-            )
-            .font(.hearthUI(15))
-            .foregroundStyle(hearth.text)
-            .autocorrectionDisabled()
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.hearthUI(15))
-                        .foregroundStyle(hearth.textTertiary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Clear search")
-                .padding(.vertical, -11)
-                .padding(.trailing, -14)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background {
-            HearthChromeBackground(
-                shape: .capsule,
-                fill: hearth.bgElevated,
-                stroke: hearth.hairline,
-                tint: hearth.bgElevated
-            )
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 8)
     }
 
     private func matchesQuery(_ values: [String?]) -> Bool {
@@ -554,13 +625,22 @@ struct ReaderContentsTray: View {
 }
 
 private enum ReaderContentsTab: CaseIterable {
-    case toc, bookmarks, notes
+    case toc, bookmarks, notes, notebook
 
     var title: String {
         switch self {
         case .toc: "Contents"
         case .bookmarks: "Bookmarks"
         case .notes: "Notes"
+        case .notebook: "Notebook"
+        }
+    }
+
+    var searchPrompt: String {
+        switch self {
+        case .bookmarks: "Search bookmarks…"
+        case .notebook: "Search notebook…"
+        case .toc, .notes: "Search notes…"
         }
     }
 }
@@ -688,9 +768,12 @@ struct ReaderAnnotationEditorSheet: View {
     @State private var style: ReaderAnnotationStyle
     @State private var colorHex: String
     @State private var note: String
+    @State private var previewsNote = false
     @FocusState private var noteFocused: Bool
 
-    private static let inks = ["#FFF59D", "#A5D6A7", "#90CAF9", "#F8BBD0"]
+    @Environment(\.profileSession) private var session
+    private var palette: ReaderMarkupPalette { ReaderMarkupPalette(defaults: session?.defaults ?? .standard) }
+    private var inks: [String] { palette.inks.map(\.hex) }
 
     init(
         annotation: ReaderAnnotation,
@@ -734,16 +817,17 @@ struct ReaderAnnotationEditorSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Overline("Color")
+                    Overline("Meaning")
                     HStack(spacing: 6) {
                         ForEach(colorOptions, id: \.self) { hex in
                             Button {
                                 PlatformHaptics.selection()
                                 colorHex = hex
                             } label: {
-                                Circle()
-                                    .fill(Color(legacyHexString: hex) ?? hearth.ember)
-                                    .frame(width: 28, height: 28)
+                                Image(systemName: ReaderInkMeaning.shapeSymbol(forHex: hex))
+                                    .font(.hearthUI(17))
+                                    .foregroundStyle(Color(legacyHexString: hex) ?? hearth.ember)
+                                    .frame(width: 34, height: 34)
                                     .overlay {
                                         Circle().strokeBorder(
                                             colorHex == hex ? hearth.text : hearth.hairline,
@@ -754,17 +838,45 @@ struct ReaderAnnotationEditorSheet: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(PressableStyle())
-                            .accessibilityLabel(readerInkName(hex))
+                            .accessibilityLabel(palette.label(forHex: hex))
                             .accessibilityAddTraits(colorHex == hex ? .isSelected : [])
                         }
                     }
+                    Text(palette.label(forHex: colorHex))
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
                 }
 
-                TextField("", text: $note, prompt: Text("Note").font(.hearthDisplay(16, weight: .regular)), axis: .vertical)
-                    .font(.hearthUI(16))
-                    .foregroundStyle(hearth.text)
-                    .focused($noteFocused)
-                    .lineLimit(4...8)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        HearthChip(title: "Write", isSelected: !previewsNote) {
+                            previewsNote = false
+                            noteFocused = true
+                        }
+                        HearthChip(title: "Preview", isSelected: previewsNote) {
+                            noteFocused = false
+                            previewsNote = true
+                        }
+                        .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Group {
+                        if previewsNote {
+                            Text(ReaderStudyMarkdown.attributed(note))
+                                .font(.hearthUI(16))
+                                .foregroundStyle(hearth.text)
+                                .tint(hearth.ember)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+                                .accessibilityLabel("Note preview")
+                                .accessibilityValue(ReaderStudyMarkdown.plainText(note))
+                        } else {
+                            TextField("", text: $note, prompt: Text("Note").font(.hearthDisplay(16, weight: .regular)), axis: .vertical)
+                                .font(.hearthUI(16))
+                                .foregroundStyle(hearth.text)
+                                .focused($noteFocused)
+                                .lineLimit(4...8)
+                        }
+                    }
                     .padding(14)
                     .background {
                         RoundedRectangle(cornerRadius: Hearth.radiusCover, style: .continuous)
@@ -774,6 +886,10 @@ struct ReaderAnnotationEditorSheet: View {
                                     .strokeBorder(hearth.hairline, lineWidth: 1)
                             }
                     }
+                    Text(verbatim: "Markdown: **bold**, *italic*, `code`, [link](https://…)")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textTertiary)
+                }
 
                 HStack {
                     Button(role: .destructive) {
@@ -802,10 +918,10 @@ struct ReaderAnnotationEditorSheet: View {
     }
 
     private var colorOptions: [String] {
-        if Self.inks.contains(annotation.colorHex) {
-            return Self.inks
+        if inks.contains(annotation.colorHex) {
+            return inks
         }
-        return [annotation.colorHex] + Self.inks
+        return [annotation.colorHex] + inks
     }
 }
 
@@ -817,52 +933,12 @@ struct ReaderSearchTray: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var selectedResult = false
-    @FocusState private var fieldFocused: Bool
+    @State private var hideUnread = false
 
     private var service: EbookSearchService { model.searchService }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .font(.hearthUI(15, weight: .medium))
-                    .foregroundStyle(hearth.textSecondary)
-                TextField("", text: $query, prompt: Text("Find in this book…").font(.hearthDisplay(16, weight: .regular)))
-                    .font(.hearthUI(16))
-                    .foregroundStyle(hearth.text)
-                    .focused($fieldFocused)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                        model.search(query: "")
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.hearthUI(15))
-                            .foregroundStyle(hearth.textTertiary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Clear search")
-                    .padding(.vertical, -12)
-                    .padding(.trailing, -14)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background {
-                HearthChromeBackground(
-                    shape: .capsule,
-                    fill: hearth.bgElevated,
-                    stroke: hearth.hairline,
-                    tint: hearth.bgElevated
-                )
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 22)
-            .padding(.bottom, 10)
-
             if service.isSearching && service.results.isEmpty {
                 Spacer()
                 ProgressView()
@@ -879,39 +955,58 @@ struct ReaderSearchTray: View {
                 }
                 Spacer()
             } else {
-                List(service.results) { result in
-                    Button {
-                        selectedResult = true
-                        model.navigateTo(searchResult: result)
-                        dismiss()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let chapter = result.chapterTitle, !chapter.isEmpty {
-                                Overline(chapter)
-                            }
-                            (Text(result.contextBefore)
-                                + Text(result.text).bold().foregroundStyle(hearth.ember)
-                                + Text(result.contextAfter))
-                                .font(.hearthDisplay(15, weight: .regular))
-                                .foregroundStyle(hearth.text)
-                                .lineLimit(3)
-                        }
-                        .padding(.vertical, 3)
-                    }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparatorTint(hearth.hairline)
+                if service.anchor != nil {
+                    Toggle("Hide unread", isOn: $hideUnread)
+                        .font(.hearthUI(14, weight: .medium))
+                        .foregroundStyle(hearth.textSecondary)
+                        .tint(hearth.ember)
+                        .accessibilityHint("Hides results after your current place and results whose place is unknown")
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 6)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+                let listing = ReaderSearchPlacement.listing(
+                    service.results,
+                    anchor: service.anchor,
+                    place: \.place,
+                    hideUnread: hideUnread
+                )
+                ScrollViewReader { proxy in
+                    List {
+                        ForEach(Array(listing.rows.enumerated()), id: \.offset) { _, row in
+                            switch row {
+                            case .yourPlace:
+                                yourPlaceDivider
+                                    .id(Self.yourPlaceID)
+                            case let .hit(result, side):
+                                resultRow(result, side: side)
+                            }
+                        }
+                        if listing.hiddenCount > 0 {
+                            Text(listing.hiddenCount == 1 ? "1 result ahead hidden" : "\(listing.hiddenCount) results ahead hidden")
+                                .font(.hearthUI(13))
+                                .foregroundStyle(hearth.textTertiary)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .onChange(of: service.isSearching) { _, searching in
+                        guard !searching, service.anchor != nil else { return }
+                        proxy.scrollTo(Self.yourPlaceID, anchor: .center)
+                    }
+                    .onAppear {
+                        guard service.anchor != nil else { return }
+                        proxy.scrollTo(Self.yourPlaceID, anchor: .center)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(hearth.bg)
         .hearthPresentationBackground()
-        .onAppear {
-            query = initialQuery ?? service.query
-            fieldFocused = initialQuery == nil && service.results.isEmpty
-        }
+        .hearthSearch(text: $query, prompt: "Find in this book…", aboveMantel: false, initiallyExpanded: true)
+        .onAppear { query = initialQuery ?? service.query }
         .task(id: query) {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
@@ -923,14 +1018,47 @@ struct ReaderSearchTray: View {
             }
         }
     }
-}
 
-private func readerInkName(_ hex: String) -> String {
-    switch hex.uppercased() {
-    case "#FFF59D": "Yellow"
-    case "#A5D6A7": "Green"
-    case "#90CAF9": "Blue"
-    case "#F8BBD0": "Pink"
-    default: "Custom color"
+    private static let yourPlaceID = "reader-search-your-place"
+
+    private var yourPlaceDivider: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(hearth.ember).frame(height: 1)
+            Text("Your place")
+                .font(.hearthUI(12, weight: .semibold))
+                .foregroundStyle(hearth.ember)
+                .fixedSize()
+            Rectangle().fill(hearth.ember).frame(height: 1)
+        }
+        .padding(.vertical, 2)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Your place. Results above are behind you; results below are ahead.")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func resultRow(_ result: EbookSearchResult, side: ReaderSearchSide) -> some View {
+        Button {
+            selectedResult = true
+            model.navigateTo(searchResult: result)
+            dismiss()
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                if let chapter = result.chapterTitle, !chapter.isEmpty {
+                    Overline(chapter)
+                }
+                (Text(result.contextBefore)
+                    + Text(result.text).bold().foregroundStyle(hearth.ember)
+                    + Text(result.contextAfter))
+                    .font(.hearthDisplay(15, weight: .regular))
+                    .foregroundStyle(hearth.text)
+                    .lineLimit(3)
+            }
+            .padding(.vertical, 3)
+        }
+        .accessibilityValue(side == .read ? "Before your place" : side == .unread ? "Ahead of your place" : "")
+        .listRowBackground(Color.clear)
+        .listRowSeparatorTint(hearth.hairline)
     }
 }

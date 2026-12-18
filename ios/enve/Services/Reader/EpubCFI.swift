@@ -188,13 +188,16 @@ nonisolated enum EpubCFI {
         }
 
         let index = document.textIndex()
+        let progression = (locations["progression"] as? NSNumber)?.doubleValue ?? 0
         if let text = json["text"] as? [String: Any],
             let highlight = text["highlight"] as? String,
-            let point = index.point(matching: highlight, before: text["before"] as? String)
+            let point = index.point(
+                matching: highlight, before: text["before"] as? String, after: text["after"] as? String,
+                progression: progression
+            )
         {
             return point
         }
-        let progression = (locations["progression"] as? NSNumber)?.doubleValue ?? 0
         return index.point(atFraction: progression)
     }
 
@@ -308,16 +311,23 @@ nonisolated enum EpubCFI {
         guard var object = jsonObject(locatorJSON),
             let locations = object["locations"] as? [String: Any]
         else { return nil }
-        if let href = object["href"] as? String, !href.isEmpty { return locatorJSON }
-        if let section = locations["enveSpineIndex"] as? Int {
+        let resource = object["href"] as? String ?? ""
+        if locations["enveSpineIndex"] != nil {
+            guard let section = locations["enveSpineIndex"] as? Int, section >= 0 else { return nil }
             let work = Task.detached(priority: .utility) { () -> String? in
-                let archive = try await EpubArchive(url: epubFileURL)
-                return archive.package.spine.indices.contains(section) ? archive.package.spine[section].href : nil
+                let package = try await EpubArchive(url: epubFileURL).package
+                guard package.spine.indices.contains(section),
+                      resource.isEmpty || package.spineIndex(forHref: resource) == section else { return nil }
+                return package.spine[section].href
             }
             guard let href = await outcome(of: work, describing: "EPUB narration section resolution failed") else { return nil }
             object["href"] = href
+            var resolved = locations
+            resolved.removeValue(forKey: "enveSpineIndex")
+            object["locations"] = resolved
             return jsonString(object)
         }
+        if !resource.isEmpty { return locatorJSON }
         guard let cfi = EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: locatorJSON)) else { return nil }
         return await readiumLocatorJSON(
             forCFI: cfi,
@@ -326,7 +336,15 @@ nonisolated enum EpubCFI {
         )
     }
 
-    private static func outcome(of work: Task<String?, Error>, describing failure: String) async -> String? {
+    /// Resolves a locator href to its spine index without generating a CFI.
+    static func spineIndex(forHref href: String, epubFileURL: URL) async -> Int? {
+        let work = Task.detached(priority: .utility) { () -> Int? in
+            try await EpubArchive(url: epubFileURL).package.spineIndex(forHref: href)
+        }
+        return await outcome(of: work, describing: "EPUB narration section resolution failed")
+    }
+
+    private static func outcome<Value: Sendable>(of work: Task<Value?, Error>, describing failure: String) async -> Value? {
         do {
             return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
         } catch is CancellationError {
@@ -853,7 +871,7 @@ nonisolated struct EpubTextIndex {
     }
 
     /// Matches ignoring whitespace, since readers join and collapse text runs differently.
-    func point(matching quote: String, before: String?) -> EpubCFI.Point? {
+    func point(matching quote: String, before: String?, after: String?, progression: Double) -> EpubCFI.Point? {
         let needle = Array(quote.utf16).filter { !Self.isWhitespace($0) }
         guard needle.count >= 8 else { return nil }
         var haystack: [UInt16] = []
@@ -863,17 +881,22 @@ nonisolated struct EpubTextIndex {
             rawOffsets.append(offset)
         }
         guard haystack.count >= needle.count else { return nil }
-        let context = Array((before ?? "").utf16).filter { !Self.isWhitespace($0) }
-
-        var firstMatch: Int?
+        let prefix = (before ?? "").utf16.filter { !Self.isWhitespace($0) }
+        let suffix = (after ?? "").utf16.filter { !Self.isWhitespace($0) }
+        let target = min(max(progression, 0), 1) * Double(length)
+        var best: (offset: Int, context: Int, distance: Double)?
         for start in 0...(haystack.count - needle.count) where haystack[start] == needle[0] {
-            guard haystack[start..<(start + needle.count)].elementsEqual(needle) else { continue }
-            if firstMatch == nil { firstMatch = start }
-            if context.isEmpty || haystack[..<start].suffix(context.count).elementsEqual(context) {
-                return point(atOffset: rawOffsets[start])
-            }
+            let end = start + needle.count
+            guard haystack[start..<end].elementsEqual(needle) else { continue }
+            let matchesBefore = !prefix.isEmpty && haystack[..<start].suffix(prefix.count).elementsEqual(prefix)
+            let matchesAfter = !suffix.isEmpty && haystack[end...].prefix(suffix.count).elementsEqual(suffix)
+            let context = (matchesBefore ? 1 : 0) + (matchesAfter ? 1 : 0)
+            let offset = rawOffsets[start]
+            let distance = abs(Double(offset) - target)
+            if let best, best.context > context || (best.context == context && best.distance <= distance) { continue }
+            best = (offset, context, distance)
         }
-        return firstMatch.flatMap { point(atOffset: rawOffsets[$0]) }
+        return best.flatMap { point(atOffset: $0.offset) }
     }
 
     func quote(at offset: Int) -> (highlight: String, before: String)? {

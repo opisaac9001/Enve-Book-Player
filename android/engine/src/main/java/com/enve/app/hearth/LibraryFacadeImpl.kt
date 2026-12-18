@@ -30,12 +30,15 @@ import com.enve.app.playback.PlaybackChapterStore
 import com.enve.bookorbit.BookOrbitRepository
 import com.enve.bookorbit.dto.BookOrbitCollectionDto
 import com.enve.bookorbit.dto.BookOrbitCollectionRequest
+import com.enve.envelibrary.EnveLibraryShelves
+import com.enve.envelibrary.EnveShelfPage
 import com.enve.core.data.local.BookExtras
 import com.enve.core.data.local.BookExtrasDao
 import com.enve.core.data.local.AudiobookGroupingOverrideStore
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.ConnectionRegistry
 import com.enve.core.data.local.PreferencesManager
+import com.enve.core.data.local.ProfileServerSyncStore
 import com.enve.core.data.local.decodeChapters
 import com.enve.core.data.local.encodeChaptersJson
 import com.enve.core.data.local.toBook
@@ -58,6 +61,7 @@ import com.enve.engine.library.LibraryFacade
 import com.enve.engine.library.LibraryDownloadState
 import com.enve.engine.library.LibraryDownloadStatus
 import com.enve.engine.library.LibraryLinkCandidate
+import com.enve.engine.library.LibraryOfflineReadiness
 import com.enve.engine.library.LibraryMetadataEdit
 import com.enve.engine.library.LibraryMetadataMatch
 import com.enve.engine.library.LibraryShelfPage
@@ -89,6 +93,7 @@ class LibraryFacadeImpl @Inject constructor(
     private val aggregator: AggregatorRepository,
     private val grimmory: GrimmoryAppRepository,
     private val bookOrbit: BookOrbitRepository,
+    private val enveShelves: EnveLibraryShelves,
     private val connectionRegistry: ConnectionRegistry,
     private val bookCache: BookCacheDao,
     private val prefs: PreferencesManager,
@@ -109,6 +114,7 @@ class LibraryFacadeImpl @Inject constructor(
     private val hardcoverSync: HardcoverSyncService,
     private val bookEdits: com.enve.engine.library.PendingBookMutationsFacade,
     private val kavitaShelves: com.enve.app.data.kavita.KavitaReadingShelves,
+    private val profileServerSync: ProfileServerSyncStore,
     @ApplicationScope scope: CoroutineScope,
 ) : LibraryFacade {
     override val locallyMatchedMetadataKeys: Flow<Set<String>> = matchedMetadata.matchedKeys
@@ -166,14 +172,30 @@ class LibraryFacadeImpl @Inject constructor(
     override suspend fun browseAuthors(): List<BrowseGroup> = aggregator.getBrowseAuthors()
     override suspend fun browseShelves(): List<BrowseGroup> = coroutineScope {
         connectionRegistry.connections.first()
-            .filter { it.enabled && (it.source == BookSource.GRIMMORY || it.source == BookSource.BOOKORBIT) }
+            .filter { it.enabled && (it.source == BookSource.GRIMMORY || it.source.usesLibraryApi) }
             .map { connection ->
                 async {
+                    if (connection.source == BookSource.ENVE_LIBRARY) {
+                        return@async withContext(ConnectionScope.asContextElement(connection.id)) {
+                            enveShelves.collections().getOrDefault(emptyList()).map { shelf ->
+                                BrowseGroup(
+                                    key = bookOrbitShelfKey(connection.id, shelf.id),
+                                    name = shelf.name,
+                                    count = shelf.bookCount ?: 0,
+                                    secondary = "Enve Library collection",
+                                    sourceConnectionId = connection.id,
+                                    source = BookSource.ENVE_LIBRARY,
+                                    icon = shelf.icon,
+                                    displayOrder = shelf.displayOrder,
+                                )
+                            }
+                        }
+                    }
                     if (connection.source == BookSource.BOOKORBIT) {
                         return@async withContext(ConnectionScope.asContextElement(connection.id)) {
                             val editable = bookOrbit.isCurrentUserAdmin().getOrDefault(false)
                             bookOrbit.getCollections().getOrDefault(emptyList()).map { collection ->
-                                collection.toBrowseGroup(connection.id, editable)
+                                collection.toBrowseGroup(connection.id, connection.source, editable)
                             }
                         }
                     }
@@ -211,7 +233,7 @@ class LibraryFacadeImpl @Inject constructor(
             .sortedWith(
                 compareBy<BrowseGroup> { it.source.name }
                     .thenBy { it.sourceConnectionId.orEmpty() }
-                    .thenBy { if (it.source == BookSource.BOOKORBIT) it.displayOrder else Int.MAX_VALUE }
+                    .thenBy { if (it.source.usesLibraryApi) it.displayOrder else Int.MAX_VALUE }
                     .thenBy { it.name.lowercase() },
             )
     }
@@ -251,7 +273,12 @@ class LibraryFacadeImpl @Inject constructor(
         val ref = parseShelfKey(key) ?: return LibraryShelfPage(emptyList(), 0, page, false)
         if (ref.kind == ShelfKind.BOOKORBIT) {
             val result = withContext(ConnectionScope.asContextElement(ref.connectionId)) {
-                bookOrbit.getCollectionBooks(ref.shelfId.toInt(), page, size, query).getOrNull()
+                when (connectionRegistry.getScopedConnectionSync()?.source) {
+                    BookSource.ENVE_LIBRARY -> enveShelves.collection(ref.shelfId.toInt(), page, size, query).getOrNull()
+                    BookSource.BOOKORBIT -> bookOrbit.getCollectionBooks(ref.shelfId.toInt(), page, size, query)
+                        .getOrNull()?.let { EnveShelfPage(it.items, it.total, it.page, it.size) }
+                    else -> null
+                }
             } ?: return LibraryShelfPage(emptyList(), 0, page, false)
             val hydrated = result.items.map { shallow ->
                 bookCache.getByIdAndConnection(shallow.id, ref.connectionId)?.toBook()
@@ -280,13 +307,16 @@ class LibraryFacadeImpl @Inject constructor(
 
     override suspend fun createBookOrbitCollection(connectionId: String, edit: BookOrbitCollectionEdit): BrowseGroup? =
         withContext(ConnectionScope.asContextElement(connectionId)) {
-            bookOrbit.createCollection(edit.toRequest()).getOrNull()?.toBrowseGroup(connectionId, editable = true)
+            val connection = connectionRegistry.connections.first().firstOrNull {
+                it.id == connectionId && it.enabled && it.source == BookSource.BOOKORBIT
+            } ?: return@withContext null
+            bookOrbit.createCollection(edit.toRequest()).getOrNull()?.toBrowseGroup(connectionId, connection.source, editable = true)
         }
 
     override suspend fun updateBookOrbitCollection(collection: BrowseGroup, edit: BookOrbitCollectionEdit): BrowseGroup? {
         val ref = parseShelfKey(collection.key)?.takeIf { it.kind == ShelfKind.BOOKORBIT } ?: return null
         return withContext(ConnectionScope.asContextElement(ref.connectionId)) {
-            bookOrbit.updateCollection(ref.shelfId.toInt(), edit.toRequest()).getOrNull()?.toBrowseGroup(ref.connectionId, editable = true)
+            bookOrbit.updateCollection(ref.shelfId.toInt(), edit.toRequest()).getOrNull()?.toBrowseGroup(ref.connectionId, collection.source, editable = true)
         }
     }
 
@@ -325,13 +355,13 @@ class LibraryFacadeImpl @Inject constructor(
     }
 
     override suspend fun bookOrbitCollectionsForBook(book: Book): List<BookOrbitCollectionMembership> {
-        if (book.source != BookSource.BOOKORBIT) return emptyList()
+        if (!book.source.usesLibraryApi) return emptyList()
         val connectionId = book.connectionId ?: return emptyList()
         val bookId = book.id.toIntOrNull() ?: return emptyList()
         return withContext(ConnectionScope.asContextElement(connectionId)) {
             val editable = bookOrbit.isCurrentUserAdmin().getOrDefault(false)
             bookOrbit.getCollections(listOf(bookId)).getOrDefault(emptyList()).filter { it.isOwner || editable }.map { collection ->
-                BookOrbitCollectionMembership(collection.toBrowseGroup(connectionId, editable), collection.memberCount == 1)
+                BookOrbitCollectionMembership(collection.toBrowseGroup(connectionId, book.source, editable), collection.memberCount == 1)
             }
         }
     }
@@ -339,7 +369,7 @@ class LibraryFacadeImpl @Inject constructor(
     override suspend fun bookOrbitCollectionConnections(): List<LibraryConnectionOption> {
         val result = mutableListOf<LibraryConnectionOption>()
         for (connection in connectionRegistry.getConnectionsSync()) {
-            if (!connection.enabled || connection.source != BookSource.BOOKORBIT) continue
+            if (!connection.enabled || !connection.source.usesLibraryApi) continue
             val connected = withContext(ConnectionScope.asContextElement(connection.id)) {
                 bookOrbit.validateConnection().getOrDefault(false)
             }
@@ -561,6 +591,19 @@ class LibraryFacadeImpl @Inject constructor(
         }
     }
 
+    override fun offlineReadiness(books: List<Book>): Flow<Map<String, LibraryOfflineReadiness>> =
+        combine(
+            offlineDownloads.downloadedKeys,
+            comicOffline.downloadedKeys,
+            connectionRegistry.connections,
+            profileServerSync.enabled,
+        ) { audioDownloadedKeys, textDownloadedKeys, connections, serverSync ->
+            val enabled = connections.filter(ProviderConnection::enabled)
+            books.associate {
+                it.uniqueKey to it.offlineReadiness(audioDownloadedKeys, textDownloadedKeys, enabled, serverSync)
+            }
+        }.distinctUntilChanged()
+
     override fun supportsDownload(book: Book): Boolean =
         book.source != BookSource.LOCAL &&
             (!book.usesOfflineAudioDownload() || offlineDownloads.supportsAudiobookDownload(book.source))
@@ -723,6 +766,28 @@ internal fun Book.usesOfflineAudioDownload(): Boolean =
     !(source == BookSource.STORYTELLER && readAlongAvailable) &&
         (mediaType == AppMediaType.AUDIOBOOK || (mediaType == AppMediaType.PODCAST && episodeId != null))
 
+internal fun Book.offlineReadiness(
+    audioDownloadedKeys: Set<String>,
+    textDownloadedKeys: Set<String>,
+    enabledConnections: List<ProviderConnection>,
+    profileServerSync: Boolean,
+): LibraryOfflineReadiness {
+    val onDevice = source == BookSource.LOCAL
+    val textFile = offlineDownloadKey in textDownloadedKeys
+    val audioFile = offlineDownloadKey in audioDownloadedKeys || (readAlongAvailable && textFile)
+    val hasListenMedia = mediaType != AppMediaType.EBOOK || hasAudio || readAlongAvailable
+    val hasReadMedia = mediaType == AppMediaType.EBOOK || hasEbook
+    val server = !onDevice && enabledConnections.any { connection ->
+        connection.source == source && (connectionId == null || connection.id == connectionId)
+    }
+    return LibraryOfflineReadiness(
+        listen = hasListenMedia && (onDevice || audioFile),
+        read = hasReadMedia && (onDevice || textFile),
+        server = server,
+        serverWrites = server && profileServerSync,
+    )
+}
+
 private fun Book.withActualDownloadState(
     audioDownloadedIds: Set<String>,
     comicDownloadedIds: Set<String>,
@@ -751,7 +816,7 @@ private fun bookOrbitShelfKey(connectionId: String, collectionId: Int): String =
 
 internal object BookOrbitCollectionPolicy {
     fun bookIds(connectionId: String, books: List<Book>): List<Int>? {
-        if (books.isEmpty() || books.any { it.source != BookSource.BOOKORBIT || it.connectionId != connectionId }) return null
+        if (books.isEmpty() || books.any { !it.source.usesLibraryApi || it.connectionId != connectionId }) return null
         val ids = books.map { it.id.toIntOrNull() ?: return null }.distinct()
         return ids.takeIf { it.isNotEmpty() }
     }
@@ -772,13 +837,13 @@ internal fun parseShelfKey(key: String): ShelfRef? {
     return ShelfRef(key.substring(0, kindSeparator), shelfId, kind)
 }
 
-private fun BookOrbitCollectionDto.toBrowseGroup(connectionId: String, editable: Boolean): BrowseGroup = BrowseGroup(
+private fun BookOrbitCollectionDto.toBrowseGroup(connectionId: String, source: BookSource, editable: Boolean): BrowseGroup = BrowseGroup(
     key = bookOrbitShelfKey(connectionId, id),
     name = name,
     count = bookCount,
-    secondary = "BookOrbit collection",
+    secondary = "${source.displayName} collection",
     sourceConnectionId = connectionId,
-    source = BookSource.BOOKORBIT,
+    source = source,
     description = description,
     icon = icon,
     isEditable = editable || isOwner,

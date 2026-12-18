@@ -49,12 +49,21 @@ extension SwiftDataBookStore {
                 sourceLanguage: entry.sourceLanguage,
                 studyBox: entry.studyBox,
                 nextReviewAt: entry.nextReviewAt,
+                firstReviewedAt: entry.firstReviewedAt,
                 lastReviewedAt: entry.lastReviewedAt,
                 reviewStreak: entry.reviewStreak
             )
         } catch {
             AppLogger.general.error("BookStore.upsertVocabEntry failed: \(error)")
         }
+    }
+
+    func saveVocabReview(_ entry: VocabEntry, previousReview: Date?) async throws {
+        try await makeWorker().saveReview(entry, previousReview: previousReview)
+    }
+
+    func updateVocabDefinition(id: String, definition: String?, onlyIfMissing: Bool) async throws {
+        try await makeWorker().updateDefinition(id: id, definition: definition, onlyIfMissing: onlyIfMissing)
     }
 
     func deleteVocabEntry(id: String) async {
@@ -88,11 +97,14 @@ extension SwiftDataBookStore {
             sourceLanguage: s.sourceLanguage,
             studyBox: s.studyBox,
             nextReviewAt: s.nextReviewAt,
+            firstReviewedAt: s.firstReviewedAt,
             lastReviewedAt: s.lastReviewedAt,
             reviewStreak: s.reviewStreak
         )
     }
 }
+
+private enum VocabularyWriteError: Error { case missingCard, alreadyReviewed }
 
 extension SwiftDataBookStore.Worker {
     func fetchVocabEntries(forBookStableId sid: String) throws -> [VocabEntrySnapshot] {
@@ -128,6 +140,7 @@ extension SwiftDataBookStore.Worker {
             sourceLanguage: r.sourceLanguage,
             studyBox: r.studyBox,
             nextReviewAt: r.nextReviewAt,
+            firstReviewedAt: r.firstReviewedAt,
             lastReviewedAt: r.lastReviewedAt,
             reviewStreak: r.reviewStreak
         )
@@ -150,6 +163,7 @@ extension SwiftDataBookStore.Worker {
         sourceLanguage: String?,
         studyBox: Int,
         nextReviewAt: Date?,
+        firstReviewedAt: Date?,
         lastReviewedAt: Date?,
         reviewStreak: Int
     ) throws {
@@ -172,6 +186,7 @@ extension SwiftDataBookStore.Worker {
             existing.sourceLanguage = sourceLanguage
             existing.studyBox = studyBox
             existing.nextReviewAt = nextReviewAt
+            existing.firstReviewedAt = firstReviewedAt
             existing.lastReviewedAt = lastReviewedAt
             existing.reviewStreak = reviewStreak
         } else {
@@ -193,11 +208,37 @@ extension SwiftDataBookStore.Worker {
                     sourceLanguage: sourceLanguage,
                     studyBox: studyBox,
                     nextReviewAt: nextReviewAt,
+                    firstReviewedAt: firstReviewedAt,
                     lastReviewedAt: lastReviewedAt,
                     reviewStreak: reviewStreak
                 )
             )
         }
+        try modelContext.save()
+    }
+
+    private func vocabRecord(id: String) throws -> VocabEntryRecord {
+        var descriptor = FetchDescriptor<VocabEntryRecord>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        guard let record = try modelContext.fetch(descriptor).first else { throw VocabularyWriteError.missingCard }
+        return record
+    }
+
+    func saveReview(_ entry: VocabEntry, previousReview: Date?) throws {
+        let record = try vocabRecord(id: entry.id)
+        guard record.lastReviewedAt == previousReview else { throw VocabularyWriteError.alreadyReviewed }
+        record.studyBox = entry.studyBox
+        record.firstReviewedAt = entry.firstReviewedAt
+        record.lastReviewedAt = entry.lastReviewedAt
+        record.nextReviewAt = entry.nextReviewAt
+        record.reviewStreak = entry.reviewStreak
+        try modelContext.save()
+    }
+
+    func updateDefinition(id: String, definition: String?, onlyIfMissing: Bool) throws {
+        let record = try vocabRecord(id: id)
+        if onlyIfMissing, record.definitionSnapshot?.isEmpty == false { return }
+        record.definitionSnapshot = definition
         try modelContext.save()
     }
 

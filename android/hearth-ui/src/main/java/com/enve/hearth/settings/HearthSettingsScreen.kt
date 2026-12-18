@@ -74,7 +74,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import com.enve.core.data.local.StartupReopenFormat
+import com.enve.core.data.local.StartupReopenStore
 import com.enve.core.data.model.BookSource
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.enve.hearth.library.SourceAction
 import com.enve.hearth.library.SourceAttention
 import com.enve.hearth.library.settingsSyncStatus
@@ -166,6 +170,7 @@ fun HearthSettingsScreen(
     onOpenBookOrbitTool: (BookOrbitTool, String?) -> Unit = { _, _ -> },
     startInSources: Boolean = false,
     startConnectionId: String? = null,
+    startupReopen: StartupReopenStore? = null,
 ) {
     val vm: HearthSettingsViewModel = profileViewModel()
     val connections by vm.connections.collectAsStateWithLifecycle()
@@ -205,7 +210,7 @@ fun HearthSettingsScreen(
         val connection = connections.firstOrNull { it.id == id }
         if (connection != null) {
             val openBookOrbitTool: ((BookOrbitTool) -> Unit)? =
-                if (connection.source == BookSource.BOOKORBIT && connection.enabled) {
+                if (connection.source.usesLibraryApi && connection.enabled) {
                     { tool -> onOpenBookOrbitTool(tool, connection.id) }
                 } else {
                     null
@@ -249,7 +254,7 @@ fun HearthSettingsScreen(
             onManageSources = onManageSources,
             onSelectConnection = { selectedConnectionId = it },
         )
-        SettingsCategory.Appearance -> AppearancePage(vm, onBack = { category = null }, onOpenDestination)
+        SettingsCategory.Appearance -> AppearancePage(vm, onBack = { category = null }, onOpenDestination, startupReopen)
         SettingsCategory.Library -> LibraryPage(vm, onBack = { category = null }, onOpenDestination)
         SettingsCategory.Playback -> PlaybackPage(onBack = { category = null }, onOpenDestination)
         SettingsCategory.Downloads -> DownloadsPage(vm, onBack = { category = null }, onOpenDestination)
@@ -328,6 +333,7 @@ private fun AppearancePage(
     vm: HearthSettingsViewModel,
     onBack: () -> Unit,
     onOpenDestination: (HearthSettingsDestination) -> Unit,
+    startupReopen: StartupReopenStore?,
 ) {
     val palette = Hearth.palette
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
@@ -356,6 +362,7 @@ private fun AppearancePage(
                     style = HearthText.Caption,
                     color = palette.textSecondary,
                 )
+                startupReopen?.let { StartupReopenControls(it) }
                 Spacer(Modifier.size(Hearth.Spacing.XS))
                 Row(
                     Modifier.fillMaxWidth(),
@@ -910,6 +917,29 @@ private fun ChipRow(options: List<Pair<String, Boolean>>, onSelect: (Int) -> Uni
             HearthChip(label, selected = selected, onClick = { onSelect(i) })
         }
     }
+}
+
+@Composable
+private fun StartupReopenControls(store: StartupReopenStore) {
+    val scope = rememberCoroutineScope()
+    val enabled by store.enabled.collectAsStateWithLifecycle(initialValue = false)
+    val format by store.format.collectAsStateWithLifecycle(initialValue = StartupReopenFormat.LAST_USED)
+    Box(Modifier.testTag("home-startup-reopen-toggle")) {
+        HearthToggleRow("Reopen last book", enabled) { scope.launch { store.setEnabled(it) } }
+    }
+    if (enabled) {
+        Overline("Format")
+        Box(Modifier.testTag("home-startup-reopen-format")) {
+            ChipRow(StartupReopenFormat.entries.map { it.label to (it == format) }) { index ->
+                scope.launch { store.setFormat(StartupReopenFormat.entries[index]) }
+            }
+        }
+    }
+    Text(
+        "Opens the book you had open last when Enve starts. Ebooks open only when the file is already on this device. Audiobooks never start playing on their own; if nothing is loaded in the player, the book's page opens instead. Links, shared files, and shortcuts take priority.",
+        style = HearthText.Caption,
+        color = Hearth.palette.textSecondary,
+    )
 }
 
 internal fun sourcesSummary(connections: List<ProviderConnection>, attentionCount: Int): String {

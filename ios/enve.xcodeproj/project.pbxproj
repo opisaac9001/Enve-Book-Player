@@ -30,9 +30,14 @@
 		A5FA57977A051369EB495CE3 /* ReadiumStreamer in Frameworks */ = {isa = PBXBuildFile; productRef = 4F91CD44C845610BAA3FE35E /* ReadiumStreamer */; };
 		AACC1100EEFF22BB33DD4402 /* UnrarKit in Frameworks */ = {isa = PBXBuildFile; productRef = AACC1100EEFF22BB33DD4401 /* UnrarKit */; };
 		B00C00010000000000000001 /* WidgetSharedState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00C00100000000000000001 /* WidgetSharedState.swift */; };
+		C07E00010000000000000001 /* WidgetBooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07E00100000000000000001 /* WidgetBooks.swift */; };
+		C07F00010000000000000001 /* WidgetCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07F00100000000000000001 /* WidgetCatalog.swift */; };
 		B00C00010000000000000002 /* WidgetSharedState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00C00100000000000000001 /* WidgetSharedState.swift */; };
+		C07E00010000000000000002 /* WidgetBooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07E00100000000000000001 /* WidgetBooks.swift */; };
+		C07F00010000000000000002 /* WidgetCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07F00100000000000000001 /* WidgetCatalog.swift */; };
 		B00C00010000000000000003 /* EnveBookWidgetsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00C00100000000000000002 /* EnveBookWidgetsBundle.swift */; };
 		B00C00010000000000000004 /* HearthWidgetPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00C00100000000000000003 /* HearthWidgetPalette.swift */; };
+		C07E00010000000000000004 /* BookCoverWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07E00100000000000000003 /* BookCoverWidgets.swift */; };
 		B00C00010000000000000005 /* EnveBookWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B00C00100000000000000006 /* EnveBookWidgets.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B00C00010000000000000006 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B00C00100000000000000007 /* WidgetKit.framework */; };
 		B00C00010000000000000007 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B00C00100000000000000008 /* SwiftUI.framework */; };
@@ -135,8 +140,11 @@
 		1DWA0001000000000000F001 /* WatchPayloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchPayloads.swift; sourceTree = "<group>"; };
 		1DWA0001000000000000F002 /* EnveWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EnveWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B00C00100000000000000001 /* WidgetSharedState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSharedState.swift; sourceTree = "<group>"; };
+		C07E00100000000000000001 /* WidgetBooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetBooks.swift; sourceTree = "<group>"; };
+		C07F00100000000000000001 /* WidgetCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetCatalog.swift; sourceTree = "<group>"; };
 		B00C00100000000000000002 /* EnveBookWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnveBookWidgetsBundle.swift; sourceTree = "<group>"; };
 		B00C00100000000000000003 /* HearthWidgetPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthWidgetPalette.swift; sourceTree = "<group>"; };
+		C07E00100000000000000003 /* BookCoverWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookCoverWidgets.swift; sourceTree = "<group>"; };
 		B00C00100000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B00C00100000000000000005 /* EnveBookWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = EnveBookWidgets.entitlements; sourceTree = "<group>"; };
 		B00C00100000000000000006 /* EnveBookWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = EnveBookWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -183,7 +191,6 @@
 				Reader/Engine/ClassicReaderAppearance.swift,
 				Reader/Engine/ClassicReaderModel.swift,
 				Reader/Engine/ComicReaders.swift,
-				Reader/Engine/FoliateReaderEngineAdapter.swift,
 				Reader/Engine/ReaderAnnotationController.swift,
 				Reader/Engine/ReaderAppearance.swift,
 				Reader/Engine/ReaderAppearanceController.swift,
@@ -655,6 +662,8 @@
 			isa = PBXGroup;
 			children = (
 				B00C00100000000000000001 /* WidgetSharedState.swift */,
+				C07E00100000000000000001 /* WidgetBooks.swift */,
+				C07F00100000000000000001 /* WidgetCatalog.swift */,
 				1DWA0001000000000000F001 /* WatchPayloads.swift */,
 			);
 			path = EnveBookShared;
@@ -665,6 +674,7 @@
 			children = (
 				B00C00100000000000000002 /* EnveBookWidgetsBundle.swift */,
 				B00C00100000000000000003 /* HearthWidgetPalette.swift */,
+				C07E00100000000000000003 /* BookCoverWidgets.swift */,
 				B00C00100000000000000004 /* Info.plist */,
 				B00C00100000000000000005 /* EnveBookWidgets.entitlements */,
 				B00C00100000000000000009 /* PrivacyInfo.xcprivacy */,
@@ -682,7 +692,6 @@
 				1D03D0E92F1629100008FD58 /* Sources */,
 				1D03D0EA2F1629100008FD58 /* Frameworks */,
 				1D03D0EB2F1629100008FD58 /* Resources */,
-				F011A7E50000000000000001 /* Embed Foliate Runtime */,
 				1D925ADD2F2FE9C8004B6146 /* Embed Frameworks */,
 				C7C000010000000000000001 /* Correct ONNX Framework Metadata */,
 				B00C00300000000000000001 /* Embed App Extensions */,
@@ -958,76 +967,6 @@
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$SRCROOT/BuildSupport/fix-onnx-framework-metadata.sh\"\n";
 		};
-		F011A7E50000000000000001 /* Embed Foliate Runtime */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-				"$(SRCROOT)/BuildSupport/embed-foliate-runtime.sh",
-				"$(SRCROOT)/BuildSupport/FoliateRuntime/index.html",
-				"$(SRCROOT)/BuildSupport/FoliateRuntime/reader.css",
-				"$(SRCROOT)/BuildSupport/FoliateRuntime/adapter.js",
-				"$(SRCROOT)/BuildSupport/FoliateRuntime/grouping.js",
-				"$(SRCROOT)/BuildSupport/FoliateRuntime/zip.js-LICENSE.txt",
-				"$(SRCROOT)/BuildSupport/FoliateRuntime/fflate-LICENSE.txt",
-				"$(SRCROOT)/BuildSupport/FoliateRuntime/UPSTREAM.txt",
-				"$(SRCROOT)/ThirdParty/foliate-js/LICENSE",
-				"$(SRCROOT)/ThirdParty/foliate-js/view.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/epub.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/fb2.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/mobi.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/epubcfi.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/fixed-layout.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/paginator.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/progress.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/overlayer.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/text-walker.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/search.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/tts.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/footnotes.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/vendor/zip.js",
-				"$(SRCROOT)/ThirdParty/foliate-js/vendor/fflate.js",
-			);
-			name = "Embed Foliate Runtime";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-				"$(DERIVED_FILE_DIR)/foliate_runtime_embedded.stamp",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/vendor",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/index.html",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/reader.css",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/adapter.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/view.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/epub.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/fb2.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/mobi.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/epubcfi.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/fixed-layout.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/paginator.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/progress.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/overlayer.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/text-walker.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/search.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/tts.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/footnotes.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/vendor/zip.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/vendor/fflate.js",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses/foliate-LICENSE.txt",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses/zip.js-LICENSE.txt",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses/fflate-LICENSE.txt",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses/UPSTREAM.txt",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SRCROOT/BuildSupport/embed-foliate-runtime.sh\"\n";
-		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -1036,6 +975,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				B00C00010000000000000001 /* WidgetSharedState.swift in Sources */,
+				C07E00010000000000000001 /* WidgetBooks.swift in Sources */,
+				C07F00010000000000000001 /* WidgetCatalog.swift in Sources */,
 				1DWA0001000000000000B001 /* WatchPayloads.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1074,8 +1015,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				B00C00010000000000000002 /* WidgetSharedState.swift in Sources */,
+				C07E00010000000000000002 /* WidgetBooks.swift in Sources */,
+				C07F00010000000000000002 /* WidgetCatalog.swift in Sources */,
 				B00C00010000000000000003 /* EnveBookWidgetsBundle.swift in Sources */,
 				B00C00010000000000000004 /* HearthWidgetPalette.swift in Sources */,
+				C07E00010000000000000004 /* BookCoverWidgets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1464,6 +1408,15 @@
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 9TT6DBK8W3;
 				ENABLE_PREVIEWS = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = (
+					"$(inherited)",
+					ClubReadingStopSheet.swift,
+					EnveLibraryReadingGoalCard.swift,
+					FolderImportScreen.swift,
+					ReaderPageStrip.swift,
+					ReaderSearchPlacement.swift,
+					ReaderWordPanelDetails.swift,
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "enve-tvOS/Info.plist";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -1499,6 +1452,15 @@
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 9TT6DBK8W3;
 				ENABLE_PREVIEWS = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = (
+					"$(inherited)",
+					ClubReadingStopSheet.swift,
+					EnveLibraryReadingGoalCard.swift,
+					FolderImportScreen.swift,
+					ReaderPageStrip.swift,
+					ReaderSearchPlacement.swift,
+					ReaderWordPanelDetails.swift,
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "enve-tvOS/Info.plist";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

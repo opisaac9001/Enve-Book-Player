@@ -99,7 +99,7 @@ class EbookContextService @Inject constructor(
 
             val friendly = (error as? EbookContextException)?.message
                 ?: "The book's text couldn't be prepared."
-            android.util.Log.w("EbookContextService", "prepareContext failed for ${book.title}", error)
+            android.util.Log.w("EbookContextService", "Could not prepare ebook context: ${error.javaClass.simpleName}")
             runCatching { store.markFailed(cacheKey, friendly) }
             _statusByBook.update { it + (book.stableId to friendly) }
             throw if (error is EbookContextException) error else EbookContextException(friendly)

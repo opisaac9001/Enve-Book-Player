@@ -27,6 +27,7 @@ enum BookloreCatalogMapper {
         // Like Grimmory's own readProgress, catalog progress never includes audiobook progress.
         let readProgress = BookloreBookMapper.fraction(fromPercent: legacy.readProgressPercent) ?? 0
         let serverReadStatus = legacy.readStatus?.uppercased()
+        let now = Date()
         let coverURL = BookloreBookMapper.versionedCoverURL(
             BookloreBookMapper.absoluteURL(
                 from: "/api/books/\(legacy.id.stringValue)/cover",
@@ -57,10 +58,10 @@ enum BookloreCatalogMapper {
             isFinished: readProgress >= Book.finishedProgressThreshold
                 || serverReadStatus == "READ"
                 || legacy.dateFinished != nil,
-            lastUpdate: FlexibleDate.parse(legacy.dateFinished)
-                ?? FlexibleDate.parse(legacy.lastReadTime)
-                ?? legacy.addedOn?.date
-                ?? Date(),
+            lastUpdate: min(
+                FlexibleDate.parse(legacy.dateFinished) ?? FlexibleDate.parse(legacy.lastReadTime) ?? legacy.addedOn?.date ?? now,
+                now
+            ),
             libraryId: legacy.libraryId?.stringValue ?? context.libraryId,
             providerId: context.providerId,
             source: context.source,
@@ -72,6 +73,10 @@ enum BookloreCatalogMapper {
             language: metadata?.language
         )
         result.isbn = metadata?.isbn13 ?? metadata?.isbn10
+        result.hardcoverBookId = metadata?.hardcoverBookId.flatMap { Int($0.stringValue) }.flatMap { $0 > 0 ? $0 : nil }
+        if let slug = metadata?.hardcoverId?.trimmingCharacters(in: .whitespacesAndNewlines), !slug.isEmpty {
+            result.hardcoverSlug = slug
+        }
         result.serverReadStatus = serverReadStatus
 
         if mediaType == .ebook, legacy.hasAudiobookAlternative {
@@ -122,6 +127,8 @@ enum BookloreCatalogMapper {
             language: book.language
         )
         result.isbn = book.isbn
+        result.hardcoverBookId = book.hardcoverBookId
+        result.hardcoverSlug = book.hardcoverSlug
         result.serverReadStatus = book.serverReadStatus
         result.ebookFormat = BookloreBookMapper.normalizedEbookFormat(resolvedFileType(file: ebookFile))
         result.hasAlternateFormat = true

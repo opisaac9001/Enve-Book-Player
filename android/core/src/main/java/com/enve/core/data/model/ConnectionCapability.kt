@@ -63,6 +63,12 @@ data class ConnectionCapability(
                 source = BookSource.KAVITA,
                 supportsToken = true,
             ),
+            BookSource.ENVE_LIBRARY to ConnectionCapability(
+                source = BookSource.ENVE_LIBRARY,
+                supportsOidc = true,
+                supportsBrowserSignIn = false,
+                supportsMtls = false,
+            ),
             BookSource.BOOKORBIT to ConnectionCapability(
                 source = BookSource.BOOKORBIT,
                 supportsOidc = true,

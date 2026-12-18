@@ -44,6 +44,8 @@ import com.enve.core.data.local.LastOpenedBookStore
 import com.enve.engine.playback.PlaybackAutomationContract
 import com.enve.engine.playback.PlayerSessionFacade
 import com.enve.engine.impl.R
+import com.enve.app.playback.smartrewind.SmartRewindStore
+import com.enve.app.playback.smartrewind.SmartRewindTracker
 import com.enve.app.readium.ReadAloudCheckpointRepository
 import com.enve.app.readium.ReadAloudPlaybackCoordinator
 import com.enve.app.readium.ReadAloudPlaybackRevocation
@@ -82,6 +84,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Credentials
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -156,6 +159,8 @@ class PlaybackService : MediaLibraryService() {
     private var lastHandledEndedMediaId: String? = null
     private var seekBackMs = 30_000L
     private var seekForwardMs = 30_000L
+    private var smartRewindStore: SmartRewindStore? = null
+    private val smartRewindTracker = SmartRewindTracker()
 
     private data class PendingCastHandoff(
         var localState: PlaybackHandoff,
@@ -316,6 +321,7 @@ class PlaybackService : MediaLibraryService() {
         val exoPlayer = playerBuilder.build()
         exoPlayer.addListener(autoPrepareListener(exoPlayer))
         exoPlayer.addListener(progressCheckpointListener(exoPlayer))
+        exoPlayer.addListener(smartRewindListener(exoPlayer))
         localPlayer = exoPlayer
 
         val sharedCastContext = runCatching { CastContext.getSharedInstance(this) }.getOrNull()
@@ -331,9 +337,11 @@ class PlaybackService : MediaLibraryService() {
         }
         castPlayer = cast
         cast?.addListener(progressCheckpointListener(cast))
+        cast?.addListener(smartRewindListener(cast))
 
         chapterStore = entryPoint.chapterStore()
         audioPlaybackManager = entryPoint.audioPlayback()
+        smartRewindStore = audioPlaybackManager?.smartRewind
         autoBrowserHelper = entryPoint.autoBrowserHelper()
         castStreamResolver = entryPoint.castStreamResolver()
         localCastServer = entryPoint.localCastServer()
@@ -357,6 +365,7 @@ class PlaybackService : MediaLibraryService() {
         startWatchingChapters()
         startWatchingProgress()
         preferences?.let(::startWatchingSkipIntervals)
+        smartRewindStore?.let(::loadSmartRewindSettings)
 
         cast?.setSessionAvailabilityListener(object : SessionAvailabilityListener {
             override fun onCastSessionAvailable() {
@@ -547,6 +556,8 @@ class PlaybackService : MediaLibraryService() {
         playbackQueueCoordinator = null
         chapterStore = null
         audioPlaybackManager = null
+        smartRewindStore = null
+        smartRewindTracker.clear()
         autoBrowserHelper = null
         preferences = null
         lastOpenedBookStore = null
@@ -1313,6 +1324,61 @@ class PlaybackService : MediaLibraryService() {
                 checkpointPlayback(player)
             }
         }
+    }
+
+    private fun loadSmartRewindSettings(store: SmartRewindStore) {
+        serviceScope?.launch {
+            try {
+                store.load()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: IOException) {
+                Log.w(TAG, "Unable to load smart rewind settings", error)
+            }
+        }
+    }
+
+    private fun smartRewindListener(player: Player): Player.Listener = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (activePlaybackTarget() !== player) return
+            if (playWhenReady || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                smartRewindTracker.clear()
+            } else {
+                recordSmartRewindPause(player, interrupted = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+            }
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (activePlaybackTarget() !== player || !player.playWhenReady) return
+            when (playbackSuppressionReason) {
+                Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS ->
+                    recordSmartRewindPause(player, interrupted = true)
+                Player.PLAYBACK_SUPPRESSION_REASON_NONE ->
+                    (mediaSession?.player as? NoSkipTrackPlayer)?.applySmartRewind()
+            }
+        }
+    }
+
+    private fun recordSmartRewindPause(player: Player, interrupted: Boolean) {
+        val bookKey = smartRewindBookKey(player)
+        if (bookKey == null || pendingCastHandoff != null) {
+            smartRewindTracker.clear()
+            return
+        }
+        smartRewindTracker.paused(
+            bookKey = bookKey,
+            mediaItemIndex = player.currentMediaItemIndex,
+            positionMs = player.currentPosition,
+            nowMs = SystemClock.elapsedRealtime(),
+            interrupted = interrupted,
+        )
+    }
+
+    private fun smartRewindBookKey(player: Player): String? {
+        val item = player.currentMediaItem ?: return null
+        if (isReadAloudItem(item)) return null
+        return (AutoMediaBrowserHelper.cacheKeyFrom(item.mediaId) ?: item.mediaId.substringBefore('#'))
+            .takeIf { it.isNotBlank() }
     }
 
     private fun captureCheckpoint(player: Player): PlayerProgressService.Checkpoint? {
@@ -2099,6 +2165,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun play() {
             if (!updatePendingCastState { it.copy(playWhenReady = true) }) {
+                if (!playWhenReady) applySmartRewind()
                 super.play()
             }
         }
@@ -2111,6 +2178,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun setPlayWhenReady(playWhenReady: Boolean) {
             if (!updatePendingCastState { it.copy(playWhenReady = playWhenReady) }) {
+                if (playWhenReady && !this.playWhenReady) applySmartRewind()
                 super.setPlayWhenReady(playWhenReady)
             }
         }
@@ -2182,6 +2250,23 @@ class PlaybackService : MediaLibraryService() {
 
         override fun seekToNext() {
             seekForward()
+        }
+
+        fun applySmartRewind() {
+            val settings = smartRewindStore?.settings?.value
+            val bookKey = smartRewindBookKey(underlying)
+            if (settings == null || bookKey == null || pendingCastHandoff != null) {
+                smartRewindTracker.clear()
+                return
+            }
+            val rewindMs = smartRewindTracker.resumed(
+                settings = settings,
+                bookKey = bookKey,
+                mediaItemIndex = currentMediaItemIndex,
+                positionMs = currentPosition,
+                nowMs = SystemClock.elapsedRealtime(),
+            )
+            if (rewindMs > 0L && absolutePositionMs() > 0L) seekBy(-rewindMs)
         }
 
         override fun getSeekBackIncrement(): Long = seekBackMs

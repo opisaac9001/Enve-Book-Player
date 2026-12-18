@@ -24,6 +24,7 @@ import javax.inject.Singleton
         com.enve.local.di.LocalModule::class,
         com.enve.plex.di.PlexModule::class,
         com.enve.bookorbit.di.BookOrbitModule::class,
+        com.enve.envelibrary.di.EnveLibraryModule::class,
         com.enve.silo.di.SiloModule::class,
     ],
 )
@@ -123,6 +124,7 @@ interface ProfileRuntimeComponent {
     fun embeddedChapterExtractor(): com.enve.app.playback.EmbeddedChapterExtractor
     fun playerSleepTimerService(): com.enve.app.playback.PlayerSleepTimerService
     fun tagIndexStore(): com.enve.app.data.repository.TagIndexStore
+    fun enveHistorySync(): com.enve.core.data.history.EnveHistorySync
     fun bookOrbitHistorySessionSync(): com.enve.bookorbit.sync.BookOrbitHistorySessionSync
     fun deviceAnnouncements(): com.enve.core.data.local.DeviceAnnouncementStore
     fun einkManager(): com.enve.app.eink.EinkManager
@@ -130,13 +132,23 @@ interface ProfileRuntimeComponent {
     fun vocabRepository(): com.enve.app.data.repository.VocabRepository
     fun customFontRepository(): com.enve.app.data.repository.CustomFontRepository
     fun definitionLookupService(): com.enve.app.data.vocab.DefinitionLookupService
+    fun vocabExplanationService(): com.enve.app.data.vocab.VocabExplanationService
     fun readerNarrationStore(): com.enve.app.readium.ReaderNarrationStore
     fun epubBridgeCheckpointStore(): com.enve.app.data.reader.EpubBridgeCheckpointStore
+    fun readerPlacesStore(): com.enve.app.data.reader.ReaderPlacesStore
+    fun pronunciationStore(): com.enve.app.readium.pronunciation.PronunciationStore
+    fun readerPresetStore(): com.enve.app.readium.ReaderPresetStore
+    fun librarySearchService(): com.enve.app.data.reader.search.LibrarySearchService
     fun ebookSearchService(): com.enve.app.data.reader.search.EbookSearchService
     fun readerSearchPreferences(): com.enve.app.data.reader.ReaderSearchPreferences
+    fun readerStudioStore(): com.enve.app.data.reader.ReaderStudioStore
     fun installedDictionariesStore(): com.enve.app.data.vocab.InstalledDictionariesStore
     fun storytellerHubRepository(): com.enve.storyteller.StorytellerHubRepository
     fun hardcoverService(): com.enve.app.data.hardcover.HardcoverService
+    fun hardcoverReconciliation(): com.enve.app.data.hardcover.HardcoverReconciliationCoordinator
+    fun hardcoverInsightsSocial(): com.enve.app.data.hardcover.HardcoverInsightsSocial
+    fun hardcoverInsightsStore(): com.enve.app.data.hardcover.HardcoverInsightsStore
+    fun hardcoverInsightsNotifier(): com.enve.app.data.hardcover.HardcoverInsightsNotifier
     fun hardcoverSync(): com.enve.app.data.hardcover.HardcoverSyncService
     fun recentlyPlayedSyncService(): com.enve.app.data.sync.RecentlyPlayedSyncService
     fun bookloreKoreaderSink(): com.enve.app.data.sync.BookloreKoreaderSink

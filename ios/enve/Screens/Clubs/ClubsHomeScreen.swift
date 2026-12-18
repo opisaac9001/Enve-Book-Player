@@ -6,6 +6,54 @@ import UniformTypeIdentifiers
 struct ClubsHomeScreen: View {
     let connections: ClubConnectionStore
     let session: ProfileSession
+    var invitation: ClubInvitationLink?
+    var initialBook: Book?
+    var initialSource: LibraryClubSource?
+    var initialClubID: Int?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: LibraryClubSource?
+    @State private var showStandalone = false
+
+    var body: some View {
+        let sources = LibraryClubSource.available(in: session)
+        let preferred = selection ?? initialSource ?? sources.first { $0.id == initialBook?.providerId }
+        if invitation == nil, let source = preferred ?? sources.first,
+           initialBook == nil || preferred != nil || !connections.hasSignedInInstance {
+            if sources.contains(source) {
+                LibraryClubsScreen(
+                    session: session, api: LibraryClubsAPI(source: source, session: session),
+                    sources: sources, initialBook: initialBook,
+                    initialClubID: source == initialSource ? initialClubID : nil,
+                    select: { selection = $0 }, close: { dismiss() },
+                    standalone: connections.hasSignedInInstance ? { showStandalone = true } : nil
+                )
+                .id(source)
+                .sheet(isPresented: $showStandalone, onDismiss: {
+                    if connections.hasQueuedBook { dismiss() }
+                }) {
+                    StandaloneClubsHomeScreen(connections: connections, session: session, initialBook: initialBook)
+                        .enveEnvironment(session: session)
+                        .hearthPresentationBackground()
+                }
+            } else {
+                ClubPage {
+                    ClubHeading(overline: "Book Clubs", title: "Library unavailable")
+                    ClubNote("Check this source in Settings, then reopen Book Clubs.")
+                    QuietButton(title: "Done") { dismiss() }
+                }
+            }
+        } else {
+            StandaloneClubsHomeScreen(
+                connections: connections, session: session, invitation: invitation, initialBook: initialBook
+            )
+        }
+    }
+}
+
+private struct StandaloneClubsHomeScreen: View {
+    let connections: ClubConnectionStore
+    let session: ProfileSession
     var invitation: ClubInvitationLink? = nil
     var initialBook: Book? = nil
 
@@ -153,12 +201,17 @@ struct ClubsHomeScreen: View {
                 Text("Read the same book with friends")
                     .font(.hearthDisplay(22, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
-                Text("A book club lives on a server run by someone you know, or one you host yourself. Connect to it with its address or an invitation link.")
+                Text("Connect Enve Library to start a club or join with an invitation code. Your books and clubs share one sign-in.")
                     .font(.hearthBody).foregroundStyle(hearth.textSecondary)
-                EmberButton(title: "Connect a Server", systemImage: "plus") { destination = .connect(nil) }
-                    .accessibilityIdentifier("clubs-connect-first")
+                NavigationLink {
+                    SettingsParentGate { SourcesQuickConnectScreen() }
+                } label: {
+                    Label("Add Enve Library", systemImage: "plus").frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("clubs-add-library")
             }
-            ClubNote("Your library sign-ins stay on this device. Reading progress is shared only with clubs where you turn it on.")
+            QuietButton(title: "Connect a standalone club", systemImage: "server.rack") { destination = .connect(nil) }
+                .accessibilityIdentifier("clubs-connect-first")
         }
     }
 

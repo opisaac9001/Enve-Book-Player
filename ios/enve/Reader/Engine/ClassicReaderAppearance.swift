@@ -302,6 +302,7 @@ enum ReaderNextSeriesPromptPlacement: String, CaseIterable, Identifiable, Codabl
 
 struct ClassicReaderAppearance: Codable, Equatable {
     static let storageKey = "enve.ebookReaderAppearance.v2"
+    private static let priorProfileKey = "reader.appearance.profileDefault"
     private static let legacyStorageKey = "enve.reader.appearance.v3"
 
     init() {}
@@ -331,6 +332,9 @@ struct ClassicReaderAppearance: Codable, Equatable {
     var scrollEnabled = false
     var pdfScrollEnabled = false
     var pageTurnAnimation: ReaderPageTurnAnimation = .standard
+    var flatReferenceMode = false
+    var startChaptersOnSpread = false
+    var previewFutureComicPages = false
     var publisherStyles = false
     var justifiedText = true
     var hyphenation = true
@@ -348,6 +352,13 @@ struct ClassicReaderAppearance: Codable, Equatable {
     var restReminderIntroShown = false
 
     var bionicReading: Bool = false
+    var readingRuler = ReaderRulerSettings()
+    var dialogueTint = false
+    var dialogueTintColor: ReaderFocusTint = .gold
+    var darkImageFilter: ReaderDarkImageFilter = .none
+    var blendImageBackgrounds = false
+    var minimumFontSize: Double = 0
+    var studio = ReaderStudioSettings()
 
     var readAloudSyncOffset: Double = 0.0
     var readAloudHighlightColor: ReadAloudHighlightColor = .gold
@@ -385,6 +396,9 @@ struct ClassicReaderAppearance: Codable, Equatable {
         case scrollEnabled
         case pdfScrollEnabled
         case pageTurnAnimation
+        case flatReferenceMode
+        case startChaptersOnSpread
+        case previewFutureComicPages
         case publisherStyles
         case justifiedText
         case hyphenation
@@ -401,6 +415,13 @@ struct ClassicReaderAppearance: Codable, Equatable {
         case restReminderMinutes
         case restReminderIntroShown
         case bionicReading
+        case readingRuler
+        case dialogueTint
+        case dialogueTintColor
+        case darkImageFilter
+        case blendImageBackgrounds
+        case minimumFontSize
+        case studio
         case readAloudSyncOffset
         case readAloudHighlightColor
         case readAloudSkipOnPageTurn
@@ -492,6 +513,9 @@ struct ClassicReaderAppearance: Codable, Equatable {
         scrollEnabled = (try? c.decode(Bool.self, forKey: .scrollEnabled)) ?? scrollEnabled
         pdfScrollEnabled = (try? c.decode(Bool.self, forKey: .pdfScrollEnabled)) ?? pdfScrollEnabled
         pageTurnAnimation = (try? c.decode(ReaderPageTurnAnimation.self, forKey: .pageTurnAnimation)) ?? pageTurnAnimation
+        flatReferenceMode = (try? c.decode(Bool.self, forKey: .flatReferenceMode)) ?? flatReferenceMode
+        startChaptersOnSpread = (try? c.decode(Bool.self, forKey: .startChaptersOnSpread)) ?? startChaptersOnSpread
+        previewFutureComicPages = (try? c.decode(Bool.self, forKey: .previewFutureComicPages)) ?? previewFutureComicPages
         publisherStyles = (try? c.decode(Bool.self, forKey: .publisherStyles)) ?? publisherStyles
         justifiedText = (try? c.decode(Bool.self, forKey: .justifiedText)) ?? justifiedText
         hyphenation = (try? c.decode(Bool.self, forKey: .hyphenation)) ?? hyphenation
@@ -510,6 +534,25 @@ struct ClassicReaderAppearance: Codable, Equatable {
         restReminderMinutes = (try? c.decode(Int.self, forKey: .restReminderMinutes)) ?? restReminderMinutes
         restReminderIntroShown = (try? c.decode(Bool.self, forKey: .restReminderIntroShown)) ?? restReminderIntroShown
         bionicReading = (try? c.decode(Bool.self, forKey: .bionicReading)) ?? bionicReading
+        readingRuler = (try? c.decode(ReaderRulerSettings.self, forKey: .readingRuler)) ?? readingRuler
+        dialogueTint = (try? c.decode(Bool.self, forKey: .dialogueTint)) ?? dialogueTint
+        if let rawTint = try? c.decode(String.self, forKey: .dialogueTintColor),
+            let tint = ReaderFocusTint(rawValue: rawTint)
+        {
+            dialogueTintColor = tint
+        }
+        if let rawFilter = try? c.decode(String.self, forKey: .darkImageFilter),
+            let filter = ReaderDarkImageFilter(rawValue: rawFilter)
+        {
+            darkImageFilter = filter
+        }
+        blendImageBackgrounds = (try? c.decode(Bool.self, forKey: .blendImageBackgrounds)) ?? blendImageBackgrounds
+        let range = ReaderReadingFocusScript.minimumFontSizeRange
+        minimumFontSize = min(
+            max((try? c.decode(Double.self, forKey: .minimumFontSize)) ?? minimumFontSize, range.lowerBound),
+            range.upperBound
+        )
+        studio = (try? c.decode(ReaderStudioSettings.self, forKey: .studio)) ?? studio
 
         readAloudSyncOffset = (try? c.decode(Double.self, forKey: .readAloudSyncOffset)) ?? readAloudSyncOffset
         if let rawHighlight = try? c.decode(String.self, forKey: .readAloudHighlightColor),
@@ -587,47 +630,59 @@ struct ClassicReaderAppearance: Codable, Equatable {
     }
 
     static func load(defaults: UserDefaults = .standard) -> ClassicReaderAppearance {
-        guard let data = defaults.data(forKey: storageKey),
-            let value = try? JSONDecoder().decode(ClassicReaderAppearance.self, from: data)
-        else {
-            if let migrated = migratedFromLegacyIfAvailable(defaults: defaults) {
-                migrated.persist(defaults: defaults)
-                defaults.removeObject(forKey: legacyStorageKey)
-                return migrated
+        stored(defaults: defaults) ?? ClassicReaderAppearance()
+    }
+
+    static func stored(defaults: UserDefaults) -> ClassicReaderAppearance? {
+        // Older versions opened the profile snapshot ahead of the last-used appearance.
+        for key in [priorProfileKey, storageKey] {
+            if let data = defaults.data(forKey: key),
+                let value = try? JSONDecoder().decode(Self.self, from: data) {
+                return value
             }
-            return ClassicReaderAppearance()
         }
-        defaults.removeObject(forKey: legacyStorageKey)
-        return value
+        let migrated = migratedFromLegacyIfAvailable(defaults: defaults)
+        migrated?.persist(defaults: defaults)
+        return migrated
     }
 
     func persist(defaults: UserDefaults = .standard) {
         guard let data = try? JSONEncoder().encode(self) else { return }
         defaults.set(data, forKey: Self.storageKey)
+        for key in [Self.priorProfileKey, Self.legacyStorageKey] where defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     func resolved(for colorScheme: ColorScheme) -> ClassicReaderAppearance {
         guard themeMode == .automatic else { return self }
         var resolved = self
         resolved.theme = colorScheme == .dark ? darkTheme : lightTheme
+        resolved.studio.customTheme = colorScheme == .dark ? studio.darkCustomTheme : studio.lightCustomTheme
         return resolved
     }
 
+    var activeCustomTheme: ReaderStudioTheme? {
+        theme == .eink ? nil : studio.customTheme
+    }
+
     private var pageBackgroundHex: Int {
-        switch theme {
-        case .paper: return 0xF2EEE3
-        case .sepia: return 0xFAF4E8
-        case .midnight: return 0x000000
-        case .eink: return 0xFFFFFF
+        if let activeCustomTheme { return activeCustomTheme.background }
+        return switch theme {
+        case .paper: 0xF2EEE3
+        case .sepia: 0xFAF4E8
+        case .midnight: 0x000000
+        case .eink: 0xFFFFFF
         }
     }
 
     private var pageTextHex: Int {
-        switch theme {
-        case .paper: return 0x1D1D1D
-        case .sepia: return 0x121212
-        case .midnight: return 0xFEFEFE
-        case .eink: return 0x000000
+        if let activeCustomTheme { return activeCustomTheme.text }
+        return switch theme {
+        case .paper: 0x1D1D1D
+        case .sepia: 0x121212
+        case .midnight: 0xFEFEFE
+        case .eink: 0x000000
         }
     }
 
@@ -674,6 +729,14 @@ struct ClassicReaderAppearance: Codable, Equatable {
         if wordSpacing > 0 { prefs.wordSpacing = wordSpacing }
         if paragraphSpacing > 0 { prefs.paragraphSpacing = paragraphSpacing }
         prefs.paragraphIndent = paragraphIndent
+        prefs.imageFilter = darkImageFilter.readiumValue
+
+        if let custom = activeCustomTheme {
+            prefs.theme = custom.isDark ? .dark : .light
+            prefs.backgroundColor = ReadiumNavigator.Color(rawValue: custom.background)
+            prefs.textColor = ReadiumNavigator.Color(rawValue: custom.text)
+            return prefs
+        }
 
         switch theme {
         case .paper, .eink:
@@ -717,7 +780,8 @@ struct ClassicReaderAppearance: Codable, Equatable {
     }
 
     var accentColor: SwiftUI.Color {
-        switch theme {
+        if let activeCustomTheme { return SwiftUI.Color(hex: activeCustomTheme.accent) }
+        return switch theme {
         case .paper: SwiftUI.Color(hex: 0x2E5AAC)
         case .sepia: SwiftUI.Color(hex: 0x8C5A22)
         case .midnight: SwiftUI.Color(hex: 0x7CB8FF)

@@ -519,7 +519,7 @@ private fun iconForSource(source: BookSource): ImageVector = when (source) {
     BookSource.AUDIOBOOKSHELF -> Icons.AutoMirrored.Filled.LibraryBooks
     BookSource.JELLYFIN, BookSource.EMBY -> Icons.Default.PlayCircle
     BookSource.GRIMMORY -> Icons.Default.AutoStories
-    BookSource.KOMGA, BookSource.KAVITA, BookSource.BOOKORBIT, BookSource.SILO -> Icons.AutoMirrored.Filled.MenuBook
+    BookSource.KOMGA, BookSource.KAVITA, BookSource.BOOKORBIT, BookSource.ENVE_LIBRARY, BookSource.SILO -> Icons.AutoMirrored.Filled.MenuBook
     BookSource.OPDS -> Icons.Default.RssFeed
     BookSource.WEBDAV, BookSource.TORBOX, BookSource.PREMIUMIZE, BookSource.REALDEBRID -> Icons.Default.Storage
     BookSource.SMB -> Icons.Default.Dns

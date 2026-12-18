@@ -40,11 +40,7 @@ struct ReaderFontBrowser: View {
             .background(hearth.bg)
             .navigationTitle("Fonts")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(
-                text: $query,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Search fonts"
-            )
+            .hearthSearch(text: $query, prompt: "Search fonts", aboveMantel: false)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

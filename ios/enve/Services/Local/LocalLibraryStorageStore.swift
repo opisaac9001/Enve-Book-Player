@@ -36,7 +36,7 @@ final class LocalLibraryStorageStore {
             libraries.append(library)
         }
         persist(libraries: libraries)
-        AppLogger.network.info("Saved local library: \(library.name)")
+        AppLogger.network.info("Saved local library")
     }
 
     func loadLibraries() -> [LocalLibrary] {

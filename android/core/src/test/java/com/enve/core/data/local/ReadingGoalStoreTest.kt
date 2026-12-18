@@ -11,10 +11,15 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.time.DayOfWeek
+import java.time.LocalDate
 
 class ReadingGoalStoreTest {
     @Test
@@ -104,6 +109,124 @@ class ReadingGoalStoreTest {
             adult.disable()
             assertEquals(DailyReadingGoal(enabled = false, minutes = 60), adult.goal.first())
             assertEquals(DailyReadingGoal(enabled = true, minutes = 10), child.goal.first())
+        } finally {
+            job.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun timelineKeepsOnlyTheLastSettingForEachDay() = runBlocking {
+        val directory = Files.createTempDirectory("reading-goal-history").toFile()
+        val job = SupervisorJob()
+        try {
+            val settings = dataStore(job, directory.resolve("settings.preferences_pb"))
+            val store = ReadingGoalStore(settings)
+            val start = LocalDate.of(2026, 12, 5)
+            store.save(10, start)
+            store.save(30, start.plusDays(2))
+            store.save(20, start.plusDays(2))
+            store.disable(start.plusDays(3))
+            val changes = ReadingGoalStore(settings).timeline.first().changes
+            assertEquals(mapOf(start to 10, start.plusDays(2) to 20, start.plusDays(3) to 0), changes)
+        } finally {
+            job.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun flexibleGoalSurvivesReopeningAndRecordsItsRules() = runBlocking<Unit> {
+        val directory = Files.createTempDirectory("reading-goal-flexible").toFile()
+        val file = directory.resolve("settings.preferences_pb")
+        var job = SupervisorJob()
+        try {
+            val day = LocalDate.of(2026, 12, 7)
+            val weekly = DailyReadingGoal(
+                enabled = true,
+                minutes = 25,
+                period = ReadingGoalPeriod.WEEKLY,
+                weeklyMinutes = 180,
+                monthlyMinutes = 900,
+                weekdays = setOf(DayOfWeek.MONDAY, DayOfWeek.THURSDAY),
+                media = ReadingGoalMedia.BOTH,
+            )
+            ReadingGoalStore(dataStore(job, file)).save(weekly, day)
+            job.cancelAndJoin()
+
+            job = SupervisorJob()
+            val store = ReadingGoalStore(dataStore(job, file))
+            val timeline = store.timeline.first()
+            assertEquals(weekly, timeline.goal)
+            assertEquals(mapOf(day to 0), timeline.changes)
+            assertEquals(mapOf(day to ReadingGoalRule(weekly.weekdays, ReadingGoalMedia.BOTH)), timeline.rules)
+
+            store.save(weekly.copy(period = ReadingGoalPeriod.DAILY, media = ReadingGoalMedia.LISTENING), day.plusDays(1))
+            assertEquals(25, store.timeline.first().changes[day.plusDays(1)])
+
+            store.save(30)
+            assertEquals(ReadingGoalPeriod.DAILY, store.goal.first().period)
+            assertEquals(ReadingGoalMedia.LISTENING, store.goal.first().media)
+
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.save(weekly.copy(weekdays = emptySet())) }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.save(weekly.copy(weeklyMinutes = DailyReadingGoal.MAX_WEEKLY_MINUTES + 1)) }
+            }
+        } finally {
+            job.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reminderSettingsAndPausesSurviveReopeningWithoutTouchingTheGoal() = runBlocking<Unit> {
+        val directory = Files.createTempDirectory("reading-goal-reminder").toFile()
+        val file = directory.resolve("settings.preferences_pb")
+        var job = SupervisorJob()
+        try {
+            var store = ReadingGoalStore(dataStore(job, file))
+            assertEquals(ReadingGoalReminder(), store.timeline.first().reminder)
+            store.save(25)
+            store.saveReminder(enabled = true, minuteOfDay = 7 * 60 + 30)
+            store.pauseReminders(LocalDate.of(2026, 12, 20))
+            job.cancelAndJoin()
+
+            job = SupervisorJob()
+            store = ReadingGoalStore(dataStore(job, file))
+            val timeline = store.timeline.first()
+            assertEquals(ReadingGoalReminder(true, 450, LocalDate.of(2026, 12, 20)), timeline.reminder)
+            assertEquals(DailyReadingGoal(enabled = true, minutes = 25), timeline.goal)
+            assertTrue(timeline.reminder.pausedOn(LocalDate.of(2026, 12, 20)))
+            assertFalse(timeline.reminder.pausedOn(LocalDate.of(2026, 12, 21)))
+
+            store.resumeReminders()
+            assertNull(store.timeline.first().reminder.pausedThrough)
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.saveReminder(true, ReadingGoalReminder.MINUTES_PER_DAY) }
+            }
+        } finally {
+            job.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun finishedBookReflectionsArePerBookAndClearWhenEmptied() = runBlocking<Unit> {
+        val directory = Files.createTempDirectory("reading-goal-reflection").toFile()
+        val job = SupervisorJob()
+        try {
+            val store = ReadingGoalStore(dataStore(job, directory.resolve("settings.preferences_pb")))
+            store.saveReflection("LOCAL:a", FinishedBookReflection(rating = 4, note = "  Quiet ending.  "))
+            assertEquals(FinishedBookReflection(4, "Quiet ending."), store.reflection("LOCAL:a").first())
+            assertTrue(store.reflection("LOCAL:b").first().isEmpty)
+
+            store.saveReflection("LOCAL:a", FinishedBookReflection())
+            assertTrue(store.reflection("LOCAL:a").first().isEmpty)
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.saveReflection("LOCAL:a", FinishedBookReflection(rating = 6)) }
+            }
         } finally {
             job.cancelAndJoin()
             directory.deleteRecursively()

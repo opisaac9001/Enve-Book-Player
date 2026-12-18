@@ -1,5 +1,6 @@
 package com.enve.app.playback
 
+import com.enve.app.playback.smartrewind.SmartRewindStore
 import com.enve.core.di.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -156,6 +157,7 @@ data class PlaybackState(
 class AudioPlaybackManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val autoArtworkCache: AutoArtworkCache,
+    val smartRewind: SmartRewindStore,
     @ApplicationScope parentScope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {

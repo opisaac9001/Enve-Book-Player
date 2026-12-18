@@ -14,7 +14,7 @@ enum BookStoreSchemaV1: VersionedSchema {
             BookmarkRecord.self,
             AnnotationRecord.self,
             ChapterCacheRecord.self,
-            VocabEntryRecord.self,
+            BookStoreSchemaV2.VocabEntryRecord.self,
             LibrarySyncCursor.self,
         ]
     }

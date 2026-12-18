@@ -61,6 +61,10 @@ extension ProfileSession {
         }, for: .bookOrbit)
         registry.register(libraryProviderFactory: { [weak self] connection in
             guard let self else { return nil }
+            return EnveLibraryProvider(connection: connection, profileSession: self)
+        }, for: .enveLibrary)
+        registry.register(libraryProviderFactory: { [weak self] connection in
+            guard let self else { return nil }
             return SiloProvider(connection: connection, profileSession: self)
         }, for: .silo)
         registry.register(libraryProviderFactory: { [weak self] connection in
@@ -125,7 +129,8 @@ extension ProfileSession {
                 bookProgress: bookProgress,
                 pendingSync: pendingSync,
                 conflicts: ebookConflicts,
-                ebookLinks: ebookLinks
+                ebookLinks: ebookLinks,
+                pendingBookEdits: pendingBookEdits
             )
         )
         registry.register(
@@ -136,7 +141,8 @@ extension ProfileSession {
                 libraryCache: appState,
                 playbackState: playbackState,
                 bookProgress: bookProgress,
-                pendingSync: pendingSync
+                pendingSync: pendingSync,
+                pendingBookEdits: pendingBookEdits
             )
         )
         registry.register(
@@ -150,22 +156,26 @@ extension ProfileSession {
                 pendingSync: pendingSync
             )
         )
-        registry.register(
-            syncStrategy: BookOrbitSyncStrategy(
-                providerConnections: providerConnections,
-                books: bookStore,
-                bookWriter: bookStore,
-                libraryCache: appState.libraryCache,
-                playbackState: playbackState,
-                pendingSync: pendingSync,
-                mirrorCheckpoints: mirrorCheckpoints,
-                lastOpened: lastOpened,
-                historySync: historySync,
-                readerArtifacts: bookOrbitArtifacts,
-                isEbookReaderOpen: isEbookReaderOpen,
-                progress: progressStore
+        for type in [ProviderType.enveLibrary, .bookOrbit] {
+            registry.register(
+                syncStrategy: BookOrbitSyncStrategy(
+                    providerType: type,
+                    providerConnections: providerConnections,
+                    books: bookStore,
+                    bookWriter: bookStore,
+                    libraryCache: appState.libraryCache,
+                    playbackState: playbackState,
+                    pendingSync: pendingSync,
+                    mirrorCheckpoints: mirrorCheckpoints,
+                    lastOpened: lastOpened,
+                    historySync: historySync,
+                    readerArtifacts: bookOrbitArtifacts,
+                    syncEnabled: { [weak self] in self?.isRetired == false && self?.serverSyncEnabled == true },
+                    isEbookReaderOpen: isEbookReaderOpen,
+                    progress: progressStore
+                )
             )
-        )
+        }
         registry.register(
             syncStrategy: SiloActivitySyncStrategy(
                 providerConnections: providerConnections,

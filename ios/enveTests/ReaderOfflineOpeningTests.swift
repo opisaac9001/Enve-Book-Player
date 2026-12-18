@@ -1,4 +1,5 @@
 import Foundation
+import ReadiumNavigator
 import ReadiumShared
 import ReadiumZIPFoundation
 import Testing
@@ -14,154 +15,8 @@ struct ReaderOfflineOpeningTests {
         case reachable, refused, nonresponsive, unavailable
     }
 
-    @available(iOS 17.2, *)
-    @Test func foliateParsesRefinedEPUBMetadataOnSupportedWebKit() async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let fixture = try Fixture(mode: .reachable)
-        let previousWindow = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        var prepared: FoliateReaderEngineAdapter?
-        do {
-            let file = try await fixture.writeEPUB(metadata: """
-                <dc:identifier id="id">grouping-fixture</dc:identifier>
-                <dc:title>Alternate title</dc:title><dc:title id="main">The Harbor</dc:title>
-                <meta refines="#main" property="title-type">main</meta>
-                <dc:language>en</dc:language>
-                <dc:creator id="ada">Ada Harbor</dc:creator><dc:creator id="bram">Bram Stone</dc:creator>
-                <meta refines="#ada" property="file-as">Harbor, Ada</meta>
-                <meta refines="#bram" property="file-as">Stone, Bram</meta>
-                <meta property="belongs-to-collection" id="series">Coastal Library</meta>
-                <meta refines="#series" property="collection-type">set</meta>
-                <meta refines="#series" property="group-position">2</meta>
-                <meta property="dcterms:modified">2026-11-04T00:00:00Z</meta>
-                """)
-            let adapter = try await FoliateReaderEngineAdapter.make(
-                source: .file(file, fileExtension: "epub"), initialLocatorJSON: nil, initialProgression: 0,
-                appearance: ClassicReaderAppearance(), annotations: [], onPrepared: { adapter in
-                    prepared = adapter
-                    window.frame = scene.coordinateSpace.bounds
-                    window.rootViewController = adapter
-                    window.makeKeyAndVisible()
-                    window.layoutIfNeeded()
-                    adapter.view.layoutIfNeeded()
-                }
-            )
-            let webView = try #require(adapter.view.subviews.compactMap { $0 as? WKWebView }.first)
-            let values = try #require(try await webView.callAsyncJavaScript("""
-                const { groupObject, groupMap } = await import('./grouping.js');
-                const metadata = document.querySelector('foliate-view').book.metadata;
-                const groups = groupObject(['__proto__', 'constructor', '__proto__'], value => value);
-                const first = document.createElement('meta');
-                const second = document.createElement('meta');
-                const nodes = groupMap([first, second, first], value => value);
-                return {
-                    title: metadata.title,
-                    authors: metadata.author.map(value => value.name),
-                    sortedAuthors: metadata.author.map(value => value.sortAs),
-                    collection: metadata.belongsTo.collection.name,
-                    position: metadata.belongsTo.collection.position,
-                    safeKeys: Object.getPrototypeOf(groups) === null
-                        && groups.__proto__.length === 2 && groups.constructor[0] === 'constructor',
-                    nodeIdentity: nodes.size === 2 && nodes.get(first).length === 2
-                        && nodes.get(second)[0] === second,
-                };
-                """, arguments: [:], in: nil, contentWorld: .page) as? [String: Any])
-            #expect(values["title"] as? String == "The Harbor")
-            #expect(values["authors"] as? [String] == ["Ada Harbor", "Bram Stone"])
-            #expect(values["sortedAuthors"] as? [String] == ["Harbor, Ada", "Stone, Bram"])
-            #expect(values["collection"] as? String == "Coastal Library")
-            #expect(values["position"] as? String == "2")
-            #expect(values["safeKeys"] as? Bool == true)
-            #expect(values["nodeIdentity"] as? Bool == true)
-        } catch {
-            prepared?.tearDown()
-            window.isHidden = true
-            window.rootViewController = nil
-            previousWindow?.makeKey()
-            await fixture.close()
-            throw error
-        }
-        prepared?.tearDown()
-        window.isHidden = true
-        window.rootViewController = nil
-        previousWindow?.makeKey()
-        await fixture.close()
-    }
-
-    @available(iOS 17.2, *)
-    @Test func foliatePageTurnsHonorLiveReduceMotionChanges() async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let fixture = try Fixture(mode: .reachable)
-        let previousWindow = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        final class Motion { var reduced = true }
-        let motion = Motion()
-        let book = fixture.book(file: try await fixture.writeEPUB())
-        await fixture.session.bookStore.upsertBooks([book])
-        fixture.session.appState.hotCache.insert(book)
-        let model = ClassicReaderModel(book: book, readerEngineOverride: .foliate, providerResolver: fixture,
-            profileSession: fixture.session, reduceMotionEnabled: { motion.reduced })
-        do {
-            model.startIfNeeded()
-            window.frame = scene.coordinateSpace.bounds
-            try await waitUntil("Foliate ready for motion preferences", timeout: .seconds(25)) {
-                if let adapter = model.activeReaderEngineAdapter, window.rootViewController !== adapter.viewController {
-                    window.rootViewController = adapter.viewController
-                    window.makeKeyAndVisible()
-                    window.layoutIfNeeded()
-                    adapter.viewController.view.layoutIfNeeded()
-                }
-                switch model.state {
-                case .readyFoliate: return true
-                case .failed(let error): throw error
-                default: return false
-                }
-            }
-            let adapter = try #require(model.activeReaderEngineAdapter)
-            await model.seek(toProgress: 0.05)
-            try await waitUntil("first chapter rendered") {
-                await adapter.currentPageText()?.contains("FIRST_CHAPTER_MARKER") == true
-            }
-            let webView = try #require(adapter.viewController.view.subviews.compactMap { $0 as? WKWebView }.first)
-            _ = try await webView.evaluateJavaScript("""
-                (() => {
-                    const reader = document.querySelector('foliate-view');
-                    globalThis.pageTurnAnimations = [];
-                    for (const direction of ['next', 'prev']) {
-                        const navigate = reader[direction].bind(reader);
-                        reader[direction] = async (...args) => {
-                            globalThis.pageTurnAnimations.push(reader.renderer.hasAttribute('animated'));
-                            return navigate(...args);
-                        };
-                    }
-                })()
-                """)
-            let before = await adapter.currentPageText()
-            await model.pageForward()
-            try await waitUntil("forward page rendered") { await adapter.currentPageText() != before }
-            await model.pageBackward()
-            motion.reduced = false
-            await model.pageForward()
-            await model.pageBackward()
-            let animationFlags = try #require(try await webView.evaluateJavaScript("globalThis.pageTurnAnimations") as? [Bool])
-            #expect(animationFlags == [false, false, true, true])
-        } catch {
-            await model.retire()
-            window.isHidden = true
-            window.rootViewController = nil
-            previousWindow?.makeKey()
-            await fixture.close()
-            throw error
-        }
-        await model.retire()
-        window.isHidden = true
-        window.rootViewController = nil
-        previousWindow?.makeKey()
-        await fixture.close()
-    }
-
-    @Test(arguments: ServerMode.allCases, [ReaderEngineKind.readium, .foliate])
-    func downloadedEPUBRendersRestoresNavigatesAndCloses(_ mode: ServerMode, _ engine: ReaderEngineKind) async throws {
+    @Test(arguments: ServerMode.allCases)
+    func downloadedEPUBRendersRestoresNavigatesAndCloses(_ mode: ServerMode) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let fixture = try Fixture(mode: mode)
         let previousWindow = scene.keyWindow
@@ -173,13 +28,13 @@ struct ReaderOfflineOpeningTests {
             await fixture.session.bookStore.upsertBooks([book])
             fixture.session.appState.hotCache.insert(book)
             for opening in 0..<2 {
-                let model = ClassicReaderModel(book: book, readerEngineOverride: engine,
+                let model = ClassicReaderModel(book: book,
                     providerResolver: fixture, profileSession: fixture.session)
                 reader = model
                 let started = ContinuousClock.now
                 model.startIfNeeded()
                 window.frame = scene.coordinateSpace.bounds
-                try await waitUntil("reader engine ready: \(mode.rawValue), \(engine), opening \(opening)", timeout: .seconds(25)) {
+                try await waitUntil("reader engine ready: \(mode.rawValue), opening \(opening)", timeout: .seconds(25)) {
                     if let adapter = model.activeReaderEngineAdapter,
                         window.rootViewController !== adapter.viewController {
                         window.rootViewController = adapter.viewController
@@ -188,21 +43,13 @@ struct ReaderOfflineOpeningTests {
                         adapter.viewController.view.layoutIfNeeded()
                     }
                     switch model.state {
-                    case .readyEPUB, .readyFoliate: return true
+                    case .readyEPUB: return true
                     case .failed(let error): throw error
                     default: return false
                     }
                 }
                 let adapter = try #require(model.activeReaderEngineAdapter)
-                if #available(iOS 17.2, *) {
-                    #expect(adapter.kind == engine)
-                } else {
-                    #expect(adapter.kind == .readium)
-                    if engine == .foliate {
-                        #expect(model.readerEngineSelection == ReaderEngineSelection(
-                            preferred: .foliate, active: .readium, fallbackReason: .foliateUnavailable))
-                    }
-                }
+                #expect(adapter.kind == .readium)
                 let marker = opening == 0 ? "SECOND_CHAPTER_MARKER" : "FIRST_CHAPTER_MARKER"
                 try await waitUntil("restored chapter is rendered") {
                     await adapter.currentPageText()?.contains(marker) == true
@@ -212,6 +59,29 @@ struct ReaderOfflineOpeningTests {
                 #expect(adapter.viewController.view.window === window)
                 #expect(adapter.viewController.view.bounds.width > 0)
                 #expect(fixture.provider.assetRequests == 0)
+                if mode == .unavailable {
+                    if opening == 0 {
+                        model.appearanceOverrides.useForBook(model.appearance, bookID: book.stableId)
+                        model.appearance.bionicReading = true
+                        model.appearance.dialogueTint = true
+                        model.appearance.minimumFontSize = 12
+                    }
+                    #expect(model.appearance.bionicReading)
+                    #expect(model.appearance.dialogueTint)
+                    #expect(model.appearanceOverrides.profileDefault?.bionicReading != true)
+                    try await waitForReadingEffects(in: model, enabled: true, context: "opening \(opening)")
+                    if opening == 1 {
+                        model.appearance.bionicReading = false
+                        model.appearance.dialogueTint = false
+                        model.appearance.minimumFontSize = 0
+                        try await waitForReadingEffects(in: model, enabled: false, context: "turned off")
+                        await model.seek(toProgress: 0.55)
+                        try await waitUntil("next chapter rendered after turning reading effects off") {
+                            await adapter.currentPageText()?.contains("SECOND_CHAPTER_MARKER") == true
+                        }
+                        try await waitForReadingEffects(in: model, enabled: false, context: "preloaded chapter")
+                    }
+                }
                 if opening == 0 {
                     if mode == .nonresponsive {
                         try await waitUntil("hydration request started") { fixture.provider.progressStarted > 0 }
@@ -220,6 +90,17 @@ struct ReaderOfflineOpeningTests {
                     await model.seek(toProgress: 0.05)
                     try await waitUntil("backward navigation rendered") {
                         await adapter.currentPageText()?.contains("FIRST_CHAPTER_MARKER") == true
+                    }
+                    if mode == .unavailable {
+                        try await waitForReadingEffects(in: model, enabled: true, context: "chapter change")
+                    }
+                    if mode == .reachable {
+                        let original = try #require(await model.bilingualPage())
+                        let next = try #require(await model.bilingualPage(turn: true))
+                        #expect(!next.sentences.isEmpty)
+                        #expect(next.sentences != original.sentences)
+                        let previous = try #require(await model.bilingualPage(turn: false))
+                        #expect(previous.sentences == original.sentences)
                     }
                     await model.saveProgressResolvingVisibleOverlay()
                     try await waitUntil("position persisted before closing") {
@@ -266,6 +147,38 @@ struct ReaderOfflineOpeningTests {
             throw error
         }
         await fixture.close()
+    }
+
+    private func waitForReadingEffects(in model: ClassicReaderModel, enabled: Bool, context: String) async throws {
+        let navigator = try #require(model.activeReaderEngineAdapter?.viewController as? EPUBNavigatorViewController)
+        let script = """
+            (() => {
+                const paragraph = document.getElementById('p0');
+                if (!paragraph?.textContent.includes('paragraph 0. A synthetic chapter')) return false;
+                const dialogue = CSS.highlights.get('enve-dialogue');
+                if (!\(enabled)) return !dialogue && !document.querySelector('.br-bionic-word');
+                if (!dialogue?.size) return false;
+                const lead = paragraph.querySelector('.br-bionic-focus');
+                return lead?.textContent === 'para' && lead.parentElement.textContent === 'paragraph'
+                    && getComputedStyle(lead).fontWeight === '700'
+                    && getComputedStyle(lead.parentElement).fontWeight === '400';
+            })()
+            """
+        try await waitUntil("Reading effects: \(context)") {
+            guard (try? await navigator.evaluateJavaScript(script).get() as? Bool) == true else { return false }
+            guard let root = navigator.viewIfLoaded else { return false }
+            var views = [root]
+            var found = false
+            while let view = views.popLast() {
+                if let webView = view as? WKWebView {
+                    found = true
+                    if webView.configuration.preferences.minimumFontSize != (enabled ? 12 : 0) { return false }
+                } else {
+                    views.append(contentsOf: view.subviews)
+                }
+            }
+            return found
+        }
     }
 
     private func waitUntil(_ description: String, timeout: Duration = .seconds(8), _ condition: () async throws -> Bool) async throws {
@@ -330,8 +243,8 @@ struct ReaderOfflineOpeningTests {
         }
 
         private func chapter(_ marker: String) -> String {
-            let paragraphs = (0..<80).map { "<p id='p\($0)'>\(marker) paragraph \($0). A synthetic chapter for reader opening and restoration.</p>" }.joined()
-            return "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>\(marker)</title></head><body>\(paragraphs)</body></html>"
+            let paragraphs = (0..<80).map { "<p id='p\($0)'>\(marker) paragraph \($0). A synthetic chapter for “reader opening” and restoration.</p>" }.joined()
+            return "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>\(marker)</title><style>#p0 span {font-weight:normal !important}</style></head><body>\(paragraphs)</body></html>"
         }
 
         func close() async {

@@ -58,6 +58,7 @@ import com.enve.app.viewmodel.ComicReaderSettings
 import com.enve.app.viewmodel.ComicReaderUiState
 import com.enve.app.viewmodel.ComicReadingDirection
 import com.enve.app.viewmodel.ComicSpreadMode
+import com.enve.core.data.local.ReaderPageTurnStyle
 import com.enve.engine.theme.HearthPaletteStyle
 import com.enve.hearth.design.EmberAccent
 import com.enve.hearth.design.Hearth
@@ -85,6 +86,10 @@ fun HearthComicChrome(
     onDirectionChange: (ComicReadingDirection?) -> Unit,
     onPageChange: (Int) -> Unit,
     restReminder: ReaderRestReminderSpec,
+    entries: List<List<Int>>,
+    furthestPage: Int,
+    navigation: ComicChromeNavigation,
+    session: ComicSessionOptions,
 ) {
     val palette = comicChromePalette(state.settings.backgroundTheme, einkActive, paletteStyle)
     CompositionLocalProvider(
@@ -102,9 +107,12 @@ fun HearthComicChrome(
             }
             VeilSlot(visible = chromeVisible && state.pages.isNotEmpty(), fromTop = false) {
                 ComicBottomVeil(
-                    currentPage = state.currentPage,
-                    pageCount = state.pages.size,
+                    state = state,
+                    entries = entries,
                     visiblePageIndices = visiblePageIndices,
+                    furthestPage = furthestPage,
+                    showUpcoming = session.showUpcoming,
+                    navigation = navigation,
                     onPageChange = onPageChange,
                     onOpenSettings = onOpenSettings,
                 )
@@ -123,12 +131,31 @@ fun HearthComicChrome(
                     onSettingsChange = onSettingsChange,
                     onDefaultDirectionChange = onDefaultDirectionChange,
                     onDirectionChange = onDirectionChange,
+                    session = session,
                     onDismiss = onCloseSettings,
                 )
             }
         }
     }
 }
+
+class ComicChromeNavigation(
+    val heldPage: Int?,
+    val onJump: (Int) -> Unit,
+    val onStep: (Int) -> Unit,
+    val onHold: () -> Unit,
+    val onReturn: () -> Unit,
+    val onClearHold: () -> Unit,
+)
+
+class ComicSessionOptions(
+    val flatReference: Boolean,
+    val showUpcoming: Boolean,
+    val pageTurnStyle: ReaderPageTurnStyle,
+    val onFlatReferenceChange: (Boolean) -> Unit,
+    val onShowUpcomingChange: (Boolean) -> Unit,
+    val onPageTurnStyleChange: (ReaderPageTurnStyle) -> Unit,
+)
 
 private fun comicChromePalette(bg: ComicBackgroundTheme, eink: Boolean, style: HearthPaletteStyle): HearthPalette = readerChromePalette(
     theme = when (bg) {
@@ -167,14 +194,18 @@ private fun ComicTopVeil(title: String, bookmarked: Boolean, onBack: () -> Unit,
 
 @Composable
 private fun ComicBottomVeil(
-    currentPage: Int,
-    pageCount: Int,
+    state: ComicReaderUiState,
+    entries: List<List<Int>>,
     visiblePageIndices: List<Int>,
+    furthestPage: Int,
+    showUpcoming: Boolean,
+    navigation: ComicChromeNavigation,
     onPageChange: (Int) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val palette = Hearth.palette
     val eink = Hearth.eink
+    val pageCount = state.pages.size
     var scrubTarget by remember { mutableStateOf<Int?>(null) }
     Column(Modifier.fillMaxWidth().background(palette.bg.copy(alpha = if (eink.active) 1f else 0.94f))) {
         if (eink.active) Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
@@ -183,12 +214,32 @@ private fun ComicBottomVeil(
                 .padding(horizontal = Hearth.Spacing.XL, vertical = Hearth.Spacing.M),
             verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
         ) {
-            PageRibbon(
-                displayPage = scrubTarget ?: currentPage,
-                pageCount = pageCount,
-                onScrub = { scrubTarget = it },
-                onCommit = { scrubTarget = null; onPageChange(it) },
-            )
+            if (entries.size > 1 && state.settings.progressionMode == ComicProgressionMode.PAGED) {
+                ComicSpreadStrip(
+                    pages = state.pages,
+                    entries = entries,
+                    currentEntryIndex = entries.indexOfFirst { state.currentPage in it }.coerceAtLeast(0),
+                    availablePages = state.availablePages,
+                    widePages = state.widePages,
+                    bookmarks = state.bookmarks,
+                    furthestPage = furthestPage,
+                    showUpcoming = showUpcoming,
+                    isRtl = state.settings.readingDirection == ComicReadingDirection.RIGHT_TO_LEFT,
+                    heldPage = navigation.heldPage,
+                    onJump = navigation.onJump,
+                    onStep = navigation.onStep,
+                    onHold = navigation.onHold,
+                    onReturn = navigation.onReturn,
+                    onClearHold = navigation.onClearHold,
+                )
+            } else {
+                PageRibbon(
+                    displayPage = scrubTarget ?: state.currentPage,
+                    pageCount = pageCount,
+                    onScrub = { scrubTarget = it },
+                    onCommit = { scrubTarget = null; onPageChange(it) },
+                )
+            }
             val target = scrubTarget
             Text(
                 if (target != null) "Page ${target + 1} of $pageCount" else pageLabel(visiblePageIndices, pageCount),
@@ -211,6 +262,7 @@ private fun HearthComicSettingsSheet(
     onSettingsChange: (ComicReaderSettings) -> Unit,
     onDefaultDirectionChange: (ComicReadingDirection) -> Unit,
     onDirectionChange: (ComicReadingDirection?) -> Unit,
+    session: ComicSessionOptions,
     onDismiss: () -> Unit,
 ) {
     val palette = Hearth.palette
@@ -248,6 +300,29 @@ private fun HearthComicSettingsSheet(
                 "Auto uses the series or file direction, then your default page flow.",
                 style = HearthText.Caption,
                 color = palette.textSecondary,
+            )
+
+            Overline("Page turn")
+            ChipRow(ReaderPageTurnStyle.entries, { if (it == ReaderPageTurnStyle.CURL) "Page curl" else "Standard" }, { it == session.pageTurnStyle }) {
+                session.onPageTurnStyleChange(it)
+            }
+            Text(
+                "Page curl follows your finger on paged comics. Reduced motion, e-ink and flat reference turn instantly.",
+                style = HearthText.Caption,
+                color = palette.textSecondary,
+            )
+
+            HearthToggleRow(
+                "Flat reference",
+                "Edge-to-edge pages, instant turns, no shadows. Zoom stays put on similar pages.",
+                session.flatReference,
+                session.onFlatReferenceChange,
+            )
+            HearthToggleRow(
+                "Preview upcoming pages",
+                "Show art for pages you have not reached in the page strip",
+                session.showUpcoming,
+                session.onShowUpcomingChange,
             )
 
             Overline("Page fit")
@@ -295,9 +370,6 @@ private fun HearthComicSettingsSheet(
 
             HearthToggleRow("Zoom & pan", "Pinch to zoom and pan pages", settings.zoomEnabled) {
                 onSettingsChange(settings.copy(zoomEnabled = it))
-            }
-            HearthToggleRow("Auto-hide controls", "Hide controls while reading", settings.autoHideChrome) {
-                onSettingsChange(settings.copy(autoHideChrome = it))
             }
             HearthToggleRow("Volume navigation", "Volume down: next page. Volume up: previous page. Audio keeps volume control.", settings.volumeButtonNavigation) {
                 onSettingsChange(settings.copy(volumeButtonNavigation = it))

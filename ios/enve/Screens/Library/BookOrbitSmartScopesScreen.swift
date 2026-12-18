@@ -14,7 +14,7 @@ struct BookOrbitSmartScopesScreen: View {
         self.connectionId = connectionId
         _model = State(
             initialValue: BookOrbitSmartScopesModel(
-                source: BookOrbitAccess.provider(connectionId),
+                source: BookOrbitAccess.smartScopeSource(connectionId),
                 localBooks: { await BookOrbitAccess.localBooks(connectionId: connectionId, remoteIds: $0) }
             )
         )
@@ -40,6 +40,7 @@ struct BookOrbitSmartScopesScreen: View {
                 }
             }
         }
+        .hearthSearch(text: $model.search, prompt: "Search this scope", enabled: model.scopesState == .ready && !model.scopes.isEmpty, fieldID: "bookorbit-scope-search")
         .background(HearthBackground())
         .hearthBackBar()
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -56,10 +57,10 @@ struct BookOrbitSmartScopesScreen: View {
     private func content(width: CGFloat) -> some View {
         switch model.scopesState {
         case .loading:
-            JournalLoadingNote(text: "Asking BookOrbit for its scopes…")
+            JournalLoadingNote(text: "Loading smart scopes…")
                 .padding(.horizontal, 24)
         case .unavailable:
-            BookOrbitUnavailableCard(line: "This BookOrbit server doesn't publish smart scopes. Update the server to browse them here.")
+            BookOrbitUnavailableCard(line: "This server doesn't publish smart scopes. Update the server to browse them here.")
                 .padding(.horizontal, 24)
         case .failed(let message):
             BookOrbitErrorCard(message: message) {
@@ -74,13 +75,11 @@ struct BookOrbitSmartScopesScreen: View {
                 }
             }
             if model.scopes.isEmpty {
-                JournalQuietNote(text: "No smart scopes are saved on this BookOrbit account yet. Create one in BookOrbit and it appears here.")
+                JournalQuietNote(text: "Create a smart scope on your server to see it here.")
                     .padding(.horizontal, 24)
                     .accessibilityIdentifier("bookorbit-scopes-empty")
             } else {
                 scopeChips
-                searchField
-                    .padding(.horizontal, 24)
                 bookshelf(width: width)
             }
         }
@@ -107,40 +106,6 @@ struct BookOrbitSmartScopesScreen: View {
 
     private func chipTitle(_ scope: BookOrbitProvider.SmartScope) -> String {
         scope.bookCount.map { "\(scope.name) (\($0))" } ?? scope.name
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14))
-                .foregroundStyle(hearth.textTertiary)
-            TextField("Search this scope", text: $model.search)
-                .font(.hearthUI(15))
-                .foregroundStyle(hearth.text)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("bookorbit-scope-search")
-            if !model.search.isEmpty {
-                Button {
-                    model.search = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.hearthUI(14))
-                        .foregroundStyle(hearth.textTertiary)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 44)
-        .background {
-            RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                .fill(hearth.bgElevated)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                        .strokeBorder(hearth.hairline, lineWidth: 1)
-                )
-        }
     }
 
     @ViewBuilder

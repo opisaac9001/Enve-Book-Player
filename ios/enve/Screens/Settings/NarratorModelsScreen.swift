@@ -8,7 +8,7 @@ struct NarratorModelsScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Downloads & sync",
+            overline: "Reading",
             title: "Narrator models",
             subtitle: "On-device voices for reading ebooks aloud. Downloads are shared by every profile on this device."
         ) {

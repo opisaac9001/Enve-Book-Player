@@ -62,7 +62,6 @@ class EmbyProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Audiobo
         return token
     }
 
-    // Still referenced by the agent-locked LoginDelegates.swift.
     static func normalizeServerURL(_ input: String) -> String {
         MediaBrowserClient.normalizeServerURL(input)
     }

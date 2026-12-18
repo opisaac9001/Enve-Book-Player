@@ -74,7 +74,7 @@ fun BookOrbitSmartScopesScreen(
     val palette = Hearth.palette
 
     BookOrbitScreen(
-        overline = "BookOrbit",
+        overline = accounts.serverLabel(accountId),
         title = "Smart scopes",
         accounts = accounts,
         selectedAccountId = accountId,
@@ -102,12 +102,12 @@ fun BookOrbitSmartScopesScreen(
             val failure = state.failure
             when {
                 state.noAccount -> BookOrbitPlaceholder(
-                    headline = "No BookOrbit account",
-                    body = "Add a BookOrbit source to browse the smart scopes saved on your server.",
+                    headline = "No library account",
+                    body = "Connect your library server to browse the smart scopes saved on your server.",
                 )
                 state.unsupported -> BookOrbitPlaceholder(
                     headline = "Smart scopes unavailable",
-                    body = "This BookOrbit server runs a build without smart scopes.",
+                    body = "This server runs a build without smart scopes.",
                     onRetry = vm::refresh,
                 )
                 !state.loaded && failure != null -> BookOrbitPlaceholder(
@@ -118,7 +118,7 @@ fun BookOrbitSmartScopesScreen(
                 !state.loaded -> BookOrbitLoadingBlock()
                 state.scopes.isEmpty() -> BookOrbitPlaceholder(
                     headline = "No smart scopes yet",
-                    body = "Smart scopes you save in BookOrbit appear here by name. Create one on the server, then refresh.",
+                    body = "Create a smart scope on your server, then refresh to see it here.",
                     onRetry = vm::refresh,
                 )
                 else -> {

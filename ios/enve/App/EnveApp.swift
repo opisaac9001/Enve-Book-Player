@@ -44,12 +44,17 @@ struct EnveApp: App {
 
 
         #if os(iOS)
+        BookCoverAction.handle = WidgetBookRouter.perform
         EnveAppShortcuts.updateAppShortcutParameters()
         #endif
 
         #if os(iOS)
 
         RuntimeDiagnosticsCollector.shared.start()
+        #endif
+
+        #if os(iOS)
+        WebStoryBackgroundRefresh.register()
         #endif
 
         #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -86,9 +91,21 @@ struct EnveApp: App {
                         .environmentObject(themeManager)
                         .hearthRoot()
                 } else {
-                    AppRootView(profileSession: profiles.activeSession)
-                        .id(ObjectIdentifier(profiles.activeSession))
-                        .enveEnvironment(session: profiles.activeSession)
+                    let session = profiles.activeSession
+                    AppRootView(profileSession: session)
+                        .enveEnvironment(session: session)
+                        #if os(iOS)
+                        .onChange(of: scenePhase, initial: true) { _, phase in
+                            if phase == .active && !session.isRetired {
+                                session.engine.sources.webFollows.checkDueFollows()
+                            } else if phase == .background {
+                                session.engine.sources.webFollows.cancelChecks()
+                                WebStoryBackgroundRefresh.schedule(for: session.engine.sources.webFollows)
+                            }
+                        }
+                        .onDisappear { session.engine.sources.webFollows.cancelChecks() }
+                        #endif
+                        .id(ObjectIdentifier(session))
                 }
             }
             .task(id: ObjectIdentifier(profiles.activeSession)) {

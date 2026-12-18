@@ -27,7 +27,6 @@ import com.enve.app.readium.narrator.NarratorPack
 import com.enve.app.viewmodel.ReaderNarratorPackState
 import com.enve.app.viewmodel.ReaderViewModel
 import com.enve.core.data.model.BookSource
-import com.enve.core.reader.ReaderEngineKind
 import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.util.UUID
@@ -58,10 +57,45 @@ class ReaderTtsPlaybackTest {
     val compose = createEmptyComposeRule()
 
     @Test
-    fun readiumSpeechKeepsNormalControlsAccessible() = verify(ReaderEngineKind.READIUM)
+    fun readerToolsOpenForLocalBooks() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val coordinator = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
+        ActivityScenario.launch(MainActivity::class.java).use { await { coordinator.activeRuntime.value != null } }
+        val component = checkNotNull(coordinator.activeRuntime.value).component
+        val id = "reader-tools-${UUID.randomUUID()}"
+        val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
+        file.parentFile!!.mkdirs()
+        writeBook(file)
+        val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
+            title = "Enve reader tools", author = "Enve tests", bookFormat = "EPUB",
+            epubLocator = null, epubProgress = 0f)
+        try {
+            ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
+                lateinit var vm: ReaderViewModel
+                scenario.onActivity { vm = ViewModelProvider(it)[ReaderViewModel::class.java] }
+                await { vm.state.value.isReady && vm.state.value.totalPages > 0 }
+                assertTrue(com.enve.app.data.fileimport.OpenEbookGuard.isOpen(component.storageLocations(), id))
+                scenario.onActivity { if (!vm.state.value.showChrome) vm.toggleChrome() }
+                scenario.onActivity { vm.showPronunciations(true) }
+                compose.onNodeWithText("Likely names").assertExists()
+                compose.onNodeWithText("Find").performClick()
+                await { vm.pronunciationState.value.names != null }
+                scenario.onActivity { vm.showPronunciations(false) }
+                click("More")
+                compose.onNodeWithText("Recent places").assertExists()
+                compose.onNodeWithText("Search downloads").assertExists()
+                compose.onNodeWithText("Copy text").performClick()
+                await { vm.copyState.value.allowed }
+                compose.onNodeWithText("Copy whole book").assertExists()
+            }
+            assertFalse(com.enve.app.data.fileimport.OpenEbookGuard.isOpen(component.storageLocations(), id))
+        } finally {
+            file.delete()
+        }
+    }
 
     @Test
-    fun foliateSpeechKeepsNormalControlsAccessible() = verify(ReaderEngineKind.FOLIATE)
+    fun readiumSpeechKeepsNormalControlsAccessible() = verify()
 
     @Test
     fun speechExtractionPreservesVisibleAnchorsAndChapterOrder() = runBlocking {
@@ -116,12 +150,7 @@ class ReaderTtsPlaybackTest {
     }
 
     @Test
-    fun readiumSpeechStartsAtVisibleText() = verifyVisibleStart(ReaderEngineKind.READIUM)
-
-    @Test
-    fun foliateSpeechStartsAtVisibleText() = verifyVisibleStart(ReaderEngineKind.FOLIATE)
-
-    private fun verifyVisibleStart(engine: ReaderEngineKind) = runBlocking {
+    fun readiumSpeechStartsAtVisibleText() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val coordinator = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
         ActivityScenario.launch(MainActivity::class.java).use { await { coordinator.activeRuntime.value != null } }
@@ -134,7 +163,7 @@ class ReaderTtsPlaybackTest {
             (1..12).joinToString("") { "<p id='page$it'>Passage $it. " + (1..25).joinToString(" ") { sentence -> "Sentence $sentence in passage $it follows the words on the visible page." } + "</p>" })
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = "Enve speech position verification", author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = null, epubProgress = 0f, readerEngine = engine)
+            epubLocator = null, epubProgress = 0f)
         try {
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 lateinit var vm: ReaderViewModel
@@ -187,7 +216,7 @@ class ReaderTtsPlaybackTest {
     fun downloadedNarratorReadsLocally() {
         val requested = InstrumentationRegistry.getArguments().getString("readerNarrator")
         org.junit.Assume.assumeTrue("Pass -e readerNarrator PACK to test the optional download", requested != null)
-        verify(ReaderEngineKind.READIUM, NarratorPack.valueOf(checkNotNull(requested)))
+        verify(NarratorPack.valueOf(checkNotNull(requested)))
     }
 
     private fun click(description: String) =
@@ -205,7 +234,7 @@ class ReaderTtsPlaybackTest {
         compose.waitForIdle()
     }
 
-    private fun verify(engine: ReaderEngineKind, narrator: NarratorPack? = null) = runBlocking {
+    private fun verify(narrator: NarratorPack? = null) = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val coordinator = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
         ActivityScenario.launch(MainActivity::class.java).use { await { coordinator.activeRuntime.value != null } }
@@ -216,7 +245,7 @@ class ReaderTtsPlaybackTest {
         writeBook(file)
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = "Enve speech verification", author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = null, epubProgress = 0f, readerEngine = engine)
+            epubLocator = null, epubProgress = 0f)
         try {
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 lateinit var vm: ReaderViewModel
@@ -306,7 +335,7 @@ class ReaderTtsPlaybackTest {
                     withContext(Dispatchers.Main) { vm.showToc(false); vm.pauseTts() }
                     val directory = File(context.getExternalFilesDir(null), "parity-verification").apply { mkdirs() }
                     InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot().let { bitmap ->
-                        File(directory, "reader-$engine.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                        File(directory, "reader-readium.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
                         bitmap.recycle()
                     }
                 } finally {

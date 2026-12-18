@@ -6,8 +6,12 @@ import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ComicMetadata
 import com.enve.core.data.model.ReadStatus
+import com.enve.core.data.sync.SyncSnapshot
 import com.enve.core.data.util.FINISHED_PROGRESS_THRESHOLD
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 @Entity(
     tableName = "book_cache",
@@ -70,6 +74,8 @@ data class CachedBook(
     val serverReadStatus: String? = null,
     val opdsAcquisitionUrl: String? = null,
     val opdsProgressionUrl: String? = null,
+    val hardcoverBookId: Int? = null,
+    val hardcoverSlug: String? = null,
     val comicMetadataJson: String? = null,
     val comicSeriesId: String? = null,
 )
@@ -179,6 +185,52 @@ interface BookCacheDao {
     suspend fun getByIdAndConnection(bookId: String, connectionId: String?): CachedBook?
 
     @Transaction
+    suspend fun resolveEnveAudioConflict(
+        expected: CachedBook,
+        pending: PendingProgressPush?,
+        remote: SyncSnapshot,
+        fromHearth: Boolean = false,
+    ): Boolean {
+        val current = getByCacheKey(expected.cacheKey) ?: return false
+        if (current.source != BookSource.ENVE_LIBRARY.name || current.mediaType != AppMediaType.AUDIOBOOK.name ||
+            current.id != expected.id || !expected.matchesAudiobookCheckpoint(current) ||
+            getPendingAudiobookProgress(current.id, current.source, current.connectionId.orEmpty()) != pending
+        ) return false
+        val updatedAt = remote.updatedAt ?: return false
+        if (fromHearth) {
+            if (updatedAt <= current.lastReadTime ||
+                (current.lastReadTime <= 0L && (current.currentTime > 0L || current.readProgress > 0f || current.isFinished))
+            ) return false
+        } else {
+            val capturedAt = current.lastReadTime.takeIf { it > 0L } ?: pending?.createdAt ?: return false
+            if (updatedAt < capturedAt) return false
+        }
+        val positionSec = (remote.positionMs ?: return false) / 1000L
+        val listening = if (fromHearth) remote.percentage in 0.001f..0.999f
+            else !remote.finished && (remote.percentage > 0.001f || positionSec > 0L)
+        val reading = current.hasEbook && if (fromHearth) current.readerPercentage in 0.001f..0.999f
+            else current.readerPercentage > 0.001f && current.readerPercentage < FINISHED_PROGRESS_THRESHOLD
+        val finished = remote.finished && !(fromHearth && reading)
+        replaceRows(listOf(current.copy(
+            readProgress = remote.percentage,
+            epubProgress = if (current.hasEbook) current.epubProgress else remote.percentage,
+            currentTime = positionSec,
+            lastReadTime = updatedAt,
+            isFinished = finished,
+            serverReadStatus = when {
+                finished -> "READ"
+                listening || reading -> "READING"
+                else -> "UNREAD"
+            },
+            inProgress = !current.hideFromContinue && (reading || listening),
+        )))
+        if (pending != null) {
+            deleteAcknowledgedAudiobookProgress(current.id, current.source, current.connectionId.orEmpty(), pending.createdAt, pending.percentage)
+        }
+        return true
+    }
+
+    @Transaction
     suspend fun commitAudiobookCommandIfUnchanged(
         expected: CachedBook, progress: Float, positionSec: Long, finished: Boolean, hidden: Boolean,
         status: String?, nowMs: Long, pendingCreatedAt: Long?, pendingPercentage: Float,
@@ -194,7 +246,8 @@ interface BookCacheDao {
     }
 
     @Query("""
-        UPDATE book_cache SET readProgress = :progress, epubProgress = :progress,
+        UPDATE book_cache SET readProgress = :progress,
+            epubProgress = CASE WHEN source = 'ENVE_LIBRARY' AND hasEbook = 1 THEN epubProgress ELSE :progress END,
             currentTime = :positionSec, isFinished = :finished, hideFromContinue = :hidden,
             serverReadStatus = :status, lastReadTime = :nowMs,
             inProgress = CASE WHEN :finished = 0 AND :hidden = 0 AND (:progress > 0.001 OR :positionSec > 0) THEN 1 ELSE 0 END
@@ -215,8 +268,17 @@ interface BookCacheDao {
     suspend fun getPendingAudiobookProgress(bookId: String, source: String, connectionKey: String): PendingProgressPush?
 
     @Query("""
+        SELECT EXISTS(SELECT 1 FROM pending_progress_push
+            WHERE source = 'ENVE_LIBRARY' AND connectionKey = :connectionId AND bookId = :bookId
+                AND (:mediaType IS NULL OR mediaType = :mediaType))
+    """)
+    suspend fun hasPendingEnveProgress(bookId: String, connectionId: String, mediaType: String? = null): Boolean
+
+    @Query("""
         DELETE FROM book_cache WHERE NOT ((mediaType = 'AUDIOBOOK' OR hasAudio = 1 OR currentTime > 0)
             AND (lastReadTime > 0 OR EXISTS (SELECT 1 FROM pending_progress_push p WHERE p.bookId = book_cache.id AND p.source = book_cache.source AND p.connectionKey = COALESCE(book_cache.connectionId, '') AND p.mediaType = 'AUDIOBOOK')))
+            AND NOT EXISTS (SELECT 1 FROM pending_progress_push p WHERE p.bookId = book_cache.id AND p.source = 'ENVE_LIBRARY'
+                AND p.source = book_cache.source AND p.connectionKey = book_cache.connectionId AND p.mediaType = 'EBOOK')
     """)
     suspend fun clearCatalogPreservingAudioCheckpoints()
 
@@ -224,6 +286,8 @@ interface BookCacheDao {
         DELETE FROM book_cache WHERE connectionId = :connectionId
             AND NOT ((mediaType = 'AUDIOBOOK' OR hasAudio = 1 OR currentTime > 0)
             AND (lastReadTime > 0 OR EXISTS (SELECT 1 FROM pending_progress_push p WHERE p.bookId = book_cache.id AND p.source = book_cache.source AND p.connectionKey = COALESCE(book_cache.connectionId, '') AND p.mediaType = 'AUDIOBOOK')))
+            AND NOT EXISTS (SELECT 1 FROM pending_progress_push p WHERE p.bookId = book_cache.id AND p.source = 'ENVE_LIBRARY'
+                AND p.source = book_cache.source AND p.connectionKey = book_cache.connectionId AND p.mediaType = 'EBOOK')
     """)
     suspend fun deleteCatalogForConnectionPreservingAudioCheckpoints(connectionId: String)
 
@@ -254,7 +318,7 @@ interface BookCacheDao {
     @Query("""
         UPDATE book_cache
         SET readProgress = :progress,
-            epubProgress = CASE WHEN source = 'BOOKORBIT' AND hasEbook = 1 THEN epubProgress ELSE :progress END,
+            epubProgress = CASE WHEN source IN ('BOOKORBIT', 'ENVE_LIBRARY') AND hasEbook = 1 THEN epubProgress ELSE :progress END,
             currentTime = :currentTimeSec,
             lastReadTime = :nowMs,
             isFinished = CASE
@@ -262,7 +326,7 @@ interface BookCacheDao {
                 ELSE 0
             END,
             serverReadStatus = CASE
-                WHEN source IN ('GRIMMORY', 'BOOKORBIT') AND (serverReadStatus IS NULL OR serverReadStatus = 'UNREAD')
+                WHEN source IN ('GRIMMORY', 'BOOKORBIT', 'ENVE_LIBRARY') AND (serverReadStatus IS NULL OR serverReadStatus = 'UNREAD')
                     AND :progress < 0.99 AND (:progress > 0.001 OR :currentTimeSec > 0)
                 THEN 'READING' ELSE serverReadStatus
             END,
@@ -396,6 +460,7 @@ interface BookCacheDao {
                 ELSE readProgress
             END,
             epubProgress = CASE
+                WHEN source = 'ENVE_LIBRARY' AND mediaType = 'AUDIOBOOK' AND hasEbook = 1 THEN epubProgress
                 WHEN :serverReadStatus IN ('READ', 'SKIMMED') AND epubProgress IS NOT NULL THEN 1.0
                 WHEN :serverReadStatus = 'UNREAD' AND epubProgress IS NOT NULL THEN 0.0
                 ELSE epubProgress
@@ -447,25 +512,25 @@ interface BookCacheDao {
         UPDATE book_cache
         SET readProgress = 0, epubProgress = 0, epubLocator = NULL, currentTime = 0,
             isFinished = 0, hideFromContinue = 0, inProgress = 0,
-            serverReadStatus = 'UNREAD', lastReadTime = :observedAt
+            serverReadStatus = 'UNREAD', lastReadTime = :resetAt
         WHERE cacheKey = :cacheKey AND source = 'GRIMMORY' AND mediaType = 'EBOOK'
-            AND lastReadTime <= :observedAt
+            AND lastReadTime <= :cutoff
     """)
-    suspend fun resetGrimmoryEbookReadState(cacheKey: String, observedAt: Long)
+    suspend fun resetGrimmoryEbookReadState(cacheKey: String, cutoff: Long, resetAt: Long)
 
     @Query("""
         UPDATE book_cache
         SET readProgress = CASE
-                WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN readProgress
+                WHEN source IN ('BOOKORBIT', 'ENVE_LIBRARY') AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN readProgress
                 ELSE :progress
             END,
             epubProgress = CASE
-                WHEN source = 'BOOKORBIT' AND hasEbook = 1 AND :currentTimeSec >= 0 THEN epubProgress
+                WHEN source IN ('BOOKORBIT', 'ENVE_LIBRARY') AND hasEbook = 1 AND :currentTimeSec >= 0 THEN epubProgress
                 ELSE :progress
             END,
             isFinished = CASE
                 WHEN serverReadStatus IN ('READ', 'COMPLETED', 'FINISHED') THEN 1
-                WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN isFinished
+                WHEN source IN ('BOOKORBIT', 'ENVE_LIBRARY') AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN isFinished
                 WHEN :progress >= 0.99 THEN 1
                 ELSE 0
             END,
@@ -475,16 +540,16 @@ interface BookCacheDao {
             END,
             epubLocator = COALESCE(:locatorJson, epubLocator),
             lastReadTime = CASE
-                WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN lastReadTime
+                WHEN source IN ('BOOKORBIT', 'ENVE_LIBRARY') AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN lastReadTime
                 ELSE :nowMs
             END,
             serverReadStatus = CASE
-                WHEN source IN ('GRIMMORY', 'BOOKORBIT') AND (serverReadStatus IS NULL OR serverReadStatus = 'UNREAD')
+                WHEN source IN ('GRIMMORY', 'BOOKORBIT', 'ENVE_LIBRARY') AND (serverReadStatus IS NULL OR serverReadStatus = 'UNREAD')
                     AND :progress < 0.99 AND (:progress > 0.001 OR :currentTimeSec > 0)
                 THEN 'READING' ELSE serverReadStatus
             END,
             inProgress = CASE
-                WHEN source = 'BOOKORBIT' AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN
+                WHEN source IN ('BOOKORBIT', 'ENVE_LIBRARY') AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN
                     CASE WHEN hideFromContinue = 0 AND (
                         (:progress > 0.001 AND :progress < 0.99) OR
                         (isFinished = 0 AND readProgress < 0.99 AND (readProgress > 0.001 OR currentTime > 0))
@@ -497,7 +562,11 @@ interface BookCacheDao {
                 ELSE 0
             END
         WHERE id = :bookId AND (connectionId = :connectionId OR (:connectionId IS NULL AND connectionId IS NULL))
-            AND (source != 'GRIMMORY' OR mediaType != 'EBOOK' OR lastReadTime <= :nowMs)
+            AND (source != 'GRIMMORY' OR mediaType != 'EBOOK' OR
+                CASE WHEN serverReadStatus = 'UNREAD' AND lastReadTime > 0
+                    THEN :nowMs > lastReadTime AND :nowMs <= :receivedAtMs
+                    ELSE lastReadTime <= :nowMs OR lastReadTime > :receivedAtMs
+                END)
     """)
     suspend fun updateUnifiedProgress(
         bookId: String,
@@ -506,6 +575,27 @@ interface BookCacheDao {
         currentTimeSec: Long,
         locatorJson: String?,
         nowMs: Long,
+        receivedAtMs: Long = System.currentTimeMillis(),
+    ): Int
+
+    @Query("""
+        UPDATE book_cache SET
+            readProgress = :progress,
+            epubProgress = :epubProgress, epubLocator = :locatorJson,
+            currentTime = :currentTimeSec, lastReadTime = :observedAt, inProgress = 1,
+            serverReadStatus = CASE WHEN serverReadStatus IS NULL OR serverReadStatus = 'UNREAD'
+                THEN 'READING' ELSE serverReadStatus END
+        WHERE cacheKey = :cacheKey AND isFinished = 0 AND hideFromContinue = 0
+            AND lastReadTime = 0 AND currentTime = 0 AND readProgress = 0
+            AND COALESCE(epubProgress, 0) = 0 AND epubLocator IS NULL
+    """)
+    suspend fun seedImportedProgress(
+        cacheKey: String,
+        progress: Float,
+        epubProgress: Float?,
+        locatorJson: String?,
+        currentTimeSec: Long,
+        observedAt: Long,
     ): Int
 
     @Query("SELECT cacheKey, id, connectionId, source, isDownloaded, mediaType, readAlongAvailable FROM book_cache ORDER BY cacheKey")
@@ -732,7 +822,7 @@ interface BookCacheDao {
                language, categoriesJson, pageCount, isbn13, personalRating, goodreadsRating,
                primaryFileType, isDownloaded, hideFromContinue,
                readAlongAvailable, hasAudio, hasEbook, inProgress, serverReadStatus,
-               opdsAcquisitionUrl, opdsProgressionUrl, comicMetadataJson
+               opdsAcquisitionUrl, opdsProgressionUrl, hardcoverBookId, hardcoverSlug, comicMetadataJson
         FROM book_cache
         ORDER BY addedOn DESC
     """)
@@ -746,7 +836,7 @@ interface BookCacheDao {
                language, categoriesJson, pageCount, isbn13, personalRating, goodreadsRating,
                primaryFileType, isDownloaded, hideFromContinue,
                readAlongAvailable, hasAudio, hasEbook, inProgress, serverReadStatus,
-               opdsAcquisitionUrl, opdsProgressionUrl, comicMetadataJson
+               opdsAcquisitionUrl, opdsProgressionUrl, hardcoverBookId, hardcoverSlug, comicMetadataJson
         FROM book_cache
         WHERE (libraryId IS NULL OR libraryId NOT IN (:excludedLibraryIds))
           AND (source != 'SILO' OR isDownloaded = 1 OR inProgress = 1 OR cacheKey IN (
@@ -766,7 +856,7 @@ interface BookCacheDao {
                language, categoriesJson, pageCount, isbn13, personalRating, goodreadsRating,
                primaryFileType, isDownloaded, hideFromContinue,
                readAlongAvailable, hasAudio, hasEbook, inProgress, serverReadStatus,
-               opdsAcquisitionUrl, opdsProgressionUrl, comicMetadataJson
+               opdsAcquisitionUrl, opdsProgressionUrl, hardcoverBookId, hardcoverSlug, comicMetadataJson
         FROM book_cache
         WHERE libraryId IS NULL OR libraryId NOT IN (:excludedLibraryIds)
         ORDER BY addedOn DESC
@@ -995,10 +1085,27 @@ data class CachedBookListItem(
     val serverReadStatus: String?,
     val opdsAcquisitionUrl: String?,
     val opdsProgressionUrl: String?,
+    val hardcoverBookId: Int? = null,
+    val hardcoverSlug: String? = null,
     val comicMetadataJson: String?,
 )
 
 private val cacheJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+val CachedBook.hasSeparateListeningPosition: Boolean
+    get() = source == BookSource.ENVE_LIBRARY.name && mediaType == AppMediaType.AUDIOBOOK.name && hasEbook
+
+val CachedBook.readerPercentage: Float
+    get() = epubProgress ?: if (hasSeparateListeningPosition) 0f else readProgress
+
+val CachedBook.readerUpdatedAt: Long
+    get() = if (hasSeparateListeningPosition) readerLocatorTime(epubLocator) ?: 0L else lastReadTime
+
+fun readerLocatorTime(locator: String?): Long? {
+    if (locator == null) return null
+    return runCatching { cacheJson.parseToJsonElement(locator).jsonObject["observedAt"]?.jsonPrimitive?.longOrNull }
+        .getOrNull()?.takeIf { it > 0L }
+}
 
 private fun decodeComicMetadata(json: String?): ComicMetadata? =
     json?.let { runCatching { cacheJson.decodeFromString<ComicMetadata>(it) }.getOrNull() }
@@ -1034,6 +1141,8 @@ fun CachedBook.toBook(): Book {
         publisher = publisher,
         publishedDate = publishedDate,
         isbn13 = isbn13,
+        hardcoverBookId = hardcoverBookId,
+        hardcoverSlug = hardcoverSlug,
         language = language,
         pageCount = pageCount,
         categories = categories,
@@ -1095,6 +1204,8 @@ private fun CachedBookListItem.toBook(shared: HashMap<String, String>): Book {
         publisher = shared.share(publisher),
         publishedDate = publishedDate,
         isbn13 = isbn13,
+        hardcoverBookId = hardcoverBookId,
+        hardcoverSlug = hardcoverSlug,
         language = shared.share(language),
         pageCount = pageCount,
         categories = if (categoriesJson == "[]") emptyList()
@@ -1134,7 +1245,12 @@ fun Book.toCachedBook(nowMs: Long = System.currentTimeMillis()): CachedBook {
         epubProg in 0.01f..FINISHED_PROGRESS_THRESHOLD ||
         currentTime > 0L
     )
-    val effectiveLastReadTime = lastReadTime.takeIf { it > 0L } ?: if (inProg) nowMs else 0L
+    val effectiveLastReadTime = when {
+        lastReadTime > 0L -> lastReadTime
+        source == BookSource.GRIMMORY && mediaType == AppMediaType.EBOOK -> 0L
+        inProg -> nowMs
+        else -> 0L
+    }
     val cats = runCatching {
         cacheJson.encodeToString(
             kotlinx.serialization.serializer<List<String>>(),
@@ -1176,6 +1292,8 @@ fun Book.toCachedBook(nowMs: Long = System.currentTimeMillis()): CachedBook {
         categoriesJson = cats,
         subtitle = subtitle,
         isbn13 = isbn13,
+        hardcoverBookId = hardcoverBookId,
+        hardcoverSlug = hardcoverSlug,
         personalRating = personalRating,
         goodreadsRating = goodreadsRating,
         primaryFileType = primaryFileType,

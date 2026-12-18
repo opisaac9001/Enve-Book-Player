@@ -283,9 +283,6 @@ interface GrimmoryApi {
         @Body request: ReadStatusUpdateRequest,
     ): Response<Unit>
 
-    @POST("api/v1/books/reset-progress?type=KOREADER")
-    suspend fun resetKoreaderProgress(@Body bookIds: List<Long>): Response<Unit>
-
     @PUT("api/v1/books/personal-rating")
     suspend fun updateBookRating(
         @Body request: UpdateRatingRequest,
@@ -321,6 +318,7 @@ interface GrimmoryApi {
 
     @GET("api/v1/notebook")
     suspend fun getNotebookEntries(
+        @Query("page") page: Int,
         @Query("size") size: Int,
         @Query("types") types: List<String> = listOf("NOTE", "HIGHLIGHT", "BOOKMARK"),
         @Query("sort") sort: String = "desc",
@@ -403,7 +401,7 @@ interface GrimmoryApi {
 
     @POST("api/v1/reading-sessions")
     suspend fun createReadingSession(
-        @Body request: ReadingSessionRequest,
+        @Body request: RequestBody,
     ): Response<Unit>
 
     @GET("api/v1/reading-sessions/book/{bookId}")

@@ -226,14 +226,12 @@ public final class AudioService: NSObject, ObservableObject {
             pausedBookId == currentBookId
         {
             let current = currentGlobalTime()
-            if paused > 0.25 && abs(current - paused) > 0.5 {
-                let pauseDuration = Date().timeIntervalSince(pausedDate)
-                let smartRewindSeconds = calculateSmartRewindSeconds(pauseDuration: pauseDuration)
-                let rewindedTime = max(0, paused - smartRewindSeconds)
-
-                AppLogger.player.info(
-                    "[AudioService] Smart rewind: paused for \(Int(pauseDuration))s, rewinding \(Int(smartRewindSeconds))s from \(Int(paused)) to \(Int(rewindedTime))"
-                )
+            let seconds = LibraryDisplayPreferencesStore.shared.loadPreferences().rewindSeconds(
+                after: Date().timeIntervalSince(pausedDate), interrupted: lastPauseSource == .interruption
+            )
+            if paused > 0.25 && (seconds > 0 || abs(current - paused) > 0.5) {
+                let rewindedTime = max(0, paused - seconds)
+                lastPausedDate = nil
                 resumeBySeeking(to: rewindedTime)
                 return
             }
@@ -296,26 +294,6 @@ public final class AudioService: NSObject, ObservableObject {
         AppLogger.player.info("Play")
     }
 
-    private func calculateSmartRewindSeconds(pauseDuration: TimeInterval) -> TimeInterval {
-        let prefs = LibraryDisplayPreferencesStore.shared.loadPreferences()
-
-        guard prefs.smartRewindEnabled else { return 0 }
-
-        let shortThreshold = max(0, prefs.smartRewindShortPauseThreshold)
-        let longThreshold = max(shortThreshold, prefs.smartRewindLongPauseThreshold)
-        let shortAmount = max(0, prefs.smartRewindShortAmount)
-        let longAmount = max(0, prefs.smartRewindLongAmount)
-
-        switch pauseDuration {
-        case 0..<shortThreshold:
-            return 0
-        case shortThreshold..<longThreshold:
-            return shortAmount
-        default:
-            return longAmount
-        }
-    }
-
     func pause() {
         pause(source: .user)
     }
@@ -373,6 +351,7 @@ public final class AudioService: NSObject, ObservableObject {
         let cmTime = CMTime(seconds: clampedTime, preferredTimescale: 600)
 
         if !isPlaying {
+            lastPausedDate = nil
             lastPausedTime = clampedTime
             AppLogger.player.info("Updated lastPausedTime to \(clampedTime) (paused)")
         }
@@ -471,6 +450,7 @@ public final class AudioService: NSObject, ObservableObject {
         AppLogger.player.info("seekGlobal to \(globalTime), tracks: \(audioTracks.count), currentTrackIndex: \(currentTrackIndex)")
 
         if !isPlaying {
+            lastPausedDate = nil
             lastPausedTime = globalTime
             AppLogger.player.info("Updated lastPausedTime to \(globalTime) (paused)")
         }

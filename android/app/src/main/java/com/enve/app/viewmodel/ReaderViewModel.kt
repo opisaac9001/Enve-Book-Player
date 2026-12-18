@@ -1,5 +1,8 @@
 package com.enve.app.viewmodel
 
+import com.enve.core.data.local.hasSeparateListeningPosition
+import com.enve.core.data.local.readerPercentage
+import com.enve.core.data.local.readerUpdatedAt
 import com.enve.core.data.local.toBook
 
 import com.enve.core.reader.ReadAloudHighlightStyle
@@ -16,6 +19,13 @@ import com.enve.app.readium.EbookTTSContent
 import com.enve.app.readium.EbookTTSParagraph
 import com.enve.app.readium.EbookTTSService
 import com.enve.app.readium.LocalNarratorSpeaker
+import com.enve.app.readium.ReadBackSleep
+import com.enve.app.readium.ReadBackTuning
+import com.enve.app.readium.ReaderPresetAuthorNotes
+import com.enve.app.readium.ReaderPresetSpeech
+import com.enve.app.readium.ReaderPresetStore
+import com.enve.app.readium.ReaderPresets
+import com.enve.app.readium.SYSTEM_SPEECH_ENGINE
 import com.enve.app.readium.narrator.LocalNarratorRuntime
 import com.enve.app.readium.narrator.NarratorAudio
 import com.enve.app.readium.narrator.NarratorPack
@@ -31,13 +41,29 @@ import com.enve.app.readium.ReaderNarrationStore
 import com.enve.core.reader.ReaderNarrationKey
 import com.enve.app.readium.SmilClip
 import com.enve.bookorbit.sync.BookOrbitHistorySessionSync
+import com.enve.core.data.history.EnveHistorySync
 import com.enve.core.data.local.PreferencesManager
 import com.enve.app.data.local.ReaderDatabase
 import com.enve.core.data.model.AnnotationKind
 import com.enve.core.data.model.AnnotationMedia
 import com.enve.core.data.model.AnnotationStyle
 import com.enve.app.data.reader.search.EbookSearchService
+import com.enve.app.data.reader.search.EbookSavedPlace
+import com.enve.app.data.reader.search.LibrarySearchService
+import com.enve.app.data.reader.ReaderPlace
+import com.enve.app.data.reader.ReaderPlacesStore
 import com.enve.app.data.reader.ReaderSearchPreferences
+import com.enve.app.data.offline.offlineDownloadKey
+import com.enve.app.readium.pronunciation.PronunciationRule
+import com.enve.app.readium.pronunciation.PronunciationScope
+import com.enve.app.readium.pronunciation.PronunciationStore
+import com.enve.app.data.reader.ReaderStudioBackground
+import com.enve.app.data.reader.ReaderStudioProfile
+import com.enve.app.data.reader.ReaderStudioSettings
+import com.enve.app.data.reader.ReaderStudioStore
+import com.enve.app.data.reader.ReaderStudioTheme
+import com.enve.app.data.reader.resetAppearance
+import com.enve.app.data.reader.restoring
 import com.enve.core.data.model.ReaderAnnotation
 import com.enve.app.data.reader.ReaderColumns
 import com.enve.app.data.reader.ReaderFont
@@ -69,13 +95,16 @@ import kotlin.math.roundToLong
 import com.enve.core.reader.ReaderCheckpointIdentity
 import com.enve.core.reader.ReaderEngineKind
 import com.enve.app.ui.screens.reader.ReadiumPortableAnchorScript
-import com.enve.app.ui.screens.reader.ReaderEngineLocation
-import com.enve.app.ui.screens.reader.ReaderEngineNavigator
 import com.enve.app.ui.screens.reader.ReaderSelectionBounds
-import com.enve.app.ui.screens.reader.ReaderEngineTocItem
+import com.enve.app.ui.screens.reader.ReaderStripExcerpts
+import kotlin.math.abs
 import com.enve.app.data.repository.AnnotationRepository
 import com.enve.app.data.repository.GrimmoryRepository
 import com.enve.app.data.repository.LocatorAnchors
+import com.enve.app.ui.screens.reader.BilingualPage
+import com.enve.app.ui.screens.reader.LinkedAudioHandoff
+import com.enve.app.ui.screens.reader.LinkedHandoffPreview
+import com.enve.app.ui.screens.reader.ReadiumPassage
 import com.enve.app.data.repository.SyncManager
 import com.enve.hearth.design.parseHexColor
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -147,9 +176,10 @@ data class CachedReaderProgress(
     val locator: String?,
     val currentTimeSec: Long,
     val updatedAt: Long = 0L,
+    val separateListeningPosition: Boolean = false,
 )
 
-data class FoliateOpenPlan(
+data class EpubOpenPlan(
     val resource: ProviderEbookResource,
     val lease: ReaderCheckpointLease,
     val initialCheckpoint: EpubBridgeCheckpoint?,
@@ -204,6 +234,9 @@ internal fun isReadAloudOnlyPreferenceChange(old: ReaderPreferences, new: Reader
         ttsSpeed = new.ttsSpeed,
     )
 
+internal fun isStudioOnlyPreferenceChange(old: ReaderPreferences, new: ReaderPreferences): Boolean =
+    new.studio.customTheme == old.studio.customTheme && new == old.copy(studio = new.studio)
+
 internal suspend fun sourceOwnedEbookDownloadUrl(
     source: BookSource,
     providerUrl: String?,
@@ -222,6 +255,7 @@ class ReaderViewModel @Inject constructor(
     private val prefs: PreferencesManager,
     private val repository: GrimmoryRepository,
     bookOrbitHistorySync: BookOrbitHistorySessionSync,
+    enveHistorySync: EnveHistorySync,
     private val aggregatorRepository: com.enve.app.data.repository.AggregatorRepository,
     private val syncManager: SyncManager,
     private val einkManager: com.enve.app.eink.EinkManager,
@@ -232,6 +266,7 @@ class ReaderViewModel @Inject constructor(
     private val tagIndex: com.enve.app.data.repository.TagIndexStore,
     private val customFontRepository: com.enve.app.data.repository.CustomFontRepository,
     private val definitionLookup: com.enve.app.data.vocab.DefinitionLookupService,
+    private val vocabExplanations: com.enve.app.data.vocab.VocabExplanationService,
     private val audioPlaybackManager: com.enve.app.playback.AudioPlaybackManager,
     private val readAloudPlayback: ReadAloudPlaybackCoordinator,
     private val readAloudCheckpoints: ReadAloudCheckpointRepository,
@@ -240,6 +275,7 @@ class ReaderViewModel @Inject constructor(
     history: HistorySessionStore,
     ebookSearch: EbookSearchService,
     searchPreferences: ReaderSearchPreferences,
+    private val studioStore: ReaderStudioStore,
     @ApplicationScope private val applicationScope: CoroutineScope,
     database: ReaderDatabase,
     private val readium: ReadiumManager,
@@ -249,6 +285,10 @@ class ReaderViewModel @Inject constructor(
     private val bookLinks: com.enve.app.data.links.BookLinkRepository,
     private val playbackFacade: com.enve.engine.playback.PlaybackFacade,
     private val clubs: com.enve.app.clubs.ClubsStore,
+    placesStore: ReaderPlacesStore,
+    private val pronunciationStore: PronunciationStore,
+    librarySearchService: LibrarySearchService,
+    private val presetStore: ReaderPresetStore,
 ) : ViewModel() {
 
     val clubsFacade: com.enve.engine.clubs.ClubsFacade get() = clubs
@@ -269,12 +309,15 @@ class ReaderViewModel @Inject constructor(
         private const val SPEECH_FOLLOW_INTERVAL_MS = 1_000L
         private const val TTS_CONTROLS_HIDE_MS = 4_000L
         private const val READ_ALONG_WORD_DECORATION_ID = "readAlong-word"
+        private const val LINKED_HANDOFF_DECORATION_GROUP = "linkedHandoff"
+        private const val LINKED_HANDOFF_DECORATION_ID = "linkedHandoff-target"
         private const val PROGRESS_PUSH_DEBOUNCE_MS = 5_000L
         private const val PROGRESS_PUSH_MAX_WAIT_MS = 15_000L
         private const val RESTORED_SENTENCE_WINDOW_MS = 120_000L
         private const val VIEWPORT_SETTLE_MS = 350L
         private const val SYSTEM_SPEECH_INPUT_LENGTH = 4_000
         private const val NARRATOR_INPUT_LENGTH = 200
+        private const val VOICE_SAMPLE = "This is how your book will sound. Every chapter, read aloud on this device."
     }
 
     private val _state = MutableStateFlow(ReaderUiState())
@@ -288,16 +331,12 @@ class ReaderViewModel @Inject constructor(
 
     private val db: ReaderDatabase? = database
     private var navigator: EpubNavigatorFragment? = null
-    private var engineNavigator: ReaderEngineNavigator? = null
     private var epubCheckpointLease: ReaderCheckpointLease? = null
     private var latestEpubCheckpoint: EpubBridgeCheckpoint? = null
-    private var foliateExpectedCheckpoint: EpubBridgeCheckpoint? = null
-    private var foliateRestoreConfirmed = false
-    private val foliateCheckpointSync = FoliateCheckpointSync()
     private var readiumRestoreConfirmed = false
     var readerMovedSinceOpen = false
         private set
-    val openRestoreSettled: Boolean get() = foliateRestoreConfirmed || readiumRestoreConfirmed
+    val openRestoreSettled: Boolean get() = readiumRestoreConfirmed
     private var readiumCheckpointDirty = false
     private var readiumCheckpointFingerprint: String? = null
     internal var readiumUserNavigationGeneration = 0L
@@ -318,6 +357,7 @@ class ReaderViewModel @Inject constructor(
         history = history,
         grimmory = repository,
         bookOrbitHistorySync = bookOrbitHistorySync,
+        enveHistorySync = enveHistorySync,
         database = database,
         pace = readingSpeedTracker,
         applicationScope = applicationScope,
@@ -356,12 +396,10 @@ class ReaderViewModel @Inject constructor(
     private var pageMarkers: List<EpubPageMarker> = emptyList()
     private var readiumTocStarts: Map<String, Double> = emptyMap()
     private var tocPageCountsJob: Job? = null
-    private var foliateTocProgressions: List<Double?> = emptyList()
 
     private var lastLocator: Locator? = null
+    private val stripExcerpts = ReaderStripExcerpts()
 
-    private var _chromeInteraction = MutableStateFlow(0L)
-    val chromeInteraction = _chromeInteraction.asStateFlow()
 
     private var autoScrollJob: Job? = null
 
@@ -370,6 +408,7 @@ class ReaderViewModel @Inject constructor(
     private var ttsEngine: android.speech.tts.TextToSpeech? = null
     private var ttsBookFile: java.io.File? = null
     private var ttsPublication: Publication? = null
+    private val publicationOpenLock = Mutex()
     private var ttsUnavailableReason = "Text-to-speech is still starting. Try again in a moment."
     private val ttsAudioManager = appContext.getSystemService(android.media.AudioManager::class.java)
     private val ttsAudioFocus: android.media.AudioFocusRequest = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
@@ -386,10 +425,11 @@ class ReaderViewModel @Inject constructor(
     private val narratorRuntime by narratorRuntimeHandle
     private val narratorRuntimeLock = Mutex()
     private var narratorSelectionJob: Job? = null
+    private val narratorOutput = AudioTrackNarratorOutput()
     private val narratorSpeaker = LocalNarratorSpeaker(
         scope = viewModelScope,
         synthesize = ::synthesizeNarration,
-        output = AudioTrackNarratorOutput(),
+        output = narratorOutput,
         onStart = { ttsPlayback.onStart(it) },
         onRangeStart = { id, start -> ttsPlayback.onRangeStart(id, start) },
         onDone = { ttsPlayback.onDone(it) },
@@ -412,7 +452,7 @@ class ReaderViewModel @Inject constructor(
             ttsAudioManager.abandonAudioFocusRequest(ttsAudioFocus)
         },
         onNavigate = { locator ->
-            engineNavigator?.goToLocator(locator) ?: viewModelScope.launch { navigator?.go(locator, animated = false) }
+            viewModelScope.launch { navigator?.go(locator, animated = false) }
         },
         onFailure = ::postTransientMessage,
         prepareSpeech = { text -> if (_state.value.ttsNarratorPack != null) narratorSpeaker.prepare(text) },
@@ -422,6 +462,13 @@ class ReaderViewModel @Inject constructor(
         resumeSpeech = {
             ttsAudioManager.requestAudioFocus(ttsAudioFocus) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED &&
                 narratorSpeaker.resume()
+        },
+        pronounce = { text ->
+            if (readerPresets.value.skipAuthorNotes && ReaderPresetAuthorNotes.isAuthorNote(text)) {
+                ReaderPresetAuthorNotes.silenced(text)
+            } else {
+                pronunciations.speak(text)
+            }
         },
     )
     private var audioIsNavigating: Boolean = false
@@ -435,12 +482,42 @@ class ReaderViewModel @Inject constructor(
     private var liveReadAlongHandoffJob: Job? = null
     @Volatile private var liveReadAlongForeground = true
     private var liveReadAlongGeneration = 0
+    private var handoffOwnsSession = false
+    private val _linkedHandoff = MutableStateFlow<LinkedHandoffPreview?>(null)
+    val linkedHandoff: StateFlow<LinkedHandoffPreview?> = _linkedHandoff.asStateFlow()
+    val liveNarrationPositionMs: StateFlow<Long> = playbackFacade.transport
+        .map { it.positionMs / 1_000 * 1_000 }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
     private var definitionRequest = 0L
+    private var explainJob: Job? = null
+    private var explainConsent: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     var lastHighlightInk: String = "#FFF59D"
     private var publicationFile: java.io.File? = null
-    private val readerSearch = ReaderSearch(viewModelScope, ebookSearch, searchPreferences) { searchState ->
+    private val readerSearch = ReaderSearch(
+        scope = viewModelScope,
+        ebookSearch = ebookSearch,
+        preferences = searchPreferences,
+        currentReadingPosition = ::captureSearchReadingPosition,
+    ) { searchState ->
         _state.update { it.copy(search = searchState) }
     }
+    private val recentPlaces = ReaderRecentPlaces(viewModelScope, placesStore)
+    val places: StateFlow<ReaderPlacesState> = recentPlaces.state
+    private val pronunciations = ReaderPronunciations(viewModelScope, pronunciationStore) {
+        narratorSpeaker.invalidate()
+        ttsPlayback.refreshPronunciations()
+    }
+    val pronunciationState: StateFlow<ReaderPronunciationState> = pronunciations.state
+    val readBackTuning: StateFlow<ReadBackTuning> =
+        pronunciationStore.readBack.stateIn(viewModelScope, SharingStarted.Eagerly, ReadBackTuning())
+    val readerPresets: StateFlow<ReaderPresets> =
+        presetStore.presets.stateIn(viewModelScope, SharingStarted.Eagerly, ReaderPresets())
+    private val librarySearch = ReaderLibrarySearch(viewModelScope, librarySearchService, searchPreferences)
+    val librarySearchState: StateFlow<ReaderLibrarySearchState> = librarySearch.state
+    private val textCopy = ReaderTextCopy(viewModelScope, appContext, ::readablePublication, ::postTransientMessage)
+    val copyState: StateFlow<ReaderCopyState> = textCopy.state
+    val bookKey: String get() = offlineDownloadKey(bookSource, bookConnectionId, bookId)
 
     fun postTransientMessage(message: String) {
         _state.update { it.copy(transientMessage = message) }
@@ -454,13 +531,30 @@ class ReaderViewModel @Inject constructor(
             readerSearch.dismiss()
             _state.update { it.copy(showSearchSheet = false) }
         } else {
+            readerSearch.captureReadingPosition(captureSearchReadingPosition())
             _state.update { it.copy(showSearchSheet = true, showMoreMenu = false) }
         }
+    }
+
+    private fun captureSearchReadingPosition(): ReaderSearchReadingPosition? {
+        val locator = heldReadingPosition.locator()
+            ?: lastLocator
+            ?: navigator?.currentLocator?.value
+        val readingOrder = ReaderSearchReadingOrder(
+            publication?.readingOrder.orEmpty().map { it.url().toString() },
+        )
+        return captureReadingPosition(
+            locator = locator,
+            readingOrder = readingOrder,
+            sectionTitle = _state.value.currentSection,
+        )
     }
 
     fun updateSearchQuery(query: String) = readerSearch.updateQuery(query)
 
     fun updateSearchWholeWords(wholeWords: Boolean) = readerSearch.updateWholeWords(wholeWords)
+
+    fun updateSearchHideUnread(hideUnread: Boolean) = readerSearch.updateHideUnread(hideUnread)
 
     fun cancelSearch() = readerSearch.cancel()
 
@@ -474,11 +568,12 @@ class ReaderViewModel @Inject constructor(
 
     fun seekToPassage(locator: Locator) {
         readingSpeedTracker.pause()
+        rememberPlace(locator.locations.totalProgression)
         cancelSearch()
         _state.update { it.copy(showSearchSheet = false, showChrome = false) }
         viewModelScope.launch {
             delay(1_000)
-            engineNavigator?.goToLocator(locator) ?: navigator?.let { nav ->
+            navigator?.let { nav ->
                 beginReadiumUserNavigation()
                 val sameResource = EpubBridgeRestoreMatcher.hrefMatches(
                     expected = locator.href.toString(),
@@ -509,7 +604,6 @@ class ReaderViewModel @Inject constructor(
                     readiumUserInteractionPending = false
                 }
             }
-            engineNavigator?.clearSearch()
         }
     }
 
@@ -526,6 +620,16 @@ class ReaderViewModel @Inject constructor(
         this.bookId = bookId
         this.bookSource = source
         this.bookConnectionId = connectionId
+        recentPlaces.attach(bookKey)
+        pronunciations.attach(bookKey)
+        viewModelScope.launch {
+            readBackTuning.collect { tuning ->
+                ttsPlayback.pauses = tuning.pauses
+                ttsPlayback.prepareAhead = tuning.narratorBuffer
+                narratorSpeaker.capacity = tuning.narratorBuffer + 1
+                narratorOutput.preservesPitch = tuning.preservesPitch
+            }
+        }
         viewModelScope.launch {
             var wasActive = false
             ttsPlayback.state.collect { playback ->
@@ -581,7 +685,6 @@ class ReaderViewModel @Inject constructor(
             }
 
     suspend fun prepareEpubEngineOpen(
-        engine: ReaderEngineKind,
         resource: ProviderEbookResource,
         publicationSha256: String,
         launcherLocator: String?,
@@ -589,7 +692,7 @@ class ReaderViewModel @Inject constructor(
         launcherUpdatedAt: Long,
         remote: OpenRemoteProgress,
         readiumEpubFile: java.io.File? = null,
-    ): FoliateOpenPlan {
+    ): EpubOpenPlan {
         val bookKey = ReaderCheckpointIdentity.key(
             source = bookSource,
             connectionId = bookConnectionId,
@@ -601,7 +704,10 @@ class ReaderViewModel @Inject constructor(
             bookKey = bookKey,
             publicationSha256 = publicationSha256,
             providerFileId = resource.providerFileId,
-            engine = engine,
+            engine = ReaderEngineKind.READIUM,
+            grimmoryBookPrefix = if (bookSource == BookSource.GRIMMORY) {
+                ReaderCheckpointIdentity.bookPrefix(bookSource, bookConnectionId, bookId)
+            } else null,
         )
         val now = System.currentTimeMillis()
         val remoteCandidate = remote.snapshot?.let { snapshot ->
@@ -614,7 +720,6 @@ class ReaderViewModel @Inject constructor(
                 providerFileId = resource.providerFileId,
                 writerEpoch = lease.writerEpoch,
                 observedAt = snapshot.updatedAt ?: 0L,
-                engine = engine,
             )?.let { CheckpointCandidate(it, snapshot.updatedAt ?: 0L) }
         }
         val launcherCandidate = checkpointFromProviderSnapshot(
@@ -626,7 +731,6 @@ class ReaderViewModel @Inject constructor(
             providerFileId = resource.providerFileId,
             writerEpoch = lease.writerEpoch,
             observedAt = launcherUpdatedAt.takeIf { it > 0L } ?: 0L,
-            engine = engine,
         )?.let { CheckpointCandidate(it, it.observedAt) }
         val selected = selectOpenCheckpoint(
             authority = remote.authority,
@@ -634,7 +738,7 @@ class ReaderViewModel @Inject constructor(
             remote = remoteCandidate,
             launcher = launcherCandidate,
         )?.let { checkpoint ->
-            if (resource.format.equals("AZW3", ignoreCase = true) && checkpoint.sourceEngine == ReaderEngineKind.READIUM) {
+            if (resource.format.equals("AZW3", ignoreCase = true) && checkpoint.sourceEngine == ReaderEngineKind.FOLIATE) {
                 checkpoint.copy(
                     href = null,
                     epubCfi = null,
@@ -651,7 +755,7 @@ class ReaderViewModel @Inject constructor(
             revision = lease.checkpoint?.revision ?: 0L,
             writerEpoch = lease.writerEpoch,
         )?.let { checkpoint ->
-            if (engine == ReaderEngineKind.READIUM && readiumEpubFile != null) {
+            if (readiumEpubFile != null) {
                 withContext(Dispatchers.IO) { EpubCfi.withReadiumAnchor(checkpoint, readiumEpubFile) }
             } else checkpoint
         }
@@ -661,7 +765,7 @@ class ReaderViewModel @Inject constructor(
             revision = lease.checkpoint?.revision ?: 0L,
             writerEpoch = lease.writerEpoch,
             observedAt = selected?.observedAt ?: now,
-            sourceEngine = engine,
+            sourceEngine = ReaderEngineKind.READIUM,
         )
         epubCheckpointLease = lease
         readerMovedSinceOpen = false
@@ -669,15 +773,13 @@ class ReaderViewModel @Inject constructor(
         restoredNarration = selected?.narration
         restoredReadAloudFragment = selected?.let(::narratedFragmentId)
         restoredReadAloudFragmentAtMs = android.os.SystemClock.elapsedRealtime()
-        foliateRestoreConfirmed = false
-        foliateCheckpointSync.reset()
         readiumRestoreConfirmed = false
         readiumCheckpointDirty = false
         readiumCheckpointFingerprint = null
         readiumUserInteractionPending = false
         readiumRestoreJob?.cancel()
         readiumRestoreJob = null
-        return FoliateOpenPlan(
+        return EpubOpenPlan(
             resource = resource,
             lease = lease,
             initialCheckpoint = selected,
@@ -694,7 +796,6 @@ class ReaderViewModel @Inject constructor(
         providerFileId: String?,
         writerEpoch: Long,
         observedAt: Long,
-        engine: ReaderEngineKind,
     ): EpubBridgeCheckpoint? {
         EpubBridgeCheckpointCodec.decode(locator)?.let {
             val rebound = it.forPublication(publicationSha256, providerFileId).copy(
@@ -742,7 +843,7 @@ class ReaderViewModel @Inject constructor(
             providerFileId = providerFileId,
             writerEpoch = writerEpoch,
             observedAt = observedAt,
-            sourceEngine = engine,
+            sourceEngine = ReaderEngineKind.READIUM,
             href = exactHref,
             totalProgression = progression.toDouble().coerceIn(0.0, 1.0),
         )
@@ -827,6 +928,7 @@ class ReaderViewModel @Inject constructor(
             tapZoneWidth     = prefs.readerTapZoneWidth.first(),
             edgeBrightnessSwipe = prefs.readerEdgeBrightnessSwipe.first(),
             bionicReading    = prefs.readerBionicReading.first(),
+            studio           = studioStore.settings(),
         ))}
         preferencesLoaded = true
         val voice = hearthPreferences.readerTtsVoice.first()
@@ -851,192 +953,6 @@ class ReaderViewModel @Inject constructor(
         _state.value.annotations.firstOrNull { it.id == id }
             ?: _state.value.bookmarks.firstOrNull { it.id == id }
 
-    fun attachEngineNavigator(
-        engine: ReaderEngineNavigator,
-        plan: FoliateOpenPlan,
-    ) {
-        stopLiveReadAlong()
-        liveReadAlongBooks = null
-        _state.update { it.copy(liveReadAlongAvailable = false) }
-        readerSearch.attach(engine)
-        publicationFile = null
-        readiumRestoreJob?.cancel()
-        readiumRestoreJob = null
-        readiumUserInteractionPending = false
-        navigator = null
-        engineNavigator?.takeIf { it !== engine }?.close()
-        engineNavigator = engine
-        engine.onAnnotationResolution = { resolution ->
-            if (engineNavigator === engine) {
-                val unresolved = resolution.count { !it.value }
-                if (unresolved > 0) {
-                    _state.update { it.copy(transientMessage = "$unresolved saved highlight(s) need location repair. They will be retried when the book opens.") }
-                }
-            }
-        }
-        epubCheckpointLease = plan.lease
-        latestEpubCheckpoint = plan.initialCheckpoint
-        foliateExpectedCheckpoint = plan.initialCheckpoint
-        foliateRestoreConfirmed = false
-        foliateCheckpointSync.reset()
-        positions = emptyList()
-        pageMarkers = emptyList()
-        readiumTocStarts = emptyMap()
-        tocPageCountsJob?.cancel()
-        foliateTocProgressions = emptyList()
-        lastLocator = null
-        submitCurrentReadAloudCheckpoint()
-        mediaOverlayEngine?.release()
-        mediaOverlayEngine = null
-        _state.update {
-            it.copy(
-                readAlongSupported = false,
-                readAlongActive = false,
-                readAlongPlaying = false,
-                readAlongPreparing = false,
-                hasPageList = false,
-                currentPageLabel = null,
-                lastPageLabel = null,
-                pageMarks = emptyList(),
-                tocPageCounts = emptyMap(),
-            )
-        }
-        engine.applyPreferences(foliatePreferences())
-        applyDecorations()
-    }
-
-    fun onFoliateReady(
-        toc: List<ReaderEngineTocItem>,
-        actualCheckpoint: EpubBridgeCheckpoint?,
-        restoreMethod: String,
-    ): Boolean {
-        val entries = toc.mapIndexed { index, item ->
-            TocEntry(
-                id = "$index:${item.depth}:${item.href}",
-                title = item.title,
-                href = item.href,
-                depth = item.depth,
-            )
-        }
-        val expected = foliateExpectedCheckpoint
-        val bootstrappedCheckpoint = if (expected != null && actualCheckpoint != null &&
-            EpubBridgeRestoreMatcher.canBootstrapFoliateCfi(
-                expected,
-                actualCheckpoint,
-                restoreMethod,
-            )
-        ) {
-            epubCheckpointLease?.let { lease ->
-                actualCheckpoint.copy(
-                    publicationSha256 = lease.publicationSha256,
-                    providerFileId = lease.providerFileId,
-                    revision = latestEpubCheckpoint?.revision ?: lease.checkpoint?.revision ?: 0L,
-                    writerEpoch = lease.writerEpoch,
-                    observedAt = expected.observedAt,
-                    sourceEngine = ReaderEngineKind.FOLIATE,
-                )
-            }
-        } else {
-            null
-        }
-        val confirmed = when {
-            expected == null -> true
-            EpubBridgeRestoreMatcher.restoredWithFoliateCfi(expected, restoreMethod) ->
-                true
-            expected.hasPortableAnchor &&
-                EpubBridgeRestoreMatcher.restoredWithPortableAnchor(expected, restoreMethod) ->
-                true
-            bootstrappedCheckpoint != null -> true
-            actualCheckpoint != null ->
-                EpubBridgeRestoreMatcher.matches(expected, actualCheckpoint)
-            else -> false
-        }
-        if (!confirmed) {
-            Log.w(
-                TAG,
-                "Foliate restore mismatch method=$restoreMethod " +
-                    "expectedHref=${expected?.href} expectedTotal=${expected?.totalProgression} " +
-                    "expectedResource=${expected?.resourceProgression} expectedPortable=${expected?.hasPortableAnchor} " +
-                    "actualHref=${actualCheckpoint?.href} actualTotal=${actualCheckpoint?.totalProgression} " +
-                    "actualResource=${actualCheckpoint?.resourceProgression} actualPortable=${actualCheckpoint?.hasPortableAnchor}",
-            )
-            return false
-        }
-        foliateRestoreConfirmed = true
-        foliateExpectedCheckpoint = null
-        if (bootstrappedCheckpoint != null) {
-            latestEpubCheckpoint = bootstrappedCheckpoint
-            foliateCheckpointSync.submit(bootstrappedCheckpoint)
-            scheduleFoliateSync()
-        }
-        _state.update { it.copy(tocEntries = entries) }
-        foliateTocProgressions = toc.map { it.progression }
-        refreshFoliateTocPageCounts()
-        engineNavigator?.applyPreferences(foliatePreferences())
-        applyDecorations()
-        return true
-    }
-
-    fun onFoliateLocation(location: ReaderEngineLocation) {
-        val lease = epubCheckpointLease ?: return
-        val checkpoint = location.checkpoint.copy(
-            publicationSha256 = lease.publicationSha256,
-            providerFileId = lease.providerFileId,
-            revision = latestEpubCheckpoint?.revision ?: lease.checkpoint?.revision ?: 0L,
-            writerEpoch = lease.writerEpoch,
-            observedAt = System.currentTimeMillis(),
-            sourceEngine = ReaderEngineKind.FOLIATE,
-        )
-        latestEpubCheckpoint = checkpoint
-        lastLocator = location.locator
-        val currentToc = findCurrentTocEntry(location.locator)
-        val totalPagesChanged = location.totalPages != _state.value.totalPages
-        _state.update {
-            it.copy(
-                progressPct = ((checkpoint.totalProgression ?: 0.0) * 100.0)
-                    .roundToInt()
-                    .coerceIn(0, 100),
-                currentPage = location.currentPage,
-                totalPages = location.totalPages,
-                hasPageList = false,
-                currentPageLabel = null,
-                lastPageLabel = null,
-                pageMarks = emptyList(),
-                currentSection = location.sectionTitle.ifBlank {
-                    currentToc?.title.orEmpty()
-                },
-                currentTocEntryId = currentToc?.id,
-            )
-        }
-        if (totalPagesChanged) refreshFoliateTocPageCounts()
-        if (!foliateRestoreConfirmed) return
-        if (!location.userInitiated) return
-        readerMovedSinceOpen = true
-        if (readingSession.isRunning && !_state.value.readAlongActive) {
-            recordReadingPace(checkpoint.totalProgression ?: 0.0)
-        }
-        foliateCheckpointSync.submit(checkpoint)
-        scheduleFoliateSync()
-    }
-
-    fun onFoliateSelectionChanged() {
-        val selection = engineNavigator?.currentSelection
-        if (selection == null) {
-            clearSelectionState()
-            return
-        }
-        val text = selection.text.highlight.orEmpty()
-        _state.update {
-            it.copy(
-                pendingSelection = selection,
-                selectionText = text,
-                selectionBounds = engineNavigator?.currentSelectionBounds,
-                showSelectionPopup = true,
-                showChrome = false,
-            )
-        }
-    }
-
     fun attachNavigator(nav: EpubNavigatorFragment, pub: Publication, epubFile: java.io.File? = null) {
         readiumLocatorJob?.cancel()
         readiumCaptureJob?.cancel()
@@ -1051,9 +967,6 @@ class ReaderViewModel @Inject constructor(
         readiumRestoreJob = null
         readiumUserInteractionPending = false
         unleasedReadiumPosition.reset()
-        foliateExpectedCheckpoint = null
-        engineNavigator?.close()
-        engineNavigator = null
         navigator   = nav
         positions = emptyList()
         pageMarkers = emptyList()
@@ -1207,7 +1120,7 @@ class ReaderViewModel @Inject constructor(
             latestReadAloudLocator?.let { locator ->
                 applicationScope.launch(Dispatchers.Main.immediate) {
                     readAloudCheckpoints.flush(bookId, bookSource, bookConnectionId)
-                    pushProgress(locator, readAlongActive = bookSource == BookSource.BOOKORBIT)
+                    pushProgress(locator, readAlongActive = bookSource.usesLibraryApi)
                 }
             }
         }
@@ -1492,7 +1405,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     private fun refreshReadiumTocPageCounts(pub: Publication) {
-        if (publication !== pub || engineNavigator != null) return
+        if (publication !== pub) return
         tocPageCountsJob?.cancel()
         val entries = _state.value.tocEntries
         val positions = positions
@@ -1500,7 +1413,7 @@ class ReaderViewModel @Inject constructor(
         if (entries.isEmpty() || positions.isEmpty()) return
         tocPageCountsJob = viewModelScope.launch {
             val layout = withContext(Dispatchers.Default) { readiumTocLayout(pub, entries, positions, pageMarkers) }
-            if (publication !== pub || engineNavigator != null ||
+            if (publication !== pub ||
                 _state.value.tocEntries !== entries || this@ReaderViewModel.positions !== positions
             ) return@launch
             readiumTocStarts = layout.entryStarts
@@ -1516,19 +1429,9 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    private fun refreshFoliateTocPageCounts() {
-        val entries = _state.value.tocEntries
-        val counts = foliateTocPageCounts(entries, foliateTocProgressions, _state.value.totalPages)
-        val marks = foliateChapterMarks(entries, foliateTocProgressions)
-        _state.update { it.copy(tocPageCounts = counts, chapterMarks = marks) }
-    }
-
     fun navigateTo(entry: TocEntry) {
         readingSpeedTracker.pause()
-        engineNavigator?.let {
-            it.goToHref(entry.href)
-            return
-        }
+        rememberPlace(null)
         viewModelScope.launch {
             val pub  = publication ?: return@launch
             val nav  = navigator  ?: return@launch
@@ -1548,10 +1451,6 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun applyPreferences() {
-        engineNavigator?.let {
-            it.applyPreferences(foliatePreferences())
-            return
-        }
         navigator?.submitPreferences(
             _state.value.prefs.toEpubPreferences(
                 einkBoldText = einkBoldActive,
@@ -1598,21 +1497,24 @@ class ReaderViewModel @Inject constructor(
             refreshReadAlongHighlight()
         }
         if (!isReadAloudOnlyPreferenceChange(oldPrefs, newPrefs)) {
-            val apply = {
-                navigator?.submitPreferences(newPrefs.toEpubPreferences(einkBoldText = einkBoldActive, einkActive = einkSingleColumnActive))
-                Unit
+            if (!isStudioOnlyPreferenceChange(oldPrefs, newPrefs)) {
+                val apply = {
+                    navigator?.submitPreferences(newPrefs.toEpubPreferences(einkBoldText = einkBoldActive, einkActive = einkSingleColumnActive))
+                    Unit
+                }
+                if (_state.value.readAlongActive) apply() else preserveReadiumPositionAcross(apply)
             }
-            if (_state.value.readAlongActive) apply() else preserveReadiumPositionAcross(apply)
-            engineNavigator?.applyPreferences(foliatePreferences(newPrefs))
         }
 
         savePrefsJob?.cancel()
         savePrefsJob = viewModelScope.launch {
-            delay(150)
+            if (newPrefs.bionicReading == oldPrefs.bionicReading) delay(150)
             persistPreferences(newPrefs)
         }
 
         if (newPrefs.ttsSpeed != oldPrefs.ttsSpeed) {
+            val engine = speechEngineKey()
+            saveReadBack { it.withSpeed(engine, newPrefs.ttsSpeed) }
             ttsEngine?.setSpeechRate(newPrefs.ttsSpeed)
             narratorSpeaker.invalidate()
             ttsPlayback.restart()
@@ -1620,10 +1522,11 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun flushPreferences() {
-        if (!preferencesLoaded) return
+        if (!preferencesLoaded || savePrefsJob?.isActive != true) return
+        val snapshot = _state.value.prefs
         savePrefsJob?.cancel()
-        savePrefsJob = viewModelScope.launch {
-            persistPreferences(_state.value.prefs)
+        savePrefsJob = applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            persistPreferences(snapshot)
         }
     }
 
@@ -1668,17 +1571,153 @@ class ReaderViewModel @Inject constructor(
             edgeBrightnessSwipe = readerPrefs.edgeBrightnessSwipe,
             bionicReading = readerPrefs.bionicReading,
         )
+        studioStore.saveSettings(readerPrefs.studio)
+    }
+
+    val studioThemes: StateFlow<List<ReaderStudioTheme>> = studioStore.themes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val studioProfiles: StateFlow<List<ReaderStudioProfile>> = studioStore.profiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun studioBackgroundFile(background: ReaderStudioBackground): java.io.File =
+        studioStore.backgroundFile(background)
+
+    fun updateStudio(transform: (ReaderStudioSettings) -> ReaderStudioSettings) {
+        val current = _state.value.prefs
+        val next = transform(current.studio)
+        if (next != current.studio) updatePreferences(current.copy(studio = next))
+    }
+
+    fun createStudioTheme(name: String, text: Int, background: Int, accent: Int) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val theme = ReaderStudioTheme(name = trimmed, text = text, background = background, accent = accent)
+        updateStudio { it.copy(customTheme = theme) }
+        viewModelScope.launch { studioStore.upsertTheme(theme) }
+    }
+
+    fun editStudioTheme(theme: ReaderStudioTheme) {
+        updateStudio { it.copy(customTheme = theme) }
+        viewModelScope.launch { studioStore.upsertTheme(theme) }
+    }
+
+    fun deleteStudioTheme(id: String) {
+        updateStudio { if (it.customTheme?.id == id) it.copy(customTheme = null) else it }
+        viewModelScope.launch { studioStore.deleteTheme(id) }
+    }
+
+    fun saveStudioProfile(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val snapshot = _state.value.prefs
+        val current = _state.value
+        val speech = ReaderPresetSpeech(
+            voice = current.ttsVoice,
+            narratorPack = current.ttsNarratorPack?.name,
+            narratorVoice = current.ttsNarratorVoice,
+            skipAuthorNotes = readerPresets.value.skipAuthorNotes,
+        )
+        viewModelScope.launch {
+            studioStore.saveProfile(trimmed, snapshot)
+            val id = studioStore.profiles.first().firstOrNull { it.name == trimmed }?.id ?: return@launch
+            editPresets { it.saving(id, speech) }
+        }
+    }
+
+    fun applyStudioProfile(profile: ReaderStudioProfile) {
+        val previous = _state.value.prefs.studio.background
+        updatePreferences(_state.value.prefs.restoring(profile))
+        previous?.let(::releaseStudioBackground)
+        readerPresets.value.speech[profile.id]?.let(::applyPresetSpeech)
+    }
+
+    fun setSkipAuthorNotes(skip: Boolean) {
+        viewModelScope.launch {
+            editPresets { it.copy(skipAuthorNotes = skip) }
+            readerPresets.first { it.skipAuthorNotes == skip }
+            ttsPlayback.refreshPronunciations()
+        }
+    }
+
+    private fun applyPresetSpeech(speech: ReaderPresetSpeech) {
+        if (speech.skipAuthorNotes != readerPresets.value.skipAuthorNotes) setSkipAuthorNotes(speech.skipAuthorNotes)
+        val pack = speech.narratorPack?.let { name -> NarratorPack.entries.firstOrNull { it.name == name } }
+        val systemVoice = speech.voice
+        when {
+            pack != null && _state.value.ttsNarratorPacks[pack] == ReaderNarratorPackState.Installed -> {
+                val voice = speech.narratorVoice?.takeIf { it in pack.voices }
+                if (pack == _state.value.ttsNarratorPack) {
+                    voice?.let(::selectNarratorVoice)
+                } else {
+                    viewModelScope.launch {
+                        voice?.let { hearthPreferences.setReaderNarratorVoice(pack, it) }
+                        selectNarrator(pack)
+                    }
+                }
+            }
+            pack == null && systemVoice != null && systemVoice != _state.value.ttsVoice -> selectTtsVoice(systemVoice)
+            pack == null && _state.value.ttsNarratorPack != null -> selectNarrator(null)
+        }
+    }
+
+    private suspend fun editPresets(transform: (ReaderPresets) -> ReaderPresets) {
+        try {
+            presetStore.edit(transform)
+        } catch (_: java.io.IOException) {
+            postTransientMessage("Enve couldn't save reading profiles on this device.")
+        }
+    }
+
+    fun deleteStudioProfile(profile: ReaderStudioProfile) {
+        viewModelScope.launch {
+            editPresets { it.deleting(profile.id) }
+            studioStore.deleteProfile(profile.id)
+            profile.preferences.studio.background?.let {
+                studioStore.removeBackgroundIfUnused(it, _state.value.prefs.studio)
+            }
+        }
+    }
+
+    fun importStudioBackground(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val previous = _state.value.prefs.studio.background
+            val saved = runSuspendCatching {
+                studioStore.importBackground({ appContext.contentResolver.openInputStream(uri) }, previous)
+            }.getOrNull()
+            if (saved == null) {
+                _state.update { it.copy(transientMessage = "Couldn't load this photo. Choose another image.") }
+                return@launch
+            }
+            updateStudio { it.copy(background = saved) }
+            previous?.let { studioStore.removeBackgroundIfUnused(it, _state.value.prefs.studio) }
+        }
+    }
+
+    fun removeStudioBackground() {
+        val background = _state.value.prefs.studio.background ?: return
+        updateStudio { it.copy(background = null) }
+        releaseStudioBackground(background)
+    }
+
+    fun resetStudioAppearance() {
+        val background = _state.value.prefs.studio.background
+        updatePreferences(_state.value.prefs.resetAppearance())
+        background?.let(::releaseStudioBackground)
+    }
+
+    private fun releaseStudioBackground(background: ReaderStudioBackground) {
+        viewModelScope.launch { studioStore.removeBackgroundIfUnused(background, _state.value.prefs.studio) }
     }
 
     fun toggleChrome() {
         _state.update { it.copy(showChrome = !it.showChrome) }
-        if (_state.value.showChrome) keepChromeAlive() else if (_state.value.ttsPlayback.active) showTtsControls()
+        if (!_state.value.showChrome && _state.value.ttsPlayback.active) showTtsControls()
     }
     fun revealChrome() {
         if (chromeRevealed) return
         chromeRevealed = true
         _state.update { it.copy(showChrome = true) }
-        keepChromeAlive()
     }
     private var chromeRevealed = false
 
@@ -1702,10 +1741,9 @@ class ReaderViewModel @Inject constructor(
     }
 
     private fun noteTtsInteraction() {
-        if (_state.value.showChrome) keepChromeAlive() else showTtsControls()
+        if (!_state.value.showChrome) showTtsControls()
     }
 
-    fun keepChromeAlive() { _chromeInteraction.value = System.currentTimeMillis() }
     fun showAppearance(show: Boolean) = _state.update { it.copy(showAppearanceSheet = show, showChrome = if (show) true else it.showChrome) }
     fun showMoreMenu(show: Boolean) = _state.update { it.copy(showMoreMenu = show, showChrome = if (show) true else it.showChrome) }
     fun showToc(show: Boolean)        = _state.update { it.copy(showTocSheet = show, showChrome = if (show) true else it.showChrome) }
@@ -1714,13 +1752,11 @@ class ReaderViewModel @Inject constructor(
 
     fun showSelectionPopup() {
         viewModelScope.launch {
-            val engineSelection = engineNavigator?.currentSelection
             val readium = navigator
                 ?.let { it as? org.readium.r2.navigator.SelectableNavigator }
                 ?.currentSelection()
-            val readiumSelection = readium?.locator
-            val locator = engineSelection ?: readiumSelection?.let { enrichReadiumSelectionLocator(it) }
-            val bounds = engineNavigator?.currentSelectionBounds ?: readium?.rect?.let { rect ->
+            val locator = readium?.locator?.let { enrichReadiumSelectionLocator(it) }
+            val bounds = readium?.rect?.let { rect ->
                 val origin = IntArray(2).also { navigator?.view?.getLocationInWindow(it) }[1]
                 ReaderSelectionBounds(top = origin + rect.top, bottom = origin + rect.bottom)
             }
@@ -1873,7 +1909,6 @@ class ReaderViewModel @Inject constructor(
 
     fun showTtsSheet(show: Boolean) {
         _state.update { it.copy(showTtsSheet = show, showChrome = if (show) true else it.showChrome) }
-        keepChromeAlive()
     }
 
     fun selectTtsVoice(name: String, persist: Boolean = true) {
@@ -1980,7 +2015,9 @@ class ReaderViewModel @Inject constructor(
     }
 
     private fun applyNarrator(pack: NarratorPack?, voice: String?) {
+        val previous = speechEngineKey()
         _state.update { it.copy(ttsNarratorPack = pack, ttsNarratorVoice = voice) }
+        restoreEngineSpeed(previous, speechEngineKey())
         ttsPlayback.maxInputLength = if (pack == null) SYSTEM_SPEECH_INPUT_LENGTH else NARRATOR_INPUT_LENGTH
         narratorSpeaker.invalidate()
         val ready = speechReady()
@@ -1988,6 +2025,39 @@ class ReaderViewModel @Inject constructor(
         ttsPlayback.setReady(ready)
         ttsPlayback.restart()
     }
+
+    private fun speechEngineKey(): String = _state.value.ttsNarratorPack?.name ?: SYSTEM_SPEECH_ENGINE
+
+    private fun restoreEngineSpeed(from: String, to: String) {
+        if (from == to) return
+        val current = _state.value.prefs.ttsSpeed
+        viewModelScope.launch {
+            val stored = editReadBack { it.rememberingSpeed(from, current) }?.speed(to) ?: return@launch
+            if (speechEngineKey() == to && stored != _state.value.prefs.ttsSpeed) {
+                updatePreferences(_state.value.prefs.copy(ttsSpeed = stored))
+            }
+        }
+    }
+
+    private suspend fun editReadBack(transform: (ReadBackTuning) -> ReadBackTuning): ReadBackTuning? =
+        try {
+            pronunciationStore.editReadBack(transform)
+        } catch (_: java.io.IOException) {
+            postTransientMessage("Enve couldn't save read back settings on this device.")
+            null
+        }
+
+    private fun saveReadBack(transform: (ReadBackTuning) -> ReadBackTuning) {
+        viewModelScope.launch { editReadBack(transform) }
+    }
+
+    fun setSentencePause(ms: Int) = saveReadBack { it.copy(sentencePauseMs = ms) }
+
+    fun setEllipsisPause(ms: Int) = saveReadBack { it.copy(ellipsisPauseMs = ms) }
+
+    fun setPreservesPitch(enabled: Boolean) = saveReadBack { it.copy(preservesPitch = enabled) }
+
+    fun setNarratorBuffer(chunks: Int) = saveReadBack { it.copy(narratorBuffer = chunks) }
 
     private fun setNarratorPackState(pack: NarratorPack, packState: ReaderNarratorPackState) {
         _state.update { it.copy(ttsNarratorPacks = it.ttsNarratorPacks + (pack to packState)) }
@@ -2033,7 +2103,20 @@ class ReaderViewModel @Inject constructor(
         noteTtsInteraction()
     }
 
+    fun listenFromSpeech() {
+        if (!_state.value.liveReadAlongAvailable) return
+        val anchor = ttsPlayback.narrationAnchor()
+        if (anchor == null) {
+            postTransientMessage("Play a passage before switching to the audiobook.")
+            return
+        }
+        ttsPlayback.pause()
+        showTtsSheet(false)
+        listenFromHere(anchor)
+    }
+
     fun pauseTts() = ttsPlayback.pause()
+    fun setTtsSleep(sleep: ReadBackSleep?) { ttsPlayback.setSleep(sleep); noteTtsInteraction() }
     fun previousTtsParagraph() { ttsPlayback.previous(); noteTtsInteraction() }
     fun nextTtsParagraph() { ttsPlayback.next(); noteTtsInteraction() }
 
@@ -2048,25 +2131,17 @@ class ReaderViewModel @Inject constructor(
             val speech = content ?: run {
                 val anchor = readBackAnchor()
                     ?: error("No visible text anchor")
-                val pub = publication ?: ttsPublication ?: run {
-                    val file = ttsBookFile ?: error("Reader is still loading")
-                    val asset = readium.assetRetriever.retrieve(file).getOrElse { error("Cannot read this format") }
-                    readium.publicationOpener.open(asset, allowUserInteraction = false)
-                        .getOrElse { error("Cannot extract this format") }
-                        .also { ttsPublication = it }
-                }
-                EbookTTSContent(pub, anchor).also { content = it }
+                EbookTTSContent(readablePublication(), anchor).also { content = it }
             }
             withContext(Dispatchers.Default) { speech.next() }
         }
     }
 
     suspend fun readBackAnchor(): Locator? {
-        val engine = engineNavigator
         val nav = navigator
         return kotlinx.coroutines.withTimeoutOrNull(5_000) {
-            while (engineNavigator === engine && navigator === nav) {
-                val anchor = engine?.readingAnchor() ?: nav?.let { firstVisibleTextLocator(it) }
+            while (navigator === nav) {
+                val anchor = nav?.let { firstVisibleTextLocator(it) }
                 if (!anchor?.text?.highlight.isNullOrBlank()) return@withTimeoutOrNull anchor
                 delay(50)
             }
@@ -2093,14 +2168,108 @@ class ReaderViewModel @Inject constructor(
         ttsPlayback.stop()
     }
 
+    fun showPronunciations(show: Boolean) {
+        pronunciations.showSheet(show)
+        if (show) _state.update { it.copy(showMoreMenu = false, showTtsSheet = false) }
+    }
+
+    suspend fun savePronunciation(scope: PronunciationScope, rule: PronunciationRule): Boolean =
+        pronunciations.save(scope, rule)
+
+    suspend fun deletePronunciation(scope: PronunciationScope, id: String): Boolean =
+        pronunciations.delete(scope, id)
+
+    fun setBookPronunciationsEnabled(enabled: Boolean) = pronunciations.setBookEnabled(enabled)
+
+    fun setPronunciationEnabled(id: String, enabled: Boolean) = pronunciations.setRuleEnabled(id, enabled)
+
+    fun clearPronunciationError() = pronunciations.clearError()
+
+    fun findPronunciationNames() = pronunciations.findNames { readablePublication() }
+
+    fun previewVoice() = previewPronunciation(VOICE_SAMPLE)
+
+    fun previewPronunciation(text: String) {
+        if (text.isBlank() || !canStartSpeech()) return
+        if (_state.value.liveReadAlongActive) stopLiveReadAlong()
+        if (_state.value.readAlongActive) stopReadAlongMode()
+        if (audioPlaybackManager.state.value.isPlaying) audioPlaybackManager.togglePlayPause()
+        var pending = true
+        ttsPlayback.start {
+            if (pending) {
+                pending = false
+                EbookTTSParagraph(text.trim(), literal = true)
+            } else null
+        }
+    }
+
+    fun showLibrarySearch() {
+        _state.update { it.copy(showSearchSheet = false, showMoreMenu = false) }
+        readerSearch.dismiss()
+        if (librarySearch.open(_state.value.search.query)) {
+            librarySearch.run(bookKey, currentLibrarySearchPlace())
+        }
+    }
+
+    fun closeLibrarySearch() = librarySearch.close()
+
+    fun updateLibrarySearchQuery(query: String) = librarySearch.updateQuery(query)
+
+    fun updateLibrarySearchHideUnread(hideUnread: Boolean) = librarySearch.updateHideUnread(hideUnread)
+
+    fun rememberLibrarySearchHit(hitKey: String, book: Book) = librarySearch.rememberOpenedHit(hitKey, !isCurrentBook(book))
+
+    fun rememberLibrarySearchScroll(index: Int, offset: Int) = librarySearch.rememberScroll(index, offset)
+
+    fun runLibrarySearch() = librarySearch.run(bookKey, currentLibrarySearchPlace())
+
+    fun cancelLibrarySearch() = librarySearch.cancel()
+
+    fun isCurrentBook(book: Book): Boolean =
+        offlineDownloadKey(book.source, book.connectionId, book.id) == bookKey
+
+    private fun currentLibrarySearchPlace(): EbookSavedPlace? =
+        captureSearchReadingPosition()?.let { position ->
+            EbookSavedPlace(
+                href = position.href,
+                progression = position.progression,
+                totalProgression = position.totalProgression,
+                sectionTitle = position.sectionTitle,
+            )
+        }
+
+    fun showCopyText() {
+        _state.update { it.copy(showMoreMenu = false) }
+        textCopy.open()
+    }
+
+    fun closeCopyText() = textCopy.close()
+
+    fun copyBookText() = textCopy.copyBook()
+
+    fun copyChapterText(first: Int, last: Int) = textCopy.copyChapters(first, last)
+
+    private suspend fun readablePublication(): Publication = publication ?: publicationOpenLock.withLock {
+        ttsPublication ?: run {
+            val file = ttsBookFile ?: publicationFile ?: error("Reader is still loading")
+            val asset = readium.assetRetriever.retrieve(file).getOrElse { error("Cannot read this format") }
+            readium.publicationOpener.open(asset, allowUserInteraction = false)
+                .getOrElse {
+                    asset.close()
+                    error("Cannot extract this format")
+                }
+                .also { ttsPublication = it }
+        }
+    }
+
     fun resumeLiveReadAlongFollowing() {
+        handoffOwnsSession = false
+        clearLinkedHandoff()
         liveReadAlongSentence = null
-        keepChromeAlive()
         _state.update { it.copy(liveReadAlongFollowing = true) }
     }
 
     fun retryLiveReadAlong() {
-        keepChromeAlive()
         passageAlignment.retryPreparation()
     }
 
@@ -2108,12 +2277,74 @@ class ReaderViewModel @Inject constructor(
         listenFromHere(_state.value.pendingSelection ?: return)
     }
 
-    fun listenFromHere(selection: Locator? = null) {
+    fun listenFromHere(selection: Locator? = null) = handOffToAudio(selection, previewOnly = false)
+
+    fun previewListenFromHere(selection: Locator? = null) = handOffToAudio(selection, previewOnly = true)
+
+    fun confirmLinkedHandoff() {
+        val preview = _linkedHandoff.value ?: return
+        if (!_state.value.liveReadAlongActive) return
+        handoffOwnsSession = false
+        clearLinkedHandoff()
+        val generation = liveReadAlongGeneration
+        liveReadAlongHandoffJob?.cancel()
+        liveReadAlongHandoffJob = viewModelScope.launch { seekLinkedAudio(preview.positionMs, generation) }
+    }
+
+    fun dismissLinkedHandoff() {
+        if (_linkedHandoff.value == null) return
+        clearLinkedHandoff()
+        if (handoffOwnsSession) stopLiveReadAlong()
+    }
+
+    private fun clearLinkedHandoff() {
+        if (_linkedHandoff.value == null) return
+        _linkedHandoff.value = null
+        val nav = navigator as? DecorableNavigator ?: return
+        viewModelScope.launch { nav.applyDecorations(emptyList(), LINKED_HANDOFF_DECORATION_GROUP) }
+    }
+
+    private fun showLinkedHandoff(preview: LinkedHandoffPreview, mapping: com.enve.app.storyalign.PassageMapping?) {
+        _state.update { it.copy(liveReadAlongFollowing = false) }
+        _linkedHandoff.value = preview
+        val target = mapping?.let(::passageLocator) ?: return
+        val nav = navigator as? DecorableNavigator ?: return
+        val p = _state.value.prefs
+        val tint = parseHexColor(annotationRenderColorHex(p.readAloudHighlightHex, einkManager.einkActive, p.theme))?.toArgb()
+            ?: 0xFFFFF59D.toInt()
+        val decoration = Decoration(LINKED_HANDOFF_DECORATION_ID, target, Decoration.Style.Underline(tint = tint, isActive = true))
+        viewModelScope.launch { nav.applyDecorations(listOf(decoration), LINKED_HANDOFF_DECORATION_GROUP) }
+    }
+
+    private suspend fun seekLinkedAudio(target: Long, generation: Int) {
+        playbackFacade.seekTo(target)
+        if (!audioPlaybackManager.state.value.isPlaying) playbackFacade.togglePlayPause()
+        kotlinx.coroutines.withTimeoutOrNull(2_000) {
+            audioPlaybackManager.state.first { kotlin.math.abs(it.currentPositionMs - target) < 1_500 }
+        }
+        if (generation != liveReadAlongGeneration) return
+        liveReadAlongSentence = null
+        _state.update { it.copy(liveReadAlongFollowing = true) }
+    }
+
+    private fun passageLocator(mapping: com.enve.app.storyalign.PassageMapping): Locator? {
+        val href = parsePublicationHref(mapping.href) ?: return null
+        val link = publication?.linkWithHref(href) ?: return null
+        val base = publication?.locatorFromLink(link) ?: return null
+        return base.copy(
+            locations = base.locations.copy(progression = mapping.progression),
+            text = Locator.Text(highlight = mapping.text,
+                before = mapping.before.takeLast(120).takeIf(String::isNotEmpty),
+                after = mapping.after.take(120).takeIf(String::isNotEmpty)),
+        )
+    }
+
+    private fun handOffToAudio(selection: Locator?, previewOnly: Boolean) {
         val books = liveReadAlongBooks ?: return
         val audiobook = books.second
         val nav = navigator ?: return
         if (publicationFile == null) return
-        keepChromeAlive()
+        clearLinkedHandoff()
         liveReadAlongHandoffJob?.cancel()
         liveReadAlongHandoffJob = viewModelScope.launch {
             val anchor = selection ?: firstVisibleTextLocator(nav)
@@ -2121,12 +2352,15 @@ class ReaderViewModel @Inject constructor(
             val quote = anchor?.text?.highlight?.takeIf(String::isNotBlank)
             if (anchor == null || quote == null) {
                 postTransientMessage("Enve couldn't read the text on this page.")
+                if (handoffOwnsSession) stopLiveReadAlong()
                 return@launch
             }
-            val starting = !_state.value.liveReadAlongActive
             _state.update { it.copy(liveReadAlongFinding = true, liveReadAlongStatus = "Finding this passage in the audiobook…", showChrome = true) }
             try {
-                if (starting) startLiveReadAlong(holdPlayback = true)
+                if (!_state.value.liveReadAlongActive) {
+                    startLiveReadAlong(holdPlayback = true)
+                    handoffOwnsSession = true
+                }
                 val generation = liveReadAlongGeneration
                 val search = async {
                     passageAlignment.findListeningPosition(books.first, audiobook, anchor.href.toString(), quote,
@@ -2140,29 +2374,33 @@ class ReaderViewModel @Inject constructor(
                 search.cancel()
                 ended.cancel()
                 if (liveReadAlongGeneration != generation || liveReadAlongBooks != books || navigator !== nav) return@launch
-                when (resolution) {
-                    null -> return@launch
-                    is com.enve.app.storyalign.PassageTextResolution.Matched -> {
-                        val target = (resolution.seekSeconds * 1000).toLong()
-                        playbackFacade.seekTo(target)
-                        if (!audioPlaybackManager.state.value.isPlaying) playbackFacade.togglePlayPause()
-                        kotlinx.coroutines.withTimeoutOrNull(2_000) {
-                            audioPlaybackManager.state.first { kotlin.math.abs(it.currentPositionMs - target) < 1_500 }
-                        }
-                        liveReadAlongSentence = null
-                        _state.update { it.copy(liveReadAlongFollowing = true) }
-                        return@launch
-                    }
-                    is com.enve.app.storyalign.PassageTextResolution.NotSpoken ->
-                        postTransientMessage("This text has no corresponding narration.")
-                    com.enve.app.storyalign.PassageTextResolution.Ambiguous ->
-                        postTransientMessage("This text appears more than once nearby. Select a few more words to start there.")
-                    is com.enve.app.storyalign.PassageTextResolution.Unprepared -> postTransientMessage(
-                        if (resolution.sentence == null) "Enve couldn't find this text in the linked book."
-                        else "Enve couldn't find a reliable audio match for this passage.",
-                    )
+                if (resolution == null) return@launch
+                val ebookChapter = anchor.title?.takeIf(String::isNotBlank) ?: _state.value.currentSection
+                val preview = when (resolution) {
+                    is com.enve.app.storyalign.PassageTextResolution.Matched ->
+                        LinkedAudioHandoff.passage(resolution.seekSeconds, resolution.mapping.text, audiobook.chapters)
+                    is com.enve.app.storyalign.PassageTextResolution.NotSpoken,
+                    is com.enve.app.storyalign.PassageTextResolution.Unprepared ->
+                        LinkedAudioHandoff.chapterStart(ebookChapter, audiobook.chapters)
+                    com.enve.app.storyalign.PassageTextResolution.Ambiguous -> null
                 }
-                if (starting) stopLiveReadAlong()
+                when {
+                    preview == null -> {
+                        postTransientMessage(when (resolution) {
+                            is com.enve.app.storyalign.PassageTextResolution.NotSpoken -> "This text has no corresponding narration."
+                            is com.enve.app.storyalign.PassageTextResolution.Unprepared ->
+                                if (resolution.sentence == null) "Enve couldn't find this text in the linked book."
+                                else "Enve couldn't find a reliable audio match for this passage."
+                            else -> "This text appears more than once nearby. Select a few more words to start there."
+                        })
+                        if (handoffOwnsSession) stopLiveReadAlong()
+                    }
+                    !previewOnly && resolution is com.enve.app.storyalign.PassageTextResolution.Matched -> {
+                        handoffOwnsSession = false
+                        seekLinkedAudio(preview.positionMs, generation)
+                    }
+                    else -> showLinkedHandoff(preview, (resolution as? com.enve.app.storyalign.PassageTextResolution.Matched)?.mapping)
+                }
             } finally {
                 if (liveReadAlongHandoffJob === coroutineContext[Job]) _state.update { it.copy(liveReadAlongFinding = false) }
             }
@@ -2194,10 +2432,6 @@ class ReaderViewModel @Inject constructor(
     private suspend fun applySpeechHighlight(spoken: Locator?) {
         val prefs = _state.value.prefs
         val target = spoken?.takeIf { prefs.readAloudHighlight }
-        engineNavigator?.let {
-            it.applySpeechHighlight(target, prefs.readAloudHighlightHex)
-            return
-        }
         val nav = navigator ?: return
         val decoration = target?.let {
             Decoration(
@@ -2284,15 +2518,7 @@ class ReaderViewModel @Inject constructor(
                             return@update
                         }
                         applyLiveReadAlongWord(mapping, null)
-                        val href = parsePublicationHref(mapping.href) ?: return@update
-                        val link = publication?.linkWithHref(href) ?: return@update
-                        val base = publication?.locatorFromLink(link) ?: return@update
-                        val locator = base.copy(
-                            locations = base.locations.copy(progression = mapping.progression),
-                            text = Locator.Text(highlight = mapping.text,
-                                before = mapping.before.takeLast(120).takeIf(String::isNotEmpty),
-                                after = mapping.after.take(120).takeIf(String::isNotEmpty)),
-                        )
+                        val locator = passageLocator(mapping) ?: return@update
                         readiumUserInteractionPending = false
                         audioIsNavigating = true
                         try {
@@ -2300,7 +2526,7 @@ class ReaderViewModel @Inject constructor(
                             readerMovedSinceOpen = true
                             if (!nav.go(locator, animated = false)) return@update
                             val reached = kotlinx.coroutines.withTimeoutOrNull(10_000) {
-                                nav.currentLocator.first { it.href.isEquivalent(base.href) }
+                                nav.currentLocator.first { it.href.isEquivalent(locator.href) }
                                 nav.evaluateJavascript("true")
                                 true
                             } == true
@@ -2328,6 +2554,8 @@ class ReaderViewModel @Inject constructor(
                 if (generation == liveReadAlongGeneration) {
                     _state.update { it.copy(liveReadAlongActive = false, liveReadAlongPlaying = false, liveReadAlongPreparing = false, liveReadAlongRetryable = false) }
                     clearReadAlongHighlight()
+                    handoffOwnsSession = false
+                    clearLinkedHandoff()
                 }
             }
         }
@@ -2342,11 +2570,13 @@ class ReaderViewModel @Inject constructor(
         audioIsNavigating = false
         _state.update { it.copy(liveReadAlongActive = false, liveReadAlongPlaying = false, liveReadAlongPreparing = false, liveReadAlongRetryable = false) }
         clearReadAlongHighlight()
+        handoffOwnsSession = false
+        clearLinkedHandoff()
     }
 
     fun toggleReadAlongPlayback() {
         if (!_state.value.readAlongSupported && _state.value.liveReadAlongAvailable) {
-            keepChromeAlive()
+            handoffOwnsSession = false
             if (_state.value.liveReadAlongActive) playbackFacade.togglePlayPause() else startLiveReadAlong()
             return
         }
@@ -2366,7 +2596,7 @@ class ReaderViewModel @Inject constructor(
             readAlongPageFlipJob?.cancel()
             readAlongPageFlipJob = null
             engine.pause()
-            if (bookSource == BookSource.BOOKORBIT) latestReadAloudLocator?.let(::scheduleSync)
+            if (bookSource.usesLibraryApi) latestReadAloudLocator?.let(::scheduleSync)
         } else {
             _state.update { it.copy(readAlongPreparing = true) }
             engine.resume()
@@ -2428,7 +2658,7 @@ class ReaderViewModel @Inject constructor(
             }
             val nav = navigator
             prepareStorytellerReadAloudTimeline(engine)
-            if (bookSource == BookSource.BOOKORBIT && bookOrbitTimeline == null) {
+            if (bookSource.usesLibraryApi && bookOrbitTimeline == null) {
                 val file = publicationFile
                 bookOrbitTimeline = withContext(Dispatchers.IO) {
                     try {
@@ -2520,7 +2750,7 @@ class ReaderViewModel @Inject constructor(
         submitCurrentReadAloudCheckpoint()
         mediaOverlayEngine?.stop(clearPlaybackQueue = true)
         handleReadAlongStopped(clearHighlight = true)
-        if (bookSource == BookSource.BOOKORBIT) {
+        if (bookSource.usesLibraryApi) {
             val locator = latestReadAloudLocator ?: return
             val json = latestReadAloudLocatorJson
             viewModelScope.launch { runProgressPush { pushProgress(locator, json, readAlongActive = true) } }
@@ -2820,7 +3050,7 @@ class ReaderViewModel @Inject constructor(
         latestReadAloudLocator = locator
         val audioPositionMs = engine.currentAbsoluteAudioPositionMs()
         if (audioPositionMs != null) narrationStore.recordNarration(narrationKey(), audioPositionMs / 1000.0)
-        val currentTimeSec = if (bookSource == BookSource.BOOKORBIT) -1L else ((audioPositionMs ?: return) / 1000L).coerceAtLeast(0L)
+        val currentTimeSec = if (bookSource.usesLibraryApi) -1L else ((audioPositionMs ?: return) / 1000L).coerceAtLeast(0L)
         val raw = locator.toJSONOrNull() ?: return
         val narration = bookOrbitTimeline?.let { (epubPackage, timeline) ->
             val href = locator.href.toString()
@@ -3115,7 +3345,7 @@ class ReaderViewModel @Inject constructor(
 
     fun preserveReadiumPositionAcross(viewportChange: () -> Unit) {
         val nav = navigator
-        if (nav == null || engineNavigator != null || (!readiumRestoreConfirmed && epubCheckpointLease != null) ||
+        if (nav == null || (!readiumRestoreConfirmed && epubCheckpointLease != null) ||
             (_state.value.liveReadAlongActive && _state.value.liveReadAlongFollowing)) {
             viewportChange()
             return
@@ -3235,7 +3465,47 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun noteInternalLinkJump(returnLocator: Locator) {
+        rememberPlace(null, leaving = returnLocator, offerUndo = false)
         _state.update { it.copy(linkReturnLocator = returnLocator) }
+    }
+
+    fun showRecentPlaces(show: Boolean) {
+        recentPlaces.showSheet(show)
+        if (show) _state.update { it.copy(showMoreMenu = false) }
+    }
+
+    fun goToRecentPlace(place: ReaderPlace) {
+        recentPlaces.showSheet(false)
+        recentPlaces.dismissUndo()
+        val locator = place.locator() ?: return
+        rememberPlace(place.progression, offerUndo = false)
+        readingSpeedTracker.pause()
+        val nav = navigator ?: return
+        viewModelScope.launch {
+            beginReadiumUserNavigation()
+            if (!nav.go(locator, animated = false)) readiumUserInteractionPending = false
+        }
+    }
+
+    fun undoJump() {
+        recentPlaces.consumeUndo()?.let(::goToRecentPlace)
+    }
+
+    fun dismissJumpUndo() = recentPlaces.dismissUndo()
+
+    private fun rememberPlace(
+        destination: Double?,
+        leaving: Locator? = navigator?.currentLocator?.value,
+        offerUndo: Boolean = true,
+    ) {
+        if (!openRestoreSettled) return
+        recentPlaces.remember(
+            leaving = leaving,
+            progression = leaving?.locations?.totalProgression ?: currentReadingProgress(),
+            label = _state.value.currentSection,
+            destination = destination,
+            offerUndo = offerUndo,
+        )
     }
 
     fun returnFromInternalLink() {
@@ -3268,7 +3538,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun noteReadiumUserInteraction() {
-        if (navigator != null && engineNavigator == null) {
+        if (navigator != null) {
             readiumUserInteractionPending = true
             readerMovedSinceOpen = true
         }
@@ -3285,25 +3555,7 @@ class ReaderViewModel @Inject constructor(
             providerFileId = lease.providerFileId,
             writerEpoch = lease.writerEpoch,
             observedAt = snapshot.updatedAt ?: 0L,
-            engine = engineNavigator?.kind ?: ReaderEngineKind.READIUM,
         )
-    }
-
-    fun goToLateFoliateCheckpoint(checkpoint: EpubBridgeCheckpoint): Boolean {
-        val nav = engineNavigator ?: return false
-        checkpoint.epubCfi?.let {
-            nav.goToCfi(it)
-            return true
-        }
-        EpubBridgeCheckpointCodec.toReadiumLocatorJson(checkpoint)
-            ?.let { runCatching { Locator.fromJSON(org.json.JSONObject(it)) }.getOrNull() }
-            ?.let {
-                nav.goToLocator(it)
-                return true
-            }
-        val progression = checkpoint.totalProgression ?: return false
-        nav.goToProgress(progression.toFloat())
-        return true
     }
 
     fun goToLateReadiumLocator(locator: Locator, checkpoint: EpubBridgeCheckpoint): Boolean {
@@ -3362,17 +3614,37 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    fun foliatePreferences(prefs: ReaderPreferences = _state.value.prefs): ReaderPreferences =
-        prefs.copy(animatedPageTurns = prefs.animatedPageTurns && !einkSingleColumnActive)
-
     private val readiumTurnsAnimated: Boolean
         get() = _state.value.prefs.animatedPageTurns && !einkSingleColumnActive
 
-    fun pageForward() {
-        engineNavigator?.let {
-            it.goForward()
-            return
+    internal val bilingualSourceLanguage: String?
+        get() = (publication ?: ttsPublication)?.metadata?.languages?.firstOrNull()
+
+    internal suspend fun bilingualPage(forward: Boolean? = null): BilingualPage? {
+        val nav = navigator
+        fun location() = nav?.currentLocator?.value
+        suspend fun read(): String? {
+            val result = nav?.evaluateJavascript(ReadiumPassage.script) ?: return null
+            return if (result == "\"\"") "" else decodeJavaScriptStringResult(result)
         }
+        val before = location()
+        val original = read()
+        if (forward == null) return original?.let { BilingualPage.from(it, bilingualSourceLanguage) }
+        if (forward) pageForward() else pageBackward()
+        var last: String? = null
+        repeat(28) { attempt ->
+            delay(90)
+            if (nav !== navigator) return null
+            val text = read() ?: return@repeat
+            if (text == last && (text != original || attempt >= 6 && before != location())) {
+                return BilingualPage.from(text, bilingualSourceLanguage)
+            }
+            last = text
+        }
+        return null
+    }
+
+    fun pageForward() {
         viewModelScope.launch {
             navigator?.let {
                 beginReadiumUserNavigation()
@@ -3386,10 +3658,6 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun pageBackward() {
-        engineNavigator?.let {
-            it.goBackward()
-            return
-        }
         viewModelScope.launch {
             navigator?.let {
                 beginReadiumUserNavigation()
@@ -3411,22 +3679,18 @@ class ReaderViewModel @Inject constructor(
             })();
         """.trimIndent()) == "true"
 
-    fun seekToProgress(fraction: Float) {
+    fun seekToProgress(fraction: Float, animate: Boolean = false) {
         readingSpeedTracker.pause()
         val f = fraction.coerceIn(0f, 1f)
-        engineNavigator?.let {
-            it.goToProgress(f)
-            return
-        }
+        rememberPlace(f.toDouble())
         viewModelScope.launch {
             if (positions.isNotEmpty()) {
                 val idx = (f * positions.size).toInt().coerceIn(0, positions.size - 1)
                 navigator?.let {
                     beginReadiumUserNavigation()
-                    if (!it.go(positions[idx])) readiumUserInteractionPending = false
+                    if (!landAt(it, idx, animate)) readiumUserInteractionPending = false
                 }
             } else {
-
                 val pub = publication ?: return@launch
                 val order = pub.readingOrder
                 if (order.isEmpty()) return@launch
@@ -3439,8 +3703,38 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    private suspend fun landAt(nav: EpubNavigatorFragment, index: Int, animate: Boolean): Boolean {
+        val target = positions[index]
+        if (!animate) return nav.go(target)
+        if (_state.value.prefs.scroll) return glideTo(nav, target) || nav.go(target)
+        val from = lastLocator?.locations?.totalProgression?.let { (it * positions.size).toInt() }
+        return nav.go(target, animated = from != null && abs(index - from) <= 1)
+    }
+
+    private suspend fun glideTo(nav: EpubNavigatorFragment, target: Locator): Boolean {
+        val progression = target.locations.progression ?: return false
+        val here = normalizePublicationHref(nav.currentLocator.value.href.toString())
+        if (here == null || here != normalizePublicationHref(target.href.toString())) return false
+        return nav.evaluateJavascript("""
+            (function() {
+                const page = document.scrollingElement;
+                window.scrollTo({ top: page.scrollHeight * $progression, behavior: 'smooth' });
+                return true;
+            })();
+        """.trimIndent()) == "true"
+    }
+
+    suspend fun stripExcerpt(fraction: Float): String? {
+        val pub = publication ?: return null
+        val index = (fraction.coerceIn(0f, 1f) * positions.size).toInt().coerceAtMost(positions.lastIndex)
+        val target = positions.getOrNull(index) ?: return null
+        val link = pub.linkWithHref(target.href) ?: return null
+        return stripExcerpts.excerpt(pub, target.href.toString(), target.locations.progression ?: 0.0) {
+            readResourceText(pub, link)
+        }
+    }
+
     fun clearSelection() {
-        engineNavigator?.clearSelection()
         navigator?.clearSelection()
         clearSelectionState()
     }
@@ -3456,6 +3750,18 @@ class ReaderViewModel @Inject constructor(
             )
         }
         if (resumeFollowing) followCurrentReadAlongClip()
+    }
+
+    private suspend fun libraryAnnotationAnchors(locator: Locator): LocatorAnchors {
+        val anchors = LocatorAnchors.fromReadium(locator)
+        if (bookSource != BookSource.ENVE_LIBRARY) return anchors
+        if (anchors.cfi?.let { EpubBridgeCheckpointCodec.isFullEpubCfi("epubcfi($it)") } == true) return anchors
+        val file = publicationFile ?: return anchors
+        val json = locator.toJSON().toString()
+        val cfi = withContext(Dispatchers.IO) {
+            try { EpubCfi.providerCfi(json, file) } catch (_: IOException) { null }
+        }
+        return anchors.copy(cfi = cfi?.removePrefix("epubcfi(")?.removeSuffix(")"))
     }
 
     fun addAnnotation(
@@ -3479,7 +3785,7 @@ class ReaderViewModel @Inject constructor(
                 selectedText = selectedText,
                 note = note,
                 chapterId = state.value.currentSection.takeIf { it.isNotBlank() },
-                anchors = LocatorAnchors.fromReadium(locator),
+                anchors = libraryAnnotationAnchors(locator),
                 providerSource = bookSource.name.lowercase(),
             )
             clearSelection()
@@ -3490,8 +3796,13 @@ class ReaderViewModel @Inject constructor(
         val locator = state.value.pendingSelection ?: return
         val term = state.value.selectionText.trim()
         if (term.isBlank()) return
+        explainJob?.cancel()
         val request = ReaderDefinition(
             id = ++definitionRequest,
+            language = publication?.metadata?.languages?.firstOrNull(),
+            sentence = com.enve.core.data.vocab.SentenceExtractor.enclosingSentence(
+                locator.text.before.orEmpty(), term, locator.text.after.orEmpty(),
+            ),
             term = term,
             locator = locator,
             chapterTitle = state.value.currentSection.takeIf { it.isNotBlank() },
@@ -3499,43 +3810,136 @@ class ReaderViewModel @Inject constructor(
         clearSelection()
         _state.update { it.copy(definition = request) }
         viewModelScope.launch {
-            val entryId = if (prefs.vocabAutoLogLookups.first()) saveVocab(request) else null
+            val entryId = if (prefs.vocabAutoLogLookups.first()) {
+                try {
+                    saveVocab(request)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    updateDefinitionState(request.id) { it.copy(saveError = true) }
+                    null
+                }
+            } else null
             val text = try {
-                definitionLookup.definition(term)
+                if (prefs.vocabOfflineOnly.first()) definitionLookup.offlineDefinition(term)
+                else definitionLookup.readerDefinition(term, request.language)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
-            if (entryId != null && !text.isNullOrBlank()) vocabRepo.updateDefinition(entryId, text)
-            updateDefinitionState(request.id) { it.copy(text = text, loading = false) }
+            if (entryId != null && !text.isNullOrBlank()) vocabRepo.updateDefinition(entryId, text, onlyIfMissing = true)
+            val likelyMeaning = withContext(Dispatchers.Default) {
+                com.enve.app.data.vocab.ContextualDefinition.suggest(term, request.sentence, text)
+            }
+            updateDefinitionState(request.id) { it.copy(text = text, likelyMeaning = likelyMeaning, loading = false) }
         }
     }
 
-    fun saveDefinedWord() {
-        val definition = state.value.definition?.takeUnless { it.saved } ?: return
-        viewModelScope.launch { saveVocab(definition) }
+    fun saveDefinedWord() = persistDefinition(null)
+
+    fun keepDefinition(gloss: String) = persistDefinition(gloss)
+
+    private fun persistDefinition(gloss: String?) {
+        val definition = state.value.definition ?: return
+        if (definition.saving || definition.loading || (definition.savedEntryId != null && gloss == null)) return
+        updateDefinitionState(definition.id) { it.copy(saving = true, saveError = false) }
+        viewModelScope.launch {
+            try {
+                val entryId = definition.savedEntryId
+                val stored = if (entryId == null) {
+                    saveVocab(definition, snapshot = gloss ?: definition.text)
+                    true
+                } else {
+                    vocabRepo.updateDefinition(entryId, gloss)
+                }
+                updateDefinitionState(definition.id) {
+                    it.copy(keptDefinition = if (stored) gloss else it.keptDefinition, saveError = !stored)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                updateDefinitionState(definition.id) { it.copy(saveError = true) }
+            } finally {
+                updateDefinitionState(definition.id) { it.copy(saving = false) }
+            }
+        }
     }
 
-    fun dismissDefinition() = _state.update { it.copy(definition = null) }
+    fun explainInContext() {
+        val definition = state.value.definition ?: return
+        if (!definition.hasContextSentence || definition.explaining) return
+        explainJob?.cancel()
+        explainJob = viewModelScope.launch {
+            updateDefinitionState(definition.id) { it.copy(explaining = true, explainError = null) }
+            try {
+                val explanation = vocabExplanations.explain(
+                    term = definition.term,
+                    sentence = definition.sentence,
+                    allowRemote = !prefs.vocabOfflineOnly.first(),
+                    requestRemoteConsent = { endpoint -> requestExplainConsent(definition.id, endpoint) },
+                )
+                updateDefinitionState(definition.id) {
+                    it.copy(explaining = false, explanation = explanation.text, explanationEngine = explanation.engineTitle)
+                }
+            } catch (e: CancellationException) {
+                updateDefinitionState(definition.id) { it.copy(explaining = false) }
+                throw e
+            } catch (_: com.enve.app.data.librarian.LibrarianRemoteConsentDeclined) {
+                updateDefinitionState(definition.id) { it.copy(explaining = false) }
+            } catch (e: Exception) {
+                updateDefinitionState(definition.id) {
+                    it.copy(explaining = false, explainError = e.message ?: "Enve couldn't explain this word right now.")
+                }
+            }
+        }
+    }
 
-    private suspend fun saveVocab(definition: ReaderDefinition): String {
-        updateDefinitionState(definition.id) { it.copy(saved = true) }
+    private suspend fun requestExplainConsent(definitionId: Long, endpoint: String): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            explainConsent = decision
+            updateDefinitionState(definitionId) { it.copy(consentEndpoint = endpoint) }
+            try {
+                decision.await()
+            } finally {
+                if (explainConsent === decision) explainConsent = null
+                updateDefinitionState(definitionId) { it.copy(consentEndpoint = null) }
+            }
+        }
+
+    fun confirmExplainConsent() {
+        explainConsent?.complete(true)
+    }
+
+    fun dismissExplainConsent() {
+        explainConsent?.complete(false)
+    }
+
+    fun dismissDefinition() {
+        explainJob?.cancel()
+        explainJob = null
+        _state.update { it.copy(definition = null) }
+    }
+
+    private suspend fun saveVocab(definition: ReaderDefinition, snapshot: String? = definition.text): String {
         val locator = definition.locator
         val before = locator.text.before.orEmpty()
         val after = locator.text.after.orEmpty()
-        return vocabRepo.create(
+        val entryId = vocabRepo.create(
             bookStableId = bookId,
             word = definition.term,
-            sentence = com.enve.core.data.vocab.SentenceExtractor.enclosingSentence(before, definition.term, after),
+            sentence = definition.sentence,
             sentenceBefore = before,
             sentenceAfter = after,
             locator = locator.toJSON().toString(),
             position = locator.locations.totalProgression ?: locator.locations.progression ?: 0.0,
             chapterTitle = definition.chapterTitle,
-            sourceLanguage = null,
-            definitionSnapshot = definition.text,
+            sourceLanguage = definition.language,
+            definitionSnapshot = snapshot,
         ).id
+        updateDefinitionState(definition.id) { it.copy(savedEntryId = entryId) }
+        return entryId
     }
 
     private fun updateDefinitionState(id: Long, transform: (ReaderDefinition) -> ReaderDefinition) =
@@ -3578,8 +3982,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun addBookmark(note: String = ""): Boolean {
-        val locator = engineNavigator?.currentLocator
-            ?: navigator?.currentLocator?.value
+        val locator = navigator?.currentLocator?.value
             ?: return false
         viewModelScope.launch {
             annotationRepo.create(
@@ -3592,7 +3995,7 @@ class ReaderViewModel @Inject constructor(
                 selectedText = state.value.currentSection,
                 note = note,
                 chapterId = state.value.currentSection.takeIf { it.isNotBlank() },
-                anchors = LocatorAnchors.fromReadium(locator),
+                anchors = libraryAnnotationAnchors(locator),
                 providerSource = bookSource.name.lowercase(),
             )
         }
@@ -3600,8 +4003,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun addStandaloneNote() {
-        val locator = engineNavigator?.currentLocator
-            ?: navigator?.currentLocator?.value
+        val locator = navigator?.currentLocator?.value
             ?: return
         viewModelScope.launch {
             val row = annotationRepo.create(
@@ -3614,7 +4016,7 @@ class ReaderViewModel @Inject constructor(
                 selectedText = "",
                 note = "",
                 chapterId = state.value.currentSection.takeIf { it.isNotBlank() },
-                anchors = LocatorAnchors.fromReadium(locator),
+                anchors = libraryAnnotationAnchors(locator),
                 providerSource = bookSource.name.lowercase(),
             )
             _state.update { it.copy(activeDecorationAnnotation = row, showChrome = true) }
@@ -3624,18 +4026,17 @@ class ReaderViewModel @Inject constructor(
     suspend fun cachedReaderProgress(): CachedReaderProgress? {
         val dao = db?.bookCacheDao() ?: return null
         val cached = dao.getByIdAndConnection(bookId, bookConnectionId) ?: return null
-        val progress = cached.epubProgress ?: cached.readProgress
         return CachedReaderProgress(
-            progress = progress,
+            progress = cached.readerPercentage,
             locator = cached.epubLocator,
             currentTimeSec = cached.currentTime,
-            updatedAt = cached.lastReadTime,
+            updatedAt = cached.readerUpdatedAt,
+            separateListeningPosition = cached.hasSeparateListeningPosition,
         )
     }
 
     fun currentReadingProgress(): Double {
         val locatorProgress = lastLocator?.locations?.totalProgression
-            ?: engineNavigator?.currentLocator?.locations?.totalProgression
             ?: navigator?.currentLocator?.value?.locations?.totalProgression
         return locatorProgress
             ?: (_state.value.progressPct.toDouble() / 100.0)
@@ -3643,37 +4044,7 @@ class ReaderViewModel @Inject constructor(
 
     fun seekToAnnotation(a: ReaderAnnotation) {
         readingSpeedTracker.pause()
-        engineNavigator?.let { engine ->
-            viewModelScope.launch {
-                val saved = a.locatorJson
-                    ?.let { runCatching { Locator.fromJSON(org.json.JSONObject(it)) }.getOrNull() }
-                val href = saved?.href?.toString()
-                    ?: a.locatorJson?.let { EpubBridgeCheckpointCodec.href(it) }
-                    ?.takeIf { it.isNotBlank() }
-                val cfi = a.cfi
-                    ?.let { if (it.startsWith("epubcfi(")) it else "epubcfi($it)" }
-                if (href != null && cfi != null) {
-                    val locator = Locator(
-                        href = Url(href) ?: return@launch,
-                        mediaType = MediaType.XHTML,
-                        locations = Locator.Locations(
-                            progression = a.progression,
-                            totalProgression = a.totalProgression,
-                            otherLocations = buildMap {
-                                put("cfi", cfi)
-                                a.cssSelector?.let { put("cssSelector", it) }
-                            },
-                        ),
-                    )
-                    engine.goToLocator(locator)
-                } else if (cfi != null) {
-                    engine.goToCfi(cfi)
-                } else if (saved != null) {
-                    engine.goToLocator(saved)
-                }
-            }
-            return
-        }
+        rememberPlace(a.totalProgression)
         val nav = navigator ?: return
         viewModelScope.launch {
             beginReadiumUserNavigation()
@@ -3681,6 +4052,20 @@ class ReaderViewModel @Inject constructor(
             a.locatorJson?.takeIf { it.isNotBlank() }?.let { json ->
                 runCatching { Locator.fromJSON(org.json.JSONObject(json)) }
                     .getOrNull()?.let { if (nav.go(it)) return@launch }
+            }
+
+            val file = publicationFile
+            if (bookSource == BookSource.ENVE_LIBRARY && file != null && a.cfi != null) {
+                val cfi = a.cfi.orEmpty().let { if (it.startsWith("epubcfi(")) it else "epubcfi($it)" }
+                val resolved = withContext(Dispatchers.IO) {
+                    try {
+                        EpubCfi.readiumLocatorJson(cfi, a.totalProgression ?: 0.0, file)
+                    } catch (_: IOException) {
+                        null
+                    }
+                }
+                val target = resolved?.let { runCatching { Locator.fromJSON(org.json.JSONObject(it)) }.getOrNull() }
+                if (target != null && navigator === nav && nav.go(target)) return@launch
             }
 
             val href = a.locatorJson?.let { json ->
@@ -3729,19 +4114,6 @@ class ReaderViewModel @Inject constructor(
     private fun applyDecorations() {
         val einkActive = einkManager.einkActive
         val theme = _state.value.prefs.theme
-        engineNavigator?.let {
-            val annotations = if (!einkActive) {
-                _state.value.annotations
-            } else {
-                _state.value.annotations.map { annotation ->
-                    annotation.copy(
-                        colorHex = annotationRenderColorHex(annotation.colorHex, einkActive, theme),
-                    )
-                }
-            }
-            it.applyAnnotations(annotations)
-            return
-        }
         val nav = navigator as? DecorableNavigator ?: return
         val decorations = _state.value.annotations.mapNotNull { a ->
             val locJson = a.locatorJson ?: return@mapNotNull null
@@ -3810,8 +4182,6 @@ class ReaderViewModel @Inject constructor(
 
     private fun scheduleSync(locator: Locator) = scheduleProgressPush { pushProgress(locator) }
 
-    private fun scheduleFoliateSync() = scheduleProgressPush { persistFoliateCheckpoint() }
-
     private fun scheduleReadiumCheckpointSync(nav: EpubNavigatorFragment) =
         scheduleProgressPush { persistCurrentReadiumCheckpoint(nav) }
 
@@ -3829,8 +4199,6 @@ class ReaderViewModel @Inject constructor(
         if (_state.value.readAlongActive) {
             submitCurrentReadAloudCheckpoint()
             readAloudCheckpoints.flush(bookId, bookSource, bookConnectionId)
-        } else if (engineNavigator != null) {
-            persistFoliateCheckpoint()
         } else {
             awaitStartedReadingCapture(readiumScrollEndCaptureJob)
             heldReadingPosition.invalidate()
@@ -3861,7 +4229,7 @@ class ReaderViewModel @Inject constructor(
     fun flushProgress() {
         setReadiumScrollActive(false)
         val finalCapture = readiumScrollEndCaptureJob?.takeIf {
-            engineNavigator == null && !_state.value.readAlongActive
+            !_state.value.readAlongActive
         }
         if (finalCapture == null) {
             heldReadingPosition.invalidate()
@@ -3874,20 +4242,6 @@ class ReaderViewModel @Inject constructor(
             applicationScope.launch(Dispatchers.Main.immediate) {
                 readAloudCheckpoints.flush(bookId, bookSource, bookConnectionId)
                 runProgressPush { pushProgress(locator) }
-            }
-            return
-        }
-        if (engineNavigator != null) {
-            if (foliateRestoreConfirmed && foliateCheckpointSync.hasPending) {
-                cancelScheduledProgressPush()
-                syncJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    runProgressPush {
-                        persistFoliateCheckpoint()
-                        ebookProgressSync.flush()
-                    }
-                }
-            } else {
-                applicationScope.launch { ebookProgressSync.flush() }
             }
             return
         }
@@ -3917,19 +4271,6 @@ class ReaderViewModel @Inject constructor(
     private var lastPushedPct: Float = -1f
     private var lastPushedLocatorJson: String? = null
 
-    private suspend fun persistFoliateCheckpoint() {
-        if (!foliateRestoreConfirmed || !foliateCheckpointSync.hasPending) return
-        val lease = epubCheckpointLease ?: return
-        foliateCheckpointSync.flush(
-            commit = { epubBridgeCheckpoints.commit(lease, it) },
-            onCommitted = { checkpoint, committed ->
-                latestEpubCheckpoint = if (latestEpubCheckpoint === checkpoint) committed
-                else latestEpubCheckpoint?.copy(revision = committed.revision)
-            },
-            push = ::pushCanonicalProgress,
-        )
-    }
-
     private suspend fun persistReadiumCheckpoint(
         locator: Locator,
         checkpoint: EpubBridgeCheckpoint,
@@ -3939,7 +4280,9 @@ class ReaderViewModel @Inject constructor(
         var candidate = checkpoint.copy(revision = latestEpubCheckpoint?.revision ?: checkpoint.revision)
         val file = publicationFile
         val native = candidate.nativeReadiumLocatorJson
-        if (bookSource == BookSource.BOOKORBIT && candidate.epubCfi == null && native != null && file != null) {
+        if (bookSource.usesLibraryApi && bookSource != BookSource.ENVE_LIBRARY &&
+            candidate.epubCfi == null && native != null && file != null
+        ) {
             val cfi = withContext(Dispatchers.IO) {
                 try { EpubCfi.providerCfi(native, file) } catch (_: IOException) { null }
             }
@@ -4042,7 +4385,7 @@ class ReaderViewModel @Inject constructor(
 
     private fun readerLocatorJson(json: String): String {
         val lease = epubCheckpointLease ?: return json
-        if (bookSource != BookSource.BOOKORBIT) return json
+        if (!bookSource.usesLibraryApi) return json
         return EpubBridgeCheckpointCodec.fromReadiumLocator(
             json, lease.publicationSha256, lease.providerFileId, lease.writerEpoch,
             latestEpubCheckpoint?.revision ?: 0L, System.currentTimeMillis(),
@@ -4083,13 +4426,20 @@ class ReaderViewModel @Inject constructor(
             if (tracksUnleasedPosition) unleasedReadiumPosition.confirm(json)
         }
 
-        val hasBookOrbitPosition = bookSource == BookSource.BOOKORBIT &&
-            (readAlongActive || EpubBridgeCheckpointCodec.foliateCfi(json) != null)
+        fun readiumAnchor(value: String?) = EpubBridgeCheckpointCodec.decode(value)
+            ?.takeIf { it.hasPortableAnchor }
+            ?.run { listOf(href, cssSelector, domRange, textQuote?.exact) }
+        val hasBookOrbitPosition = bookSource.usesLibraryApi && (
+            readAlongActive ||
+                EpubBridgeCheckpointCodec.foliateCfi(json) != null ||
+                (bookSource == BookSource.ENVE_LIBRARY && readiumAnchor(json) != null)
+            )
         if (progressPushesHeld || (pct < 0.005f && !hasBookOrbitPosition)) return
         val previousLocator = EpubBridgeCheckpointCodec.decode(lastPushedLocatorJson)?.nativeReadiumLocatorJson ?: lastPushedLocatorJson
-        val exactPositionMoved = if (bookSource == BookSource.BOOKORBIT) {
+        val exactPositionMoved = if (bookSource.usesLibraryApi) {
             EpubBridgeCheckpointCodec.narration(json) != EpubBridgeCheckpointCodec.narration(lastPushedLocatorJson) ||
-                EpubBridgeCheckpointCodec.foliateCfi(json) != EpubBridgeCheckpointCodec.foliateCfi(lastPushedLocatorJson)
+                EpubBridgeCheckpointCodec.foliateCfi(json) != EpubBridgeCheckpointCodec.foliateCfi(lastPushedLocatorJson) ||
+                (bookSource == BookSource.ENVE_LIBRARY && readiumAnchor(json) != readiumAnchor(lastPushedLocatorJson))
         } else readAlongActive && effectiveLocator.toJSONOrNull() != previousLocator
         if (kotlin.math.abs(pct - lastPushedPct) < 0.001f && !exactPositionMoved) return
         lastPushedPct = pct
@@ -4124,15 +4474,12 @@ class ReaderViewModel @Inject constructor(
         submitCurrentReadAloudCheckpoint()
         narrationStore.clearNarration(narrationKey())
         super.onCleared()
-        savePrefsJob?.cancel()
         syncJob?.cancel()
         readiumRestoreJob?.cancel()
         autoScrollJob?.cancel()
         readAlongSyncJob?.cancel()
         readAlongStartJob?.cancel()
         readAlongClipUiJob?.cancel()
-        engineNavigator?.close()
-        engineNavigator = null
         mediaOverlayEngine?.release()
         ttsPlayback.stop()
         narratorSpeaker.release()

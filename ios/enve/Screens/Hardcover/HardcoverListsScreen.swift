@@ -122,6 +122,7 @@ struct HardcoverListBooksScreen: View {
                         .foregroundStyle(hearth.text)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                    HardcoverAvailabilityBadge(bookID: book.bookId)
                     if let author = book.author, !author.isEmpty {
                         Text(author)
                             .font(.hearthCaption)

@@ -2,11 +2,14 @@ import SwiftUI
 
 struct ComicReaderSettingsScreen: View {
     @Environment(\.hearth) private var hearth
-    @State private var loadingMode = ClassicReaderAppearance.load().comicPageLoadingMode
+    @Environment(\.profileSession) private var profileSession
+    @State private var loadingMode = ComicPageLoadingMode.onDemand
+
+    private var defaults: UserDefaults { profileSession?.defaults ?? .standard }
 
     var body: some View {
         SettingsScaffold(
-            overline: "Playback & experience",
+            overline: "Reading",
             title: "Comic reader",
             subtitle: "Choose how Enve loads comics from servers that support page streaming."
         ) {
@@ -40,16 +43,16 @@ struct ComicReaderSettingsScreen: View {
             }
         }
         .onAppear {
-            loadingMode = ClassicReaderAppearance.load().comicPageLoadingMode
+            loadingMode = ClassicReaderAppearance.load(defaults: defaults).comicPageLoadingMode
         }
     }
 
     private func select(_ mode: ComicPageLoadingMode) {
         guard loadingMode != mode else { return }
         loadingMode = mode
-        var appearance = ClassicReaderAppearance.load()
+        var appearance = ClassicReaderAppearance.load(defaults: defaults)
         appearance.comicPageLoadingMode = mode
-        appearance.persist()
+        appearance.persist(defaults: defaults)
         PlatformHaptics.selection()
     }
 }

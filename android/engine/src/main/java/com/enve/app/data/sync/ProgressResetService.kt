@@ -45,7 +45,7 @@ class ProgressResetService @Inject constructor(
 
     private suspend fun queue(book: Book, mediaType: AppMediaType) {
         val connectionKey = book.connectionId.orEmpty()
-        val existing = pending.get(book.id, book.source.name, connectionKey)
+        val existing = pending.get(book.id, book.source.name, connectionKey, mediaType.name)
         val now = System.currentTimeMillis()
         pending.upsert(
             PendingProgressPush(

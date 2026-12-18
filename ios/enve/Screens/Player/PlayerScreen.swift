@@ -22,9 +22,13 @@ struct PlayerScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let hinge = HingeStateStore.shared
 
+    @State private var backgroundStyle: UserPreferences.PlayerBackgroundStyle = .albumArt
     @State private var ambient: Color = Hearth.accent
     @State private var sortedChapters: [Chapter] = []
     @State private var scrubTime: TimeInterval?
+    @State private var showingClubStop = false
+    @State private var landmarks: [PlayerLandmark] = []
+    private let listeningStore = PlayerListeningStore.shared
     @State private var readModeOn = false
     @State private var isReadAloudBook = false
     @State private var activeSheet: PlayerSheet?
@@ -33,7 +37,7 @@ struct PlayerScreen: View {
     @AppStorage("player.showPercentRemaining") private var showPercentRemaining = false
     @AppStorage("player.scrubScope") private var scrubScopeRaw = PlayerScrubScope.book.rawValue
 
-    var body: some View {
+    private var playerSurface: some View {
         ZStack {
             if presentation != .page {
                 background
@@ -58,9 +62,16 @@ struct PlayerScreen: View {
             linkedEbook = book.mediaType == .audiobook ? await EbookAudiobookLinker.shared.linkedEbookAsync(for: book) : nil
         }
         .onAppear {
+            backgroundStyle = profileSession.preferences.loadPreferences().playerBackgroundStyle
             playerVM.refreshFromCurrentPlayback()
             refreshReadAloudAvailability()
             rebuildChapters()
+            refreshLandmarks()
+        }
+        .onChange(of: playerVM.bookmarks) { refreshLandmarks() }
+        .onChange(of: playerVM.sleepTimer != nil) { refreshLandmarks() }
+        .onChange(of: activeSheet) { _, sheet in
+            if sheet == nil { refreshLandmarks() }
         }
         .task {
             #if DEBUG
@@ -82,10 +93,16 @@ struct PlayerScreen: View {
             }
             #endif
         }
+    }
+
+    private var observedPlayer: some View {
+        playerSurface
         .onChange(of: engine.playback.currentBook?.stableId) {
+            scrubTime = nil
             playerVM.refreshFromCurrentPlayback()
             refreshReadAloudAvailability()
             rebuildChapters()
+            refreshLandmarks()
         }
         .onChange(of: playerVM.chapters) { rebuildChapters() }
         .onChange(of: profileSession.preferences.readingEnabled) { refreshReadAloudAvailability() }
@@ -103,12 +120,16 @@ struct PlayerScreen: View {
                 engine.playback.dismissPlayer()
             }
         }
+    }
+
+    var body: some View {
+        observedPlayer
         .sheet(item: $activeSheet) { sheet in
             Group {
                 switch sheet {
                 case .speed:
                     PlayerSpeedSheet(tint: ambient)
-                        .presentationDetents([.height(380)])
+                        .presentationDetents([.height(430), .large])
                 case .sleep:
                     PlayerSleepSheet(tint: ambient, chapters: sortedChapters, chapterLabel: $sleepChapterLabel)
                         .presentationDetents([.medium, .large])
@@ -140,6 +161,9 @@ struct PlayerScreen: View {
                         ContentUnavailableView("Link an ebook first", systemImage: "books.vertical", description: Text("Link this audiobook to its ebook from book details, then download both books to find matching passages on this device."))
                             .presentationDetents([.medium])
                     }
+                case .practice:
+                    PlayerPracticeSheet(tint: ambient, chapters: sortedChapters)
+                        .presentationDetents([.medium, .large])
                 case .history:
                     if let book = engine.playback.currentBook {
                         PlaybackHistoryScreen(profileSession: profileSession, bookStableId: book.stableId, bookTitle: book.title)
@@ -286,7 +310,6 @@ struct PlayerScreen: View {
             }
             .frame(height: halves.upperHeight)
             Spacer(minLength: 0)
-            // A short flat half gives up the scrub scope toggle before it crowds the transport.
             ViewThatFits(in: .vertical) {
                 nightstandDeck(book: book, showsScrubScope: true)
                 nightstandDeck(book: book, showsScrubScope: false)
@@ -407,7 +430,6 @@ struct PlayerScreen: View {
             if PlayerLayoutPolicy.nightstandFaceIsWide(width: geo.size.width) {
                 wideDock(book: book, size: geo.size)
             } else {
-                // A short flat half gives up the scrub scope toggle before it pushes the tabs off the screen.
                 ViewThatFits(in: .vertical) {
                     dockColumn(book: book, showsScrubScope: true)
                     dockColumn(book: book, showsScrubScope: false)
@@ -672,6 +694,9 @@ struct PlayerScreen: View {
                     .font(.system(size: 17 * Hearth.visionFactor))
                     .frame(width: 44, height: 44)
                     .foregroundStyle(hearth.text)
+                    .background {
+                        HearthChromeBackground(shape: .circle, fill: hearth.bgElevated, stroke: hearth.hairline, tint: hearth.bgElevated)
+                    }
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Reading options")
@@ -733,15 +758,60 @@ struct PlayerScreen: View {
     private var ribbonSection: some View {
         VStack(spacing: 6) {
             scrubber
-            PlayerScrubScopeToggle(
-                selection: Binding(
-                    get: { activeScrubScope },
-                    set: { scrubScope = $0 }
-                ),
-                chapterEnabled: chapterScrubbingAvailable,
-                tint: ambient
-            )
+            HStack(spacing: 8) {
+                PlayerScrubScopeToggle(
+                    selection: Binding(
+                        get: { activeScrubScope },
+                        set: { scrubScope = $0 }
+                    ),
+                    chapterEnabled: chapterScrubbingAvailable,
+                    tint: ambient
+                )
+                browseToggle
+            }
+            if let browse = playerVM.browse {
+                PlayerBrowsePanel(
+                    browse: browse,
+                    chapters: sortedChapters,
+                    tint: ambient,
+                    previewBook: isReadAloudBook && !readModeOn ? playerVM.currentBook : nil
+                ) { activeSheet = .practice }
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: playerVM.browse == nil)
+    }
+
+    private var browseToggle: some View {
+        let browsing = playerVM.browse != nil
+        return Button {
+            PlatformHaptics.selection()
+            if browsing {
+                playerVM.followAudio()
+            } else {
+                playerVM.browseTimeline(to: playerVM.progress)
+            }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                Text(browsing ? "Follow" : "Preview").fixedSize()
+                Image(systemName: browsing ? "waveform" : "binoculars")
+            }
+            .font(.hearthUI(13, weight: .semibold))
+            .foregroundStyle(browsing ? HearthPalette.readableForeground(on: ambient, dark: hearth.onEmber) : hearth.text)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, minHeight: 44)
+            .background {
+                HearthChromeBackground(
+                    shape: .capsule, fill: browsing ? ambient : hearth.bgElevated,
+                    stroke: hearth.hairline, tint: browsing ? ambient : hearth.bgElevated
+                )
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .disabled(!playerVM.isPlaybackLoaded || playerVM.practice != nil)
+        .accessibilityLabel(browsing ? "Follow audio" : "Browse while listening")
+        .accessibilityHint(browsing ? "Returns the timeline to the narration" : "Drag the timeline to look ahead or back without moving playback")
     }
 
     private var scrubber: some View {
@@ -759,10 +829,30 @@ struct PlayerScreen: View {
             scope: activeScrubScope,
             currentChapter: activeChapter,
             tint: ambient,
+            landmarks: visibleLandmarks,
+            previewBook: isReadAloudBook && !readModeOn ? playerVM.currentBook : nil,
+            clubStop: clubStop.map { $0.fraction * totalDuration },
+            browseTime: playerVM.browse?.position,
+            practiceLoop: playerVM.practice?.loop,
             scrubTime: $scrubTime
         ) { time in
             guard playerVM.isPlaybackLoaded else { return }
-            playerVM.seek(to: playerVM.duration > 0 ? min(time, playerVM.duration) : time)
+            if playerVM.browse != nil {
+                playerVM.browseTimeline(to: time)
+            } else {
+                playerVM.seek(to: playerVM.duration > 0 ? min(time, playerVM.duration) : time)
+            }
+        }
+        .id(playerVM.currentBook?.stableId)
+        .sheet(isPresented: $showingClubStop) {
+            if let stableId = playerVM.currentBook?.stableId {
+                ClubReadingStopSheet(
+                    marks: totalDuration > 0 ? sortedChapters.map { ClubReadingStopMark(title: $0.title, fraction: min($0.end / totalDuration, 1)) } : [],
+                    currentFraction: totalDuration > 0 ? min(playerVM.progress / totalDuration, 1) : 0,
+                    initial: clubStop
+                ) { ClubReadingStopStore.shared.set($0, for: stableId, profileID: profileSession.profile.id) }
+                .enveEnvironment(session: profileSession)
+            }
         }
         .hearthDismissGestureExclusion()
     }
@@ -868,6 +958,34 @@ struct PlayerScreen: View {
                         Label(playerVM.sleepTimer != nil ? "Sleep · \(sleepLabel)" : "Sleep", systemImage: "moon.zzz")
                     }
                 }
+                if playerVM.isPlaybackLoaded {
+                    if playerVM.browse != nil {
+                        Button("Follow audio", systemImage: "waveform") { playerVM.followAudio() }
+                    } else if playerVM.practice == nil {
+                        Button("Browse while listening", systemImage: "binoculars") {
+                            playerVM.browseTimeline(to: playerVM.progress)
+                        }
+                    }
+                    if let held = playerVM.heldPosition {
+                        Button("Back to where I left · \(HearthFormat.clock(held))", systemImage: "arrow.uturn.backward") {
+                            playerVM.returnToHeld()
+                        }
+                        Button("Clear held place", systemImage: "pin.slash") { playerVM.clearHeldPlace() }
+                    } else {
+                        Button("Hold my place", systemImage: "pin") { playerVM.holdPlace() }
+                    }
+                    Button("Rewind, resume & practice", systemImage: "repeat") { activeSheet = .practice }
+                    Menu("Timeline marks", systemImage: "flag") {
+                        ForEach(PlayerLandmark.Kind.allCases, id: \.self) { kind in
+                            Toggle(kind.title, systemImage: kind.systemImage, isOn: landmarkVisibility(kind))
+                        }
+                    }
+                    if ClubReadingStop.isAvailable(to: profileSession), !book.isPodcastEpisode {
+                        Button(clubStop.map { "Club stop · \($0.label)" } ?? "Club stopping point", systemImage: "flag.checkered") {
+                            showingClubStop = true
+                        }
+                    }
+                }
                 Button("Audio", systemImage: "waveform") { activeSheet = .audio }
                 Button {
                     activeSheet = .queue
@@ -912,24 +1030,65 @@ struct PlayerScreen: View {
     }
 
     private var background: some View {
-        ZStack {
-            hearth.bgSunken.ignoresSafeArea()
-            EmberGlow(tint: ambient, isBreathing: playerVM.isPlaying)
-                .ignoresSafeArea()
-            LinearGradient(
-                colors: [.clear, .black.opacity(hearth.isInk ? 0.5 : 0.12)],
-                startPoint: UnitPoint(x: 0.5, y: 0.45),
-                endPoint: .bottom
-            )
+        hearth.bgSunken
+            .overlay {
+                if backgroundStyle == .albumArt {
+                    if let book = engine.playback.currentBook, book.coverURL != nil {
+                        CachedAsyncCoverImage(
+                            url: book.coverURL, fallbackColor: "Blue",
+                            headers: CachedAsyncCoverImage.authHeaders(for: book), book: book
+                        )
+                        .scaleEffect(1.2)
+                        .blur(radius: 56, opaque: true)
+                        .opacity(0.25)
+                    }
+                    EmberGlow(tint: ambient, isBreathing: playerVM.isPlaying)
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(hearth.isInk ? 0.5 : 0.12)],
+                        startPoint: UnitPoint(x: 0.5, y: 0.45),
+                        endPoint: .bottom
+                    )
+                }
+            }
+            .clipped()
             .ignoresSafeArea()
+            .accessibilityHidden(true)
             .allowsHitTesting(false)
-        }
     }
 
-    private var displayTime: TimeInterval { scrubTime ?? playerVM.progress }
+    private var displayTime: TimeInterval { scrubTime ?? playerVM.browse?.position ?? playerVM.progress }
+
+    private var visibleLandmarks: [PlayerLandmark] {
+        let hidden = listeningStore.hiddenLandmarkKinds(profileID: profileSession.profile.id)
+        return landmarks.filter { !hidden.contains($0.kind) }
+    }
+
+    private func landmarkVisibility(_ kind: PlayerLandmark.Kind) -> Binding<Bool> {
+        let profileID = profileSession.profile.id
+        return Binding(
+            get: { !listeningStore.hiddenLandmarkKinds(profileID: profileID).contains(kind) },
+            set: { listeningStore.setLandmarkKind(kind, visible: $0, profileID: profileID) }
+        )
+    }
+
+    private func refreshLandmarks() {
+        guard let book = playerVM.currentBook else {
+            landmarks = []
+            return
+        }
+        let clips = Dictionary(
+            AudiobookClipService.shared.clips(bookId: book.stableId).map { ($0.bookmarkId, $0.startTime...max($0.startTime, $0.endTime)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        landmarks = PlayerLandmark.make(
+            bookmarks: playerVM.bookmarks,
+            clips: clips,
+            sleepStarts: listeningStore.sleepStarts(for: book.stableId, profileID: profileSession.profile.id)
+        )
+    }
 
     private func refreshReadAloudAvailability() {
-        // Check the book here. The overlay session may not be ready yet, which can hide the toggle.
+        // The book reports overlay support before the playback session is ready.
         let available = engine.playback.currentBook?.epub3Features?.hasMediaOverlay == true
             || profileSession.playback.mediaOverlay.activeResult != nil
         isReadAloudBook = available && profileSession.preferences.readingEnabled
@@ -943,6 +1102,11 @@ struct PlayerScreen: View {
 
     private var activeScrubScope: PlayerScrubScope {
         scrubScope == .chapter && chapterScrubbingAvailable ? .chapter : .book
+    }
+
+    private var clubStop: ClubReadingStop? {
+        guard ClubReadingStop.isAvailable(to: profileSession), let book = playerVM.currentBook, !book.isPodcastEpisode else { return nil }
+        return ClubReadingStopStore.shared.stop(for: book.stableId, profileID: profileSession.profile.id)
     }
 
     private var totalDuration: TimeInterval {
@@ -1072,7 +1236,7 @@ struct PlayerScreen: View {
 }
 
 private enum PlayerSheet: String, Identifiable {
-    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, passage, history
+    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, passage, practice, history
     var id: String { rawValue }
 }
 

@@ -6,7 +6,6 @@ struct PodcastShowScreen: View {
     @Environment(\.profileSession) private var profileSession
     @Environment(EnveEngine.self) private var engine
     @Environment(\.hearth) private var hearth
-    @Environment(\.mantelInset) private var mantelInset
     @Environment(\.dismiss) private var dismiss
 
     @Environment(PodcastsModel.self) private var model
@@ -88,9 +87,10 @@ struct PodcastShowScreen: View {
                 }
             }
             .padding(.top, 8)
-            .padding(.bottom, mantelInset + 16)
+            .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
+        .hearthSearch(text: $query, prompt: "Search episodes…")
         .background(HearthBackground())
         .toolbarBackground(.hidden, for: .navigationBar)
         .task {
@@ -209,32 +209,7 @@ struct PodcastShowScreen: View {
 
     private var controls: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .font(.hearthUI(13, weight: .medium))
-                    .foregroundStyle(hearth.textTertiary)
-                TextField("Search episodes…", text: $query)
-                    .font(.hearthUI(14))
-                    .foregroundStyle(hearth.text)
-                    .autocorrectionDisabled()
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.hearthUI(14))
-                            .foregroundStyle(hearth.textTertiary)
-                    }
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background {
-                Capsule()
-                    .fill(hearth.bgElevated)
-                    .overlay(Capsule().strokeBorder(hearth.hairline, lineWidth: 1))
-            }
+            Spacer()
 
             GlyphButton(
                 systemImage: newestFirst ? "arrow.down" : "arrow.up",

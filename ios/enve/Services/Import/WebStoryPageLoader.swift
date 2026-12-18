@@ -27,10 +27,13 @@ nonisolated struct WebStoryRemoteFile: Sendable {
 nonisolated enum WebStoryPageResult: Sendable {
     case page(WebStoryPage)
     case file(WebStoryRemoteFile)
+    case document(Data)
 }
 
 @MainActor
 final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
+    static let maxDocumentBytes = 4 * 1024 * 1024
+
     let webView: WKWebView
     var onURLChange: ((URL?) -> Void)?
     private(set) var currentFile: WebStoryRemoteFile?
@@ -38,12 +41,14 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
     private struct Pending {
         let id: UUID
         let navigation: WKNavigation?
+        let script: String?
         let continuation: CheckedContinuation<WebStoryPageResult, any Error>
     }
 
     private var pending: Pending?
     private var deadline: Task<Void, Never>?
     private var responseStatus: Int?
+    private var isRenderingMarkup = false
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -55,13 +60,34 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
     }
 
     func load(_ url: URL) async throws -> WebStoryPageResult {
+        try await navigate(script: nil) { $0.load(URLRequest(url: url)) }
+    }
+
+    func document(at url: URL, script: String) async throws -> Data {
+        guard case .document(let data) = try await navigate(script: script, { $0.load(URLRequest(url: url)) }) else {
+            throw WebStoryImportError.unreadablePage
+        }
+        return data
+    }
+
+    func render(html: String, baseURL: URL?) async throws -> WebStoryPage {
+        guard html.utf8.count <= Self.maxDocumentBytes else { throw WebStoryImportError.pageTooLarge }
+        isRenderingMarkup = true
+        defer { isRenderingMarkup = false }
+        guard case .page(let page) = try await navigate(script: nil, { $0.loadHTMLString(html, baseURL: baseURL) }) else {
+            throw WebStoryImportError.unreadablePage
+        }
+        return page
+    }
+
+    private func navigate(script: String?, _ start: @escaping (WKWebView) -> WKNavigation?) async throws -> WebStoryPageResult {
         cancel()
         try Task.checkCancellation()
         let id = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let navigation = webView.load(URLRequest(url: url))
-                pending = Pending(id: id, navigation: navigation, continuation: continuation)
+                let navigation = start(webView)
+                pending = Pending(id: id, navigation: navigation, script: script, continuation: continuation)
                 deadline = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(35)) } catch { return }
                     self?.finish(id: id, result: .failure(WebStoryImportError.loadFailed))
@@ -77,12 +103,21 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
     }
 
     func snapshot() async throws -> WebStoryPage {
+        let json = try await evaluate(WebStoryExtraction.script)
+        guard let page = try? JSONDecoder().decode(WebStoryPage.self, from: json) else {
+            throw WebStoryImportError.unreadablePage
+        }
+        guard !page.html.isEmpty || !page.chapters.isEmpty else { throw WebStoryImportError.accessRequired }
+        return page
+    }
+
+    func evaluate(_ script: String) async throws -> Data {
         if let responseStatus, responseStatus >= 400 {
             if [401, 403, 429].contains(responseStatus) { throw WebStoryImportError.accessRequired }
             throw WebStoryImportError.loadFailed
         }
         let json: String = try await withCheckedThrowingContinuation { continuation in
-            webView.callAsyncJavaScript(WebStoryExtraction.script, arguments: [:], in: nil, in: .defaultClient) { result in
+            webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient) { result in
                 switch result {
                 case .success(let value):
                     guard let json = value as? String else {
@@ -96,12 +131,8 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
             }
         }
         try Task.checkCancellation()
-        guard json.utf8.count <= 4 * 1024 * 1024 else { throw WebStoryImportError.pageTooLarge }
-        guard let page = try? JSONDecoder().decode(WebStoryPage.self, from: Data(json.utf8)) else {
-            throw WebStoryImportError.unreadablePage
-        }
-        guard !page.html.isEmpty || !page.chapters.isEmpty else { throw WebStoryImportError.accessRequired }
-        return page
+        guard json.utf8.count <= Self.maxDocumentBytes else { throw WebStoryImportError.pageTooLarge }
+        return Data(json.utf8)
     }
 
     func open(_ url: URL) {
@@ -137,8 +168,15 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
         onURLChange?(webView.url)
         guard let pending, navigation === pending.navigation else { return }
         Task {
-            do { finish(id: pending.id, result: .success(.page(try await snapshot()))) }
-            catch { finish(id: pending.id, result: .failure(error)) }
+            do {
+                if let script = pending.script {
+                    finish(id: pending.id, result: .success(.document(try await evaluate(script))))
+                } else {
+                    finish(id: pending.id, result: .success(.page(try await snapshot())))
+                }
+            } catch {
+                finish(id: pending.id, result: .failure(error))
+            }
         }
     }
 
@@ -151,12 +189,20 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
         self.webView(webView, didFail: navigation, withError: error)
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        preferences: WKWebpagePreferences
+    ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         guard let url = navigationAction.request.url,
             url.user == nil, url.password == nil,
             let scheme = url.scheme?.lowercased(), ["http", "https", "about"].contains(scheme)
-        else { return .cancel }
-        return .allow
+        else { return (.cancel, preferences) }
+        if isRenderingMarkup {
+            guard navigationAction.targetFrame?.isMainFrame == true, navigationAction.navigationType == .other else { return (.cancel, preferences) }
+            preferences.allowsContentJavaScript = false
+        }
+        return (.allow, preferences)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {

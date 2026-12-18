@@ -702,7 +702,7 @@ struct CachedAsyncCoverImage: View {
             } else if connection.type == .emby {
                 headers["X-Emby-Token"] = token
             } else if connection.type == .audiobookshelf || connection.type == .booklore || connection.type == .storyteller
-                || connection.type == .bookOrbit || connection.type == .silo || connection.authMode == .sso
+                || connection.type.usesLibraryAPI || connection.type == .silo || connection.authMode == .sso
             {
                 headers["Authorization"] = "Bearer \(token)"
             } else {
@@ -744,7 +744,7 @@ struct CachedAsyncCoverImage: View {
             } else if connection.type == .emby {
                 headers["X-Emby-Token"] = token
             } else if connection.type == .audiobookshelf || connection.type == .booklore || connection.type == .storyteller
-                || connection.type == .bookOrbit || connection.type == .silo
+                || connection.type.usesLibraryAPI || connection.type == .silo
             {
                 headers["Authorization"] = "Bearer \(token)"
             } else {

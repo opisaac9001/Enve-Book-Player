@@ -6,12 +6,18 @@ import SwiftUI
 struct ReaderTTSSheet: View {
     @ObservedObject var tts: EbookTTSService
 
+    let linked: Bool
+    let onListen: (Locator) -> Void
     let onStartFromCurrentPosition: () -> Void
 
     @Environment(\.hearth) private var hearth
     @State private var showingVoices = false
+    @State private var showingPronunciations = false
 
-    init(tts: EbookTTSService, onStartFromCurrentPosition: @escaping () -> Void) {
+    init(tts: EbookTTSService, linked: Bool, onListen: @escaping (Locator) -> Void,
+         onStartFromCurrentPosition: @escaping () -> Void) {
+        self.linked = linked
+        self.onListen = onListen
         self.tts = tts
         self.onStartFromCurrentPosition = onStartFromCurrentPosition
         _showingVoices = State(
@@ -51,7 +57,23 @@ struct ReaderTTSSheet: View {
     private var controls: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Overline("Read to me")
+                HStack {
+                    Overline("Read to me")
+                    Spacer()
+                    if let dictionary = tts.pronunciations {
+                        QuietButton(title: "Pronunciations", systemImage: "text.bubble") {
+                            showingPronunciations = true
+                        }
+                        .sheet(isPresented: $showingPronunciations) {
+                            ReaderPronunciationSheet(
+                                dictionary: dictionary,
+                                voiceIdentifier: tts.selectedVoiceIdentifier ?? tts.recommendedVoice()?.identifier,
+                                findNames: tts.pronunciationCandidates
+                            )
+                                .enveEnvironment()
+                        }
+                    }
+                }
 
                 if let message = tts.speechError {
                     Label(message, systemImage: "exclamationmark.circle")
@@ -109,7 +131,7 @@ struct ReaderTTSSheet: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Pace")
+                        Text("Pace · \(tts.engineChoice.displayName)")
                             .font(.hearthUI(15, weight: .medium))
                             .foregroundStyle(hearth.text)
                         Spacer()
@@ -122,6 +144,17 @@ struct ReaderTTSSheet: View {
                     }
                     .tint(hearth.ember)
                 }
+
+                ReaderSpeechTuningSection(tts: tts)
+
+                if linked, let anchor = tts.narrationAnchor, tts.isPlaying || tts.isPaused {
+                    QuietButton(title: "Listen from this passage", systemImage: "headphones") {
+                        if tts.isPlaying { tts.pause() }
+                        onListen(anchor)
+                    }
+                    .accessibilityIdentifier("reader-tts-listen-here")
+                }
+                sleepTimerRow
 
                 Button {
                     withAnimation(.smooth(duration: 0.25)) { showingVoices = true }
@@ -170,6 +203,42 @@ struct ReaderTTSSheet: View {
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
+    }
+
+    private var sleepTimerRow: some View {
+        HStack {
+            Text("Stop reading")
+                .font(.hearthUI(15, weight: .medium))
+                .foregroundStyle(hearth.text)
+            Spacer()
+            Menu {
+                Button("End of paragraph") { tts.setSleepTimer(.endOfParagraph) }
+                Button("End of chapter") { tts.setSleepTimer(.chapters(1)) }
+                ForEach(2...5, id: \.self) { count in
+                    Button("After \(count) chapters") { tts.setSleepTimer(.chapters(count)) }
+                }
+                if tts.sleepTimer != nil {
+                    Button("Turn off timer", role: .destructive) { tts.setSleepTimer(nil) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: tts.sleepTimer == nil ? "moon.zzz" : "moon.zzz.fill")
+                    Text(sleepTimerSummary)
+                        .monospacedDigit()
+                }
+                .font(.hearthUI(14, weight: .medium))
+                .foregroundStyle(tts.sleepTimer == nil ? hearth.textSecondary : hearth.ember)
+            }
+            .accessibilityLabel("Sleep timer")
+            .accessibilityValue(sleepTimerSummary)
+            .accessibilityIdentifier("reader-tts-sleep-timer")
+        }
+    }
+
+    private var sleepTimerSummary: String {
+        guard let timer = tts.sleepTimer else { return "Never" }
+        if let left = timer.chaptersLeft, left > 1 { return "In \(left) chapters" }
+        return timer.mode.title
     }
 
     private static var debugRoute: String? {

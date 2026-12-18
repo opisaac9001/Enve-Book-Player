@@ -1,7 +1,9 @@
 package com.enve.hearth.player
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.AudiobookBookmark
 import com.enve.core.data.model.Chapter
 import com.enve.engine.library.LibraryFacade
@@ -29,6 +31,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -43,6 +51,7 @@ class HearthPlayerViewModel @Inject constructor(
     private val sleepData: SleepDataFacade,
     private val library: LibraryFacade,
     private val extras: PlayerExtrasFacade,
+    private val recall: PlayerRecallStore,
 ) : ViewModel() {
     val transport: StateFlow<PlaybackTransport> = playback.transport
     val nowPlaying: StateFlow<NowPlaying?> = playback.nowPlaying
@@ -60,6 +69,43 @@ class HearthPlayerViewModel @Inject constructor(
         prefs.skipForwardSeconds.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 30)
     val skipBackwardSeconds: StateFlow<Int> =
         prefs.skipBackwardSeconds.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 30)
+    val practice = PlayerPracticeState()
+
+    init {
+        viewModelScope.launch {
+            practice.restore(recall.load())
+            val restored = practice.edits.value
+            launch {
+                practice.edits.filter { it != restored }.collectLatest {
+                    delay(SAVE_DELAY_MS)
+                    try {
+                        recall.save(practice.snapshot())
+                    } catch (_: IOException) {
+                        mutableClipMessage.value = "Player places couldn't be saved on this device."
+                    }
+                }
+            }
+            launch {
+                combine(practice.edits, readAloud, nowPlaying) { _, read, now ->
+                    practice.bookKey?.takeIf { it == now?.bookKey }?.let { key -> key to practice.armedStops(timedLines(read, key)) }
+                }.filterNotNull().distinctUntilChanged().collect { (key, positions) -> playback.armStops(key, positions) }
+            }
+            launch {
+                playback.stopsReached.collect { stop -> practice.reached(stop, timedLines(readAloud.value, stop.bookKey)) }
+            }
+            combine(transport, sleepRemainingSec, nowPlaying) { transport, sleep, now ->
+                PlaybackSample(now?.bookKey, transport.isPlaying, transport.positionMs, sleep)
+            }.collect { practice.observe(it, SystemClock.elapsedRealtime()) }
+        }
+    }
+
+    private fun timedLines(state: PlayerReadAloudState, bookKey: String): List<ReadAloudLyricLine> =
+        if (state.available && state.bookKey == bookKey) PlayerPracticePolicy.reliableLines(state.lines) else emptyList()
+
+    suspend fun lastListenedAtMs(bookKey: String): Long? =
+        library.historySessions.first()
+            .filter { it.bookKey == bookKey && it.mediaType == AppMediaType.AUDIOBOOK }
+            .maxOfOrNull { it.endTimeMs }
 
     fun togglePlay() = playback.togglePlayPause()
     fun seekTo(ms: Long) = playback.seekTo(ms)
@@ -183,6 +229,7 @@ class HearthPlayerViewModel @Inject constructor(
 
     private companion object {
         const val NEW_CLIP_ID = "new-clip"
+        const val SAVE_DELAY_MS = 400L
     }
 }
 

@@ -798,6 +798,8 @@ extension LocalBookFile {
             copyright: copyright,
             language: language,
             encodingTool: encodingTool,
+            // A file scan has no reading timestamp and must never supersede a saved locator.
+            lastUpdate: detectedMediaType == .ebook && libraryId == LocalLibraryService.fileSharingLibraryId ? .distantPast : Date(),
             providerId: providerId,
             libraryId: libraryId
         )

@@ -4,6 +4,7 @@ import com.enve.app.data.history.HistorySessionStore
 import com.enve.app.data.local.ReaderDatabase
 import com.enve.app.data.repository.GrimmoryRepository
 import com.enve.bookorbit.sync.BookOrbitHistorySessionSync
+import com.enve.core.data.history.EnveHistorySync
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
@@ -23,6 +24,7 @@ internal class ReaderReadingSession(
     private val history: HistorySessionStore,
     private val grimmory: GrimmoryRepository,
     private val bookOrbitHistorySync: BookOrbitHistorySessionSync,
+    private val enveHistorySync: EnveHistorySync,
     private val database: ReaderDatabase,
     private val pace: ReadingSpeedTracker,
     private val applicationScope: CoroutineScope,
@@ -87,6 +89,9 @@ internal class ReaderReadingSession(
                                 endLocation = endPage.takeIf { it > 0 }?.toString(),
                             ).getOrThrow()
                         }
+                    }
+                    BookSource.ENVE_LIBRARY -> withSessionConnection(session.connectionId) {
+                        enveHistorySync.submit(book, session)
                     }
                     BookSource.BOOKORBIT -> withSessionConnection(session.connectionId) {
                         bookOrbitHistorySync.submit(book = book, session = session)

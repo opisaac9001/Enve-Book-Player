@@ -2,23 +2,20 @@ package com.enve.app.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.enve.app.auth.MtlsManager
 import com.enve.app.data.repository.AggregatorRepository
 import com.enve.app.data.repository.LibraryCacheRepository
 import com.enve.core.data.local.ConnectionRegistry
-import com.enve.core.auth.CredentialVault
-import com.enve.core.data.local.PreferencesManager
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ProviderConnection
 import com.enve.engine.servertools.ServerFeature
 import com.enve.engine.servertools.ServerToolsFacade
+import com.enve.engine.sources.SourcesFacade
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -49,9 +46,7 @@ class ServerManagementViewModel @Inject constructor(
     private val connectionRegistry: ConnectionRegistry,
     private val libraryCacheRepository: LibraryCacheRepository,
     private val aggregatorRepository: AggregatorRepository,
-    private val prefs: PreferencesManager,
-    private val vault: CredentialVault,
-    private val mtlsManager: MtlsManager,
+    private val sources: SourcesFacade,
     serverTools: ServerToolsFacade,
 ) : ViewModel() {
     private val localState = MutableStateFlow(ServerManagementState())
@@ -130,29 +125,12 @@ class ServerManagementViewModel @Inject constructor(
         val connection = state.value.connections.find { it.id == connectionId } ?: return
         viewModelScope.launch {
             setBusy(connectionId, true)
-            vault.remove(CredentialVault.accessTokenKey(connectionId))
-            vault.remove(CredentialVault.refreshTokenKey(connectionId))
-            vault.remove(CredentialVault.passwordKey(connectionId))
-            vault.remove(CredentialVault.usernameKey(connectionId))
-            vault.remove(CredentialVault.serviceClientIdKey(connectionId))
-            vault.remove(CredentialVault.serviceClientSecretKey(connectionId))
-            vault.remove(CredentialVault.kosyncUsernameKeyForConnection(connectionId))
-            vault.remove(CredentialVault.kosyncPasswordKeyForConnection(connectionId))
-            mtlsManager.clearCert(connectionId)
-
-            runCatching { libraryCacheRepository.clearForConnection(connectionId) }
-            runCatching { aggregatorRepository.invalidateCaches() }
-            runCatching { aggregatorRepository.clearHomeSnapshotCache() }
-            connectionRegistry.remove(connectionId)
-
-            if (prefs.activeConnectionId.first() == connectionId) {
-                prefs.clearActiveConnectionId()
+            try {
+                sources.remove(connectionId)
+                localState.update { it.copy(message = "Removed ${connection.name}") }
+            } finally {
+                setBusy(connectionId, false)
             }
-            if (connectionRegistry.connections.first().isEmpty()) {
-                prefs.clearAuth()
-            }
-            setBusy(connectionId, false)
-            localState.update { it.copy(message = "Removed ${connection.name}") }
         }
     }
 

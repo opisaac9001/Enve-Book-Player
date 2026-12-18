@@ -252,7 +252,7 @@ class KOReaderHubService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "push failed for ${book.title}: ${e.message}")
+            Log.w(TAG, "Progress push failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -317,7 +317,7 @@ class KOReaderHubService @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "merge failed for ${book.title}: ${e.message}")
+                Log.w(TAG, "Progress merge failed: ${e.javaClass.simpleName}")
             }
         }
         prefs.setKosyncHubLastSyncTime(System.currentTimeMillis())

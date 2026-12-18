@@ -387,6 +387,71 @@ class ReaderDatabaseMigrationTest {
         assertEquals(4, count(db))
     }
 
+    @Test
+    fun migration_30_to_31_keeps_existing_reviews() {
+        val db = helper.writableDatabase
+        MIGRATION_8_9.migrate(db)
+        db.execSQL("""
+            INSERT INTO vocab_entries
+            (id, bookStableId, word, sentence, sentenceBefore, sentenceAfter, position,
+             lookedUpAt, tags, studyBox, lastReviewedAt, reviewStreak)
+            VALUES ('card', 'book', 'art', 'Art is part of life.', '', '', 0, 1, '', 3, 123, 2)
+        """.trimIndent())
+        MIGRATION_30_31.migrate(db)
+        db.query("SELECT studyBox, lastReviewedAt, reviewStreak, firstReviewedAt FROM vocab_entries").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(3, it.getInt(0))
+            assertEquals(123, it.getInt(1))
+            assertEquals(2, it.getInt(2))
+            assertTrue(it.isNull(3))
+        }
+    }
+
+    @Test
+    fun migration_32_to_33_keeps_progress_and_leaves_links_unset() {
+        val db = helper.writableDatabase
+        insert(db, "conn-1:book", "book", "GRIMMORY", 0.42f)
+        MIGRATION_32_33.migrate(db)
+        assertEquals(0.42f, readProgress(db, "conn-1:book"), 0.0001f)
+        db.query("SELECT hardcoverBookId, hardcoverSlug FROM book_cache").use {
+            assertTrue(it.moveToFirst())
+            assertTrue(it.isNull(0))
+            assertTrue(it.isNull(1))
+        }
+    }
+
+    @Test
+    fun migration_31_to_32_preserves_failures_and_separates_formats() {
+        val db = helper.writableDatabase
+        MIGRATION_7_8.migrate(db)
+        MIGRATION_16_17.migrate(db)
+        db.execSQL("""
+            INSERT INTO pending_progress_push VALUES
+            ('4','ENVE_LIBRARY','home','AUDIOBOOK',0.25,0,100,3,125,'Try again'),
+            ('4','GRIMMORY','travel','EBOOK',1.0,1,120,2,150,NULL)
+        """.trimIndent())
+        MIGRATION_31_32.migrate(db)
+        db.execSQL("INSERT INTO pending_progress_push VALUES ('4','ENVE_LIBRARY','home','EBOOK',0.5,0,200,1,0,NULL)")
+        db.query("SELECT source, connectionKey, mediaType, percentage, isFinished, attempts, lastAttemptAt, lastError FROM pending_progress_push ORDER BY createdAt").use {
+            assertEquals(3, it.count)
+            assertTrue(it.moveToFirst())
+            assertEquals("ENVE_LIBRARY", it.getString(0))
+            assertEquals("home", it.getString(1))
+            assertEquals("AUDIOBOOK", it.getString(2))
+            assertEquals(0.25f, it.getFloat(3), 0f)
+            assertEquals(3, it.getInt(5))
+            assertEquals(125L, it.getLong(6))
+            assertEquals("Try again", it.getString(7))
+            assertTrue(it.moveToNext())
+            assertEquals("GRIMMORY", it.getString(0))
+            assertEquals("travel", it.getString(1))
+            assertEquals(1, it.getInt(4))
+            assertTrue(it.isNull(7))
+            assertTrue(it.moveToNext())
+            assertEquals("EBOOK", it.getString(2))
+        }
+    }
+
     private fun annotate(db: SupportSQLiteDatabase, id: String, bookId: String, providerSource: String) {
         db.execSQL(
             "INSERT INTO reader_annotations (id, bookId, note, providerSource, syncDirty) VALUES (?, ?, ?, ?, 1)",

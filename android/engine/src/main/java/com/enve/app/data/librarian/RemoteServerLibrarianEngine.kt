@@ -148,6 +148,19 @@ class RemoteServerLibrarianEngine @Inject constructor(
         context: BookContextResult,
         requestRemoteConsent: suspend (String) -> Boolean,
     ): LibrarianAnswer {
+        val text = complete(
+            instruction = LIBRARIAN_SYSTEM_INSTRUCTION,
+            prompt = context.readingPrompt(question) ?: buildRemotePrompt(question, context),
+            requestRemoteConsent = requestRemoteConsent,
+        )
+        return context.generatedAnswer(text, title)
+    }
+
+    suspend fun complete(
+        instruction: String,
+        prompt: String,
+        requestRemoteConsent: suspend (String) -> Boolean,
+    ): String {
         val settings = store.load()
         if (!settings.isConfigured) throw EnveLibrarianException("Set up the API server in model settings first.")
         val endpoint = settings.normalizedBaseUrl
@@ -155,8 +168,8 @@ class RemoteServerLibrarianEngine @Inject constructor(
         val request = ChatRequestDto(
             model = settings.model,
             messages = listOf(
-                ChatMessageDto(role = "system", content = LIBRARIAN_SYSTEM_INSTRUCTION),
-                ChatMessageDto(role = "user", content = context.readingPrompt(question) ?: buildRemotePrompt(question, context)),
+                ChatMessageDto(role = "system", content = instruction),
+                ChatMessageDto(role = "user", content = prompt),
             ),
         )
         val response = withContext(Dispatchers.IO) {
@@ -170,7 +183,7 @@ class RemoteServerLibrarianEngine @Inject constructor(
         }
         val text = response.choices.firstOrNull()?.message?.content?.trim().orEmpty()
         if (text.isBlank()) throw EnveLibrarianException("The API server did not return an answer.")
-        return context.generatedAnswer(text, title)
+        return text
     }
 
     suspend fun availableModels(settings: LibrarianRemoteServerSettings): List<String> = withContext(Dispatchers.IO) {

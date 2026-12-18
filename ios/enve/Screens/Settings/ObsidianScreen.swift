@@ -15,7 +15,7 @@ struct ObsidianScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
+            overline: "Connected apps",
             title: "Obsidian",
             subtitle: "Highlights and notes as Markdown. Share them anywhere, or write them into your vault."
         ) {

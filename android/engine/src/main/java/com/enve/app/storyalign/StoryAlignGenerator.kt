@@ -6,6 +6,7 @@ import com.enve.core.data.local.ProfileStorageLocations
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import com.enve.app.data.offline.ComicOfflineStorage
 import com.enve.app.data.offline.OfflineDownloadManager
 import com.enve.app.data.offline.OfflineDownloadStatus
 import com.enve.app.data.offline.offlineDownloadKey
@@ -57,6 +58,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileNotFoundException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -69,6 +71,7 @@ class StoryAlignGenerator @Inject constructor(
     @ApplicationContext private val context: Context,
     private val aggregator: AggregatorRepository,
     private val okHttpClient: OkHttpClient,
+    private val ebookStorage: ComicOfflineStorage,
     private val offlineDownloads: OfflineDownloadManager,
     private val bookCacheDao: BookCacheDao,
     private val modelManager: WhisperModelManager,
@@ -92,10 +95,9 @@ class StoryAlignGenerator @Inject constructor(
         val sessionDir = File(job.sessionDir).apply { mkdirs() }
 
         sink.onStage(StoryAlignStage.DOWNLOAD, 0f, 0f)
-        val epubFile = downloadEbook(ebook, sessionDir)
+        val epubZip = loadEpub(ebook, sessionDir)
         sink.onStage(StoryAlignStage.DOWNLOAD, 0.1f, 0.02f)
         sink.onStage(StoryAlignStage.EPUB_PARSE, 0f, 0.02f)
-        val epubZip = EpubZip.from(epubFile)
         val doc = EpubParser.parse(epubZip, settings.granularity)
         sink.onStage(StoryAlignStage.EPUB_PARSE, 1f, 0.02f)
 
@@ -221,6 +223,26 @@ class StoryAlignGenerator @Inject constructor(
         sink.onStage(StoryAlignStage.REGISTER, 1f, 1f)
 
         return Result(outFile.absolutePath, outputBookId, stored.installing(decision, total))
+    }
+
+    private suspend fun loadEpub(book: Book, sessionDir: File): EpubZip = withContext(Dispatchers.IO) {
+        if (book.source != BookSource.LOCAL) {
+            return@withContext EpubZip.from(downloadEbook(book, sessionDir))
+        }
+
+        val uri = ebookStorage.getDownloadedFile(book.offlineDownloadKey)?.let(Uri::fromFile) ?: Uri.parse(book.id)
+        val input = try {
+            when (uri.scheme) {
+                "content", "file" -> context.contentResolver.openInputStream(uri)
+                else -> null
+            }
+        } catch (_: FileNotFoundException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        checkNotNull(input) { "Local ebook unavailable. Import the EPUB again and retry." }
+        input.buffered().use { EpubZip.from(it) }
     }
 
     private suspend fun downloadEbook(book: Book, sessionDir: File): File {

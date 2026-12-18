@@ -49,7 +49,7 @@ class SyncManager @Inject constructor(
         if (!serverSync.accepts(requestStartedAt)) return
         runSuspendCatching {
             if (outcome.isSuccess) {
-                val queued = pendingProgressDao.get(bookId, queueTarget.source.name, queueTarget.connectionKey)
+                val queued = pendingProgressDao.get(bookId, queueTarget.source.name, queueTarget.connectionKey, mediaType.name)
                 if (queued != null && queued.createdAt <= requestStartedAt) {
                     pendingProgressDao.deleteIfUnchanged(
                         bookId, queued.source, queued.connectionKey, queued.createdAt, queued.percentage, queued.mediaType, queued.isFinished,
@@ -61,6 +61,7 @@ class SyncManager @Inject constructor(
                     bookId = bookId,
                     source = queueTarget.source.name,
                     connectionKey = queueTarget.connectionKey,
+                    mediaType = mediaType.name,
                 )
                 if (existing != null && existing.createdAt > requestStartedAt) return@runSuspendCatching
                 pendingProgressDao.upsert(

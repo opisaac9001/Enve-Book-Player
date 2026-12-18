@@ -52,6 +52,7 @@ class ClubsStore @Inject constructor(
     private val storage: ProfileStorageLocations,
     @ApplicationScope private val scope: CoroutineScope,
     playback: PlaybackFacade,
+    override val library: LibraryClubsStore,
 ) : ClubsFacade {
     private val endpoint = BuildConfig.ENVE_CLUBS_SERVICE_URL.toHttpUrlOrNull()?.takeIf {
         it.isHttps || BuildConfig.DEBUG && it.host in setOf("127.0.0.1", "localhost")

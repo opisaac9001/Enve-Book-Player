@@ -39,7 +39,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,10 +55,13 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.Chapter
+import com.enve.core.data.model.isComic
 import com.enve.engine.library.LibraryDownloadState
 import com.enve.engine.library.LibraryDownloadStatus
+import com.enve.engine.library.LibraryOfflineReadiness
 import com.enve.engine.library.BookOrbitCollectionMembership
 import com.enve.hearth.MarkUnreadDialog
+import com.enve.hearth.design.CoverBinding
 import com.enve.hearth.design.CoverTile
 import com.enve.hearth.needsUnreadConfirmation
 import com.enve.hearth.design.EmberButton
@@ -72,6 +79,7 @@ internal fun DetailSecondaryActions(
     downloadState: LibraryDownloadState,
     counterpart: Book?,
     counterpartDownloadState: LibraryDownloadState,
+    readiness: Map<String, LibraryOfflineReadiness>,
     metadataEditSupported: Boolean,
     onHidden: () -> Unit,
     onAskLibrarian: (Book) -> Unit,
@@ -98,22 +106,26 @@ internal fun DetailSecondaryActions(
     var confirmResetProgress by remember(b.uniqueKey) { mutableStateOf(false) }
     var confirmMarkUnread by remember(b.uniqueKey) { mutableStateOf(false) }
     var confirmHide by remember(b.uniqueKey) { mutableStateOf(false) }
+    val gates = detailActionGates(b, readiness[b.uniqueKey])
+    val counterpartGates = counterpart?.let { detailActionGates(it, readiness[it.uniqueKey]) }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL).padding(top = Hearth.Spacing.M),
         horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DownloadStatusPill(
-            book = b,
-            state = downloadState,
-            formatLabel = if (counterpart?.source == BookSource.GRIMMORY) {
-                if (b.mediaType == AppMediaType.AUDIOBOOK) "audiobook" else "ebook"
-            } else null,
-            onClick = {
-                if (b.isDownloaded || downloadState.status == LibraryDownloadStatus.COMPLETED) confirmRemoveDownload = true
-                else vm.toggleDownload()
-            },
-        )
+        if (showsDownloadPill(b, downloadState, gates)) {
+            DownloadStatusPill(
+                book = b,
+                state = downloadState,
+                formatLabel = if (counterpart?.source == BookSource.GRIMMORY) {
+                    if (b.mediaType == AppMediaType.AUDIOBOOK) "audiobook" else "ebook"
+                } else null,
+                onClick = {
+                    if (b.isDownloaded || downloadState.status == LibraryDownloadStatus.COMPLETED) confirmRemoveDownload = true
+                    else vm.toggleDownload()
+                },
+            )
+        }
         FinishedStatusPill(
             finished = b.isFinished,
             onClick = vm::toggleFinished,
@@ -159,10 +171,12 @@ internal fun DetailSecondaryActions(
                     menu = false
                     onAskLibrarian(b)
                 })
-                DropdownMenuItem(text = { Text("Edit metadata") }, onClick = {
-                    menu = false
-                    if (metadataEditSupported) onEditMetadata() else vm.metadataEditUnavailable()
-                })
+                if (gates.editMetadata) {
+                    DropdownMenuItem(text = { Text("Edit metadata") }, onClick = {
+                        menu = false
+                        if (metadataEditSupported) onEditMetadata() else vm.metadataEditUnavailable()
+                    })
+                }
                 DropdownMenuItem(text = { Text("Find a better match") }, onClick = {
                     menu = false
                     onFindBetterMatch()
@@ -171,23 +185,25 @@ internal fun DetailSecondaryActions(
                     menu = false
                     onLinkEditions()
                 })
-                if (b.source == BookSource.GRIMMORY && b.mediaType == AppMediaType.AUDIOBOOK) {
+                if (gates.listeningHistory && b.source == BookSource.GRIMMORY && b.mediaType == AppMediaType.AUDIOBOOK) {
                     DropdownMenuItem(text = { Text("Share listening history with Audiobookshelf") }, onClick = {
                         menu = false
                         onAudiobookshelfHistory()
                     })
                 }
-                DropdownMenuItem(text = { Text("Fetch chapters") }, onClick = {
-                    menu = false
-                    vm.fetchChaptersFromMenu()
-                })
+                if (gates.fetchChapters) {
+                    DropdownMenuItem(text = { Text("Fetch chapters") }, onClick = {
+                        menu = false
+                        vm.fetchChaptersFromMenu()
+                    })
+                }
                 DropdownMenuItem(text = { Text("Reset progress") }, onClick = { menu = false; confirmResetProgress = true })
                 DropdownMenuItem(text = { Text("Mark as unread") }, onClick = {
                     menu = false
                     if (b.needsUnreadConfirmation()) confirmMarkUnread = true else vm.markUnread()
                 })
-                if (canManageBookOrbitCollections) {
-                    DropdownMenuItem(text = { Text("BookOrbit collections") }, onClick = {
+                if (gates.serverCollections && canManageBookOrbitCollections) {
+                    DropdownMenuItem(text = { Text("Server collections") }, onClick = {
                         menu = false
                         onBookOrbitCollections()
                     })
@@ -199,11 +215,15 @@ internal fun DetailSecondaryActions(
                     })
                 }
                 DropdownMenuItem(text = { Text("Hide from library") }, onClick = { menu = false; confirmHide = true })
-                DropdownMenuItem(text = { Text("Delete from library") }, onClick = { menu = false; onDelete() })
+                if (gates.delete) {
+                    DropdownMenuItem(text = { Text("Delete from library") }, onClick = { menu = false; onDelete() })
+                }
             }
         }
     }
-    if (counterpart?.source == BookSource.GRIMMORY) {
+    if (counterpart?.source == BookSource.GRIMMORY && counterpartGates != null &&
+        showsDownloadPill(counterpart, counterpartDownloadState, counterpartGates)
+    ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL, vertical = Hearth.Spacing.S), contentAlignment = Alignment.Center) {
             DownloadStatusPill(
                 book = counterpart,
@@ -246,7 +266,12 @@ internal fun DetailSecondaryActions(
         AlertDialog(
             onDismissRequest = { confirmResetProgress = false },
             title = { Text("Reset reading progress?") },
-            text = { Text("This resets saved progress for \"${b.title}\" locally and on its connected server.") },
+            text = {
+                Text(
+                    if (gates.serverReset) "This resets saved progress for \"${b.title}\" locally and on its connected server."
+                    else "This resets saved progress for \"${b.title}\" on this device.",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = { confirmResetProgress = false; vm.resetProgress() }) {
                     Text("Reset", color = palette.statusError)
@@ -289,7 +314,7 @@ internal fun BookOrbitMembershipDialog(
     if (pendingRemoval == null) {
         AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text("BookOrbit collections") },
+            title = { Text("Server collections") },
             text = {
                 Column {
                     memberships.forEach { membership ->
@@ -314,7 +339,7 @@ internal fun BookOrbitMembershipDialog(
         AlertDialog(
             onDismissRequest = { pendingRemoval = null },
             title = { Text("Remove from collection?") },
-            text = { Text("Remove \"${book.title}\" from \"${membership.collection.name}\" on BookOrbit?") },
+            text = { Text("Remove \"${book.title}\" from \"${membership.collection.name}\" on ${book.source.displayName}?") },
             confirmButton = {
                 TextButton(onClick = {
                     onChange(membership.collection.key, false)
@@ -345,6 +370,9 @@ internal fun DetailHeader(b: Book, ambientColor: Color, onBack: () -> Unit) {
                     model = b.coverUrl,
                     ambient = ambientColor,
                     mediaType = b.mediaType,
+                    title = b.title,
+                    author = b.author,
+                    binding = CoverBinding.Featured,
                     modifier = Modifier.width(coverWidth),
                 )
                 Spacer(Modifier.height(Hearth.Spacing.M))
@@ -385,8 +413,10 @@ internal fun DetailActions(
     linkedAudiobook: Book?,
     linkedEbook: Book?,
     readingEnabled: Boolean,
+    readiness: Map<String, LibraryOfflineReadiness>,
     onListen: (Book) -> Unit,
     onRead: (Book) -> Unit,
+    onUnavailable: (Book, Boolean) -> Unit,
 ) {
     val palette = Hearth.palette
     val progress = HearthFormat.progress(b)
@@ -394,6 +424,16 @@ internal fun DetailActions(
     val readTarget = detailReadTarget(b, linkedEbook)?.takeIf { readingEnabled }
     val canListen = listenTarget != null
     val canRead = readTarget != null
+    val listenAccess = listenTarget?.let { mediumAccess(readiness[it.uniqueKey], listen = true) }
+    val readAccess = readTarget?.let { mediumAccess(readiness[it.uniqueKey], listen = false) }
+    val listen: (Book) -> Unit = { target ->
+        if (readiness[target.uniqueKey]?.canListen == false) onUnavailable(target, true) else onListen(target)
+    }
+    val read: (Book) -> Unit = { target ->
+        if (readiness[target.uniqueKey]?.canRead == false) onUnavailable(target, false) else onRead(target)
+    }
+    val listenEnabled = listenAccess != MediumAccess.UNAVAILABLE
+    val readEnabled = readAccess != MediumAccess.UNAVAILABLE
     Column(Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL).padding(top = Hearth.Spacing.L)) {
         if (progress > 0f) {
             Ribbon(progress = progress)
@@ -413,30 +453,101 @@ internal fun DetailActions(
 
             canListen && canRead && b.mediaType == AppMediaType.EBOOK ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
-                    ActionPill("Read", Icons.AutoMirrored.Outlined.MenuBook, { onRead(readTarget) }, Modifier.weight(1f))
-                    ActionPill("Listen", Icons.Filled.PlayArrow, { onListen(listenTarget) }, Modifier.weight(1f))
+                    ActionPill("Read", Icons.AutoMirrored.Outlined.MenuBook, { read(readTarget) }, Modifier.weight(1f), readEnabled)
+                    ActionPill("Listen", Icons.Filled.PlayArrow, { listen(listenTarget) }, Modifier.weight(1f), listenEnabled)
                 }
             canListen && canRead -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
-                ActionPill("Listen", Icons.Filled.PlayArrow, { onListen(listenTarget) }, Modifier.weight(1f))
-                ActionPill("Read", Icons.AutoMirrored.Outlined.MenuBook, { onRead(readTarget) }, Modifier.weight(1f))
+                ActionPill("Listen", Icons.Filled.PlayArrow, { listen(listenTarget) }, Modifier.weight(1f), listenEnabled)
+                ActionPill("Read", Icons.AutoMirrored.Outlined.MenuBook, { read(readTarget) }, Modifier.weight(1f), readEnabled)
             }
             canListen -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                EmberButton(
-                    text = "Listen",
-                    onClick = { onListen(listenTarget) },
-                    leadingIcon = Icons.Filled.PlayArrow,
-                )
+                if (listenEnabled) {
+                    EmberButton(text = "Listen", onClick = { listen(listenTarget) }, leadingIcon = Icons.Filled.PlayArrow)
+                } else {
+                    ActionPill("Listen", Icons.Filled.PlayArrow, { listen(listenTarget) }, available = false)
+                }
             }
             canRead -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                EmberButton(
-                    text = "Read",
-                    onClick = { onRead(readTarget) },
-                    leadingIcon = Icons.AutoMirrored.Outlined.MenuBook,
-                )
+                if (readEnabled) {
+                    EmberButton(text = "Read", onClick = { read(readTarget) }, leadingIcon = Icons.AutoMirrored.Outlined.MenuBook)
+                } else {
+                    ActionPill("Read", Icons.AutoMirrored.Outlined.MenuBook, { read(readTarget) }, available = false)
+                }
+            }
+        }
+        detailOfflineSummary(listenAccess, readAccess, readLabel = if (readTarget?.isComic == true) "Comic" else "Ebook")?.let { summary ->
+            Spacer(Modifier.height(Hearth.Spacing.S))
+            Text(
+                summary,
+                style = HearthText.Caption,
+                color = if (MediumAccess.UNAVAILABLE in listOf(listenAccess, readAccess)) palette.statusError else palette.textSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        editionCounterpart(b, linkedAudiobook, linkedEbook, readingEnabled)?.let { counterpart ->
+            EditionFan(b, counterpart, listen, read)
+        }
+    }
+}
+
+internal enum class MediumAccess { OFFLINE, SERVER, UNAVAILABLE }
+
+internal fun mediumAccess(readiness: LibraryOfflineReadiness?, listen: Boolean): MediumAccess? {
+    if (readiness == null) return null
+    val ready = if (listen) readiness.listen else readiness.read
+    return when {
+        ready -> MediumAccess.OFFLINE
+        readiness.server -> MediumAccess.SERVER
+        else -> MediumAccess.UNAVAILABLE
+    }
+}
+
+internal fun detailOfflineSummary(listen: MediumAccess?, read: MediumAccess?, readLabel: String): String? {
+    val media = listOfNotNull(listen?.let { "Audio" to it }, read?.let { readLabel to it })
+    return when {
+        media.isEmpty() || media.all { it.second == MediumAccess.SERVER } -> null
+        media.all { it.second == MediumAccess.OFFLINE } -> "Available offline"
+        else -> media.joinToString(" · ") { (label, access) ->
+            when (access) {
+                MediumAccess.OFFLINE -> "$label available offline"
+                MediumAccess.SERVER -> "$label needs a connection"
+                MediumAccess.UNAVAILABLE -> "$label needs its source enabled"
             }
         }
     }
 }
+
+internal fun mediumUnavailableMessage(book: Book, listen: Boolean): String =
+    "\"${book.title}\" isn't downloaded for ${if (listen) "listening" else "reading"}, and its source is disabled or removed."
+
+internal data class DetailActionGates(
+    val download: Boolean,
+    val editMetadata: Boolean,
+    val fetchChapters: Boolean,
+    val serverCollections: Boolean,
+    val listeningHistory: Boolean,
+    val delete: Boolean,
+    val serverReset: Boolean,
+)
+
+internal fun detailActionGates(book: Book, readiness: LibraryOfflineReadiness?): DetailActionGates {
+    val onDevice = book.source == BookSource.LOCAL
+    val server = readiness?.server ?: !onDevice
+    val writes = readiness?.serverWrites ?: !onDevice
+    return DetailActionGates(
+        download = server,
+        editMetadata = onDevice || writes,
+        fetchChapters = onDevice || server || readiness?.listen == true,
+        serverCollections = writes,
+        listeningHistory = writes,
+        delete = onDevice,
+        serverReset = writes,
+    )
+}
+
+internal fun showsDownloadPill(book: Book, state: LibraryDownloadState, gates: DetailActionGates): Boolean =
+    gates.download || book.isDownloaded || state.status == LibraryDownloadStatus.COMPLETED || state.isActive
 
 internal fun detailListenTarget(book: Book, linkedAudiobook: Book?): Book? =
     if (book.source == BookSource.GRIMMORY && book.mediaType == AppMediaType.EBOOK && linkedAudiobook != null) {
@@ -457,21 +568,33 @@ internal fun detailReadTarget(book: Book, linkedEbook: Book?): Book? =
     }
 
 @Composable
-private fun ActionPill(text: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun ActionPill(
+    text: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    available: Boolean = true,
+) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val shape = if (eink.sharpCorners) RoundedCornerShape(0.dp) else RoundedCornerShape(50)
+    val outlined = eink.active || !available
     Row(
         modifier
             .clip(shape)
-            .background(if (eink.active) palette.bg else palette.ember)
-            .then(if (eink.active) Modifier.border(2.dp, palette.ember, shape) else Modifier)
-            .clickable(onClick = onClick)
+            .background(if (outlined) palette.bg else palette.ember)
+            .then(if (outlined) Modifier.border(2.dp, if (available) palette.ember else palette.hairline, shape) else Modifier)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { if (!available) stateDescription = "Unavailable offline" }
             .padding(horizontal = Hearth.Spacing.L, vertical = 14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val fg = if (eink.active) palette.ember else palette.readableOnEmber
+        val fg = when {
+            !available -> palette.textTertiary
+            eink.active -> palette.ember
+            else -> palette.readableOnEmber
+        }
         Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(Hearth.Spacing.S))
         Text(text, style = HearthText.Label.copy(fontWeight = FontWeight.SemiBold), color = fg)

@@ -12,7 +12,6 @@ import com.enve.app.R
 import com.enve.app.profiles.ProfileActivityBinding
 import com.enve.app.viewmodel.ReaderViewModel
 import com.enve.core.data.model.BookSource
-import com.enve.core.reader.ReaderEngineKind
 import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.util.UUID
@@ -32,12 +31,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class VolumePageTurningTest {
     @Test
-    fun readiumUsesVolumeDownForNextPage() = verify(ReaderEngineKind.READIUM)
-
-    @Test
-    fun foliateUsesVolumeDownForNextPage() = verify(ReaderEngineKind.FOLIATE)
-
-    private fun verify(engine: ReaderEngineKind) = runBlocking<Unit> {
+    fun readiumUsesVolumeDownForNextPage() = runBlocking<Unit> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val coordinator = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
         ActivityScenario.launch(MainActivity::class.java).use { await { coordinator.activeRuntime.value != null } }
@@ -48,7 +42,7 @@ class VolumePageTurningTest {
         writeBook(file)
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = "Enve page-turn verification", author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = null, epubProgress = 0f, readerEngine = engine)
+            epubLocator = null, epubProgress = 0f)
         try {
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 lateinit var vm: ReaderViewModel
@@ -61,7 +55,7 @@ class VolumePageTurningTest {
                     withContext(Dispatchers.Main) {
                         vm.updatePreferences(original.copy(volumeButtonNavigation = true, scroll = false))
                     }
-                    await({ "The reader loading cover did not dismiss for $engine" }) {
+                    await({ "The reader loading cover did not dismiss" }) {
                         var ready = false
                         scenario.onActivity {
                             ready = it.findViewById<View>(R.id.loading_container).visibility == View.GONE
@@ -73,7 +67,6 @@ class VolumePageTurningTest {
                         navigator = it.supportFragmentManager.findFragmentByTag("epub_nav") as? EpubNavigatorFragment
                     }
                     fun progression(): Double {
-                        if (engine == ReaderEngineKind.FOLIATE) return vm.state.value.progressPct / 100.0
                         val locator = checkNotNull(navigator).currentLocator.value
                         val chapter = when (val href = locator.href.toString().substringAfterLast('/')) {
                             "one.xhtml" -> 0
@@ -87,14 +80,14 @@ class VolumePageTurningTest {
                         assertTrue(it.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN)))
                         assertTrue(it.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_DOWN)))
                     }
-                    await({ "Volume down did not advance $engine: $initial -> ${progression()}" }) { progression() > initial }
+                    await({ "Volume down did not advance the reader: $initial -> ${progression()}" }) { progression() > initial }
                     delay(600)
                     val next = progression()
                     scenario.onActivity {
                         assertTrue(it.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP)))
                         assertTrue(it.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_UP)))
                     }
-                    await({ "Volume up did not go back in $engine: $next -> ${progression()}" }) { progression() < next }
+                    await({ "Volume up did not go back: $next -> ${progression()}" }) { progression() < next }
                 } finally {
                     withContext(Dispatchers.Main) { vm.updatePreferences(original); vm.flushPreferences() }
                 }

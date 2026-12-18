@@ -10,6 +10,15 @@ import org.junit.Test
 
 class ProgressResolutionPolicyTest {
     @Test
+    fun explicitResetHonorsNewerLocalEditsAndDiffersFromAnEmptyPosition() {
+        val reset = SyncSnapshot(percentage = 0f, source = "Enve Library", updatedAt = 150L, isReset = true)
+        assertEquals(ProgressResolutionPolicy.Decision.PULL, ProgressResolutionPolicy.resolve(.5f, 149L, reset))
+        assertEquals(ProgressResolutionPolicy.Decision.PULL, ProgressResolutionPolicy.resolve(.5f, 150L, reset))
+        assertEquals(ProgressResolutionPolicy.Decision.PUSH, ProgressResolutionPolicy.resolve(.5f, 151L, reset))
+        assertEquals(ProgressResolutionPolicy.Decision.PUSH, ProgressResolutionPolicy.resolve(.5f, 149L, reset.copy(isReset = false)))
+    }
+
+    @Test
     fun newestNarrationWinsWithoutBeingTiedToReadingPercentage() {
         val local = EpubBridgeCheckpoint(
             publicationSha256 = "fixture", observedAt = 1000L, sourceEngine = ReaderEngineKind.READIUM,

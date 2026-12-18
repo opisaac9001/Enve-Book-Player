@@ -56,7 +56,7 @@ fun BookOrbitInsightsScreen(
     val scope = rememberCoroutineScope()
 
     BookOrbitScreen(
-        overline = "BookOrbit",
+        overline = accounts.serverLabel(accountId),
         title = "Server insights",
         accounts = accounts,
         selectedAccountId = accountId,
@@ -66,16 +66,16 @@ fun BookOrbitInsightsScreen(
         when (val current = state) {
             BookOrbitLoad.Loading -> BookOrbitLoadingBlock()
             BookOrbitLoad.NoAccount -> BookOrbitPlaceholder(
-                headline = "No BookOrbit account",
-                body = "Add a BookOrbit source to see the reading statistics your server keeps across every device.",
+                headline = "No library account",
+                body = "Connect your library server to see the reading statistics your server keeps across every device.",
             )
             BookOrbitLoad.Unavailable -> BookOrbitPlaceholder(
                 headline = "Nothing recorded yet",
-                body = "This BookOrbit server has no statistics for your account, or it runs a build without the statistics API.",
+                body = "This server has no statistics for your account, or it runs a build without the statistics API.",
                 onRetry = vm::retry,
             )
             BookOrbitLoad.Failed -> BookOrbitPlaceholder(
-                headline = "Couldn't reach BookOrbit",
+                headline = "Couldn't reach your server",
                 body = "The server didn't answer. Check that the source is online and try again.",
                 onRetry = vm::retry,
             )
@@ -126,7 +126,7 @@ private fun InsightsContent(
 
         insights.streak?.let { streak ->
             item {
-                BookOrbitCard("Streak", caption = "Counted by BookOrbit across every synced device") {
+                BookOrbitCard("Streak", caption = "Counted by your server across every synced device") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
                         BookOrbitMetric("${streak.currentStreak}", "Current", Modifier.weight(1f))
                         BookOrbitMetric("${streak.longestStreak}", "Longest", Modifier.weight(1f))
@@ -388,7 +388,7 @@ private fun ReadingTimeCard(insights: BookOrbitInsights, days: Int) {
     val busiest = series.maxOfOrNull { it.readingSeconds }?.coerceAtLeast(1L) ?: 1L
     BookOrbitCard(
         "Reading time",
-        caption = "Every device that reports to BookOrbit — separate from Enve's own history",
+        caption = "Reading reported by all devices connected to your server",
     ) {
         Text(
             formatReadingTime(insights.totalWindowSeconds),

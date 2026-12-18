@@ -19,7 +19,7 @@ extension LibraryProvider {
         switch connection.type {
         case .audiobookshelf, .jellyfin, .emby, .bookOrbit:
             return [.pullProgress, .pushProgress, .markFinished]
-        case .silo:
+        case .enveLibrary, .silo:
             return [.pullProgress, .pushProgress, .pullAnnotations, .pushAnnotations, .markFinished]
         case .plex:
             return [.pullProgress, .pushProgress, .markFinished]

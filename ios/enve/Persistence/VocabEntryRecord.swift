@@ -20,6 +20,7 @@ final class VocabEntryRecord {
 
     var studyBox: Int = 0
     var nextReviewAt: Date?
+    var firstReviewedAt: Date?
     var lastReviewedAt: Date?
     var reviewStreak: Int = 0
 
@@ -42,6 +43,7 @@ final class VocabEntryRecord {
         sourceLanguage: String?,
         studyBox: Int = 0,
         nextReviewAt: Date? = nil,
+        firstReviewedAt: Date? = nil,
         lastReviewedAt: Date? = nil,
         reviewStreak: Int = 0
     ) {
@@ -61,6 +63,7 @@ final class VocabEntryRecord {
         self.sourceLanguage = sourceLanguage
         self.studyBox = studyBox
         self.nextReviewAt = nextReviewAt
+        self.firstReviewedAt = firstReviewedAt
         self.lastReviewedAt = lastReviewedAt
         self.reviewStreak = reviewStreak
     }
@@ -83,6 +86,7 @@ struct VocabEntrySnapshot: Sendable {
     let sourceLanguage: String?
     let studyBox: Int
     let nextReviewAt: Date?
+    let firstReviewedAt: Date?
     let lastReviewedAt: Date?
     let reviewStreak: Int
 }

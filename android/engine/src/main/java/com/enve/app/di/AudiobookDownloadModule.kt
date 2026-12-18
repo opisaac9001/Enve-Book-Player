@@ -5,6 +5,8 @@ import com.enve.app.data.offline.AudiobookTrackResolver
 import com.enve.app.data.offline.AudiobookTrackResolverKey
 import com.enve.app.data.offline.resolvers.AudiobookshelfTrackResolver
 import com.enve.app.data.offline.resolvers.BookOrbitTrackResolver
+import com.enve.app.data.offline.resolvers.EmbyTrackResolver
+import com.enve.app.data.offline.resolvers.EnveLibraryTrackResolver
 import com.enve.app.data.offline.resolvers.GrimmoryTrackResolver
 import com.enve.app.data.offline.resolvers.JellyfinTrackResolver
 import com.enve.app.data.offline.resolvers.PlexTrackResolver
@@ -39,6 +41,11 @@ abstract class AudiobookDownloadModule {
 
     @Binds
     @IntoMap
+    @AudiobookTrackResolverKey(BookSource.EMBY)
+    abstract fun bindEmbyResolver(impl: EmbyTrackResolver): AudiobookTrackResolver
+
+    @Binds
+    @IntoMap
     @AudiobookTrackResolverKey(BookSource.JELLYFIN)
     abstract fun bindJellyfinResolver(impl: JellyfinTrackResolver): AudiobookTrackResolver
 
@@ -61,6 +68,11 @@ abstract class AudiobookDownloadModule {
     @IntoMap
     @AudiobookTrackResolverKey(BookSource.PLEX)
     abstract fun bindPlexResolver(impl: PlexTrackResolver): AudiobookTrackResolver
+
+    @Binds
+    @IntoMap
+    @AudiobookTrackResolverKey(BookSource.ENVE_LIBRARY)
+    abstract fun bindEnveLibraryResolver(impl: EnveLibraryTrackResolver): AudiobookTrackResolver
 
     @Binds
     @IntoMap

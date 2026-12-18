@@ -45,6 +45,7 @@ class CloudImportActivity : ComponentActivity() {
                     } else {
                         null
                     },
+                    collections = component.collections(),
                 )
             }
         }
@@ -73,10 +74,22 @@ class CloudImportActivity : ComponentActivity() {
                 val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                     importViewModel.onFolderPicked(uri)
                 }
-                BackHandler(enabled = state.progress == null && state.path.size > 1) { importViewModel.up() }
+                BackHandler(enabled = state.progress == null && (state.shelfPreview != null || state.path.size > 1)) {
+                    if (state.shelfPreview != null) importViewModel.dismissShelfPreview() else importViewModel.up()
+                }
                 CloudImportScreen(
                     state = state,
-                    onBack = { if (!importViewModel.up()) finish() },
+                    onBack = {
+                        when {
+                            state.shelfPreview != null -> importViewModel.dismissShelfPreview()
+                            !importViewModel.up() -> finish()
+                        }
+                    },
+                    onPreviewShelves = importViewModel::previewShelves,
+                    onDismissShelfPreview = importViewModel::dismissShelfPreview,
+                    onOrganizeChange = importViewModel::setOrganizeIntoShelves,
+                    onToggleShelf = importViewModel::toggleShelf,
+                    onImportShelfPreview = importViewModel::importShelfPreview,
                     onChooseFiles = { pickFiles.launch(arrayOf("*/*")) },
                     onChooseFolder = { pickFolder.launch(null) },
                     onOpen = importViewModel::open,

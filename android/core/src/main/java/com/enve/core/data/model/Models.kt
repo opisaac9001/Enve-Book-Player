@@ -28,6 +28,8 @@ data class Book(
     val categories: List<String> = emptyList(),
     val personalRating: Float? = null,
     val goodreadsRating: Float? = null,
+    val hardcoverBookId: Int? = null,
+    val hardcoverSlug: String? = null,
     val primaryFileType: String? = null,
 
     val libraryId: String? = null,

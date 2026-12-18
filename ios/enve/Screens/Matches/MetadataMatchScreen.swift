@@ -115,8 +115,18 @@ struct MatchesSearchView: View {
             } else if model.selectedProvider == .comicVine && !ComicVineService.shared.hasApiKey {
                 comicVineSetup
             } else {
-                searchRow
+                if model.isSearching {
+                    ProgressView().tint(hearth.ember)
+                } else if let error = model.errorMessage {
+                    Text(error)
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.statusWarn)
+                }
                 resultsList
+                    .hearthSearch(text: $model.query, prompt: "Title, author or ISBN", aboveMantel: false) {
+                        guard !model.isSearching else { return }
+                        Task { await model.search(source: model.selectedProvider) }
+                    }
             }
         }
         .padding(.horizontal, 24)
@@ -195,38 +205,6 @@ struct MatchesSearchView: View {
         .buttonStyle(PressableStyle())
         .padding(.top, 2)
         .accessibilityLabel(model.isPreviewPlaying ? "Stop preview" : "Play a one minute preview")
-    }
-
-    private var searchRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                CollectionsSearchField(text: $model.query)
-                Button {
-                    Task { await model.search(source: model.selectedProvider) }
-                } label: {
-                    Group {
-                        if model.isSearching {
-                            ProgressView()
-                                .tint(hearth.onEmber)
-                        } else {
-                            Image(systemName: "magnifyingglass")
-                                .font(.hearthUI(15, weight: .semibold))
-                                .foregroundStyle(hearth.onEmber)
-                        }
-                    }
-                    .frame(width: 46, height: 44)
-                    .background(hearth.ember, in: Circle())
-                }
-                .buttonStyle(PressableStyle())
-                .disabled(model.isSearching)
-                .accessibilityLabel("Search")
-            }
-            if let error = model.errorMessage, !model.isSearching {
-                Text(error)
-                    .font(.hearthCaption)
-                    .foregroundStyle(hearth.statusWarn)
-            }
-        }
     }
 
     private var resultsList: some View {
@@ -371,7 +349,7 @@ struct MatchesSearchView: View {
             Label("\(service.displayName) is off", systemImage: "hand.raised.fill")
                 .font(.hearthUI(15, weight: .semibold))
                 .foregroundStyle(hearth.text)
-            Text("Turned off for this device in Settings › External services. Choose another source, or turn it back on there.")
+            Text("Turned off for this device in Settings › Books & metadata › Catalog privacy. Choose another source, or turn it back on there.")
                 .font(.hearthCaption)
                 .foregroundStyle(hearth.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -22,6 +22,10 @@ final class DefinitionLookupService {
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
     }
 
+    func offlineDefinition(for word: String) async -> String? {
+        formatStarDict(await InstalledDictionariesStore.shared.lookup(word))
+    }
+
     func definition(for rawWord: String, language: String? = nil) async -> String? {
         let word = normalize(rawWord)
         guard !word.isEmpty else { return nil }
@@ -31,7 +35,7 @@ final class DefinitionLookupService {
         if let cached = memoryCache[key] { return cached }
         if let task = inflight[key] { return await task.value }
 
-        if let starDictHit = formatStarDict(InstalledDictionariesStore.shared.lookup(word)) {
+        if let starDictHit = await offlineDefinition(for: word) {
             memoryCache[key] = starDictHit
             writeDisk(lang: lang, word: word, definition: starDictHit)
             return starDictHit
@@ -51,6 +55,13 @@ final class DefinitionLookupService {
         memoryCache[key] = result
         writeDisk(lang: lang, word: word, definition: result)
         return result
+    }
+
+    func readerDefinition(for rawWord: String, language: String?) async -> String? {
+        guard let summary = await definition(for: rawWord, language: language) else { return nil }
+        let lang = languageTag(from: language)
+        let senses = readDisk(lang: "senses-\(lang)", word: normalize(rawWord))?.value
+        return senses?.hasPrefix(summary + "\n") == true ? senses : summary
     }
 
     func cached(for rawWord: String, language: String? = nil) -> String? {
@@ -116,9 +127,21 @@ final class DefinitionLookupService {
                 return nil
             }
             let entries = try JSONDecoder().decode([DictionaryEntry].self, from: data)
-            return formatDefinition(from: entries)
+            guard let summary = formatDefinition(from: entries) else { return nil }
+            let alternatives = entries.flatMap { $0.meanings ?? [] }.flatMap { meaning in
+                (meaning.definitions ?? []).compactMap { sense in
+                    Self.gloss(sense.definition, partOfSpeech: meaning.partOfSpeech)
+                }
+            }
+            var seen = Set(summary.components(separatedBy: "\n"))
+            let additional = alternatives.filter { seen.insert($0).inserted }.prefix(30)
+            if !additional.isEmpty {
+                writeDisk(lang: "senses-\(lang)", word: word,
+                          definition: ([summary] + additional).joined(separator: "\n"))
+            }
+            return summary
         } catch {
-            AppLogger.network.warning("DefinitionLookupService fetch failed for \(word): \(error.localizedDescription)")
+            AppLogger.network.warning("Dictionary request failed")
             return nil
         }
     }
@@ -130,7 +153,7 @@ final class DefinitionLookupService {
         let cleaned: String
         switch hit.type {
         case "h", "g":
-            cleaned = stripMarkup(raw)
+            cleaned = Self.dictionaryText(fromHTML: raw)
         default:
             cleaned = raw
         }
@@ -138,9 +161,10 @@ final class DefinitionLookupService {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private func stripMarkup(_ s: String) -> String {
-
-        let tagless = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+    static func dictionaryText(fromHTML html: String) -> String {
+        let withBreaks = html.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)<(?:/?li\\b[^>]*|br\\b[^>]*)>", with: "\n", options: .regularExpression)
+        let tagless = withBreaks.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
         let entitiesDecoded =
             tagless
             .replacingOccurrences(of: "&amp;", with: "&")
@@ -150,8 +174,14 @@ final class DefinitionLookupService {
             .replacingOccurrences(of: "&apos;", with: "'")
             .replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&nbsp;", with: " ")
-        let collapsed = entitiesDecoded.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-        return collapsed
+        return entitiesDecoded.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private static func gloss(_ text: String?, partOfSpeech: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        let pos = partOfSpeech?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return pos.isEmpty ? text : "(\(pos)) \(text)"
     }
 
     private func formatDefinition(from entries: [DictionaryEntry]) -> String? {
@@ -159,13 +189,7 @@ final class DefinitionLookupService {
         var seen = Set<String>()
         outer: for entry in entries {
             for meaning in entry.meanings ?? [] {
-                guard
-                    let first = meaning.definitions?.first?.definition?
-                        .trimmingCharacters(in: .whitespacesAndNewlines),
-                    !first.isEmpty
-                else { continue }
-                let pos = meaning.partOfSpeech?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let line = pos.isEmpty ? first : "(\(pos)) \(first)"
+                guard let line = Self.gloss(meaning.definitions?.first?.definition, partOfSpeech: meaning.partOfSpeech) else { continue }
                 if seen.insert(line).inserted {
                     lines.append(line)
                     if lines.count >= 3 { break outer }

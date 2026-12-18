@@ -4,6 +4,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.room.withTransaction
 import com.enve.app.data.local.ReaderDatabase
+import com.enve.app.data.reader.ReaderPlacesStore
 import com.enve.app.data.offline.ComicOfflineStorage
 import com.enve.app.data.offline.OfflineAudioManifest
 import com.enve.app.data.offline.OfflineAudioStorage
@@ -18,6 +19,7 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.Chapter
+import com.enve.core.reader.EpubBridgeCheckpointCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -34,6 +36,7 @@ class CompletedFileImporter(
     private val comicStorage: ComicOfflineStorage,
     private val database: ReaderDatabase,
     private val locations: ProfileStorageLocations,
+    private val placesStore: ReaderPlacesStore? = null,
     private val refreshCompletedDownloads: () -> Unit,
 ) {
     suspend fun import(item: ImportItem, onBytesCopied: (Long) -> Unit = {}): Book = withContext(Dispatchers.IO) {
@@ -62,6 +65,10 @@ class CompletedFileImporter(
         book
     }
 
+    suspend fun isImported(item: ImportItem): Boolean = withContext(Dispatchers.IO) {
+        completed(ImportPlanner.bookId(item), item) != null
+    }
+
     private fun lockFor(id: String): Mutex =
         locks[Math.floorMod("${locations.filesDirectory.absolutePath}\n$id".hashCode(), locks.size)]
 
@@ -69,6 +76,137 @@ class CompletedFileImporter(
         require(file.isFile && file.length() > 0L) { "The file is empty." }
         require(ImportableFormats.kind(file.name) == ImportedFileKind.EBOOK) { "${file.name} is not a supported book file." }
         return import(ImportItem.Document(ImportFile(file.name, file.length(), identity = null) { file.inputStream() }))
+    }
+
+    private fun portableLocation(locator: String?): String? =
+        EpubBridgeCheckpointCodec.decode(locator)?.let(EpubBridgeCheckpointCodec::toReadiumLocatorJson)
+
+    suspend fun readerMarks(id: String): List<ReaderMark> = withContext(Dispatchers.IO) {
+        val book = comicStorage.getManifest(id) ?: return@withContext emptyList()
+        val annotations = database.annotationDao().getByBook(id, null).map { annotation ->
+            val locator = annotation.locatorJson.orEmpty()
+            ReaderMark(
+                key = annotation.id,
+                locatorJson = locator,
+                quote = annotation.textQuoteExact ?: annotation.selectedText.takeIf { it.isNotBlank() },
+                prefix = annotation.textQuotePrefix,
+                suffix = annotation.textQuoteSuffix,
+                progression = annotation.progression,
+            )
+        }
+        val cached = database.bookCacheDao().getByCacheKey(book.uniqueKey)
+        val progress = cached?.takeIf { !it.epubLocator.isNullOrBlank() || (it.epubProgress ?: 0f) > 0f }
+            ?.let { ReaderMark(PROGRESS_MARK, portableLocation(it.epubLocator) ?: it.epubLocator.orEmpty(), quote = null, prefix = null, suffix = null, progression = null) }
+        val recent = placesStore?.places(offlineDownloadKey(BookSource.LOCAL, null, id)).orEmpty()
+        listOfNotNull(progress) + annotations + recent.map {
+            ReaderMark(RECENT_PREFIX + it.savedAt, it.locatorJson, null, null, null, it.progression)
+        }
+    }
+
+    suspend fun replaceEbook(id: String, file: File, moves: List<ReaderMarkMove> = emptyList()): Book = withContext(Dispatchers.IO) {
+        require(file.isFile && file.length() > 0L) { "The updated book is empty." }
+        require(ImportableFormats.extension(file.name) == "epub") { "Only EPUB books can be updated in place." }
+        val book = lockFor(id).withLock {
+            val existing = comicStorage.getManifest(id)
+                ?.takeIf { it.id == id && it.source == BookSource.LOCAL && comicStorage.isDownloaded(id) }
+                ?: error("The book is no longer in the library.")
+            val current = checkNotNull(comicStorage.getDownloadedFile(id))
+            check(current.name == "book.epub") { "Only EPUB books can be updated in place." }
+            check(!OpenEbookGuard.isOpen(locations, id)) { "Close the book before it is updated." }
+            check(locations.filesDirectory.usableSpace - RESERVED_BYTES >= file.length()) { "Not enough free space to update ${existing.title}." }
+            val staged = comicStorage.createTempFile(id, "epub")
+            val stagedCover = File(staged.parentFile, ".cover-update.img")
+            try {
+                copy(ImportFile(file.name, file.length(), identity = null) { file.inputStream() }, staged) {}
+                val epub = checkNotNull(EpubPackageReader.read(staged, stagedCover)) { "The updated book couldn't be read." }
+                val cover = comicStorage.coverFile(id)
+                val addCover = epub.coverWritten && !cover.exists() && existing.coverUrl.isNullOrBlank()
+                val updated = if (addCover) existing.copy(coverUrl = Uri.fromFile(cover).toString()) else existing
+                val cached = record(existing, emptyList())
+                val portable = portableLocation(cached.epubLocator)
+                val changes = if (portable != null && moves.none { it.key == PROGRESS_MARK }) {
+                    moves + ReaderMarkMove(PROGRESS_MARK, portable, null)
+                } else moves
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) {
+                    val previous = File(staged.parentFile, ".before-revision.epub")
+                    var moved = false
+                    fun swap() {
+                        OpenEbookGuard.commitIfClosed(locations, id) {
+                            check(current.isFile) { "The book is no longer in the library." }
+                            if (addCover) Files.move(stagedCover.toPath(), cover.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                            Files.move(staged.toPath(), current.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                            moved = true
+                        }
+                    }
+                    try {
+                        if (addCover) comicStorage.saveManifest(updated)
+                        if (changes.isEmpty()) {
+                            swap()
+                        } else {
+                            Files.copy(current.toPath(), previous.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                            val history = changes.filter { it.key.startsWith(RECENT_PREFIX) }.associateBy { it.key }
+                            val key = offlineDownloadKey(BookSource.LOCAL, null, id)
+                            val oldPlaces = if (history.isEmpty()) emptyList() else placesStore?.places(key).orEmpty()
+                            try {
+                                database.withTransaction {
+                                    relocate(existing, changes.filterNot { it.key.startsWith(RECENT_PREFIX) })
+                                    swap()
+                                    if (oldPlaces.isNotEmpty()) {
+                                        placesStore?.save(key, oldPlaces.map { place ->
+                                            val move = history[RECENT_PREFIX + place.savedAt] ?: return@map place
+                                            place.copy(locatorJson = move.locatorJson, progression = move.progression ?: place.progression)
+                                        })
+                                    }
+                                }
+                            } catch (failure: Throwable) {
+                                if (oldPlaces.isNotEmpty()) runCatching { placesStore?.save(key, oldPlaces) }
+                                    .exceptionOrNull()?.let(failure::addSuppressed)
+                                throw failure
+                            }
+                        }
+                    } catch (failure: Throwable) {
+                        if (moved) Files.move(previous.toPath(), current.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        if (addCover) {
+                            cover.delete()
+                            comicStorage.saveManifest(existing)
+                        }
+                        throw failure
+                    }
+                    if (changes.isNotEmpty()) previous.delete()
+                    changes.firstOrNull { it.key == PROGRESS_MARK }?.let { cached.copy(epubLocator = it.locatorJson) } ?: cached
+                }
+            } finally {
+                staged.delete()
+                stagedCover.delete()
+            }
+        }
+        refreshCompletedDownloads()
+        book
+    }
+
+    private suspend fun relocate(book: Book, moves: List<ReaderMarkMove>) {
+        val now = System.currentTimeMillis()
+        val annotations = database.annotationDao()
+        for (move in moves) {
+            if (move.key == PROGRESS_MARK) {
+                val cache = database.bookCacheDao()
+                val cached = cache.getByCacheKey(book.uniqueKey) ?: continue
+                cache.updateEpubProgress(book.id, cached.connectionId, move.locatorJson, cached.epubProgress ?: 0f)
+                continue
+            }
+            val annotation = annotations.getById(move.key)?.takeIf { it.bookId == book.id && it.deletedAt == null } ?: continue
+            annotations.update(
+                annotation.copy(
+                    locatorJson = move.locatorJson,
+                    cfi = null,
+                    cssSelector = null,
+                    progression = move.progression,
+                    updatedAt = now,
+                    syncDirty = true,
+                ),
+            )
+        }
     }
 
     private fun completed(id: String, item: ImportItem): Book? = when (item) {
@@ -263,11 +401,24 @@ class CompletedFileImporter(
         val picture: ByteArray? = null,
     )
 
-    private companion object {
-        val locks = Array(64) { Mutex() }
-        const val BUFFER_BYTES = 256 * 1_024
-        const val RESERVED_BYTES = 256L * 1_024L * 1_024L
-        const val MAX_FILE_BYTES = 16L * 1_024L * 1_024L * 1_024L
-        const val MAX_COVER_BYTES = 16 * 1_024 * 1_024
+    companion object {
+        const val PROGRESS_MARK = "reading-position"
+        const val RECENT_PREFIX = "recent-place:"
+        private val locks = Array(64) { Mutex() }
+        private const val BUFFER_BYTES = 256 * 1_024
+        private const val RESERVED_BYTES = 256L * 1_024L * 1_024L
+        private const val MAX_FILE_BYTES = 16L * 1_024L * 1_024L * 1_024L
+        private const val MAX_COVER_BYTES = 16 * 1_024 * 1_024
     }
 }
+
+data class ReaderMark(
+    val key: String,
+    val locatorJson: String,
+    val quote: String?,
+    val prefix: String?,
+    val suffix: String?,
+    val progression: Double?,
+)
+
+data class ReaderMarkMove(val key: String, val locatorJson: String, val progression: Double?)

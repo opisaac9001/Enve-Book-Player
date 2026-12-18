@@ -27,7 +27,7 @@ The iPhone app brokers Watch discovery and control, but the Watch target does no
 | Provider boundary | `enve/Networking/` | Provider contracts, transport models, and backend implementations |
 | Persistence | `enve/Persistence/` | SwiftData records, repositories, queries, and migrations |
 | Extension contracts | `enve/Plugins/` | Provider, sync, and playback plugin contracts and registry |
-| Reader engine | `enve/Reader/Engine/` | Readium, Foliate, comic, navigation, and locator integration |
+| Reader engine | `enve/Reader/Engine/` | Readium navigation, comics, PDF and saved locations |
 | Platform integration | `enve/CarPlay/`, `enve/Watch/`, `enve/Widgets/` | iOS system surfaces and companion bridges |
 | Cross-cutting support | `enve/Utilities/` | Small leaf utilities that do not own domain state |
 

@@ -1,7 +1,20 @@
 package com.enve.hearth.library
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -38,17 +51,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookCardStyle
 import com.enve.core.data.model.BookSource
 import com.enve.hearth.hasPlayableAudio
+import com.enve.hearth.design.CoverBinding
+import com.enve.hearth.design.CoverFlightSource
 import com.enve.hearth.design.CoverTile
+import com.enve.hearth.design.bookCoverFlightKey
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.LocalMantelInset
@@ -66,19 +87,38 @@ internal fun BookGrid(
     selection: Set<String>,
     onOpen: (Book) -> Unit,
     onPlay: (Book) -> Unit,
+    onToggleFinished: (Book) -> Unit,
     cardStyle: BookCardStyle,
     onRemove: ((Book) -> Unit)? = null,
     hasLibraryBooks: Boolean = true,
     onAddSource: (() -> Unit)? = null,
+    openBookKey: String? = null,
 ) {
     val eink = Hearth.eink
     val listLayout = eink.denseListLibrary || columns == 1
+    var anchorKey by rememberSaveable { mutableStateOf<String?>(null) }
     if (books.isEmpty()) {
         EmptyLibraryState(hasLibraryBooks, onAddSource)
         return
     }
     val gridState = rememberLazyGridState()
+    val animateMoves = !eink.suppressAnimations && !Hearth.reduceMotion
     EinkPaged(gridState)
+    if (!eink.active) {
+        val keys = remember(books) { books.map(::bookGridKey) }
+        val revealAnchor = remember(books, anchorKey, openBookKey) {
+            openBookKey != null && books.any { it.uniqueKey == openBookKey && bookGridKey(it) == anchorKey }
+        }
+        AnchorGridItem(gridState, keys, anchorKey, revealAnchor)
+    }
+    val open: (Book) -> Unit = { book ->
+        anchorKey = bookGridKey(book)
+        onOpen(book)
+    }
+    val play: (Book) -> Unit = { book ->
+        anchorKey = bookGridKey(book)
+        onPlay(book)
+    }
     LazyVerticalGrid(
         columns = if (listLayout) GridCells.Fixed(1) else GridCells.Fixed(columns.coerceIn(2, 4)),
         state = gridState,
@@ -90,19 +130,41 @@ internal fun BookGrid(
         verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(books, key = { it.id + (it.connectionId ?: "") }) { book ->
-            if (listLayout) {
-                DenseBookRow(
-                    book = book,
-                    vm = vm,
-                    selectionMode = selectionMode,
-                    selected = book.uniqueKey in selection,
-                    onOpen = onOpen,
-                    onPlay = onPlay,
-                    onRemove = onRemove,
+        items(books, key = ::bookGridKey) { book ->
+            val itemModifier = if (animateMoves) {
+                Modifier.animateItem(
+                    fadeInSpec = tween(durationMillis = 180),
+                    placementSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold),
+                    fadeOutSpec = tween(durationMillis = 140),
                 )
             } else {
-                GridCoverCell(book, vm, selectionMode, selected = book.uniqueKey in selection, onOpen, onPlay, onRemove, cardStyle)
+                Modifier
+            }
+            CoverFlightSource(
+                key = bookCoverFlightKey(book.uniqueKey),
+                model = book.coverUrl,
+                title = book.title,
+                visible = book.uniqueKey != openBookKey,
+            ) {
+                if (listLayout) {
+                    DenseBookRow(
+                        book = book,
+                        vm = vm,
+                        selectionMode = selectionMode,
+                        selected = book.uniqueKey in selection,
+                        onOpen = open,
+                        onPlay = play,
+                        onToggleFinished = onToggleFinished,
+                        onRemove = onRemove,
+                        modifier = itemModifier,
+                    )
+                } else {
+                    GridCoverCell(
+                        book, vm, selectionMode, selected = book.uniqueKey in selection, open, play, onToggleFinished, onRemove, cardStyle,
+                        binding = if (columns >= 4) CoverBinding.Flat else CoverBinding.Standard,
+                        modifier = itemModifier,
+                    )
+                }
             }
         }
     }
@@ -146,24 +208,42 @@ private fun GridCoverCell(
     selected: Boolean,
     onOpen: (Book) -> Unit,
     onPlay: (Book) -> Unit,
+    onToggleFinished: (Book) -> Unit,
     onRemove: ((Book) -> Unit)?,
     cardStyle: BookCardStyle,
+    binding: CoverBinding,
+    modifier: Modifier = Modifier,
 ) {
     val palette = Hearth.palette
+    val animate = !Hearth.eink.suppressAnimations && !Hearth.reduceMotion
     var menu by remember { mutableStateOf(false) }
     var pendingAction by remember(book.uniqueKey) { mutableStateOf<BookCardDestructiveAction?>(null) }
+    val interaction = remember { MutableInteractionSource() }
+    val selectedScale by animateFloatAsState(
+        targetValue = if (selected && animate) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+        label = "selectedScale",
+    )
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .combinedClickable(
+                interactionSource = interaction,
+                indication = if (animate) null else LocalIndication.current,
                 onClick = { if (selectionMode) vm.toggleSelected(book) else onOpen(book) },
                 onLongClick = { if (!selectionMode) menu = true },
-            ),
+                onLongClickLabel = if (selectionMode) null else "More options",
+            )
+            .selectionSemantics(selectionMode, selected),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.BottomCenter) {
             Box(
                 Modifier
                     .fillMaxWidth(coverAspectRatio(book.mediaType))
+                    .graphicsLayer {
+                        scaleX = selectedScale
+                        scaleY = selectedScale
+                    }
                     .then(if (selected) Modifier.border(2.dp, palette.ember, RoundedCornerShape(Hearth.Radius.Inner)) else Modifier),
             ) {
                 CoverTile(
@@ -173,13 +253,16 @@ private fun GridCoverCell(
                     contentDescription = book.title,
                     progress = com.enve.hearth.design.HearthFormat.progress(book),
                     isFinished = book.isFinished,
+                    title = book.title,
+                    author = book.author,
+                    binding = binding,
+                    pressInteraction = interaction,
                 )
-                if (selected) {
-                    Icon(
-                        Icons.Filled.CheckCircle, contentDescription = "Selected", tint = palette.ember,
-                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp),
-                    )
-                }
+                SelectionCheck(
+                    selected = selected,
+                    animate = animate,
+                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                )
                 if (book.isDownloaded) {
                     Icon(
                         Icons.Outlined.Download,
@@ -220,7 +303,7 @@ private fun GridCoverCell(
             }
             DropdownMenuItem(
                 text = { Text(if (book.isFinished) "Mark unfinished" else "Mark finished") },
-                onClick = { menu = false; vm.setFinished(book, !book.isFinished) },
+                onClick = { menu = false; onToggleFinished(book) },
             )
             if (book.source != BookSource.LOCAL) {
                 if (book.isDownloaded) {
@@ -258,6 +341,26 @@ private fun GridCoverCell(
     }
 }
 
+@Composable
+private fun SelectionCheck(selected: Boolean, animate: Boolean, modifier: Modifier = Modifier) {
+    AnimatedVisibility(
+        visible = selected,
+        enter = if (animate) scaleIn(spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), initialScale = 0.4f) + fadeIn(tween(120)) else EnterTransition.None,
+        exit = if (animate) fadeOut(tween(100)) else ExitTransition.None,
+        modifier = modifier,
+    ) {
+        Icon(
+            Icons.Filled.CheckCircle,
+            contentDescription = null,
+            tint = Hearth.palette.ember,
+            modifier = Modifier.clip(CircleShape).background(Hearth.palette.bg).size(22.dp),
+        )
+    }
+}
+
+private fun Modifier.selectionSemantics(selectionMode: Boolean, isSelected: Boolean): Modifier =
+    if (selectionMode) semantics { selected = isSelected } else this
+
 private enum class BookCardDestructiveAction(val title: String, val confirmLabel: String) {
     REMOVE_DOWNLOAD("Remove download?", "Remove"),
     HIDE("Hide from library?", "Hide"),
@@ -278,16 +381,19 @@ private fun DenseBookRow(
     selected: Boolean,
     onOpen: (Book) -> Unit,
     onPlay: (Book) -> Unit,
+    onToggleFinished: (Book) -> Unit,
     onRemove: ((Book) -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val palette = Hearth.palette
+    val animate = !Hearth.eink.suppressAnimations && !Hearth.reduceMotion
     var menu by remember { mutableStateOf(false) }
     var pendingAction by remember(book.uniqueKey) { mutableStateOf<BookCardDestructiveAction?>(null) }
     Row(
-        Modifier.fillMaxWidth().combinedClickable(
+        modifier.fillMaxWidth().combinedClickable(
             onClick = { if (selectionMode) vm.toggleSelected(book) else onOpen(book) },
             onLongClick = { if (!selectionMode) menu = true },
-        ).padding(vertical = Hearth.Spacing.S),
+        ).selectionSemantics(selectionMode, selected).padding(vertical = Hearth.Spacing.S),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CoverTile(
@@ -297,6 +403,9 @@ private fun DenseBookRow(
             contentDescription = book.title,
             progress = com.enve.hearth.design.HearthFormat.progress(book),
             isFinished = book.isFinished,
+            title = book.title,
+            author = book.author,
+            binding = CoverBinding.Flat,
         )
         Spacer(Modifier.width(Hearth.Spacing.M))
         Column(Modifier.weight(1f)) {
@@ -311,9 +420,9 @@ private fun DenseBookRow(
                 modifier = Modifier.padding(end = Hearth.Spacing.S).size(18.dp),
             )
         }
-        if (selected) {
-            Icon(Icons.Filled.CheckCircle, contentDescription = "Selected", tint = palette.ember, modifier = Modifier.size(22.dp))
-        } else if (!selectionMode) {
+        if (selectionMode) {
+            SelectionCheck(selected = selected, animate = animate)
+        } else {
             Box {
                 Icon(
                     Icons.Outlined.MoreVert,
@@ -330,7 +439,7 @@ private fun DenseBookRow(
                     }
                     DropdownMenuItem(
                         text = { Text(if (book.isFinished) "Mark unfinished" else "Mark finished") },
-                        onClick = { menu = false; vm.setFinished(book, !book.isFinished) },
+                        onClick = { menu = false; onToggleFinished(book) },
                     )
                     if (book.source != BookSource.LOCAL) {
                         if (book.isDownloaded) {

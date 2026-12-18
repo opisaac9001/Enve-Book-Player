@@ -217,10 +217,12 @@ struct SourceDetailScreen: View {
                 }
             } else {
                 SourcesField(label: "Address", text: $url, keyboard: .URL)
+                    .disabled(connection.type == .enveLibrary)
                 if !isTorBoxConnection(connection) {
                     SourcesField(label: "Username", text: $username)
+                        .disabled(connection.type == .enveLibrary)
                 }
-                if !isKomgaSSO(connection) {
+                if !isKomgaSSO(connection) && !(connection.type == .enveLibrary && connection.authMode == .sso) {
                     SourcesField(label: secretLabel(for: connection), text: $secret, secure: true)
                 }
             }
@@ -236,11 +238,11 @@ struct SourceDetailScreen: View {
             }
             if let errorMessage { SourcesErrorText(message: errorMessage) }
 
-            if connection.type == .silo && connection.authMode != .sso {
+            if (connection.type == .enveLibrary || connection.type == .silo) && connection.authMode != .sso {
                 QuietButton(title: isReauthenticating ? "Signing in…" : "Sign in again", systemImage: "person.crop.circle.badge.checkmark") {
                     reauthenticateSSO(connection)
                 }
-                .disabled(isReauthenticating)
+                .disabled(isReauthenticating || (connection.type == .enveLibrary && secret.isEmpty))
             }
             HStack(spacing: 10) {
                 QuietButton(title: isVerifying ? "Checking…" : "Verify", systemImage: nil) { verify() }
@@ -557,7 +559,9 @@ struct SourceDetailScreen: View {
             )
         }
 
-        if isWebDAVLike(connection) {
+        if connection.type == .enveLibrary {
+            secret = ""
+        } else if isWebDAVLike(connection) {
             secret = connection.password ?? connection.token ?? ""
         } else if connection.type == .audiobookshelf && connection.username != nil {
             secret = connection.password ?? connection.token ?? ""
@@ -687,7 +691,9 @@ struct SourceDetailScreen: View {
             conn.username = username.isEmpty ? nil : username
         }
 
-        if isTorBoxConnection(conn) {
+        if conn.type == .enveLibrary {
+            conn.password = nil
+        } else if isTorBoxConnection(conn) {
             conn.password = nil
             conn.token = secret.isEmpty ? nil : secret
         } else if conn.type == .webdav {
@@ -812,6 +818,22 @@ struct SourceDetailScreen: View {
                         customHeaders: connection.customHeaders
                     )
                     refreshKeyPrefix = "abs_refresh_"
+                } else if connection.type == .enveLibrary {
+                    var candidate = connection
+                    applyEdits(to: &candidate)
+                    if connection.authMode == .sso {
+                        let login = ValidatedConnectionLoginDelegate(
+                            appState: appState, providerType: .enveLibrary, defaultName: connection.name, profileSession: profileSession
+                        )
+                        fresh = try await login.authenticateLibrary(candidate)
+                    } else {
+                        candidate.token = nil
+                        candidate.password = secret
+                        let (valid, authenticated) = try await appState.validateConnection(candidate)
+                        guard valid else { throw ProviderError.unauthorized }
+                        fresh = authenticated
+                    }
+                    refreshKeyPrefix = ""
                 } else if connection.type == .bookOrbit {
                     fresh = try await BookOrbitLoginDelegate(appState: appState, profileSession: profileSession).authenticateWithOIDC(
                         serverURL: connection.url,
@@ -864,7 +886,11 @@ struct SourceDetailScreen: View {
                 }
                 profileSession.authenticationFailures.clear(connectionId: connection.id)
                 appState.providerConnections.clearReauthentication(connectionId: connection.id)
-                secret = connection.type == .silo && fresh.authMode == .usernamePassword ? (fresh.password ?? "") : (fresh.token ?? "")
+                if connection.type == .enveLibrary {
+                    secret = ""
+                } else {
+                    secret = connection.type == .silo && fresh.authMode == .usernamePassword ? (fresh.password ?? "") : (fresh.token ?? "")
+                }
                 let detectedBrowserHeaders = CloudflareAccessHeaders.detectedBrowserHeaders(from: fresh.customHeaders)
                 cloudflareBrowserHeaders =
                     isKomgaSSO(fresh)
@@ -882,6 +908,7 @@ struct SourceDetailScreen: View {
         guard connection.authMode == .sso else { return false }
         return connection.type == .audiobookshelf
             || connection.type == .booklore
+            || connection.type == .enveLibrary
             || connection.type == .bookOrbit
             || connection.type == .komga
             || connection.type == .silo

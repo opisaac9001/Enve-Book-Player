@@ -141,6 +141,36 @@ struct PlexConnectionRecoveryTests {
         })
     }
 
+    @Test(arguments: ["remote", "relay"])
+    func acceptsMatchingXMLIdentityAwayFromHome(_ host: String) async {
+        let address = host + ".example.invalid"
+        let session = session([
+            address + "/identity": .response(200, #"<?xml version="1.0"?><MediaContainer machineIdentifier="selected-server" />"#),
+            address + "/library/sections": .response(200, "{}"),
+        ])
+        defer { session.invalidateAndCancel() }
+        let selected = await PlexService(session: session).findBestConnection(server: server(), persistSelection: false)
+        #expect(selected == "https://" + address)
+        let authenticated = PlexConnectionProtocol.requests.filter { $0.value(forHTTPHeaderField: "X-Plex-Token") != nil }
+        #expect(authenticated.map { $0.url?.absoluteString } == ["https://" + address + "/library/sections"])
+    }
+
+    @Test(arguments: [
+        #"<MediaContainer machineIdentifier="other-server"/>"#,
+        #"<html><MediaContainer machineIdentifier="selected-server"/></html>"#,
+        #"<MediaContainer machineIdentifier="selected-server">"#,
+    ])
+    func invalidXMLIdentityNeverReceivesCredentials(_ body: String) async {
+        let session = session([
+            "relay.example.invalid/identity": .response(200, body),
+            "relay.example.invalid/library/sections": .response(200, "{}"),
+        ])
+        defer { session.invalidateAndCancel() }
+        let selected = await PlexService(session: session).findBestConnection(server: server(), persistSelection: false)
+        #expect(selected == nil)
+        #expect(PlexConnectionProtocol.requests.allSatisfy { $0.value(forHTTPHeaderField: "X-Plex-Token") == nil })
+    }
+
     @Test func publicIdentityCannotMakeRejectedCredentialsLookValid() async {
         let session = session([
             "local.example.invalid/library/sections": .response(401, ""),
@@ -148,6 +178,19 @@ struct PlexConnectionRecoveryTests {
         defer { session.invalidateAndCancel() }
         #expect(await PlexService(session: session).findBestConnection(server: server(), persistSelection: false) == nil)
         #expect(PlexConnectionProtocol.requests.contains { $0.url?.path == "/library/sections" })
+    }
+
+    @Test func slowRelayCanFinishAfterLocalDeadline() async throws {
+        let session = session([
+            "local.example.invalid/identity": .stalled,
+            "relay.example.invalid/library/sections": .heldResponse("{}"),
+        ])
+        defer { session.invalidateAndCancel() }
+        let service = PlexService(session: session)
+        let task = Task { await service.findBestConnection(server: server(), persistSelection: false) }
+        try await Task.sleep(for: .milliseconds(4500))
+        PlexConnectionProtocol.releaseResponses()
+        #expect(await task.value == "https://relay.example.invalid")
     }
 
     @Test func stalledLocalProbeFallsBackWithinItsDeadline() async {
@@ -191,6 +234,11 @@ struct PlexConnectionRecoveryTests {
         #expect(!requests.contains { $0.url?.host == "other.example.invalid" })
         let discovery = try #require(requests.first { $0.url?.host == "plex.tv" })
         #expect(discovery.value(forHTTPHeaderField: "X-Plex-Token") == "account-token")
+        let url = try #require(discovery.url)
+        let options = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        for name in ["includeHttps", "includeRelay", "includeIPv6"] {
+            #expect(options.contains(URLQueryItem(name: name, value: "1")))
+        }
         let replay = try #require(requests.last)
         #expect(replay.httpMethod == "POST")
         #expect(replay.value(forHTTPHeaderField: "X-Plex-Token") == "selected-user-token")
@@ -214,6 +262,21 @@ struct PlexConnectionRecoveryTests {
         let provider = PlexProvider(connection: connection, session: session)
         #expect(try await provider.fetchLibraries().isEmpty)
         #expect(provider.connection.url == "https://remote.example.invalid")
+    }
+
+    @Test func recoveryAllowsTheFullRemoteProbeAfterDiscovery() async throws {
+        let session = session([
+            "plex.tv/api/v2/resources": .response(200, resources),
+            "remote.example.invalid/library/sections": .heldResponse("{}"),
+        ])
+        defer { session.invalidateAndCancel() }
+        var saved = connection()
+        saved.url = "http://local-http.example.invalid"
+        let service = PlexService(session: session)
+        let task = Task { try await service.recoverConnection(saved) }
+        try await Task.sleep(for: .milliseconds(6500))
+        PlexConnectionProtocol.releaseResponses()
+        #expect(try await task.value == "https://remote.example.invalid")
     }
 
     @Test func unmatchedSavedServerNeverFallsBackToAnotherAccountServer() async throws {

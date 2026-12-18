@@ -8,6 +8,8 @@ final class BookWidgetBridge {
     static let shared = BookWidgetBridge()
 
     private var cancellables = Set<AnyCancellable>()
+    private let shelf = WidgetShelfPublisher()
+    private let catalog = WidgetCatalogPublisher()
     private var lastSnapshot: BookWidgetSnapshot?
     private var lastArtworkID: String?
     private var pendingArtworkID: String?
@@ -46,12 +48,27 @@ final class BookWidgetBridge {
         .sink { [weak self] _ in self?.publish() }
         .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: .bookStoreDidChange)
+            .merge(with: NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification),
+                   NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification))
+            .throttle(for: .seconds(2), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] _ in self?.refreshShelf() }
+            .store(in: &cancellables)
         publish()
+        refreshShelf()
+    }
+
+    func refreshShelf() {
+        guard hasStarted, let profileSession else { return }
+        shelf.refresh(profileSession)
+        catalog.refresh(profileSession)
     }
 
     func revoke() {
         hasStarted = false
         isRevoked = true
+        catalog.cancel()
+        shelf.cancel()
         cancellables.removeAll()
         artworkTask?.cancel()
         CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(), nil, nil)
@@ -62,6 +79,8 @@ final class BookWidgetBridge {
     }
 
     static func clearSharedSnapshot() {
+        WidgetShelfPublisher.clear()
+        if let url = WidgetCatalog.shared?.url { try? FileManager.default.removeItem(at: url) }
         BookWidgetShared.saveSnapshot(BookWidgetSnapshot(id: "", title: "", author: "", chapter: "", isPlaying: false,
             hasBook: false, elapsed: 0, duration: 0, skipBackward: 30, skipForward: 30))
         if let artwork = BookWidgetShared.artworkFileURL { try? FileManager.default.removeItem(at: artwork) }
@@ -110,7 +129,9 @@ final class BookWidgetBridge {
         lastSnapshot = snapshot
         BookWidgetShared.saveSnapshot(snapshot)
         publishArtwork(for: book)
-        WidgetCenter.shared.reloadAllTimelines()
+        if let profileSession { shelf.playbackChanged(snapshot, session: profileSession) }
+        WidgetCenter.shared.reloadTimelines(ofKind: BookWidgetShared.continueKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: BookWidgetShared.lockScreenKind)
     }
 
     private func publishArtwork(for book: Book?) {

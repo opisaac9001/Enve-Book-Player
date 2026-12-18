@@ -232,7 +232,11 @@ struct GrimmoryShelf: Codable, Identifiable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(Int.self, forKey: .id)
+        let rawID = try container.decode(FlexibleID.self, forKey: .id)
+        guard let shelfID = Int(rawID.stringValue) else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: container, debugDescription: "Expected a numeric shelf ID")
+        }
+        id = shelfID
         name = try container.decode(String.self, forKey: .name)
         bookCount =
             try container.decodeIfPresent(Int.self, forKey: .bookCount)
@@ -248,14 +252,6 @@ struct GrimmoryShelf: Codable, Identifiable, Sendable {
         try container.encodeIfPresent(bookCount, forKey: .bookCount)
         try container.encodeIfPresent(icon, forKey: .icon)
         try container.encodeIfPresent(publicShelf, forKey: .publicShelf)
-    }
-
-    init(id: Int, name: String, bookCount: Int?, icon: String? = nil, publicShelf: Bool? = nil) {
-        self.id = id
-        self.name = name
-        self.bookCount = bookCount
-        self.icon = icon
-        self.publicShelf = publicShelf
     }
 }
 

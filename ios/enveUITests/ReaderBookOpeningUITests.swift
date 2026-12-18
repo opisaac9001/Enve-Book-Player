@@ -31,4 +31,33 @@ final class ReaderBookOpeningUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testClosingDownloadedEbookReturnsToAnInteractiveLibrary() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let stableID = ProcessInfo.processInfo.environment["ENVE_TEST_DOWNLOADED_EBOOK"] {
+            app.launchArguments = ["-imagineScreen", "reader", "-imagineOpenBook", stableID]
+        } else {
+            let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-interaction", withExtension: "epub"))
+            app.launchEnvironment["ENVE_READER_FIXTURE_BASE64"] = try Data(contentsOf: fixture).base64EncodedString()
+            app.launchArguments = ["-imagineScreen", "footnotefixture", "-imagineFixture", "reader-close-check.epub"]
+        }
+        app.launch()
+
+        let reader = app.descendants(matching: .any)["reader-screen"].firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 20))
+        let close = app.buttons["Close"].firstMatch
+        if !close.isHittable {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        }
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+
+        let library = app.buttons["tab_library"].firstMatch
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        XCTAssertFalse(reader.exists)
+        library.tap()
+        XCTAssertTrue(app.buttons["library-controls-button"].firstMatch.waitForExistence(timeout: 5))
+    }
+
 }

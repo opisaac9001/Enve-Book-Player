@@ -138,7 +138,7 @@ internal fun ShelvesList(
     ) {
         if (canCreate) {
             item {
-                TextButton(onClick = onCreate) { Text("+ New BookOrbit collection", color = palette.ember) }
+                TextButton(onClick = onCreate) { Text("+ New collection", color = palette.ember) }
             }
         }
         listItems(groups, key = { it.key }) { group ->

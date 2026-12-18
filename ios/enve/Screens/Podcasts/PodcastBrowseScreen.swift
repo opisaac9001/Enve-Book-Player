@@ -27,25 +27,8 @@ struct PodcastBrowseScreen: View {
     ]
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                if !catalogAllowed {
-                    podcastsBrowseEmpty("Apple podcast discovery is turned off in Settings › External services. You can still add a feed by URL and listen to your subscribed shows.")
-                } else {
-                    searchField
-                    genreChips
-                    if query.isEmpty {
-                        genreSection
-                    } else {
-                        searchSection
-                    }
-                }
-            }
-            .padding(.top, 8)
-            .padding(.bottom, mantelInset + 16)
-        }
-        .scrollIndicators(.hidden)
+        page
+        .hearthSearch(text: $query, prompt: "Find a voice…", enabled: catalogAllowed, onSubmit: performSearch)
         .background(HearthBackground())
         .toolbarBackground(.hidden, for: .navigationBar)
         .sheet(item: $preview) { podcast in
@@ -67,6 +50,40 @@ struct PodcastBrowseScreen: View {
         .onChange(of: engine.podcasts.pendingBrowseGenreRawValue) {
             Task { await applyPendingGenreIfNeeded() }
         }
+        .onChange(of: query) {
+            searchTask?.cancel()
+            guard !query.isEmpty else {
+                searchResults = []
+                searchError = nil
+                return
+            }
+            searchTask = Task {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled else { return }
+                performSearch()
+            }
+        }
+    }
+
+    private var page: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                if !catalogAllowed {
+                    podcastsBrowseEmpty("Apple podcast discovery is turned off in Settings › Books & metadata › Catalog privacy. You can still add a feed by URL and listen to your subscribed shows.")
+                } else {
+                    genreChips
+                    if query.isEmpty {
+                        genreSection
+                    } else {
+                        searchSection
+                    }
+                }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, catalogAllowed ? 16 : mantelInset + 16)
+        }
+        .scrollIndicators(.hidden)
     }
 
     private var header: some View {
@@ -83,48 +100,6 @@ struct PodcastBrowseScreen: View {
             }
         }
         .padding(.horizontal, 24)
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14, weight: .medium))
-                .foregroundStyle(hearth.textTertiary)
-            TextField("Find a voice…", text: $query)
-                .font(.hearthBody)
-                .foregroundStyle(hearth.text)
-                .autocorrectionDisabled()
-                .onSubmit { performSearch() }
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                    searchResults = []
-                    searchError = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.hearthUI(15))
-                        .foregroundStyle(hearth.textTertiary)
-                }
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background {
-            Capsule()
-                .fill(hearth.bgElevated)
-                .overlay(Capsule().strokeBorder(hearth.hairline, lineWidth: 1))
-        }
-        .padding(.horizontal, 24)
-        .onChange(of: query) {
-            searchTask?.cancel()
-            guard !query.isEmpty else { return }
-            searchTask = Task {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled else { return }
-                performSearch()
-            }
-        }
     }
 
     private var genreChips: some View {

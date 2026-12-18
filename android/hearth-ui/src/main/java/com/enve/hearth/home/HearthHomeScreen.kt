@@ -2,12 +2,14 @@ package com.enve.hearth.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,11 +49,9 @@ import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.WifiOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -82,6 +83,11 @@ import com.enve.hearth.shell.profileViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.engine.clubs.LibraryClubAccount
+import com.enve.engine.clubs.LibraryClubsFacade
+import com.enve.hearth.clubs.ClubThreadTarget
+import com.enve.hearth.clubs.LibraryClubShelf
+import com.enve.hearth.clubs.rememberClubReads
 import com.enve.engine.library.KavitaWantToReadSeries
 import com.enve.engine.library.LibrarySyncOutcome
 import com.enve.engine.prefs.HearthHomeSection
@@ -126,6 +132,10 @@ fun HearthHomeScreen(
     profileName: String? = null,
     onImportFile: (() -> Unit)? = null,
     onTrySampleBook: (() -> Unit)? = null,
+    clubLibrary: LibraryClubsFacade? = null,
+    clubAccounts: List<LibraryClubAccount> = emptyList(),
+    onOpenClub: (ClubThreadTarget?) -> Unit = {},
+    storyUpdates: (@Composable () -> Unit)? = null,
 ) {
     val vm: HearthHomeViewModel = profileViewModel()
     val continueBooks by vm.continueBooks.collectAsStateWithLifecycle()
@@ -139,6 +149,9 @@ fun HearthHomeScreen(
     val homeSectionOrder by vm.homeSectionOrder.collectAsStateWithLifecycle()
     val hiddenHomeSections by vm.hiddenHomeSections.collectAsStateWithLifecycle()
     val showTodayStack by vm.showTodayStack.collectAsStateWithLifecycle()
+    val narrationSpeed by vm.narrationSpeed.collectAsStateWithLifecycle()
+    val liveNarrationSpeeds by vm.liveNarrationSpeeds.collectAsStateWithLifecycle()
+    val readingPaces by vm.readingPaces.collectAsStateWithLifecycle()
     val networkAvailable by vm.networkAvailable.collectAsStateWithLifecycle()
     val dismissedKeys by vm.dismissedShelfKeys.collectAsStateWithLifecycle()
     val readingEnabled by vm.readingEnabled.collectAsStateWithLifecycle()
@@ -159,13 +172,17 @@ fun HearthHomeScreen(
 
     val visibleContinue = continueBooks.filterNot { it.uniqueKey in dismissedKeys }
     val (allListening, allReading) = splitContinueShelves(visibleContinue, editionLinks, readingEnabled)
+    val companions = linkedCompanions(visibleContinue, editionLinks)
+    val offlineItems = remember(downloaded, allBooks, editionLinks, readingEnabled) {
+        offlineShelf(downloaded, allBooks, editionLinks, readingEnabled)
+    }
     val selectedSection = seeAllSection
     if (selectedSection != null) {
         val books = when (selectedSection) {
             HearthHomeSection.CONTINUE_READING -> allReading
             HearthHomeSection.CONTINUE_LISTENING -> allListening
             HearthHomeSection.RECENTLY_ADDED -> recent
-            HearthHomeSection.DOWNLOADED -> downloaded
+            HearthHomeSection.DOWNLOADED -> offlineItems.map { it.book }
             else -> emptyList()
         }
         BackHandler { seeAllSection = null }
@@ -214,24 +231,23 @@ fun HearthHomeScreen(
     }
 
     contextBook?.let { book ->
-        AlertDialog(
-            onDismissRequest = { contextBook = null },
-            title = { Text(book.title) },
-            text = {
-                Column {
-                    if (contextDismissable) TextButton(onClick = { vm.dismissFromShelf(book); contextBook = null }) { Text("Hide from Hearth") }
-                    TextButton(onClick = { vm.setFinished(book, !book.isFinished); contextBook = null }) { Text(if (book.isFinished) "Mark unfinished" else "Mark finished") }
-                    if (book.progress > 0f) TextButton(onClick = { vm.resetProgress(book); contextBook = null }) { Text("Reset progress") }
-                    TextButton(onClick = {
-                        if (book.needsUnreadConfirmation()) confirmUnreadBook = book else vm.markUnread(book)
-                        contextBook = null
-                    }) { Text("Mark as unread") }
-                    TextButton(onClick = { onPlayBook(book); contextBook = null }) {
-                        Text(if (readingEnabled && book.mediaType == AppMediaType.EBOOK) "Read" else "Listen")
-                    }
-                }
+        val bookServerActions = serverActions(book, networkAvailable, sourceAttention)
+        HomeQuickActions(
+            book = book,
+            readingEnabled = readingEnabled,
+            dismissable = contextDismissable,
+            serverActions = bookServerActions,
+            download = downloadAction(book, vm.supportsDownload(book), bookServerActions),
+            onDownload = { vm.download(book); contextBook = null },
+            onPlay = { onPlayBook(book); contextBook = null },
+            onHide = { vm.dismissFromShelf(book); contextBook = null },
+            onToggleFinished = { vm.setFinished(book, !book.isFinished); contextBook = null },
+            onResetProgress = { vm.resetProgress(book); contextBook = null },
+            onMarkUnread = {
+                if (book.needsUnreadConfirmation()) confirmUnreadBook = book else vm.markUnread(book)
+                contextBook = null
             },
-            confirmButton = { TextButton(onClick = { contextBook = null }) { Text("Done") } },
+            onDismiss = { contextBook = null },
         )
     }
 
@@ -243,6 +259,7 @@ fun HearthHomeScreen(
         )
     }
 
+    val clubReads = rememberClubReads(clubLibrary, clubAccounts, networkAvailable && !refreshing)
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = vm::refresh,
@@ -282,7 +299,8 @@ fun HearthHomeScreen(
             item { HomeHeader(lastSyncMillis, syncOutcome, onOpenSettings, onOpenProfiles, profileName) }
             if (!networkAvailable) item {
                 OfflineBanner(
-                    hasDownloads = downloaded.isNotEmpty(),
+                    readyCount = offlineItems.count { it.missing == null },
+                    hasDownloads = offlineItems.isNotEmpty(),
                     onOpenDownloaded = { seeAllSection = HearthHomeSection.DOWNLOADED },
                     onOpenDownloads = onOpenDownloads,
                 )
@@ -299,7 +317,8 @@ fun HearthHomeScreen(
                 )
             }
             item { QuoteBlock() }
-            if (hasNoMedia) {
+            if (readingEnabled && storyUpdates != null) item(key = "story-updates") { storyUpdates() }
+            if (hasNoMedia && clubReads.isEmpty()) {
                 item { EmptyHearth(onAddSource, onImportFile, onTrySampleBook) }
             } else {
                 hero?.let { book ->
@@ -320,6 +339,7 @@ fun HearthHomeScreen(
                             },
                             onListen = onListenBook,
                             onRead = onReadBook,
+                            companion = companions[book.uniqueKey],
                             onLongClick = { contextBook = book; contextDismissable = true },
                         )
                     }
@@ -331,6 +351,14 @@ fun HearthHomeScreen(
                             tint = rememberAmbientTint(book),
                         )
                     }
+                }
+                val paces = if (readingEnabled) readingPaces else emptyMap()
+                val timedBooks = timedCandidates(if (networkAvailable) visibleContinue else visibleContinue.filter { it.isDownloaded }, paces)
+                if (showTodayStack && timedBooks.isNotEmpty()) item(key = "time-budget") {
+                    TimeBudgetCard(timedBooks, narrationSpeed, liveNarrationSpeeds, onListen = onPlayBook, paces = paces)
+                }
+                if (clubReads.isNotEmpty()) item(key = "library-clubs") {
+                    LibraryClubShelf(clubReads, allBooks, onOpenClub)
                 }
                 homeSectionOrder.filterNot { it in hiddenHomeSections }.forEach { section ->
                     when (section) {
@@ -350,6 +378,7 @@ fun HearthHomeScreen(
                                     onPlay = onPlayBook,
                                     onSeeAll = { seeAllSection = section },
                                     onContextBook = { contextBook = it; contextDismissable = true },
+                                    companions = companions,
                                 )
                             }
                         }
@@ -362,6 +391,7 @@ fun HearthHomeScreen(
                                     onPlay = onPlayBook,
                                     onSeeAll = { seeAllSection = section },
                                     onContextBook = { contextBook = it; contextDismissable = true },
+                                    companions = companions,
                                 )
                             }
                         }
@@ -375,13 +405,14 @@ fun HearthHomeScreen(
                                 )
                             }
                         }
-                        HearthHomeSection.DOWNLOADED -> if (downloaded.isNotEmpty()) {
+                        HearthHomeSection.DOWNLOADED -> if (offlineItems.isNotEmpty()) {
                             item {
                                 BookShelf(
-                                    "On this device", downloaded,
+                                    "On this device", offlineItems.take(16).map { it.book },
                                     onOpen = onSelectBook,
                                     onSeeAll = { seeAllSection = section },
                                     onContextBook = { contextBook = it; contextDismissable = false },
+                                    notes = offlineItems.take(16).mapNotNull { item -> item.missing?.let { item.book.uniqueKey to it } }.toMap(),
                                 )
                             }
                         }
@@ -504,6 +535,8 @@ private fun LibraryOverview(inProgressCount: Int, downloadedCount: Int, recently
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Outlined.LibraryBooks, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
             Overline("Library overview", color = palette.textTertiary)
+            Spacer(Modifier.weight(1f))
+            com.enve.hearth.journal.HearthGoalRing(size = 62.dp)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
             StackTile(Icons.Outlined.LocalFireDepartment, inProgressCount, "In progress", tint, Modifier.weight(1f))
@@ -537,7 +570,14 @@ private fun StackTile(icon: ImageVector, count: Int, label: String, tint: Color,
 private val ShelfCoverWidth = 96.dp
 
 @Composable
-private fun BookShelf(title: String, books: List<Book>, onOpen: (Book) -> Unit, onSeeAll: () -> Unit, onContextBook: (Book) -> Unit) {
+private fun BookShelf(
+    title: String,
+    books: List<Book>,
+    onOpen: (Book) -> Unit,
+    onSeeAll: () -> Unit,
+    onContextBook: (Book) -> Unit,
+    notes: Map<String, String> = emptyMap(),
+) {
     val coverHeight = ShelfCoverWidth / books.minOf { coverAspectRatio(it.mediaType) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
         ShelfHeader(title, modifier = Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL), actionLabel = "See all", onAction = onSeeAll)
@@ -547,7 +587,7 @@ private fun BookShelf(title: String, books: List<Book>, onOpen: (Book) -> Unit, 
                 horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M),
             ) {
                 items(books, key = { it.id + (it.connectionId ?: "") }) { book ->
-                    ShelfCard(book, coverHeight, onOpen, onContextBook)
+                    ShelfCard(book, coverHeight, onOpen, onContextBook, notes[book.uniqueKey])
                 }
             }
             ShelfLedge(Modifier.padding(top = coverHeight - 1.dp).padding(horizontal = Hearth.Spacing.XL - 10.dp))
@@ -556,10 +596,16 @@ private fun BookShelf(title: String, books: List<Book>, onOpen: (Book) -> Unit, 
 }
 
 @Composable
-private fun ShelfCard(book: Book, coverHeight: Dp, onOpen: (Book) -> Unit, onLongClick: (Book) -> Unit) {
+private fun ShelfCard(book: Book, coverHeight: Dp, onOpen: (Book) -> Unit, onLongClick: (Book) -> Unit, note: String?) {
     val palette = Hearth.palette
+    val interaction = remember { MutableInteractionSource() }
     Column(
-        Modifier.width(ShelfCoverWidth).combinedClickable(onClick = { onOpen(book) }, onLongClick = { onLongClick(book) }),
+        Modifier.width(ShelfCoverWidth).combinedClickable(
+            interactionSource = interaction,
+            indication = LocalIndication.current,
+            onClick = { onOpen(book) },
+            onLongClick = { onLongClick(book) },
+        ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS),
     ) {
@@ -570,6 +616,9 @@ private fun ShelfCard(book: Book, coverHeight: Dp, onOpen: (Book) -> Unit, onLon
             CoverTile(
                 model = book.coverUrl,
                 mediaType = book.mediaType,
+                title = book.title,
+                author = book.author,
+                pressInteraction = interaction,
                 modifier = Modifier.width(ShelfCoverWidth),
             )
         }
@@ -584,6 +633,16 @@ private fun ShelfCard(book: Book, coverHeight: Dp, onOpen: (Book) -> Unit, onLon
         val byline = if (book.mediaType == AppMediaType.PODCAST) book.podcastName ?: book.author else book.author
         if (!byline.isNullOrBlank()) {
             Text(byline, style = hearthUI(11.sp), color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        note?.let {
+            Text(
+                it,
+                style = hearthUI(11.sp, FontWeight.Medium),
+                color = if (Hearth.eink.monochrome) palette.text else palette.statusWarn,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Text(
             book.source.displayName,
@@ -657,7 +716,7 @@ private fun EmptyHearth(onConnectServer: () -> Unit, onImportFile: (() -> Unit)?
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OfflineBanner(hasDownloads: Boolean, onOpenDownloaded: () -> Unit, onOpenDownloads: () -> Unit) {
+private fun OfflineBanner(readyCount: Int, hasDownloads: Boolean, onOpenDownloaded: () -> Unit, onOpenDownloads: () -> Unit) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val shape = RoundedCornerShape(Hearth.Radius.Inner)
@@ -674,7 +733,12 @@ private fun OfflineBanner(hasDownloads: Boolean, onOpenDownloaded: () -> Unit, o
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
             Icon(Icons.Outlined.WifiOff, null, tint = if (eink.monochrome) palette.text else palette.statusWarn, modifier = Modifier.size(18.dp))
             Text(
-                if (hasDownloads) "Offline · Your downloaded books are ready" else "Offline · Nothing is downloaded on this device yet",
+                when {
+                    !hasDownloads -> "Offline · Nothing is downloaded on this device yet"
+                    readyCount == 1 -> "Offline · 1 title downloaded with all linked editions"
+                    readyCount > 1 -> "Offline · $readyCount titles downloaded with all linked editions"
+                    else -> "Offline · Your downloads are missing linked editions"
+                },
                 style = HearthText.Caption,
                 color = palette.text,
             )
@@ -805,7 +869,7 @@ private fun HomeSeeAll(title: String, books: List<Book>, onBack: () -> Unit, onO
             Text(title, style = hearthDisplay(28.sp, FontWeight.SemiBold), color = palette.text, modifier = Modifier.padding(start = Hearth.Spacing.S))
         }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
+            columns = GridCells.Adaptive(minSize = 104.dp),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = Hearth.Spacing.XL, end = Hearth.Spacing.XL, bottom = LocalMantelInset.current + Hearth.Spacing.L),
             horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M),

@@ -145,6 +145,7 @@ final class ProviderFixVerificationUITests: XCTestCase {
     private func form(_ provider: String, port: Int, username: String, password: String) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = try launchLibrary(screen: "settings")
+        try visibleButton("Sources & imports", in: app).tap()
         try visibleButton("Add a source", in: app).tap()
         try visibleButton("Browse all sources", in: app).tap()
         try visibleButton(provider, in: app).tap()

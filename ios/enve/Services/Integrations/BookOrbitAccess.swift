@@ -16,8 +16,12 @@ enum BookOrbitAccess {
         appState.getProvider(connectionId) as? BookOrbitProvider
     }
 
+    static func smartScopeSource(_ connectionId: UUID) -> LibraryServiceProvider? {
+        appState.getProvider(connectionId) as? LibraryServiceProvider
+    }
+
     static func provider(for book: Book) -> BookOrbitProvider? {
-        guard book.source == .bookOrbit else { return nil }
+        guard book.source.usesLibraryAPI else { return nil }
         return provider(book.providerId)
     }
 
@@ -36,7 +40,7 @@ enum BookOrbitAccess {
 
     static func message(for error: Error) -> String {
         if let providerError = error as? ProviderError {
-            return providerError.errorDescription ?? "BookOrbit didn't answer."
+            return providerError.errorDescription ?? "Your server didn't answer."
         }
         return error.localizedDescription
     }

@@ -3,6 +3,7 @@ import SwiftUI
 struct HardcoverHubScreen: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.mantelInset) private var mantelInset
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var username: String?
     @State private var goal: HardcoverReadingGoalLegacy?
@@ -27,6 +28,7 @@ struct HardcoverHubScreen: View {
 
                 if !isConnected {
                     invitation
+                    compareCard
                 } else {
                     if let connectionError {
                         errorLine(connectionError)
@@ -46,6 +48,7 @@ struct HardcoverHubScreen: View {
                         if !lists.isEmpty {
                             listsSection
                         }
+                        compareCard
                         doorways
                     }
                 }
@@ -59,6 +62,44 @@ struct HardcoverHubScreen: View {
         .hearthInteractiveBack()
         .task { await hardcoverLoadHub() }
         .refreshable { await hardcoverLoadHub() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { startAutomaticComparison() }
+        }
+    }
+
+    // Opt-in only; the coordinator throttles itself and never blocks the Hub from loading.
+    private func startAutomaticComparison() {
+        Task { await HardcoverReconciliationCoordinator.shared.automaticPass() }
+    }
+
+    private var compareCard: some View {
+        NavigationLink {
+            HardcoverReconciliationScreen()
+        } label: {
+            HardcoverCard {
+                HStack(alignment: .firstTextBaseline) {
+                    Overline("Compare libraries")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.hearthUI(11, weight: .semibold))
+                        .foregroundStyle(hearth.textTertiary)
+                }
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.hearthUI(20, weight: .medium))
+                        .foregroundStyle(hearth.ember)
+                    Text(isConnected
+                        ? "See where Enve and Hardcover disagree on shelves, ratings and progress, then choose what to keep."
+                        : "Connect Hardcover to preview differences with your Enve library.")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier("hardcover.compare")
+        .padding(.horizontal, 24)
     }
 
     private var invitation: some View {
@@ -297,6 +338,7 @@ struct HardcoverHubScreen: View {
 
     private func hardcoverLoadHub() async {
         guard isConnected else { return }
+        startAutomaticComparison()
         connectionError = nil
         goalError = nil
         feedError = nil

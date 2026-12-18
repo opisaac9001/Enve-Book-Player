@@ -124,56 +124,6 @@ struct HardcoverStatusChip: View {
     }
 }
 
-struct HardcoverSearchField: View {
-    @Binding var text: String
-    let placeholder: String
-
-    @Environment(\.hearth) private var hearth
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(15, weight: .medium))
-                .foregroundStyle(hearth.textTertiary)
-            ZStack(alignment: .leading) {
-                if text.isEmpty {
-                    Text(placeholder)
-                        .font(.hearthDisplay(17, weight: .regular))
-                        .italic()
-                        .foregroundStyle(hearth.textTertiary)
-                }
-                TextField("", text: $text)
-                    .font(.hearthDisplay(17, weight: .regular))
-                    .foregroundStyle(hearth.text)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-            }
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.hearthUI(15))
-                        .foregroundStyle(hearth.textTertiary)
-                        .contentShape(Rectangle().inset(by: -14))
-                }
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(hearth.bgElevated)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(hearth.hairline, lineWidth: 1)
-                }
-        }
-    }
-}
-
 struct HardcoverLoading: View {
     var line = "A moment."
 
@@ -246,5 +196,18 @@ struct HardcoverScreenHeader: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24)
+    }
+}
+
+struct HardcoverAvailabilityBadge: View {
+    let bookID: Int
+    @Environment(\.hearth) private var hearth
+
+    var body: some View {
+        if HardcoverReconciliationCoordinator.shared.isAvailable(bookID) {
+            Label("In your library", systemImage: "books.vertical.fill")
+                .font(.hearthCaption)
+                .foregroundStyle(hearth.ember)
+        }
     }
 }

@@ -76,7 +76,7 @@ class StorytellerSyncStrategy @Inject constructor(
                     nowMs = System.currentTimeMillis(),
                 )
                 pulled += 1
-                Log.i(TAG, "Pulled ${book.title}: ${(snapshot.percentage * 100).toInt()}%")
+                Log.i(TAG, "Received reading progress")
             }
         }
 

@@ -70,7 +70,6 @@ struct EpubLocationBridgeTests {
             """
 
         #expect(EpubLocationBridge.canRestoreDirectly(locator))
-        #expect(EpubLocationBridge.canStoreAlongsidePercentageSync(locator))
     }
 
     @Test func readiumPositionLocatorIsNotDirectRestorable() {
@@ -79,7 +78,6 @@ struct EpubLocationBridgeTests {
             """
 
         #expect(!EpubLocationBridge.canRestoreDirectly(locator))
-        #expect(!EpubLocationBridge.canStoreAlongsidePercentageSync(locator))
     }
 
     @Test func cfiFragmentIsStoredButNeverSentToReadiumAsAnHTMLID() {
@@ -88,7 +86,6 @@ struct EpubLocationBridgeTests {
             """
 
         #expect(!EpubLocationBridge.canRestoreDirectly(locator))
-        #expect(EpubLocationBridge.canStoreAlongsidePercentageSync(locator))
         #expect(EpubLocationBridge.locatorForReadiumRestore(locator) == nil)
     }
 
@@ -98,7 +95,6 @@ struct EpubLocationBridgeTests {
             """
 
         #expect(!EpubLocationBridge.canRestoreDirectly(locator))
-        #expect(EpubLocationBridge.canStoreAlongsidePercentageSync(locator))
         #expect(EpubLocationBridge.epubCFI(from: locator) == "epubcfi(/6/2!/4/1:8)")
     }
 
@@ -108,7 +104,6 @@ struct EpubLocationBridgeTests {
             """
 
         #expect(EpubLocationBridge.canRestoreDirectly(locator))
-        #expect(EpubLocationBridge.canStoreAlongsidePercentageSync(locator))
     }
 
     @Test func audioTimeFragmentIsNotAReadiumHTMLIDAnchor() {
@@ -275,7 +270,6 @@ struct EpubLocationBridgeTests {
         #expect(!compact.contains("\"domRange\""))
         #expect(!compact.contains("\"cssSelector\""))
         #expect(EpubLocationBridge.sourceEngine(from: compact) == .foliate)
-        #expect(EpubLocationBridge.canStoreAlongsidePercentageSync(compact))
     }
 
     @Test func nonFoliateReturnLocatorIsPreserved() {

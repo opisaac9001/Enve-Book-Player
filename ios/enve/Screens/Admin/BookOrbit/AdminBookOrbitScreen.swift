@@ -19,7 +19,7 @@ struct AdminBookOrbitScreen: View {
 
                 switch state {
                 case .loading:
-                    AdminLoadingRow("Asking BookOrbit what it keeps…")
+                    AdminLoadingRow("Loading server details…")
                 case .unavailable:
                     unavailableCard
                     doorsCard
@@ -50,7 +50,7 @@ struct AdminBookOrbitScreen: View {
 
     private var unavailableCard: some View {
         SourcesCard {
-            Text("This BookOrbit server doesn't publish reading statistics. Update the server to see them here.")
+            Text("This server doesn't publish reading statistics. Update the server to see them here.")
                 .font(.hearthBody)
                 .foregroundStyle(hearth.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

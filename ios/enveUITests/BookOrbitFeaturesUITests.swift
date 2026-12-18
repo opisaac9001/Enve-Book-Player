@@ -29,6 +29,7 @@ final class BookOrbitFeaturesUITests: XCTestCase {
         let scope = app.buttons["bookorbit-scope-1"]
         XCTAssertTrue(scope.waitForExistence(timeout: 15))
         scope.tap()
+        app.buttons["Search this scope"].tap()
         let search = app.textFields["bookorbit-scope-search"]
         search.tap()
         search.typeText("Apple")

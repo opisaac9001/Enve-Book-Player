@@ -9,13 +9,19 @@ This inventory describes the repository audited on 2026-08-29. Gradle build file
 | Component | Location or version | License | Distribution notes |
 |---|---|---|---|
 | Liseur reader behavior | Adapted wide-content fitting; revision `1822c64b6a462e6d9285a1b43e2ec7448e4a7719` | MIT | Copyright 2026 chmouel. See `BuildSupport/Liseur/UPSTREAM.md` and `LICENSE.txt`. |
-| Foliate JS | `ThirdParty/foliate-js`, commit `6b11e1744346f60504b727984f7d42f0fef3ab54` | MIT | Copyright John Factotum. The app packages an allowlisted runtime subset and retains its license. |
-| fflate | `vendor/fflate.js` in the pinned Foliate runtime | MIT | Copyright Arjun Barrett. Retain `BuildSupport/FoliateRuntime/fflate-LICENSE.txt` in binary documentation or acknowledgements. |
-| zip.js | 2.7.52 in the Foliate runtime | BSD-3-Clause | Copyright Gildas Lormeau. Retain `BuildSupport/FoliateRuntime/zip.js-LICENSE.txt` in binary documentation or acknowledgements. |
+| Foliate JS | `ThirdParty/foliate-js`, commit `6b11e1744346f60504b727984f7d42f0fef3ab54` | MIT | Copyright John Factotum. The vendored tree is retained as reference; the app no longer packages its runtime and keeps its license in acknowledgements. |
+| fflate | `vendor/fflate.js` in the pinned Foliate tree | MIT | Copyright Arjun Barrett. `BuildSupport/FoliateRuntime/fflate-LICENSE.txt` remains surfaced in acknowledgements. |
+| zip.js | 2.7.52 in the pinned Foliate tree | BSD-3-Clause | Copyright Gildas Lormeau. `BuildSupport/FoliateRuntime/zip.js-LICENSE.txt` remains surfaced in acknowledgements. |
 | PDF.js and its CMaps/fonts | PDF.js 4.7.76 in the Foliate vendored tree | Apache-2.0, BSD-style, and SIL OFL-1.1 terms | The app surfaces the PDF.js, CMap, Foxit font, and Liberation font license texts in acknowledgements. |
 | libmobi | 0.12 under `engine/src/main/cpp/libmobi/` | LGPL-3.0-or-later | Built as a separate `libmobi.so` loaded by Enve's JNI bridge. The exact source and replacement/install instructions are published with the app and retained in release evidence. |
 | whisper.cpp and ggml | 1.8.4 under `engine/src/main/cpp/whisper/` | MIT | Copyright the ggml authors. The app carries a small JNI bridge based on the upstream Android example. Retain the MIT notice. |
 | Literata, Atkinson Hyperlegible Next, and Lexend | Google Fonts commit `334b789e33413f3aba4264d9aa6c97f7b94c5a2f`; see `BuildSupport/ReaderFonts/UPSTREAM.md` | SIL Open Font License 1.1 | Bundled as reader typefaces. Retain each font license and the recorded file digests. |
+
+## Word frequency data
+
+The reader uses six tables adapted from [wordfreq 3.1.1](https://pypi.org/project/wordfreq/3.1.1/) by Robyn Speer and contributors. The tables contain hashed word keys and Zipf scores for English, Finnish, French, German, Spanish and Swedish. They retain the [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) license. The [credits](engine/src/main/assets/insights/ReadingFrequencyCredits.txt) list the original sources and attribution.
+
+The [table generator](../ios/scripts/build-reading-frequencies.py) verifies the source wheel before conversion. Both apps ship the same tables.
 
 ## Direct Gradle dependencies
 
@@ -35,6 +41,8 @@ This inventory describes the repository audited on 2026-08-29. Gradle build file
 | Android libarchive wrapper and libarchive | 1.1.6 | Apache-2.0 wrapper with libarchive's BSD-style component licenses |
 | Google Cast framework and Play services dependencies | Cast framework 21.5.0 | Google APIs and SDK terms; not relicensed under the Enve license |
 | Google Play Billing Library | 9.1.0 | Google Play SDK terms; not relicensed under the Enve license |
+| ML Kit Text Recognition (Latin) | 16.0.1 | [ML Kit terms](https://developers.google.com/ml-kit/terms) |
+| ML Kit Translation and Language Identification | 17.0.3 and 17.0.6 | [ML Kit terms](https://developers.google.com/ml-kit/terms) and [Google Translate attribution](https://docs.cloud.google.com/translate/attribution) |
 | ML Kit GenAI Prompt API | 1.0.0-beta2 | Google APIs and ML Kit terms; includes separate service, telemetry, and model terms |
 | LiteRT-LM Android | 0.8.0 | Apache-2.0 for the framework; model files have separate licenses |
 | JUnit 4 | 4.13.2 | Eclipse Public License 1.0 |

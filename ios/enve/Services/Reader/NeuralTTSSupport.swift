@@ -42,19 +42,35 @@ struct SpokenTextSlice {
     let spoken: String
     let startOffset: Int
 
-    init(original: String, startOffset: Int = 0) {
+    private let edits: [PronunciationMatcher.Edit]
+
+    init(original: String, startOffset: Int = 0, matcher: PronunciationMatcher? = nil) {
         self.original = original
         self.startOffset = startOffset
         let start = original.index(original.startIndex, offsetBy: startOffset)
-        spoken = String(original[start...])
+        let source = String(original[start...])
+        let output = matcher?.apply(to: source)
+        spoken = output?.text ?? source
+        edits = output?.edits ?? []
     }
 
     func originalRange(for spokenRange: Range<String.Index>) -> Range<String.Index> {
-        let lowerOffset = spoken.distance(from: spoken.startIndex, to: spokenRange.lowerBound)
-        let upperOffset = spoken.distance(from: spoken.startIndex, to: spokenRange.upperBound)
-        let lower = original.index(original.startIndex, offsetBy: startOffset + lowerOffset)
-        let upper = original.index(original.startIndex, offsetBy: startOffset + upperOffset)
-        return lower..<upper
+        let start = original.index(original.startIndex, offsetBy: startOffset)
+        let base = start.utf16Offset(in: original)
+        func offset(_ position: Int, end: Bool) -> Int {
+            var delta = 0
+            for edit in edits {
+                if position <= edit.spoken.location { break }
+                if position < NSMaxRange(edit.spoken) {
+                    return end ? NSMaxRange(edit.source) : edit.source.location
+                }
+                delta = NSMaxRange(edit.source) - NSMaxRange(edit.spoken)
+            }
+            return position + delta
+        }
+        let lower = offset(spokenRange.lowerBound.utf16Offset(in: spoken), end: false)
+        let upper = offset(spokenRange.upperBound.utf16Offset(in: spoken), end: true)
+        return String.Index(utf16Offset: base + lower, in: original)..<String.Index(utf16Offset: base + upper, in: original)
     }
 
     func sentenceRange(containing spokenRange: Range<String.Index>) -> Range<String.Index> {
@@ -83,6 +99,7 @@ struct SpokenTextSlice {
 
 @MainActor
 final class EbookTTSStartAnchor {
+    var pronunciations: ReaderPronunciations?
     private var fragment: String?
     private var remainingSearches = 0
 
@@ -96,13 +113,13 @@ final class EbookTTSStartAnchor {
     }
 
     func slice(for text: String) -> SpokenTextSlice? {
-        guard let fragment else { return SpokenTextSlice(original: text) }
+        guard let fragment else { return SpokenTextSlice(original: text, matcher: pronunciations?.matcher) }
 
         let words = fragment.split(separator: " ").prefix(10)
         guard !words.isEmpty else {
             self.fragment = nil
             remainingSearches = 0
-            return SpokenTextSlice(original: text)
+            return SpokenTextSlice(original: text, matcher: pronunciations?.matcher)
         }
         let pattern =
             words
@@ -120,13 +137,14 @@ final class EbookTTSStartAnchor {
                 return nil
             }
             self.fragment = nil
-            return SpokenTextSlice(original: text)
+            return SpokenTextSlice(original: text, matcher: pronunciations?.matcher)
         }
         self.fragment = nil
         remainingSearches = 0
         return SpokenTextSlice(
             original: text,
-            startOffset: text.distance(from: text.startIndex, to: range.lowerBound)
+            startOffset: text.distance(from: text.startIndex, to: range.lowerBound),
+            matcher: pronunciations?.matcher
         )
     }
 }
@@ -139,6 +157,7 @@ final class AnchoredAVTTSEngine: NSObject, @preconcurrency TTSEngine, AVSpeechSy
             respeakRemainderAtCurrentRate()
         }
     }
+    var speechPreferences = EbookTTSSpeechPreferences()
     private let anchor: EbookTTSStartAnchor
     private let synthesizer = AVSpeechSynthesizer()
     private var playback: Playback?
@@ -194,12 +213,19 @@ final class AnchoredAVTTSEngine: NSObject, @preconcurrency TTSEngine, AVSpeechSy
             await withCheckedContinuation { continuation in
                 // Readium's cancellation of the previous utterance reaches us asynchronously, so it can still be playing.
                 supersedeCurrentPlayback()
-                let speech = makeSpeech(slice.spoken, voice: voice, delay: delay)
+                let pauses = SpeechPausePlan.pauses(
+                    in: slice.spoken,
+                    sentence: speechPreferences.sentencePause,
+                    ellipsis: speechPreferences.ellipsisPause
+                )
+                let end = SpeechPausePlan.chunkEnd(after: 0, in: pauses, length: slice.spoken.count)
+                let speech = makeSpeech(String(slice.spoken.prefix(end)), voice: voice, delay: delay)
                 playback = Playback(
                     id: id,
                     slice: slice,
                     speech: speech,
                     voice: voice,
+                    pauses: pauses,
                     onSpeakRange: onSpeakRange,
                     continuation: continuation
                 )
@@ -226,14 +252,14 @@ final class AnchoredAVTTSEngine: NSObject, @preconcurrency TTSEngine, AVSpeechSy
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         nonisolated(unsafe) let utterance = utterance
         Task { @MainActor [weak self] in
-            self?.didEnd(utterance)
+            self?.didEnd(utterance, finished: true)
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         nonisolated(unsafe) let utterance = utterance
         Task { @MainActor [weak self] in
-            self?.didEnd(utterance)
+            self?.didEnd(utterance, finished: false)
         }
     }
 
@@ -270,16 +296,27 @@ final class AnchoredAVTTSEngine: NSObject, @preconcurrency TTSEngine, AVSpeechSy
         playback.onSpeakRange(playback.slice.originalRange(for: sentenceRange))
     }
 
-    private func didEnd(_ utterance: AVSpeechUtterance) {
+    private func didEnd(_ utterance: AVSpeechUtterance, finished: Bool) {
         guard let playback, playback.speech === utterance else { return }
-        finish(id: playback.id)
+        let end = playback.chunkEnd(after: playback.speechStartOffset)
+        guard finished, let pause = playback.pauses.first(where: { $0.offset == end }) else {
+            finish(id: playback.id)
+            return
+        }
+        let text = String(playback.slice.spoken.dropFirst(end).prefix(playback.chunkEnd(after: end) - end))
+        let speech = makeSpeech(text, voice: playback.voice, delay: pause.duration)
+        playback.speech = speech
+        playback.speechStartOffset = end
+        playback.lastSpokenOffset = end
+        synthesizer.speak(speech)
     }
 
     // AVSpeechUtterance rates are fixed once queued, so the unspoken remainder is re-queued at the new rate.
     private func respeakRemainderAtCurrentRate() {
         guard let playback, synthesizer.isSpeaking, !synthesizer.isPaused else { return }
-        let remainder = String(playback.slice.spoken.dropFirst(playback.lastSpokenOffset))
-        guard !remainder.isEmpty else { return }
+        let end = playback.chunkEnd(after: playback.speechStartOffset)
+        guard end > playback.lastSpokenOffset else { return }
+        let remainder = String(playback.slice.spoken.dropFirst(playback.lastSpokenOffset).prefix(end - playback.lastSpokenOffset))
         let speech = makeSpeech(remainder, voice: playback.voice, delay: 0)
         playback.speech = speech
         playback.speechStartOffset = playback.lastSpokenOffset
@@ -309,6 +346,7 @@ final class AnchoredAVTTSEngine: NSObject, @preconcurrency TTSEngine, AVSpeechSy
         let id: UUID
         let slice: SpokenTextSlice
         let voice: AVSpeechSynthesisVoice?
+        let pauses: [SpeechPausePlan.Pause]
         let onSpeakRange: (Range<String.Index>) -> Void
         let continuation: CheckedContinuation<Result<Void, ReadiumNavigator.TTSError>, Never>
         var speech: AVSpeechUtterance
@@ -320,6 +358,7 @@ final class AnchoredAVTTSEngine: NSObject, @preconcurrency TTSEngine, AVSpeechSy
             slice: SpokenTextSlice,
             speech: AVSpeechUtterance,
             voice: AVSpeechSynthesisVoice?,
+            pauses: [SpeechPausePlan.Pause],
             onSpeakRange: @escaping (Range<String.Index>) -> Void,
             continuation: CheckedContinuation<Result<Void, ReadiumNavigator.TTSError>, Never>
         ) {
@@ -327,8 +366,13 @@ final class AnchoredAVTTSEngine: NSObject, @preconcurrency TTSEngine, AVSpeechSy
             self.slice = slice
             self.speech = speech
             self.voice = voice
+            self.pauses = pauses
             self.onSpeakRange = onSpeakRange
             self.continuation = continuation
+        }
+
+        func chunkEnd(after offset: Int) -> Int {
+            SpeechPausePlan.chunkEnd(after: offset, in: pauses, length: slice.spoken.count)
         }
 
         func spokenRange(forSpeechRange range: Range<String.Index>) -> Range<String.Index> {
@@ -379,6 +423,8 @@ final class PreparedTTSEngine<Engine: TTSEngine & Sendable>: @preconcurrency TTS
 
 @MainActor
 final class NeuralTTSAudioPlayer {
+    static var speechPreferences = EbookTTSSpeechPreferences()
+
     private let audioEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
     private let format: AVAudioFormat
@@ -411,13 +457,27 @@ final class NeuralTTSAudioPlayer {
             return .failure(.other(NeuralTTSError.emptyAudio))
         }
 
+        let preferences = Self.speechPreferences
         timePitch?.rate = rate
+        timePitch?.pitch = preferences.preservesPitch ? 0 : 1200 * log2(rate)
+        // Time-stretched output plays faster, so silence is stretched to keep the chosen wall-clock pause.
+        let stretch = Double(timePitch == nil ? 1 : rate)
+        let shaped = NeuralTTSPauseInserter.insert(
+            SpeechPausePlan.pauses(
+                in: text,
+                sentence: preferences.sentencePause * stretch,
+                ellipsis: preferences.ellipsisPause * stretch
+            ),
+            into: samples,
+            characterCount: text.count,
+            sampleRate: format.sampleRate
+        )
         let buffer = AVAudioPCMBuffer(
             pcmFormat: format,
-            frameCapacity: AVAudioFrameCount(samples.count)
+            frameCapacity: AVAudioFrameCount(shaped.count)
         )!
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        buffer.floatChannelData![0].update(from: samples, count: samples.count)
+        buffer.frameLength = AVAudioFrameCount(shaped.count)
+        buffer.floatChannelData![0].update(from: shaped, count: shaped.count)
 
         do {
             if !audioEngine.isRunning {
@@ -447,7 +507,7 @@ final class NeuralTTSAudioPlayer {
             startProgress(
                 id: id,
                 text: text,
-                duration: Double(samples.count) / format.sampleRate / Double(rate),
+                duration: Double(shaped.count) / format.sampleRate / Double(rate),
                 onSpeakRange: onSpeakRange
             )
         }

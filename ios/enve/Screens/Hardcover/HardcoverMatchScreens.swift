@@ -48,14 +48,11 @@ struct HardcoverReverseMatchScreen: View {
                     }
                     .padding(.horizontal, 24)
 
-                    VStack(spacing: 12) {
-                        HardcoverSearchField(text: $query, placeholder: "Search your library…")
-                        HStack(spacing: 10) {
-                            HearthChip(title: "All", isSelected: ebooksOnly == nil) { ebooksOnly = nil }
-                            HearthChip(title: "Audio", isSelected: ebooksOnly == false) { ebooksOnly = false }
-                            HearthChip(title: "Ebooks", isSelected: ebooksOnly == true) { ebooksOnly = true }
-                            Spacer()
-                        }
+                    HStack(spacing: 10) {
+                        HearthChip(title: "All", isSelected: ebooksOnly == nil) { ebooksOnly = nil }
+                        HearthChip(title: "Audio", isSelected: ebooksOnly == false) { ebooksOnly = false }
+                        HearthChip(title: "Ebooks", isSelected: ebooksOnly == true) { ebooksOnly = true }
+                        Spacer()
                     }
                     .padding(.horizontal, 24)
 
@@ -96,6 +93,7 @@ struct HardcoverReverseMatchScreen: View {
                 .opacity(selected == nil ? 0.5 : 1)
             }
         }
+        .hearthSearch(text: $query, prompt: "Search your library…", aboveMantel: false)
         .hearthPresentationBackground()
         .task { await hardcoverLoadDefaults() }
         .onChange(of: query) { _, newValue in
@@ -199,9 +197,6 @@ struct HardcoverBookMatchScreen: View {
                     }
                     .padding(.horizontal, 24)
 
-                    HardcoverSearchField(text: $query, placeholder: "Search your Hardcover shelf…")
-                        .padding(.horizontal, 24)
-
                     if !loaded {
                         HardcoverLoading(line: "Fetching your shelf.")
                     } else if let loadError {
@@ -241,6 +236,7 @@ struct HardcoverBookMatchScreen: View {
                 .opacity(selected == nil ? 0.5 : 1)
             }
         }
+        .hearthSearch(text: $query, prompt: "Search your Hardcover shelf…", aboveMantel: false)
         .hearthPresentationBackground()
         .task { await hardcoverLoadShelf() }
     }

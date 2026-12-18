@@ -11,7 +11,7 @@ extension SwiftDataBookStore {
         let worker = makeWorker()
         do {
             try await worker.updateProgress(uniqueId: uniqueId, currentTime: currentTime, isFinished: isFinished, lastUpdate: lastUpdate)
-            BookStoreChangeNotifier.notify()
+            BookStoreChangeNotifier.notify(progressOnly: true)
         } catch {
             AppLogger.general.error("BookStore.updateProgress failed: \(error)")
         }
@@ -22,7 +22,7 @@ extension SwiftDataBookStore {
         let worker = makeWorker()
         do {
             try await worker.applyAuthoritativeProgress(updates)
-            BookStoreChangeNotifier.notify()
+            BookStoreChangeNotifier.notify(progressOnly: true)
         } catch {
             AppLogger.general.error("BookStore.applyAuthoritativeProgress failed: \(error)")
         }
@@ -42,7 +42,7 @@ extension SwiftDataBookStore {
                 isFinished: isFinished,
                 lastUpdate: lastUpdate
             )
-            BookStoreChangeNotifier.notify()
+            BookStoreChangeNotifier.notify(progressOnly: true)
         } catch {
             AppLogger.general.error("BookStore.updateEbookProgress failed: \(error)")
         }
@@ -159,7 +159,18 @@ extension SwiftDataBookStore.Worker {
         }
 
         for update in updates {
+            if let knownThrough = update.knownThrough,
+                [booksByUniqueId[update.bookUniqueId]?.lastUpdate,
+                 progressByUniqueId[update.bookUniqueId]?.lastUpdate].compactMap({ $0 }).contains(where: { $0 > knownThrough })
+            {
+                continue
+            }
             if let book = booksByUniqueId[update.bookUniqueId] {
+                if book.source == Book.BookSource.enveLibrary.rawValue, book.mediaType == AppMediaType.audiobook.rawValue,
+                    update.duration > 0
+                {
+                    book.duration = update.duration
+                }
                 book.currentTime = update.currentTime
                 book.ebookProgress = update.ebookProgress
                 book.epubLocator = update.epubLocator

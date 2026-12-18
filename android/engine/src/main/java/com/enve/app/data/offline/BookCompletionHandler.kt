@@ -34,7 +34,7 @@ class BookCompletionHandler @Inject constructor(
         if (book.source != BookSource.KOMGA || book.seriesName.isNullOrBlank()) return
 
         runCatching { triggerAutoDownloadNext(book, policy.downloadAheadCount ?: prefs.seriesPreDownloadCount.first()) }
-            .onFailure { Log.w("BookCompletionHandler", "Auto-download next failed for ${book.title}", it) }
+            .onFailure { Log.w("BookCompletionHandler", "Could not queue the next download: ${it.javaClass.simpleName}") }
     }
 
     private suspend fun triggerAutoDownloadNext(book: Book, count: Int) {
@@ -48,7 +48,7 @@ class BookCompletionHandler @Inject constructor(
             .filterNot { comicOfflineService.isDownloaded(it.offlineDownloadKey) }
         if (next.isNotEmpty()) {
             comicOfflineService.startDownloadAll(next)
-            Log.d("BookCompletionHandler", "Auto-queued ${next.size} books after finishing ${book.title}")
+            Log.d("BookCompletionHandler", "Auto-queued ${next.size} books after completion")
         }
     }
 }

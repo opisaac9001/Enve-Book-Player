@@ -20,7 +20,6 @@ final class ReaderInitialLocationResolver {
         let publication: Publication
         let pendingSelection: EbookReaderInitialSelection?
         let bridge: BridgeCheckpoint?
-        let engineKind: ReaderEngineKind
         let usesMediaOverlayPosition: Bool
         var epubFileURL: URL? = nil
     }
@@ -68,14 +67,7 @@ final class ReaderInitialLocationResolver {
         _ location: ReaderInitialLocation,
         readingOrderHrefs: [String]
     ) -> ReaderInitialLocation {
-        guard let locator = location.locator else {
-            guard EpubLocationBridge.sourceEngine(from: location.locatorJSON) == .foliate,
-                EpubLocationBridge.canonicalFullEPUBCFI(
-                    EpubLocationBridge.epubCFI(from: location.locatorJSON)
-                ) != nil
-            else { return .unresolved }
-            return location
-        }
+        guard let locator = location.locator else { return .unresolved }
 
         let targetHref = ReaderLocationController.normalizedHref(locator.href.string)
         if !targetHref.isEmpty,
@@ -120,9 +112,12 @@ final class ReaderInitialLocationResolver {
         ) {
             return shared
         }
-        if ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
+        let freshlyReset = (freshestBook.source == .booklore || freshestBook.source == .enveLibrary) && freshestBook.serverReadStatus == "UNREAD"
+            && freshestBook.canonicalEbookProgress == 0 && freshestBook.epubLocator == nil
+        if !(freshlyReset && freshestBook.source == .enveLibrary), ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
             observedAt: request.bridge?.observedAt,
-            bookLastUpdate: freshestBook.lastUpdate
+            bookLastUpdate: freshestBook.lastUpdate,
+            afterReset: freshlyReset
         ),
             let bridgeLocatorJSON = request.bridge?.locatorJSON,
             let bridgeLocator = try? Locator(jsonString: bridgeLocatorJSON)
@@ -130,29 +125,33 @@ final class ReaderInitialLocationResolver {
             return ReaderInitialLocation(locator: bridgeLocator, locatorJSON: bridgeLocatorJSON)
         }
 
+        if freshlyReset, freshestBook.source == .booklore { return .unresolved }
+        if freshestBook.source == .enveLibrary, !request.usesMediaOverlayPosition,
+            let locator = await Self.libraryReadiumLocator(
+                freshestBook.epubLocator, progress: freshestBook.canonicalEbookProgress,
+                publication: request.publication
+            )
+        {
+            return ReaderInitialLocation(locator: locator, locatorJSON: nil)
+        }
         let preferred = await preferredLocation(in: request.publication, epubFileURL: request.epubFileURL)
-        let latestBook = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
-        guard !request.usesMediaOverlayPosition,
-            request.engineKind == .foliate,
-            let rawLocatorJSON = latestBook.epubLocator,
-            !rawLocatorJSON.isEmpty,
-            EpubLocationBridge.canStoreAlongsidePercentageSync(rawLocatorJSON)
-        else {
-            return ReaderInitialLocation(locator: preferred, locatorJSON: nil)
-        }
+        return ReaderInitialLocation(locator: preferred, locatorJSON: nil)
+    }
 
-        let rawLocator = try? Locator(jsonString: rawLocatorJSON)
-        let rawProgress =
-            EpubLocationBridge.totalProgression(from: rawLocatorJSON)
-            ?? rawLocator?.locations.progression
-            ?? 0
-        guard ReaderInitialLocationPolicy.acceptsRawEngineLocator(
-            canonicalProgress: latestBook.canonicalEbookProgress,
-            rawProgress: rawProgress
-        ) else {
-            return ReaderInitialLocation(locator: preferred, locatorJSON: nil)
+    static func libraryReadiumLocator(
+        _ raw: String?, progress: Double, publication: Publication?
+    ) async -> Locator? {
+        if let raw, EpubLocationBridge.canRestoreDirectly(raw),
+            ReaderInitialLocationPolicy.acceptsRawEngineLocator(
+                canonicalProgress: progress,
+                rawProgress: EpubLocationBridge.totalProgression(from: raw) ?? progress
+            ),
+            let exact = try? Locator(jsonString: raw)
+        {
+            return exact
         }
-        return ReaderInitialLocation(locator: rawLocator ?? preferred, locatorJSON: rawLocatorJSON)
+        guard progress > 0 else { return nil }
+        return await publication?.locate(progression: progress)
     }
 
     static func sharedLocation(
@@ -224,7 +223,15 @@ final class ReaderInitialLocationResolver {
         let freshestBook = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
         let isReadAloudLike = freshestBook.hasEPUB3MediaOverlay || readAloud.hasMediaOverlay
         let rawLocator = freshestBook.epubLocator.flatMap { $0.isEmpty ? nil : $0 }
-        let parsed = rawLocator.flatMap { try? Locator(jsonString: $0) }
+        var parsed = rawLocator.flatMap { try? Locator(jsonString: $0) }
+        if !isReadAloudLike, freshestBook.source == .booklore, freshestBook.isFinished, let saved = parsed {
+            let validated = Self.validating(
+                ReaderInitialLocation(locator: saved, locatorJSON: rawLocator),
+                readingOrderHrefs: publication.readingOrder.map(\.href)
+            )
+            if let locator = validated.locator { return locator }
+            parsed = nil
+        }
 
         if !isReadAloudLike, let rawLocator, let parsed,
             await isPreparedPassageLocator(rawLocator, for: freshestBook, epubFileURL: epubFileURL)

@@ -129,12 +129,31 @@ private struct ReaderSafariView: UIViewControllerRepresentable {
     }
 }
 
+enum ReaderTranslationSupport {
+    case unavailable, selectionOnly, bilingual
+
+    static let current: Self = {
+        #if canImport(Translation) && !targetEnvironment(macCatalyst)
+        guard #available(iOS 17.4, *) else { return .unavailable }
+        #if DEBUG && targetEnvironment(simulator)
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--reader-translation=none") { return .unavailable }
+        if arguments.contains("--reader-translation=selection") { return .selectionOnly }
+        #endif
+        if #available(iOS 18, *) { return .bilingual }
+        return .selectionOnly
+        #else
+        return .unavailable
+        #endif
+    }()
+}
+
 struct ReaderTranslationPresenter: ViewModifier {
     @Binding var text: String?
 
     func body(content: Content) -> some View {
         #if canImport(Translation) && !targetEnvironment(macCatalyst)
-        if #available(iOS 17.4, *) {
+        if #available(iOS 17.4, *), ReaderTranslationSupport.current != .unavailable {
             content.translationPresentation(isPresented: isPresented, text: text ?? "")
         } else {
             unavailable(content)

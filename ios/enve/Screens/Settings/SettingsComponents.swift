@@ -58,9 +58,12 @@ struct SettingsLinkRow: View {
 
     @Environment(\.hearth) private var hearth
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack(spacing: 12) {
-            if let systemImage {
+        let largeText = dynamicTypeSize.isAccessibilitySize
+        HStack(spacing: 10) {
+            if let systemImage, !largeText {
                 Image(systemName: systemImage)
                     .font(.system(size: 15 * Hearth.visionFactor, weight: .medium))
                     .foregroundStyle(hearth.ember)
@@ -79,14 +82,22 @@ struct SettingsLinkRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityHidden(true)
                 }
+                if largeText, let detail {
+                    Text(detail)
+                        .font(.hearthCaption.weight(.medium))
+                        .foregroundStyle(hearth.textSecondary)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .layoutPriority(1)
             .multilineTextAlignment(.leading)
-            Spacer(minLength: 8)
-            if let detail {
+            Spacer(minLength: 0)
+            if let detail, !largeText {
                 Text(detail)
                     .font(.hearthCaption.weight(.medium))
+                    .lineLimit(1)
+                    .layoutPriority(2)
+                    .minimumScaleFactor(0.85)
                     .foregroundStyle(hearth.text)
                     .accessibilityHidden(true)
             }
@@ -94,6 +105,7 @@ struct SettingsLinkRow: View {
                 .font(.hearthUI(12, weight: .semibold))
                 .foregroundStyle(hearth.textTertiary)
         }
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)

@@ -24,7 +24,9 @@ import com.enve.engine.library.SavedBookList
 import com.enve.engine.library.SavedBooksFacade
 import com.enve.engine.library.BookOrbitCollectionEdit
 import com.enve.engine.library.LibraryConnectionOption
+import com.enve.engine.library.LibraryOfflineReadiness
 import com.enve.engine.playback.PlaybackFacade
+import com.enve.hearth.detail.mediumUnavailableMessage
 import com.enve.engine.prefs.PreferencesFacade
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -396,6 +399,14 @@ class HearthLibraryViewModel @Inject constructor(
         library.remoteCatalogFacetValues(key.request, key.facet, key.search, cursors)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val catalogReadiness: StateFlow<Map<String, LibraryOfflineReadiness>> =
+        combine(visibleBooks, remoteCatalog.state) { local, remote -> (local + remote.books).distinctBy(Book::uniqueKey) }
+            .distinctUntilChanged()
+            .flatMapLatest(library::offlineReadiness)
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     val catalogStatus: StateFlow<LibraryCatalogStatus> =
         combine(catalogPlan, remoteCatalog.state) { plan, remote ->
             val current = plan.live && remote.request == plan.request
@@ -473,7 +484,7 @@ class HearthLibraryViewModel @Inject constructor(
     ) { (books, selectedStatus, plan), remote, search, advanced ->
         val scope = plan.optionsRequest
         val local = LibraryAdvancedFilterPolicy.options(
-            books.filter { matchesStatus(it, selectedStatus) && (scope == null || it.source != BookSource.SILO) },
+            books.filter { matchesStatus(it, selectedStatus, catalogReadiness.value) && (scope == null || it.source != BookSource.SILO) },
         )
         val remoteKey = scope?.let { RemoteFilterOptionsRequest(filterOptionsScope(it), search.trim()) }
         val current = remote.takeIf { remoteKey != null && it.key == remoteKey }
@@ -505,12 +516,12 @@ class HearthLibraryViewModel @Inject constructor(
         }
 
     val books: StateFlow<List<Book>> =
-        combine(visibleBooks, displayFilter, catalogPlan, remoteCatalog.state) { list, filter, plan, remote ->
+        combine(visibleBooks, displayFilter, catalogPlan, remoteCatalog.state, catalogReadiness) { list, filter, plan, remote, readiness ->
             val request = plan.request
             val local = list.asSequence()
                 .filter { request == null || it.source != BookSource.SILO }
                 .filter { matchesScope(it, filter.scope) }
-                .filter { matchesStatus(it, filter.status) }
+                .filter { matchesStatus(it, filter.status, readiness) }
                 .filter { LibraryAdvancedFilterPolicy.matches(it, filter.advanced) }
                 .filter { filter.query.isBlank() || matchesQuery(it, filter.query) }
             if (request == null) return@combine local.sortedWith(comparatorFor(filter.sort)).toList()
@@ -966,18 +977,18 @@ class HearthLibraryViewModel @Inject constructor(
 
     fun createBookOrbitCollection(connectionId: String, edit: BookOrbitCollectionEdit) = viewModelScope.launch {
         if (library.createBookOrbitCollection(connectionId, edit) == null) {
-            notice.value = "Couldn't create the BookOrbit collection. An administrator account is required."
+            notice.value = "Couldn't create the collection. Check your account permissions."
         }
         reloadShelves()
     }
 
     fun updateBookOrbitCollection(collection: BrowseGroup, edit: BookOrbitCollectionEdit) = viewModelScope.launch {
-        if (library.updateBookOrbitCollection(collection, edit) == null) notice.value = "Couldn't update the BookOrbit collection."
+        if (library.updateBookOrbitCollection(collection, edit) == null) notice.value = "Couldn't update the collection."
         reloadShelves()
     }
 
     fun deleteBookOrbitCollection(collection: BrowseGroup) = viewModelScope.launch {
-        if (!library.deleteBookOrbitCollection(collection)) notice.value = "Couldn't delete the BookOrbit collection."
+        if (!library.deleteBookOrbitCollection(collection)) notice.value = "Couldn't delete the collection."
         _drill.value = null
         reloadShelves()
     }
@@ -988,7 +999,7 @@ class HearthLibraryViewModel @Inject constructor(
         if (library.removeBookFromBookOrbitCollection(shelf, book)) {
             _drill.value = current.copy(books = current.books.filterNot { it.id == book.id })
         } else {
-            notice.value = "Couldn't remove the book from the BookOrbit collection."
+            notice.value = "Couldn't remove the book from the collection."
         }
         reloadShelves()
     }
@@ -996,7 +1007,7 @@ class HearthLibraryViewModel @Inject constructor(
     fun moveBookOrbitCollection(collection: BrowseGroup, delta: Int) = viewModelScope.launch {
         val connectionId = collection.sourceConnectionId ?: return@launch
         val ordered = _shelves.value
-            .filter { it.source == BookSource.BOOKORBIT && it.sourceConnectionId == connectionId }
+            .filter { it.source.usesLibraryApi && it.sourceConnectionId == connectionId }
             .sortedBy { it.displayOrder }
             .toMutableList()
         val index = ordered.indexOfFirst { it.key == collection.key }
@@ -1005,7 +1016,7 @@ class HearthLibraryViewModel @Inject constructor(
         val item = ordered.removeAt(index)
         ordered.add(target, item)
         if (!library.reorderBookOrbitCollections(connectionId, ordered.map { it.key })) {
-            notice.value = "Couldn't reorder the BookOrbit collections."
+            notice.value = "Couldn't reorder the collections."
         }
         reloadShelves()
     }
@@ -1018,8 +1029,8 @@ class HearthLibraryViewModel @Inject constructor(
     fun openBatchCollectionPicker() {
         val targets = selectedBooks()
         val connectionId = targets.map { it.connectionId }.distinct().singleOrNull()
-        if (targets.isEmpty() || connectionId == null || targets.any { it.source != BookSource.BOOKORBIT }) {
-            notice.value = "Collections require books from the same BookOrbit server."
+        if (targets.isEmpty() || connectionId == null || targets.any { !it.source.usesLibraryApi }) {
+            notice.value = "Collections require books from the same server."
             return
         }
 
@@ -1028,11 +1039,11 @@ class HearthLibraryViewModel @Inject constructor(
             val connection = library.bookOrbitCollectionConnections().firstOrNull { it.id == connectionId }
             if (connection == null) {
                 _batchCollectionPicker.value = BatchCollectionPickerState()
-                notice.value = "Reconnect to BookOrbit to edit your collections."
+                notice.value = "Reconnect to your server to edit your collections."
                 return@launch
             }
             val collections = library.browseShelves().filter {
-                it.source == BookSource.BOOKORBIT && it.sourceConnectionId == connectionId && it.isEditable
+                it.source.usesLibraryApi && it.sourceConnectionId == connectionId && it.isEditable
             }
             _batchCollectionPicker.value = BatchCollectionPickerState(
                 isVisible = true,
@@ -1054,7 +1065,7 @@ class HearthLibraryViewModel @Inject constructor(
             if (library.addBooksToBookOrbitCollection(collection, targets)) {
                 notice.value = "Added ${targets.size} ${if (targets.size == 1) "book" else "books"} to \"${collection.name}\"."
             } else {
-                notice.value = "Couldn't add the selected books to the BookOrbit collection."
+                notice.value = "Couldn't add the selected books to the collection."
             }
             reloadShelves()
         }
@@ -1067,7 +1078,7 @@ class HearthLibraryViewModel @Inject constructor(
         viewModelScope.launch {
             val collection = library.createBookOrbitCollection(connectionId, edit)
             if (collection == null) {
-                notice.value = "Couldn't create the BookOrbit collection. An administrator account is required."
+                notice.value = "Couldn't create the collection. Check your account permissions."
             } else if (!library.addBooksToBookOrbitCollection(collection, targets)) {
                 notice.value = "Created \"${collection.name}\", but couldn't add the selected books."
             } else {
@@ -1216,8 +1227,31 @@ class HearthLibraryViewModel @Inject constructor(
         }
     }
 
+    fun openBook(book: Book, listen: Boolean, open: (Book) -> Unit) {
+        viewModelScope.launch {
+            val readiness = library.offlineReadiness(listOf(book)).first()[book.uniqueKey]
+            if (libraryOpenAllowed(readiness, listen)) {
+                open(book)
+            } else {
+                notice.value = mediumUnavailableMessage(book, listen)
+            }
+        }
+    }
+
     fun bulkHide() = bulk { library.setHidden(it.id, true) }
-    fun bulkDownload() = bulk { downloadBook(it) }
+
+    fun bulkDownload() {
+        val targets = selectedBooks().filter { it.source != BookSource.LOCAL }
+        endSelection()
+        viewModelScope.launch {
+            val readiness = library.offlineReadiness(targets).first()
+            val (reachable, unreachable) = targets.partition { readiness[it.uniqueKey]?.server == true }
+            reachable.forEach { downloadBook(it) }
+            if (unreachable.isNotEmpty()) {
+                notice.value = "Skipped ${unreachable.size} ${if (unreachable.size == 1) "book" else "books"} whose source is disabled or removed."
+            }
+        }
+    }
 
     private fun bulk(action: suspend (Book) -> Unit) {
         val targets = selectedBooks()
@@ -1242,14 +1276,14 @@ class HearthLibraryViewModel @Inject constructor(
         MediaFilter.COMICS -> b.isComic
     }
 
-    private fun matchesStatus(b: Book, s: StatusFilter): Boolean = when (s) {
+    private fun matchesStatus(b: Book, s: StatusFilter, readiness: Map<String, LibraryOfflineReadiness>): Boolean = when (s) {
         StatusFilter.ALL -> true
         StatusFilter.CURRENTLY_READING -> inProgress(b)
         StatusFilter.UNREAD -> !isReadInLibrary(b)
         StatusFilter.LISTENING -> b.mediaType == AppMediaType.AUDIOBOOK && inProgress(b)
         StatusFilter.READING -> b.mediaType == AppMediaType.EBOOK && inProgress(b)
         StatusFilter.FINISHED -> isReadInLibrary(b)
-        StatusFilter.DOWNLOADED -> b.isDownloaded
+        StatusFilter.DOWNLOADED -> isDownloadedForMode(b, readiness[b.uniqueKey], readingEnabled.value)
     }
 
     private fun inProgress(b: Book): Boolean =
@@ -1259,7 +1293,7 @@ class HearthLibraryViewModel @Inject constructor(
                 b.readProgress in 0.01f..FINISHED_PROGRESS_THRESHOLD || b.currentTime > 0L || (b.epubProgress ?: 0f) in 0.01f..FINISHED_PROGRESS_THRESHOLD)
 
     private fun statusAllowsContinue(book: Book): Boolean {
-        if (book.source != BookSource.GRIMMORY && book.source != BookSource.BOOKORBIT) return true
+        if (book.source != BookSource.GRIMMORY && !book.source.usesLibraryApi) return true
         val status = book.serverReadStatus?.uppercase() ?: return true
         return status == "READING" || status == "RE_READING" || status == "IN_PROGRESS"
     }
@@ -1434,6 +1468,15 @@ internal fun librarySelectionFlow(
 internal fun isReadInLibrary(book: Book): Boolean =
     book.isFinished || book.readStatus == ReadStatus.COMPLETED ||
         book.serverReadStatus?.uppercase() in setOf("READ", "COMPLETED", "FINISHED")
+
+internal fun libraryOpenListens(book: Book, readingEnabled: Boolean): Boolean =
+    book.mediaType != AppMediaType.EBOOK || !readingEnabled
+
+internal fun libraryOpenAllowed(readiness: LibraryOfflineReadiness?, listen: Boolean): Boolean =
+    readiness == null || if (listen) readiness.canListen else readiness.canRead
+
+internal fun isDownloadedForMode(book: Book, readiness: LibraryOfflineReadiness?, readingEnabled: Boolean): Boolean =
+    book.source != BookSource.LOCAL && readiness?.availableOffline(readingEnabled) == true
 
 internal fun effectiveLibraryMedia(selected: MediaFilter, readingEnabled: Boolean): MediaFilter =
     if (!readingEnabled && selected in ReadingMediaFilters) MediaFilter.ALL else selected

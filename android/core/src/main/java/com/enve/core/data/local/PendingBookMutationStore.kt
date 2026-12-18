@@ -1,6 +1,7 @@
 package com.enve.core.data.local
 
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ProviderConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,12 +19,16 @@ import java.nio.file.StandardCopyOption
 import javax.inject.Inject
 import javax.inject.Singleton
 
+const val GRIMMORY_LOCAL_RESET_REASON =
+    "Reset on this device only. Grimmory keeps its saved position and status. Discard this to follow Grimmory again."
+
 @Serializable
 enum class PendingBookMutationKind { RATING, READ_STATUS }
 
 @Serializable
-enum class PendingBookMutationFailure { TRANSIENT, AUTH, REJECTED, UNAVAILABLE }
+enum class PendingBookMutationFailure { TRANSIENT, AUTH, REJECTED, UNAVAILABLE, LOCAL_ONLY }
 
+@Serializable
 data class PendingBookMutationIdentity(
     val source: String,
     val connectionKey: String,
@@ -45,7 +50,12 @@ data class PendingBookMutation(
     val attempts: Int = 0,
     val lastAttemptAt: Long = 0L,
     val failure: PendingBookMutationFailure? = null,
+    val failureReason: String? = null,
+    val pendingResetThrough: Long? = null,
 ) {
+    val isGrimmoryUnread: Boolean
+        get() = source == BookSource.GRIMMORY.name && kind == PendingBookMutationKind.READ_STATUS && value == "UNREAD"
+
     val identity: PendingBookMutationIdentity
         get() = PendingBookMutationIdentity(source, connectionKey, accountKey, bookId, kind)
 
@@ -76,9 +86,14 @@ class PendingBookMutationStore(private val file: File) {
     )
 
     @Serializable
+    private data class SkewedVersion(val identity: PendingBookMutationIdentity, val remote: Long, val firstSeen: Long)
+
+    @Serializable
     private data class Snapshot(
         val nextRevision: Long = 1L,
         val mutations: List<PendingBookMutation> = emptyList(),
+        val grimmoryUnread: List<PendingBookMutation> = emptyList(),
+        val skewedVersions: List<SkewedVersion> = emptyList(),
     )
 
     private val json = Json {
@@ -102,7 +117,29 @@ class PendingBookMutationStore(private val file: File) {
         kind: PendingBookMutationKind,
     ): Boolean = find(PendingBookMutationIdentity(source, connectionId.orEmpty(), accountKey, bookId, kind)) != null
 
-    suspend fun enqueue(identity: PendingBookMutationIdentity, value: String, now: Long): PendingBookMutation? =
+    suspend fun grimmoryObservationTime(identity: PendingBookMutationIdentity, remote: Long, requestedAt: Long): Long =
+        mutex.withLock {
+            val previous = snapshot.skewedVersions.firstOrNull { it.identity == identity }
+            if (previous == null && remote <= requestedAt) return@withLock remote
+            if (previous != null && remote == previous.remote) return@withLock previous.firstSeen
+            if (previous != null && remote < previous.remote) return@withLock minOf(previous.firstSeen, remote)
+            val retained = snapshot.skewedVersions.filterNot { it.identity == identity }
+            if (remote <= requestedAt) {
+                commit(snapshot.copy(skewedVersions = retained))
+                return@withLock remote
+            }
+            val firstSeen = if (previous == null && find(identity)?.isGrimmoryUnread == true) 0L else requestedAt
+            val record = SkewedVersion(identity, remote, firstSeen)
+            if (commit(snapshot.copy(skewedVersions = retained + record))) firstSeen else 0L
+        }
+
+    suspend fun enqueue(
+        identity: PendingBookMutationIdentity,
+        value: String,
+        now: Long,
+        localOnlyReason: String? = null,
+        pendingResetThrough: Long? = null,
+    ): PendingBookMutation? =
         mutex.withLock {
             val mutation = PendingBookMutation(
                 source = identity.source,
@@ -113,13 +150,24 @@ class PendingBookMutationStore(private val file: File) {
                 value = value,
                 revision = snapshot.nextRevision,
                 createdAt = now,
+                lastAttemptAt = if (localOnlyReason == null) 0L else now,
+                failure = localOnlyReason?.let { PendingBookMutationFailure.LOCAL_ONLY },
+                failureReason = localOnlyReason,
+                pendingResetThrough = pendingResetThrough,
             )
-            val updated = Snapshot(
+            val updated = snapshot.copy(
                 nextRevision = snapshot.nextRevision + 1L,
                 mutations = snapshot.mutations.filterNot { it.identity == identity } + mutation,
             )
             mutation.takeIf { commit(updated) }
         }
+
+    suspend fun finishLocalReset(reset: PendingBookMutation): Boolean = mutex.withLock {
+        if (find(reset.identity)?.revision != reset.revision) return@withLock false
+        commit(snapshot.copy(mutations = snapshot.mutations.map {
+            if (it.identity == reset.identity) it.copy(pendingResetThrough = null) else it
+        }))
+    }
 
     suspend fun acknowledge(identity: PendingBookMutationIdentity, revision: Long): Boolean = mutex.withLock {
         if (snapshot.mutations.none { it.identity == identity && it.revision == revision }) return@withLock false
@@ -159,7 +207,14 @@ class PendingBookMutationStore(private val file: File) {
     private fun load(): Snapshot {
         if (!file.exists()) return Snapshot()
         return try {
-            json.decodeFromString(Snapshot.serializer(), file.readText())
+            val saved = json.decodeFromString(Snapshot.serializer(), file.readText())
+            val (legacy, regular) = saved.mutations.partition { it.isGrimmoryUnread }
+            val migrated = legacy.map {
+                it.copy(failure = PendingBookMutationFailure.LOCAL_ONLY, failureReason = GRIMMORY_LOCAL_RESET_REASON)
+            }
+            val loaded = saved.copy(mutations = (regular + migrated + saved.grimmoryUnread).sortedBy { it.revision }, grimmoryUnread = emptyList())
+            if (legacy.isNotEmpty()) persist(loaded)
+            loaded
         } catch (_: Exception) {
             Snapshot()
         }
@@ -170,8 +225,10 @@ class PendingBookMutationStore(private val file: File) {
         if (!directory.isDirectory && !directory.mkdirs()) return false
         val staged = File(directory, "${file.name}.tmp")
         return try {
+            val (grimmoryUnread, otherMutations) = updated.mutations.partition { it.isGrimmoryUnread }
+            val saved = updated.copy(mutations = otherMutations, grimmoryUnread = grimmoryUnread)
             FileOutputStream(staged).use { output ->
-                output.write(json.encodeToString(Snapshot.serializer(), updated).toByteArray())
+                output.write(json.encodeToString(Snapshot.serializer(), saved).toByteArray())
                 output.fd.sync()
             }
             Files.move(staged.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)

@@ -5,12 +5,13 @@ struct BookOrbitArtifactQueue: Equatable {
     enum Operation: Codable, Equatable {
         case upsertBookmark(connectionId: UUID, bookId: String, localId: String)
         case deleteBookmark(connectionId: UUID, bookId: String, remoteId: Int)
+        case deleteAudioBookmark(connectionId: UUID, bookId: String, clientId: UUID)
         case upsertAnnotation(connectionId: UUID, bookId: String, localId: String)
         case deleteAnnotation(connectionId: UUID, bookId: String, remoteId: Int)
 
         var connectionId: UUID {
             switch self {
-            case .upsertBookmark(let value, _, _), .deleteBookmark(let value, _, _),
+            case .upsertBookmark(let value, _, _), .deleteBookmark(let value, _, _), .deleteAudioBookmark(let value, _, _),
                 .upsertAnnotation(let value, _, _), .deleteAnnotation(let value, _, _):
                 value
             }
@@ -18,7 +19,7 @@ struct BookOrbitArtifactQueue: Equatable {
 
         var bookId: String {
             switch self {
-            case .upsertBookmark(_, let value, _), .deleteBookmark(_, let value, _),
+            case .upsertBookmark(_, let value, _), .deleteBookmark(_, let value, _), .deleteAudioBookmark(_, let value, _),
                 .upsertAnnotation(_, let value, _), .deleteAnnotation(_, let value, _):
                 value
             }
@@ -41,6 +42,7 @@ struct BookOrbitArtifactQueue: Equatable {
         var bookmarkIds: Set<String> = []
         var annotationIds: Set<String> = []
         var deletedBookmarkRemoteIds: Set<Int> = []
+        var deletedAudioBookmarkIds: Set<UUID> = []
         var deletedAnnotationRemoteIds: Set<Int> = []
     }
 
@@ -130,6 +132,8 @@ struct BookOrbitArtifactQueue: Equatable {
                 work.annotationIds.insert(localId)
             case .deleteBookmark(_, _, let remoteId):
                 work.deletedBookmarkRemoteIds.insert(remoteId)
+            case .deleteAudioBookmark(_, _, let clientId):
+                work.deletedAudioBookmarkIds.insert(clientId)
             case .deleteAnnotation(_, _, let remoteId):
                 work.deletedAnnotationRemoteIds.insert(remoteId)
             }
@@ -145,8 +149,8 @@ enum BookOrbitArtifactMerge {
     }
 
     static func applying(
-        bookmarks remoteBookmarks: [BookOrbitProvider.ReaderBookmarkRecord],
-        annotations remoteAnnotations: [BookOrbitProvider.ReaderAnnotationRecord],
+        bookmarks remoteBookmarks: [LibraryServiceProvider.ReaderBookmarkRecord],
+        annotations remoteAnnotations: [LibraryServiceProvider.ReaderAnnotationRecord],
         to snapshot: Snapshot,
         bookStableId: String,
         pendingWork: BookOrbitArtifactQueue.PendingWork,
@@ -154,7 +158,8 @@ enum BookOrbitArtifactMerge {
     ) -> Snapshot {
         var bookmarks = snapshot.bookmarks
         var annotations = snapshot.annotations
-        let hrefs = hrefsBySpineStep(in: snapshot).merging(spineHrefs) { current, _ in current }
+        let native = bookStableId.hasPrefix("envelibrary:")
+        let hrefs = native ? [:] : hrefsBySpineStep(in: snapshot).merging(spineHrefs) { current, _ in current }
         let remoteBookmarkIds = Set(remoteBookmarks.map(\.id))
         let remoteAnnotationIds = Set(remoteAnnotations.map(\.id))
 
@@ -177,7 +182,7 @@ enum BookOrbitArtifactMerge {
         }
 
         for record in remoteBookmarks where !pendingWork.deletedBookmarkRemoteIds.contains(record.id) {
-            let recordCFI = EpubLocationBridge.canonicalFullEPUBCFI(record.cfi)
+            let recordCFI = native ? nil : EpubLocationBridge.canonicalFullEPUBCFI(record.cfi)
             let index =
                 bookmarks.firstIndex(where: { $0.remoteID == record.id })
                 ?? bookmarks.firstIndex(where: { bookmark in
@@ -187,11 +192,14 @@ enum BookOrbitArtifactMerge {
                     return bookmark.mediaType == .audiobook && abs(bookmark.position - seconds) < 0.5
                 })
             if let index, pendingWork.bookmarkIds.contains(bookmarks[index].id) { continue }
-            let locator = Self.locator(
+            var locator = native ? record.locator : Self.locator(
                 fromCFI: record.cfi,
                 existing: index.map { bookmarks[$0].locator } ?? nil,
                 hrefsBySpineStep: hrefs
             )
+            #if !os(tvOS)
+            if let page = record.pageIndex, page >= 0 { locator = ReaderLocatorProgress.makePDFLocator(pageIndex: page) }
+            #endif
             if let index {
                 let existing = bookmarks[index]
                 bookmarks[index] = Bookmark(
@@ -199,7 +207,7 @@ enum BookOrbitArtifactMerge {
                     bookId: bookStableId,
                     position: record.positionSeconds ?? existing.position,
                     title: record.title,
-                    note: existing.note,
+                    note: bookStableId.hasPrefix("envelibrary:") ? record.note : existing.note,
                     timestamp: record.createdAt,
                     locator: locator,
                     mediaType: record.positionSeconds == nil ? .ebook : .audiobook,
@@ -213,6 +221,7 @@ enum BookOrbitArtifactMerge {
                         bookId: bookStableId,
                         position: record.positionSeconds ?? 0,
                         title: record.title,
+                        note: record.note,
                         timestamp: record.createdAt,
                         locator: locator,
                         mediaType: record.positionSeconds == nil ? .ebook : .audiobook,
@@ -224,14 +233,14 @@ enum BookOrbitArtifactMerge {
         }
 
         for record in remoteAnnotations where !pendingWork.deletedAnnotationRemoteIds.contains(record.id) {
-            let recordCFI = EpubLocationBridge.canonicalFullEPUBCFI(record.cfi)
+            let recordCFI = native ? nil : EpubLocationBridge.canonicalFullEPUBCFI(record.cfi)
             let index =
                 annotations.firstIndex(where: { $0.remoteID == record.id })
                 ?? recordCFI.flatMap { cfi in
                     annotations.firstIndex(where: { $0.remoteID == nil && canonicalCFI(in: $0.locator) == cfi })
                 }
             if let index, pendingWork.annotationIds.contains(annotations[index].id) { continue }
-            let locator = Self.locator(
+            let locator = native ? record.locator : Self.locator(
                 fromCFI: record.cfi,
                 existing: index.map { annotations[$0].locator } ?? nil,
                 hrefsBySpineStep: hrefs,
@@ -352,6 +361,7 @@ final class BookOrbitReaderArtifactSync {
     }
 
     private var queue: BookOrbitArtifactQueue
+    private let serialQueue = PerBookSerialQueue()
 
     private let defaults: UserDefaults
     private let artifacts: ReaderArtifactsStore
@@ -372,6 +382,11 @@ final class BookOrbitReaderArtifactSync {
         enqueue(.deleteBookmark(connectionId: book.providerId, bookId: book.stableId, remoteId: remoteId))
     }
 
+    func enqueueAudioBookmarkDelete(book: Book, clientId: UUID) {
+        queue.remove(.upsertBookmark(connectionId: book.providerId, bookId: book.stableId, localId: clientId.uuidString))
+        enqueue(.deleteAudioBookmark(connectionId: book.providerId, bookId: book.stableId, clientId: clientId))
+    }
+
     func enqueueAnnotationUpsert(book: Book, localId: String) {
         enqueue(.upsertAnnotation(connectionId: book.providerId, bookId: book.stableId, localId: localId))
     }
@@ -386,13 +401,26 @@ final class BookOrbitReaderArtifactSync {
 
     func sync(
         book: Book,
-        provider: BookOrbitProvider,
+        provider: LibraryServiceProvider,
         spineHrefs: [String: String] = [:]
     ) async -> Result {
+        var result = Result(pulled: 0, pushed: 0)
+        await serialQueue.enqueue(bookId: book.stableId, cancelWithCaller: true) { [self] in
+            result = await syncOne(book: book, provider: provider, spineHrefs: spineHrefs)
+        }
+        return result
+    }
+
+    private func syncOne(book: Book, provider: LibraryServiceProvider, spineHrefs: [String: String]) async -> Result {
         let now = Date()
         let pushed = await flush(book: book, provider: provider, now: now)
 
         do {
+            if let provider = provider as? EnveLibraryProvider, book.mediaType == .audiobook {
+                let remote = try await provider.fetchNativeAudioBookmarks(for: book)
+                let pulled = await mergeAudioBookmarks(remote, book: book)
+                return Result(pulled: pulled, pushed: pushed)
+            }
             async let remoteBookmarksTask = provider.fetchReaderBookmarks(for: book)
             async let remoteAnnotationsTask = provider.fetchReaderAnnotations(for: book)
             let (remoteBookmarks, remoteAnnotations) = try await (remoteBookmarksTask, remoteAnnotationsTask)
@@ -419,7 +447,7 @@ final class BookOrbitReaderArtifactSync {
         queue.persist(to: defaults)
     }
 
-    private func flush(book: Book, provider: BookOrbitProvider, now: Date) async -> Int {
+    private func flush(book: Book, provider: LibraryServiceProvider, now: Date) async -> Int {
         let before = queue
         var pushed = 0
 
@@ -437,7 +465,15 @@ final class BookOrbitReaderArtifactSync {
                         continue
                     }
                     let bookmark = bookmarks[index]
-                    let record: BookOrbitProvider.ReaderBookmarkRecord
+                    if let provider = provider as? EnveLibraryProvider, book.mediaType == .audiobook {
+                        try await provider.saveNativeAudioBookmark(bookmark, for: book)
+                        if artifacts.loadBookmarks(bookId: book.stableId).contains(bookmark) {
+                            queue.remove(operation)
+                            pushed += 1
+                        }
+                        continue
+                    }
+                    let record: LibraryServiceProvider.ReaderBookmarkRecord
                     if let remoteId = bookmark.remoteID {
                         record = try await provider.replaceReaderBookmark(for: book, bookmark: bookmark, remoteId: remoteId)
                     } else {
@@ -445,6 +481,10 @@ final class BookOrbitReaderArtifactSync {
                     }
                     bookmarks[index] = bookmarkWithRemoteId(bookmark, remoteId: record.id)
                     await persist(bookmarks: bookmarks, book: book)
+
+                case .deleteAudioBookmark(_, _, let clientId):
+                    guard let provider = provider as? EnveLibraryProvider else { throw ProviderError.invalidResponse }
+                    try await provider.deleteNativeAudioBookmark(for: book, id: clientId)
 
                 case .deleteBookmark(_, _, let remoteId):
                     try await provider.deleteReaderBookmark(for: book, remoteId: remoteId)
@@ -456,7 +496,7 @@ final class BookOrbitReaderArtifactSync {
                         continue
                     }
                     var annotation = annotations[index]
-                    let record: BookOrbitProvider.ReaderAnnotationRecord
+                    let record: LibraryServiceProvider.ReaderAnnotationRecord
                     if let remoteId = annotation.remoteID {
                         record = try await provider.updateReaderAnnotation(for: book, annotation: annotation, remoteId: remoteId)
                     } else {
@@ -505,11 +545,39 @@ final class BookOrbitReaderArtifactSync {
         }
     }
 
+    private func mergeAudioBookmarks(_ remote: [EnveLibraryProvider.NativeAudioBookmark], book: Book) async -> Int {
+        let before = artifacts.loadBookmarks(bookId: book.stableId)
+        let pending = queue.pendingWork(connectionId: book.providerId, bookId: book.stableId)
+        let key = "enveLibrary.audioBookmarkIDs.\(book.stableId)"
+        let previous = Set(defaults.stringArray(forKey: key) ?? [])
+        let remoteIDs = Set(remote.map { $0.id.uuidString })
+        var current = before.filter { pending.bookmarkIds.contains($0.id) || !previous.contains($0.id) || remoteIDs.contains($0.id) }
+        for bookmark in remote {
+            let id = bookmark.id.uuidString
+            guard !pending.deletedAudioBookmarkIds.contains(bookmark.id), !pending.bookmarkIds.contains(id) else { continue }
+            let index = current.firstIndex { $0.id == id }
+            let value = Bookmark(
+                id: id, bookId: book.stableId, position: Double(bookmark.positionMs) / 1000,
+                title: bookmark.title, note: bookmark.note, timestamp: bookmark.createdAt,
+                mediaType: .audiobook, chapterTitle: index.flatMap { current[$0].chapterTitle }
+            )
+            if let index {
+                current[index] = value
+            } else {
+                current.append(value)
+            }
+        }
+        current.sort { $0.position < $1.position }
+        if before != current { await persist(bookmarks: current, book: book) }
+        if previous != remoteIDs { defaults.set(Array(remoteIDs), forKey: key) }
+        return changeCount(before, current)
+    }
+
     private func merge(
         book: Book,
         connectionId: UUID,
-        remoteBookmarks: [BookOrbitProvider.ReaderBookmarkRecord],
-        remoteAnnotations: [BookOrbitProvider.ReaderAnnotationRecord],
+        remoteBookmarks: [LibraryServiceProvider.ReaderBookmarkRecord],
+        remoteAnnotations: [LibraryServiceProvider.ReaderAnnotationRecord],
         spineHrefs: [String: String]
     ) async -> Int {
         let snapshot = BookOrbitArtifactMerge.Snapshot(

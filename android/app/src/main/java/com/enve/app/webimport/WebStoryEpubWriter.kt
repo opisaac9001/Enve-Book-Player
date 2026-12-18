@@ -1,10 +1,14 @@
 package com.enve.app.webimport
 
+import com.enve.app.data.fileimport.WebStoryFollowKind
+import com.enve.app.webimport.WebStoryImportException.Reason
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -13,12 +17,18 @@ import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-internal class WebStoryEpubWriter(file: File, private val maxBytes: Long) : Closeable {
+internal class WebStoryEpubWriter(
+    file: File,
+    private val maxBytes: Long,
+    private val packageId: String = UUID.randomUUID().toString(),
+) : Closeable {
 
-    private class Chapter(val href: String, val title: String)
+    private class Chapter(val href: String, val title: String, val sourceId: String?, val url: HttpUrl?, val local: Boolean)
 
     private val zip = ZipOutputStream(BufferedOutputStream(FileOutputStream(file)))
     private val chapters = mutableListOf<Chapter>()
+    private val hrefs = HashSet<String>()
+    private var cover: Pair<String, String>? = null
     private var bytesWritten = 0L
 
     val chapterCount: Int get() = chapters.size
@@ -36,39 +46,122 @@ internal class WebStoryEpubWriter(file: File, private val maxBytes: Long) : Clos
         zip.closeEntry()
     }
 
-    fun addChapter(title: String, bodyXhtml: String, language: String, source: HttpUrl) {
-        val chapter = Chapter("chapter-%04d.xhtml".format(java.util.Locale.ROOT, chapters.size + 1), title)
+    fun addChapter(
+        title: String,
+        bodyXhtml: String,
+        language: String,
+        source: HttpUrl?,
+        sourceId: String? = null,
+        href: String = nextHref(),
+        local: Boolean = false,
+    ): String {
+        require(WebStoryPackage.chapterNumber(href) != null && hrefs.add(href))
+        val chapter = Chapter(href, title, sourceId, source, local)
         write(chapter.href, chapterDocument(title, bodyXhtml, language, source).toByteArray(Charsets.UTF_8))
         chapters += chapter
+        return href
     }
 
-    fun finish(metadata: WebStoryMetadata, modified: Instant) {
+    fun copyChapter(chapter: WebStorySourceChapter, source: HttpUrl, input: InputStream, size: Long) {
+        require(WebStoryPackage.chapterNumber(chapter.href) != null && hrefs.add(chapter.href))
+        stream(chapter.href, input, size)
+        chapters += Chapter(chapter.href, chapter.title, chapter.id, source, chapter.local)
+    }
+
+    private fun nextHref(): String =
+        generateSequence(chapters.size) { it + 1 }.map(WebStoryPackage::chapterHref).first { it !in hrefs }
+
+    fun addCover(format: WebStoryImageFormat, input: InputStream, size: Long) {
+        check(cover == null)
+        val href = "cover.${format.extension}"
+        stream(href, input, size)
+        cover = href to format.mediaType
+    }
+
+    fun finish(
+        metadata: WebStoryMetadata,
+        modified: Instant,
+        follow: WebStoryFollowKind? = null,
+        perPage: Int = 0,
+    ) = finish(
+        PackageInfo(metadata.title, metadata.author, metadata.description, metadata.language, metadata.sourceUrl),
+        modified,
+        follow?.let { sourceManifest(metadata, it, perPage) },
+    )
+
+    fun finishDocument(title: String, author: String?, language: String, modified: Instant) =
+        finish(PackageInfo(title, author, description = null, language, source = null), modified, sourceManifest = null)
+
+    private class PackageInfo(
+        val title: String,
+        val author: String?,
+        val description: String?,
+        val language: String,
+        val source: HttpUrl?,
+    )
+
+    private fun finish(info: PackageInfo, modified: Instant, sourceManifest: ByteArray?) {
         write("style.css", STYLESHEET.toByteArray(Charsets.UTF_8))
-        write("nav.xhtml", navDocument(metadata.language).toByteArray(Charsets.UTF_8))
-        write("content.opf", packageDocument(metadata, modified).toByteArray(Charsets.UTF_8))
+        write("nav.xhtml", navDocument(info.language).toByteArray(Charsets.UTF_8))
+        if (sourceManifest != null) write(WebStorySourceManifest.PATH, sourceManifest)
+        write("content.opf", packageDocument(info, modified, sourceManifest != null).toByteArray(Charsets.UTF_8))
         write(CONTAINER_PATH, CONTAINER.toByteArray(Charsets.UTF_8), directory = null)
     }
 
     override fun close() = zip.close()
 
     private fun write(href: String, bytes: ByteArray, directory: String? = CONTENT_DIR) {
-        if (bytesWritten + bytes.size > maxBytes) {
-            throw WebStoryImportException(WebStoryImportException.Reason.STORY_TOO_LARGE)
-        }
+        reserve(bytes.size.toLong())
         zip.putNextEntry(ZipEntry(directory?.let { "$it/$href" } ?: href))
         zip.write(bytes)
         zip.closeEntry()
-        bytesWritten += bytes.size
     }
 
-    private fun chapterDocument(title: String, body: String, language: String, source: HttpUrl) = buildString {
-        append(xhtmlHead(title, language))
-        append("<body><section epub:type=\"chapter\" role=\"doc-chapter\"><h1>")
-        append(escape(title))
-        append("</h1>")
-        append(body)
-        append("<p class=\"source\"><a href=\"").append(escape(source.toString())).append("\">Original page</a></p>")
-        append("</section></body></html>")
+    private fun stream(href: String, input: InputStream, size: Long) {
+        reserve(size)
+        zip.putNextEntry(ZipEntry("$CONTENT_DIR/$href"))
+        val buffer = ByteArray(STREAM_BUFFER_BYTES)
+        var copied = 0L
+        input.use {
+            while (true) {
+                val count = it.read(buffer)
+                if (count < 0) break
+                copied += count
+                if (copied > size) throw WebStoryImportException(Reason.NOT_FOLLOWABLE)
+                zip.write(buffer, 0, count)
+            }
+        }
+        if (copied != size) throw WebStoryImportException(Reason.NOT_FOLLOWABLE)
+        zip.closeEntry()
+    }
+
+    private fun reserve(size: Long) {
+        if (bytesWritten + size > maxBytes) throw WebStoryImportException(Reason.STORY_TOO_LARGE)
+        bytesWritten += size
+    }
+
+    private fun sourceManifest(metadata: WebStoryMetadata, kind: WebStoryFollowKind, perPage: Int): ByteArray {
+        val manifest = WebStorySourceManifest(
+            kind = kind,
+            packageId = packageId,
+            sourceUrl = metadata.sourceUrl.toString(),
+            title = metadata.title,
+            author = metadata.author,
+            description = metadata.description,
+            language = metadata.language,
+            perPage = perPage,
+            cover = cover?.first,
+            chapters = chapters.map { chapter ->
+                WebStorySourceChapter(
+                    checkNotNull(chapter.sourceId),
+                    chapter.title,
+                    chapter.href,
+                    checkNotNull(chapter.url).toString(),
+                    chapter.local,
+                )
+            },
+        )
+        return json.encodeToString(WebStorySourceManifest.serializer(), manifest).toByteArray(Charsets.UTF_8)
     }
 
     private fun navDocument(language: String) = buildString {
@@ -80,23 +173,31 @@ internal class WebStoryEpubWriter(file: File, private val maxBytes: Long) : Clos
         append("</ol></nav></body></html>")
     }
 
-    private fun packageDocument(metadata: WebStoryMetadata, modified: Instant) = buildString {
-        val language = escape(metadata.language)
+    private fun packageDocument(info: PackageInfo, modified: Instant, followed: Boolean) = buildString {
+        val language = escape(info.language)
         append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
         append("<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\" xml:lang=\"$language\">")
         append("<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">")
-        append("<dc:identifier id=\"book-id\">urn:uuid:").append(UUID.randomUUID()).append("</dc:identifier>")
-        append("<dc:title>").append(escape(metadata.title)).append("</dc:title>")
-        metadata.author?.let { append("<dc:creator id=\"creator\">").append(escape(it)).append("</dc:creator>") }
+        append("<dc:identifier id=\"book-id\">urn:uuid:").append(packageId).append("</dc:identifier>")
+        append("<dc:title>").append(escape(info.title)).append("</dc:title>")
+        info.author?.let { append("<dc:creator id=\"creator\">").append(escape(it)).append("</dc:creator>") }
         append("<dc:language>").append(language).append("</dc:language>")
-        metadata.description?.let { append("<dc:description>").append(escape(it)).append("</dc:description>") }
-        append("<dc:publisher>").append(escape(metadata.sourceUrl.host)).append("</dc:publisher>")
-        append("<dc:source>").append(escape(metadata.sourceUrl.toString())).append("</dc:source>")
+        info.description?.let { append("<dc:description>").append(escape(it)).append("</dc:description>") }
+        info.source?.let { source ->
+            append("<dc:publisher>").append(escape(source.host)).append("</dc:publisher>")
+            append("<dc:source>").append(escape(source.toString())).append("</dc:source>")
+        }
+        if (cover != null) append("<meta name=\"cover\" content=\"cover-image\"/>")
         append("<meta property=\"dcterms:modified\">")
         append(DateTimeFormatter.ISO_INSTANT.format(modified.truncatedTo(ChronoUnit.SECONDS)))
         append("</meta></metadata><manifest>")
         append("<item id=\"nav\" href=\"nav.xhtml\" media-type=\"$XHTML\" properties=\"nav\"/>")
         append("<item id=\"style\" href=\"style.css\" media-type=\"text/css\"/>")
+        cover?.let { (href, type) ->
+            append("<item id=\"cover-image\" href=\"").append(href).append("\" media-type=\"").append(type)
+            append("\" properties=\"cover-image\"/>")
+        }
+        if (followed) append("<item id=\"enve-source\" href=\"${WebStorySourceManifest.PATH}\" media-type=\"application/json\"/>")
         chapters.forEachIndexed { index, chapter ->
             append("<item id=\"chapter-").append(index + 1).append("\" href=\"").append(chapter.href)
             append("\" media-type=\"$XHTML\"/>")
@@ -106,18 +207,30 @@ internal class WebStoryEpubWriter(file: File, private val maxBytes: Long) : Clos
         append("</spine></package>")
     }
 
-    private fun xhtmlHead(title: String, language: String) = buildString {
-        val lang = escape(language)
-        append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n")
-        append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" lang=\"$lang\" xml:lang=\"$lang\">")
-        append("<head><meta charset=\"UTF-8\"/><title>").append(escape(title)).append("</title>")
-        append("<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>")
-    }
-
     companion object {
+        fun chapterDocument(title: String, body: String, language: String, source: HttpUrl?) = buildString {
+            append(xhtmlHead(title, language))
+            append("<body><section epub:type=\"chapter\" role=\"doc-chapter\"><h1>")
+            append(escape(title))
+            append("</h1>")
+            append(body)
+            source?.let { append("<p class=\"source\"><a href=\"").append(escape(it.toString())).append("\">Original page</a></p>") }
+            append("</section></body></html>")
+        }
+
+        private fun xhtmlHead(title: String, language: String) = buildString {
+            val lang = escape(language)
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n")
+            append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" lang=\"$lang\" xml:lang=\"$lang\">")
+            append("<head><meta charset=\"UTF-8\"/><title>").append(escape(title)).append("</title>")
+            append("<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>")
+        }
+
         private const val CONTENT_DIR = "OEBPS"
         private const val CONTAINER_PATH = "META-INF/container.xml"
         private const val XHTML = "application/xhtml+xml"
+        private const val STREAM_BUFFER_BYTES = 64 * 1024
+        private val json = Json { encodeDefaults = true }
 
         private const val CONTAINER = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
             "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">" +

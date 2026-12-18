@@ -31,9 +31,20 @@ data class VocabEntry(
     @ColumnInfo val sourceLanguage: String? = null,
     @ColumnInfo val studyBox: Int = 0,
     @ColumnInfo val nextReviewAt: Long? = null,
+    @ColumnInfo val firstReviewedAt: Long? = null,
     @ColumnInfo val lastReviewedAt: Long? = null,
     @ColumnInfo val reviewStreak: Int = 0,
 ) {
+    @get:androidx.room.Ignore
+    val maskedSentence: String?
+        get() {
+            val term = word.trim()
+            if (term.isEmpty() || sentence.isBlank()) return null
+            val pattern = Regex("""(?<![\p{L}\p{M}\p{N}])${Regex.escape(term)}(?![\p{L}\p{M}\p{N}])""", RegexOption.IGNORE_CASE)
+            val masked = pattern.replace(sentence, "____")
+            return masked.takeIf { it != sentence && it.any(Char::isLetterOrDigit) }
+        }
+
     fun isDue(now: Long = System.currentTimeMillis()): Boolean =
         studyBox < 5 && (nextReviewAt == null || nextReviewAt <= now)
 
@@ -41,8 +52,18 @@ data class VocabEntry(
     val isMastered: Boolean get() = studyBox >= 5
 }
 
+data class VocabBookTitle(val bookStableId: String, val title: String)
+
 @Dao
 interface VocabEntryDao {
+    @Query("""
+        SELECT v.bookStableId, MIN(b.title) AS title
+        FROM (SELECT DISTINCT bookStableId FROM vocab_entries) v
+        JOIN book_cache b ON b.id = v.bookStableId OR b.cacheKey = v.bookStableId
+        GROUP BY v.bookStableId HAVING COUNT(DISTINCT b.title) = 1
+    """)
+    fun observeBookTitles(): Flow<List<VocabBookTitle>>
+
 
     @Query("SELECT * FROM vocab_entries ORDER BY lookedUpAt DESC")
     fun observeAll(): Flow<List<VocabEntry>>
@@ -64,9 +85,11 @@ interface VocabEntryDao {
 
     @Query("""
         UPDATE vocab_entries
-           SET studyBox = :box, nextReviewAt = :nextReviewAt,
+           SET firstReviewedAt = CASE WHEN studyBox = 0 AND nextReviewAt IS NULL
+                                      THEN :reviewedAt ELSE firstReviewedAt END,
+               studyBox = :box, nextReviewAt = :nextReviewAt,
                lastReviewedAt = :reviewedAt, reviewStreak = :streak
-         WHERE id = :id
+         WHERE id = :id AND lastReviewedAt IS :previousReview
     """)
     suspend fun applyReview(
         id: String,
@@ -74,13 +97,17 @@ interface VocabEntryDao {
         nextReviewAt: Long?,
         reviewedAt: Long,
         streak: Int,
-    )
+        previousReview: Long?,
+    ): Int
 
     @Query("UPDATE vocab_entries SET userNote = :note, definitionSnapshot = :definition WHERE id = :id")
     suspend fun updateNoteAndDefinition(id: String, note: String?, definition: String?)
 
-    @Query("UPDATE vocab_entries SET definitionSnapshot = :definition WHERE id = :id")
-    suspend fun updateDefinition(id: String, definition: String?)
+    @Query("""
+        UPDATE vocab_entries SET definitionSnapshot = :definition
+        WHERE id = :id AND (:onlyIfMissing = 0 OR COALESCE(definitionSnapshot, '') = '')
+    """)
+    suspend fun updateDefinition(id: String, definition: String?, onlyIfMissing: Boolean): Int
 
     @Query("UPDATE vocab_entries SET bookStableId = :targetBookStableId WHERE bookStableId = :sourceBookStableId")
     suspend fun moveBookEntries(sourceBookStableId: String, targetBookStableId: String)

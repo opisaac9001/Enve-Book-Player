@@ -3,10 +3,13 @@ package com.enve.app.data.sync
 import com.enve.app.playback.audioLocalPercentage
 import com.enve.app.playback.audioLocalStartSeconds
 import com.enve.app.playback.forAudioPlayback
+import com.enve.app.playback.mirrorPlaybackCheckpoint
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.PendingProgressPushDao
 import com.enve.core.data.local.toBook
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
+import com.enve.core.data.sync.SupersededAudioProgress
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -36,9 +39,10 @@ class AudiobookProgressPushService @Inject constructor(
         write: suspend (Book, Long, Float) -> Result<Unit>,
     ): Result<Unit> = ordered(book) {
         if (!canWrite()) return@ordered Result.success(Unit)
+        val sequence = checkpointOrder.newSequence()
         val cachedRow = books.getByCacheKey(book.uniqueKey)
             ?.takeIf { it.source == book.source.name && it.connectionId == book.connectionId }
-        val pendingRow = pending.get(book.id, book.source.name, book.connectionId.orEmpty())
+        val pendingRow = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), "AUDIOBOOK")
         val cached = cachedRow?.toBook()?.forAudioPlayback()
         val checkpoint = (cached ?: book.forAudioPlayback()).copy(
             lastReadTime = (cached ?: book).lastReadTime.takeIf { it > 0L } ?: pendingRow?.createdAt ?: 0L,
@@ -51,8 +55,14 @@ class AudiobookProgressPushService @Inject constructor(
         val progress = cached?.let(::audioLocalPercentage) ?: progressFraction.coerceIn(0f, 1f)
         if (!canWrite()) return@ordered Result.success(Unit)
         val result = write(checkpoint, position, progress)
+        val conflict = result.exceptionOrNull() as? SupersededAudioProgress
+        if (conflict != null && book.source == BookSource.ENVE_LIBRARY && cachedRow != null) {
+            mirrorPlaybackCheckpoint(checkpointOrder, book.uniqueKey, cachedRow, sequence, isEnabled = canWrite) {
+                books.resolveEnveAudioConflict(it, pendingRow, conflict.progress)
+            }
+        }
         if (result.isSuccess && canWrite()) {
-            if (acknowledgePending && cachedRow != null && pendingRow?.mediaType == "AUDIOBOOK") {
+            if (acknowledgePending && cachedRow != null && pendingRow != null) {
                 books.acknowledgeAudiobookProgress(cachedRow, pendingRow.createdAt, pendingRow.percentage)
             }
             if (recordOutboundEcho) {
@@ -80,7 +90,7 @@ class AudiobookProgressPushService @Inject constructor(
         return ordered(book) {
             val expected = books.getByCacheKey(book.uniqueKey)
                 ?.takeIf { it.source == book.source.name && it.connectionId == book.connectionId }
-            val dirty = pending.get(book.id, book.source.name, book.connectionId.orEmpty())?.takeIf { it.mediaType == "AUDIOBOOK" }
+            val dirty = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), "AUDIOBOOK")
             val result = if (canWrite()) write() else Result.success(Unit)
             if (result.isSuccess && expected != null) {
                 val command = transform(expected)

@@ -145,11 +145,13 @@ nonisolated private final class CatalogConsistencyServer: @unchecked Sendable {
             payload = record(42).replacingOccurrences(of: "EPUB", with: "MOBI")
                 .replacingOccurrences(of: ".epub", with: ".mobi")
         } else if url.path == "/api/v1/notebook" {
+            if mode == "notebook-failure", page == "1" { code = 503 }
+            let returnedPage = mode == "notebook-repeat" && page == "1" ? "0" : page
             let id = page == "0" ? 1 : 2
             let entry = "{\"id\":\(id),\"type\":\"HIGHLIGHT\",\"bookId\":42,\"bookTitle\":\"Fixture\",\"text\":\"Quote \(id)\",\"note\":null,"
                 + "\"color\":\"#FFFF00\",\"style\":\"highlight\",\"chapterTitle\":\"One\",\"primaryBookType\":\"EPUB\","
                 + "\"createdAt\":\"2026-11-01T10:00:00\",\"updatedAt\":\"2026-11-01T10:00:00\"}"
-            payload = "{\"content\":[\(entry)],\"page\":{\"size\":1,\"number\":\(page),\"totalElements\":2,\"totalPages\":2}}"
+            payload = "{\"content\":[\(entry)],\"page\":{\"size\":1,\"number\":\(returnedPage),\"totalElements\":2,\"totalPages\":2}}"
         } else if mode.hasPrefix("upload"), url.path == "/api/v1/libraries" {
             payload = """
                 [{"id":2,"name":"Books","paths":[{"id":8,"path":"/books"}],"allowedFormats":["EPUB"]},
@@ -173,6 +175,8 @@ nonisolated private final class CatalogConsistencyServer: @unchecked Sendable {
             }
         } else if url.path == "/api/v1/books/status" {
             payload = "[{\"bookId\":42,\"readStatus\":\"READING\"}]"
+        } else if url.path == "/api/v1/shelves", mode == "mixed-shelf-ids" {
+            payload = #"[{"id":5,"name":"Favorites","bookCount":2},{"id":"7","name":"Next","numberOfBooks":3}]"#
         } else if url.path == "/api/v1/shelves" {
             payload = "[{\"id\":5,\"name\":\"Favorites\",\"userId\":1,\"publicShelf\":false,\"bookCount\":2}]"
         } else if url.path == "/api/magic-shelves" {
@@ -449,6 +453,28 @@ struct GrimmoryEndpointContractTests {
         defer { server.stop() }
         try await provider.updateReadStatus(for: book, status: .reading)
         #expect(server.requestLines == ["POST /api/v1/books/status"])
+        await provider.retire()
+    }
+
+    @Test(arguments: ["notebook-repeat", "notebook-failure"])
+    func notebookRejectsPartialResults(_ mode: String) async throws {
+        let (provider, server) = try await fixture()
+        defer { server.stop() }
+        server.setMode(mode)
+        await #expect(throws: ProviderError.self) {
+            _ = try await provider.fetchNotebookEntries(for: book)
+        }
+        #expect(server.paths.filter { $0 == "/api/v1/notebook" }.count == 2)
+        await provider.retire()
+    }
+
+    @Test func shelfDiscoveryAcceptsNumericAndStringIDs() async throws {
+        let (provider, server) = try await fixture()
+        defer { server.stop() }
+        server.setMode("mixed-shelf-ids")
+        let shelves = try await provider.fetchGrimmoryShelves()
+        #expect(shelves.map(\.id) == [5, 7])
+        #expect(shelves.map(\.bookCount) == [2, 3])
         await provider.retire()
     }
 

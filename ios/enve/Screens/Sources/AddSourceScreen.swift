@@ -37,7 +37,7 @@ struct AddSourceScreen: View {
                     grid(
                         title: "Media servers",
                         providers: [
-                            .audiobookshelf, .plex, .jellyfin, .emby, .grimmory,
+                            .enveLibrary, .audiobookshelf, .plex, .jellyfin, .emby, .grimmory,
                             .storyteller, .silo, .komga, .kavita, .bookOrbit, .calibre, .opds,
                         ],
                         width: HearthAdaptive.contentWidth(for: geo.size.width, maximum: 980)
@@ -97,7 +97,7 @@ struct AddSourceScreen: View {
 }
 
 enum AddSourceProvider: String, CaseIterable, Identifiable {
-    case audiobookshelf, plex, jellyfin, emby, grimmory, storyteller, silo
+    case enveLibrary, audiobookshelf, plex, jellyfin, emby, grimmory, storyteller, silo
     case komga, kavita, bookOrbit, calibre, opds
     case webdav, torbox, premiumize, realdebrid, smb
     case googleDrive, dropbox, oneDrive, icloudDrive
@@ -117,6 +117,7 @@ enum AddSourceProvider: String, CaseIterable, Identifiable {
         case .silo: "Silo"
         case .komga: "Komga"
         case .kavita: "Kavita"
+        case .enveLibrary: "Enve Library"
         case .bookOrbit: "BookOrbit"
         case .calibre: "Calibre"
         case .opds: "OPDS"
@@ -145,6 +146,7 @@ enum AddSourceProvider: String, CaseIterable, Identifiable {
         case .silo: ProviderType.silo.assetIconName
         case .komga: ProviderType.komga.assetIconName
         case .kavita: ProviderType.kavita.assetIconName
+        case .enveLibrary: ProviderType.enveLibrary.assetIconName
         case .bookOrbit: ProviderType.bookOrbit.assetIconName
         case .calibre: nil
         case .opds: ProviderType.opds.assetIconName
@@ -169,6 +171,7 @@ enum AddSourceProvider: String, CaseIterable, Identifiable {
         case .files: "folder"
         case .webLink: "link"
         case .grimmory: ProviderType.booklore.iconName
+        case .enveLibrary: ProviderType.enveLibrary.iconName
         case .silo: ProviderType.silo.iconName
         default: ProviderType(rawValue: rawValue)?.iconName ?? "server.rack"
         }
@@ -184,6 +187,7 @@ enum AddSourceProvider: String, CaseIterable, Identifiable {
         case .silo: .silo
         case .komga: .komga
         case .kavita: .kavita
+        case .enveLibrary: .enveLibrary
         case .bookOrbit: .bookOrbit
         case .calibre: .calibre
         case .opds: .opds

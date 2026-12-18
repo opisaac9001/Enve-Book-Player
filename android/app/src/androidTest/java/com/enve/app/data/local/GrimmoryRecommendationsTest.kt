@@ -53,7 +53,7 @@ class GrimmoryRecommendationsTest {
         val silo = SiloRepository(siloApi, vault, registry, SiloPlaybackInstallations(siloApi), SiloCatalogCursors())
         val facade = ServerToolsFacadeImpl(
             registry, db.bookCacheDao(), unused(), GrimmoryToolsRepository(api), KavitaToolsRepository(api),
-            AudiobookshelfPersonalRepository(unused()), SiloPersonalRepository(siloApi, silo),
+            AudiobookshelfPersonalRepository(unused()), SiloPersonalRepository(siloApi, silo), enveApi = unused(),
         )
         try {
             val source = Book("1", "Source", source = BookSource.GRIMMORY, connectionId = "first")

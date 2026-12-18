@@ -46,8 +46,10 @@ class GrimmoryEbookSyncStrategy @Inject constructor(
             val book = cachedBook.toBook()
             val snapshot = aggregatorRepository.fetchEbookProgress(book)
                 .onFailure { failed = true }.getOrNull() ?: continue
+            val resetCutoff = aggregatorRepository.grimmoryLocalResetCutoff(book)
+            if (resetCutoff != null && (snapshot.updatedAt ?: 0L) <= resetCutoff) continue
 
-            val localWrite = pending.get(book.id, book.source.name, book.connectionId.orEmpty())
+            val localWrite = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), "EBOOK")
             if (localWrite != null && (snapshot.updatedAt ?: 0L) <= localWrite.createdAt) continue
             if (snapshot.updatedAt?.let { it < cachedBook.lastReadTime } == true) continue
             val localPercentage = cachedBook.readProgress
@@ -74,7 +76,7 @@ class GrimmoryEbookSyncStrategy @Inject constructor(
                     )
                 }
                 pulled += 1
-                Log.i(TAG, "Pulled ${book.title}: ${(snapshot.percentage * 100).toInt()}%${if (snapshot.finished) " (finished)" else ""}")
+                Log.i(TAG, "Received reading progress")
             }.onFailure { failed = true }
         }
 

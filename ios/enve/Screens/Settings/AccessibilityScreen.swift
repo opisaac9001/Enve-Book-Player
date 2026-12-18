@@ -14,7 +14,7 @@ struct AccessibilityScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Playback & experience",
+            overline: "Appearance & navigation",
             title: "Accessibility",
             subtitle: "Larger type, higher contrast, and a quieter screen for low vision."
         ) {

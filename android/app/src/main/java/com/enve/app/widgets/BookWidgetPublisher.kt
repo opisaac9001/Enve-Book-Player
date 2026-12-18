@@ -1,24 +1,15 @@
 package com.enve.app.widgets
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.util.AtomicFile
-import androidx.core.graphics.drawable.toBitmap
 import androidx.glance.appwidget.updateAll
-import coil.ImageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
 import com.enve.core.data.model.AppMediaType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import com.enve.app.profiles.ProfileLifecycleRegistry
-import java.security.MessageDigest
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import com.enve.core.di.ApplicationScope
 import com.enve.app.profiles.ProfileSwitchCoordinator
@@ -35,6 +26,8 @@ class BookWidgetPublisher @Inject constructor(
     private val lifecycle: ProfileLifecycleRegistry,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
+    private val libraryPublication = WidgetLibraryPublication(context)
+
     init {
         scope.launch {
             profiles.initialize()
@@ -43,12 +36,14 @@ class BookWidgetPublisher @Inject constructor(
             }.distinctUntilChanged().collectLatest { runtime ->
                 BookWidgetStore.save(context, BookWidgetSnapshot())
                 BookPlayerWidget().updateAll(context)
+                libraryPublication.clear()
                 if (runtime == null) return@collectLatest
                 val component = runtime.component
                 val playback = component.playback()
                 val library = component.library()
                 val readAloud = component.readAloud()
                 val publishing = component.resources().scope.launch {
+                    launch { libraryPublication.run(runtime) }
                     val selection = combine(library.continueBooks, playback.queue, library.editionLinks, library.allBooks) {
                             continuing, queue, links, books -> selectWidgetBook(continuing, queue, links, books)
                     }
@@ -66,7 +61,7 @@ class BookWidgetPublisher @Inject constructor(
                         BookWidgetSnapshot(
                             profileId = runtime.profileId,
                             generation = runtime.generation,
-                            coverIdentity = book?.coverUrl?.let { url -> MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) } },
+                            coverIdentity = book?.coverUrl?.let(::sha256),
                             book = book?.copy(chapters = emptyList(), audioTracks = emptyList()),
                             readerBook = selected.readerBook?.copy(chapters = emptyList(), audioTracks = emptyList()),
                             isPlaying = if (liveNarration) narration.isPlaying else live && transport.isPlaying,
@@ -84,8 +79,9 @@ class BookWidgetPublisher @Inject constructor(
                         BookWidgetStore.save(context, state)
                         BookPlayerWidget().updateAll(context)
                         snapshot.book?.coverUrl?.takeIf { cached == null }?.let { url ->
-                            cacheArtwork(url, component.imageLoader(), component.storageLocations().filesDirectory)?.let { path ->
-                                BookWidgetStore.save(context, state.copy(artworkPath = path))
+                            val file = File(component.storageLocations().filesDirectory, "widget_book_cover.jpg")
+                            if (cacheWidgetArtwork(context, url, component.imageLoader(), file, 512)) {
+                                BookWidgetStore.save(context, state.copy(artworkPath = file.absolutePath))
                                 BookPlayerWidget().updateAll(context)
                             }
                         }
@@ -95,6 +91,7 @@ class BookWidgetPublisher @Inject constructor(
                     publishing.cancelAndJoin()
                     BookWidgetStore.save(context, BookWidgetSnapshot())
                     BookPlayerWidget().updateAll(context)
+                    libraryPublication.clear()
                 }
                 try {
                     publishing.join()
@@ -108,29 +105,6 @@ class BookWidgetPublisher @Inject constructor(
                     }
                 }
             }
-        }
-    }
-
-    private suspend fun cacheArtwork(url: String, imageLoader: ImageLoader, filesDirectory: File): String? = withContext(Dispatchers.IO) {
-        try {
-            val result = imageLoader.execute(
-                ImageRequest.Builder(context).data(url).size(512).allowHardware(false).build(),
-            ) as? SuccessResult ?: return@withContext null
-            val file = File(filesDirectory, "widget_book_cover.jpg")
-            val atomic = AtomicFile(file)
-            val output = atomic.startWrite()
-            try {
-                result.drawable.toBitmap().compress(Bitmap.CompressFormat.JPEG, 86, output)
-                atomic.finishWrite(output)
-            } catch (error: Exception) {
-                atomic.failWrite(output)
-                throw error
-            }
-            file.absolutePath
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            null
         }
     }
 }

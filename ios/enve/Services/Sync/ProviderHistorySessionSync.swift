@@ -75,7 +75,7 @@ final class ProviderHistorySessionSync {
         return uploaded
     }
 
-    func pullBookOrbitSessions(provider: BookOrbitProvider, books: [Book]) async -> Int {
+    func pullBookOrbitSessions(provider: LibraryServiceProvider, books: [Book]) async -> Int {
         guard serverSyncEnabled() else { return 0 }
         var changed = 0
         for book in books {
@@ -83,11 +83,12 @@ final class ProviderHistorySessionSync {
             do {
                 let records = try await provider.fetchReadingSessions(for: book)
                 guard serverSyncEnabled() else { return changed }
+                let source: HistorySource = provider.connection.type == .enveLibrary ? .enveLibrary : .bookOrbit
                 let sessions = records.map { record in
                     let endProgress = record.endProgress.map { min(max($0 / 100, 0), 1) }
                     let progressDelta = record.progressDelta.map { min(max($0 / 100, -1), 1) }
                     return HistorySession(
-                        id: "bookorbit:\(provider.connection.id.uuidString):\(record.id)",
+                        id: "\(source.rawValue):\(provider.connection.id.uuidString):\(record.id)",
                         bookId: book.stableId,
                         mediaType: book.mediaType == .audiobook ? "audiobook" : "ebook",
                         startTime: record.startedAt,
@@ -99,14 +100,15 @@ final class ProviderHistorySessionSync {
                         startLocation: nil,
                         endLocation: nil,
                         pagesRead: nil,
-                        source: .bookOrbit
+                        source: source
                     )
                 }
                 changed += await historyStore.replaceBookOrbitSessions(
                     sessions,
                     connectionId: provider.connection.id,
                     bookId: book.stableId,
-                    mediaType: book.mediaType
+                    mediaType: book.mediaType,
+                    source: source
                 )
             } catch is CancellationError {
                 break

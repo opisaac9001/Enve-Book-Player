@@ -1,6 +1,7 @@
 package com.enve.app.data.reader.search
 
 import android.os.SystemClock
+import java.io.ByteArrayOutputStream
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,8 +31,42 @@ private const val SCAN_PAGE_SIZE = 64
 private const val EMIT_INTERVAL_MS = 250L
 private const val SNIPPET_BEFORE = 120
 private const val SNIPPET_AFTER = 180
+private const val POSITION_EPSILON = 1e-6
 
 class EbookSearchException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+enum class EbookSearchPositionRelation {
+    BEFORE_OR_AT,
+    AHEAD,
+    UNKNOWN,
+}
+
+data class EbookSavedPlace(
+    val href: String? = null,
+    val progression: Double? = null,
+    val totalProgression: Double? = null,
+    val sectionTitle: String? = null,
+)
+
+data class EbookPositionedMatch(
+    val locator: Locator,
+    val relation: EbookSearchPositionRelation,
+    val key: String = "",
+)
+
+data class EbookAroundPlaceResult(
+    val beforeMatches: List<EbookPositionedMatch>,
+    val aheadMatches: List<EbookPositionedMatch>,
+    val unknownMatches: List<EbookPositionedMatch>,
+    val hasMoreBefore: Boolean,
+    val hasMoreAhead: Boolean,
+    val hasMoreUnknown: Boolean,
+    val totalBeforeCount: Int,
+    val totalAheadCount: Int,
+    val totalUnknownCount: Int,
+    val resolvedSectionTitle: String? = null,
+    val resolvedTotalProgression: Double? = null,
+)
 
 data class EbookSearchUpdate(
     val results: List<Locator>,
@@ -73,6 +108,45 @@ class EbookSearchService @Inject constructor(
             }
         }.flowOn(Dispatchers.IO)
     }
+
+    suspend fun searchAroundPlace(
+        publication: Publication,
+        epubFile: File,
+        query: String,
+        wholeWords: Boolean,
+        limit: Int,
+        savedPlace: EbookSavedPlace?,
+    ): EbookAroundPlaceResult {
+        require(limit >= 1) { "limit must be at least 1" }
+        return withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty() || trimmed.length > SearchText.MAX_QUERY_LENGTH) {
+                throw EbookSearchException("Search for 1 to ${SearchText.MAX_QUERY_LENGTH} characters.")
+            }
+            if (publication.readingOrder.isEmpty()) {
+                return@withContext EbookAroundPlaceResult(
+                    beforeMatches = emptyList(),
+                    aheadMatches = emptyList(),
+                    unknownMatches = emptyList(),
+                    hasMoreBefore = false,
+                    hasMoreAhead = false,
+                    hasMoreUnknown = false,
+                    totalBeforeCount = 0,
+                    totalAheadCount = 0,
+                    totalUnknownCount = 0,
+                )
+            }
+            val fingerprint = friendlySearch(FINGERPRINT_FAILED) {
+                EbookSearchFingerprint.compute(epubFile)
+            }
+            val handle = friendlySearch(OPEN_FAILED) { indexStore.acquire(fingerprint) }
+            try {
+                EbookSearchSession(publication, handle, trimmed, wholeWords, limit).runAroundPlace(savedPlace)
+            } finally {
+                withContext(NonCancellable) { indexStore.release(fingerprint) }
+            }
+        }
+    }
 }
 
 private inline fun <T> friendlySearch(message: String, block: () -> T): T =
@@ -85,6 +159,156 @@ private inline fun <T> friendlySearch(message: String, block: () -> T): T =
     } catch (error: Exception) {
         throw EbookSearchException(message, error)
     }
+
+internal fun Double?.validSearchProgress(): Double? =
+    this?.takeIf { it.isFinite() && it in 0.0..1.0 }
+
+internal fun normalizeSearchHref(href: String?): String? {
+    val raw = href?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val withoutFragment = raw.substringBefore('#').substringBefore('?')
+    if (withoutFragment.isBlank()) return null
+    val decoded = decodePercentEscapes(withoutFragment)
+    val segments = ArrayList<String>()
+    for (part in decoded.replace('\\', '/').split('/')) {
+        when {
+            part.isEmpty() || part == "." -> continue
+            part == ".." -> if (segments.isNotEmpty()) segments.removeAt(segments.lastIndex)
+            else -> segments.add(part)
+        }
+    }
+    return segments.joinToString("/").takeIf { it.isNotEmpty() }
+}
+
+private fun decodePercentEscapes(input: String): String {
+    if ('%' !in input) return input
+    val out = ByteArrayOutputStream(input.length)
+    var i = 0
+    while (i < input.length) {
+        val ch = input[i]
+        if (ch == '%' && i + 2 < input.length) {
+            val hi = Character.digit(input[i + 1], 16)
+            val lo = Character.digit(input[i + 2], 16)
+            if (hi >= 0 && lo >= 0) {
+                out.write((hi shl 4) or lo)
+                i += 3
+                continue
+            }
+        }
+        out.write(ch.toString().toByteArray(Charsets.UTF_8))
+        i++
+    }
+    return String(out.toByteArray(), Charsets.UTF_8)
+}
+
+internal class SearchReadingOrder(readingOrderHrefs: List<String>) {
+    private val byPath: Map<String, Int>
+    private val uniqueByName: Map<String, Int>
+
+    init {
+        val paths = LinkedHashMap<String, Int>(readingOrderHrefs.size)
+        val names = HashMap<String, Int>()
+        val duplicateNames = HashSet<String>()
+        readingOrderHrefs.forEachIndexed { index, rawHref ->
+            val normalized = normalizeSearchHref(rawHref) ?: return@forEachIndexed
+            paths.putIfAbsent(normalized, index)
+            val name = normalized.substringAfterLast('/')
+            if (name.isNotEmpty() && name !in duplicateNames) {
+                val existing = names[name]
+                if (existing == null) {
+                    names[name] = index
+                } else if (existing != index) {
+                    names.remove(name)
+                    duplicateNames.add(name)
+                }
+            }
+        }
+        byPath = paths
+        uniqueByName = names
+    }
+
+    fun indexOf(href: String?): Int? {
+        val normalized = normalizeSearchHref(href) ?: return null
+        byPath[normalized]?.let { return it }
+        val name = normalized.substringAfterLast('/')
+        return uniqueByName[name]
+    }
+}
+
+internal fun classifyHitPosition(
+    hitSectionIndex: Int,
+    hitProgression: Double?,
+    hitTotalProgression: Double?,
+    savedSpineIndex: Int?,
+    savedProgression: Double?,
+    savedTotalProgression: Double?,
+): EbookSearchPositionRelation {
+    val validSavedProg = savedProgression.validSearchProgress()
+    val validSavedTotal = savedTotalProgression.validSearchProgress()
+    if (savedSpineIndex == null && validSavedTotal == null) {
+        return EbookSearchPositionRelation.UNKNOWN
+    }
+    if (savedSpineIndex != null) {
+        if (hitSectionIndex < savedSpineIndex) return EbookSearchPositionRelation.BEFORE_OR_AT
+        if (hitSectionIndex > savedSpineIndex) return EbookSearchPositionRelation.AHEAD
+        return compareSearchProgress(hitProgression, validSavedProg)
+            ?: compareSearchProgress(hitTotalProgression, validSavedTotal)
+            ?: EbookSearchPositionRelation.UNKNOWN
+    }
+    return compareSearchProgress(hitTotalProgression, validSavedTotal)
+        ?: EbookSearchPositionRelation.UNKNOWN
+}
+
+private fun compareSearchProgress(hit: Double?, saved: Double?): EbookSearchPositionRelation? {
+    val h = hit.validSearchProgress() ?: return null
+    val s = saved.validSearchProgress() ?: return null
+    return if (h <= s + POSITION_EPSILON) {
+        EbookSearchPositionRelation.BEFORE_OR_AT
+    } else {
+        EbookSearchPositionRelation.AHEAD
+    }
+}
+
+internal class AroundPlaceCollector<T>(private val limit: Int) {
+    init {
+        require(limit >= 1) { "limit must be at least 1" }
+    }
+
+    private val beforeTail = ArrayDeque<T>(limit)
+    private val aheadHead = ArrayList<T>(limit)
+    private val unknownHead = ArrayList<T>(limit)
+
+    var totalBeforeCount: Int = 0
+        private set
+    var totalAheadCount: Int = 0
+        private set
+    var totalUnknownCount: Int = 0
+        private set
+
+    fun add(item: T, relation: EbookSearchPositionRelation) {
+        when (relation) {
+            EbookSearchPositionRelation.BEFORE_OR_AT -> {
+                totalBeforeCount++
+                if (beforeTail.size == limit) beforeTail.removeFirst()
+                beforeTail.addLast(item)
+            }
+            EbookSearchPositionRelation.AHEAD -> {
+                totalAheadCount++
+                if (aheadHead.size < limit) aheadHead.add(item)
+            }
+            EbookSearchPositionRelation.UNKNOWN -> {
+                totalUnknownCount++
+                if (unknownHead.size < limit) unknownHead.add(item)
+            }
+        }
+    }
+
+    val before: List<T> get() = beforeTail.toList()
+    val ahead: List<T> get() = aheadHead.toList()
+    val unknown: List<T> get() = unknownHead.toList()
+    val hasMoreBefore: Boolean get() = totalBeforeCount > limit
+    val hasMoreAhead: Boolean get() = totalAheadCount > limit
+    val hasMoreUnknown: Boolean get() = totalUnknownCount > limit
+}
 
 internal fun tocTitlesByReadingOrder(readingOrderHrefs: List<String>, toc: List<Pair<String, String>>): List<String?> {
     val firstTitleByHref = HashMap<String, String>()
@@ -163,6 +387,177 @@ private class EbookSearchSession(
         }
         currentCoroutineContext().ensureActive()
         collector.emit(update(total, indexing = false))
+    }
+
+    suspend fun runAroundPlace(savedPlace: EbookSavedPlace?): EbookAroundPlaceResult {
+        val complete = friendlySearch(READ_FAILED) {
+            dao.meta(META_COMPLETE) == META_TRUE && dao.sectionCount() == total
+        }
+        if (!complete) {
+            handle.indexMutex.withLock {
+                val present = friendlySearch(READ_FAILED) { dao.indexedSections() }.toHashSet()
+                for (section in 0 until total) {
+                    currentCoroutineContext().ensureActive()
+                    if (present.add(section)) {
+                        friendlySearch(INDEX_FAILED) { indexer.index(section) }
+                    }
+                }
+                friendlySearch(INDEX_FAILED) { indexer.markComplete(total) }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        val order = SearchReadingOrder(readingOrder.map { it.resourceHref() })
+        val savedSpineIndex = savedPlace?.href?.let(order::indexOf)
+        val savedProgression = savedPlace?.progression.validSearchProgress()
+        val savedTotalProgression = savedPlace?.totalProgression.validSearchProgress()
+        val collector = AroundPlaceCollector<SearchHit>(limit)
+        scanAroundPlace(total - 1, savedSpineIndex, savedProgression, savedTotalProgression, collector)
+        val before = collector.before.map { hit ->
+            EbookPositionedMatch(locatorFor(hit), EbookSearchPositionRelation.BEFORE_OR_AT, "${hit.sectionIndex}:${hit.start}")
+        }
+        val ahead = collector.ahead.map { hit ->
+            EbookPositionedMatch(locatorFor(hit), EbookSearchPositionRelation.AHEAD, "${hit.sectionIndex}:${hit.start}")
+        }
+        val unknown = collector.unknown.map { hit ->
+            EbookPositionedMatch(locatorFor(hit), EbookSearchPositionRelation.UNKNOWN, "${hit.sectionIndex}:${hit.start}")
+        }
+        val resolvedTitle = savedPlace?.sectionTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: savedSpineIndex?.let { sectionTitles.getOrNull(it) }
+        val resolvedTotal = savedTotalProgression ?: savedSpineIndex?.let { index ->
+            val sectionPositions = positionsFor(index)
+            val targetProgression = savedProgression ?: 0.0
+            sectionPositions.lastOrNull { (it.locations.progression ?: 0.0) <= targetProgression }
+                ?.locations?.totalProgression.validSearchProgress()
+                ?: sectionPositions.firstOrNull()?.locations?.totalProgression.validSearchProgress()
+        }
+        return EbookAroundPlaceResult(
+            beforeMatches = before,
+            aheadMatches = ahead,
+            unknownMatches = unknown,
+            hasMoreBefore = collector.hasMoreBefore,
+            hasMoreAhead = collector.hasMoreAhead,
+            hasMoreUnknown = collector.hasMoreUnknown,
+            totalBeforeCount = collector.totalBeforeCount,
+            totalAheadCount = collector.totalAheadCount,
+            totalUnknownCount = collector.totalUnknownCount,
+            resolvedSectionTitle = resolvedTitle,
+            resolvedTotalProgression = resolvedTotal,
+        )
+    }
+
+    private suspend fun scanAroundPlace(
+        maxSection: Int,
+        savedSpineIndex: Int?,
+        savedProgression: Double?,
+        savedTotalProgression: Double?,
+        collector: AroundPlaceCollector<SearchHit>,
+    ) {
+        var sectionCursor = -1
+        var chunkCursor = -1
+        val noSavedPlace = savedSpineIndex == null && savedTotalProgression == null
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (noSavedPlace && collector.hasMoreUnknown) return
+            val page = friendlySearch(READ_FAILED) {
+                if (ftsMatch != null) {
+                    dao.matchedChunksAfter(ftsMatch, sectionCursor, chunkCursor, maxSection, SCAN_PAGE_SIZE)
+                } else {
+                    dao.chunksAfter(sectionCursor, chunkCursor, maxSection, SCAN_PAGE_SIZE)
+                }
+            }
+            if (page.isEmpty()) return
+            for (chunk in page) {
+                currentCoroutineContext().ensureActive()
+                sectionCursor = chunk.sectionIndex
+                chunkCursor = chunk.chunkIndex
+                if (canStopEarlyAtSection(chunk.sectionIndex, savedSpineIndex, savedTotalProgression, collector)) {
+                    return
+                }
+                val offsets = SearchText.matches(
+                    folded = chunk.folded,
+                    foldedQuery = foldedQuery,
+                    wholeWords = wholeWords,
+                    minMatchEnd = 0,
+                    limit = SearchText.CHUNK_SIZE,
+                )
+                if (offsets.isEmpty()) continue
+                val normalized = SearchText.normalize(chunk.text)
+                for (offset in offsets) {
+                    val start = chunk.startOffset + normalized.starts[offset]
+                    if (start >= chunk.ownedEnd) break
+                    val end = chunk.startOffset + normalized.ends[offset + foldedQuery.length - 1]
+                    if (wholeWords && start == chunk.startOffset && start > 0) {
+                        val previous = textWindow(chunk.sectionIndex, (start - 2).coerceAtLeast(0), start)
+                        if (previous.isNotEmpty() && Character.isLetterOrDigit(previous.codePointBefore(previous.length))) continue
+                    }
+                    val hit = SearchHit(chunk.sectionIndex, start, end)
+                    val relation = classifyHit(hit, savedSpineIndex, savedProgression, savedTotalProgression)
+                    collector.add(hit, relation)
+                    if (noSavedPlace && collector.hasMoreUnknown) return
+                    if (savedSpineIndex != null && chunk.sectionIndex == savedSpineIndex &&
+                        relation == EbookSearchPositionRelation.AHEAD && collector.hasMoreAhead
+                    ) {
+                        return
+                    }
+                }
+            }
+            if (page.size < SCAN_PAGE_SIZE) return
+        }
+    }
+
+    private suspend fun canStopEarlyAtSection(
+        sectionIndex: Int,
+        savedSpineIndex: Int?,
+        savedTotalProgression: Double?,
+        collector: AroundPlaceCollector<SearchHit>,
+    ): Boolean {
+        if (savedSpineIndex == null && savedTotalProgression == null) {
+            return collector.hasMoreUnknown
+        }
+        if (!collector.hasMoreAhead) return false
+        if (savedSpineIndex != null) {
+            return sectionIndex > savedSpineIndex
+        }
+        val firstTotal = positionsFor(sectionIndex).firstOrNull()?.locations?.totalProgression.validSearchProgress()
+        return firstTotal != null && savedTotalProgression != null && firstTotal > savedTotalProgression + POSITION_EPSILON
+    }
+
+    private suspend fun classifyHit(
+        hit: SearchHit,
+        savedSpineIndex: Int?,
+        savedProgression: Double?,
+        savedTotalProgression: Double?,
+    ): EbookSearchPositionRelation {
+        if (savedSpineIndex == null && savedTotalProgression == null) {
+            return EbookSearchPositionRelation.UNKNOWN
+        }
+        if (savedSpineIndex != null) {
+            if (hit.sectionIndex < savedSpineIndex) return EbookSearchPositionRelation.BEFORE_OR_AT
+            if (hit.sectionIndex > savedSpineIndex) return EbookSearchPositionRelation.AHEAD
+        }
+        val textLength = sectionLength(hit.sectionIndex)
+        val hitProgression = if (textLength > 0) {
+            (hit.start.toDouble() / textLength).coerceIn(0.0, 1.0)
+        } else {
+            null
+        }
+        val hitTotalProgression = if (savedSpineIndex == null || savedProgression == null) {
+            hitProgression?.let { prog ->
+                positionsFor(hit.sectionIndex)
+                    .lastOrNull { (it.locations.progression ?: 0.0) <= prog }
+                    ?.locations?.totalProgression
+            }
+        } else {
+            null
+        }
+        return classifyHitPosition(
+            hitSectionIndex = hit.sectionIndex,
+            hitProgression = hitProgression,
+            hitTotalProgression = hitTotalProgression,
+            savedSpineIndex = savedSpineIndex,
+            savedProgression = savedProgression,
+            savedTotalProgression = savedTotalProgression,
+        )
     }
 
     private fun ftsMatchOrNull(): String? {

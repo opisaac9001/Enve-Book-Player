@@ -16,6 +16,7 @@ final class ProfileSession {
 
     let profile: FamilyProfile
     #if os(iOS)
+    private(set) lazy var bookAnalysis = BookAnalysisService(storage: storage)
     private var clubsStorage: ClubConnectionStore?
     var clubs: ClubConnectionStore? {
         guard profile.role == .adult, !isRetired else { return nil }
@@ -297,8 +298,7 @@ final class ProfileSession {
                     }
                     return stored
                 },
-                serialQueue: providerProgressQueue,
-                pendingSync: pendingSync
+                serialQueue: providerProgressQueue
             ),
             connection: { [providerConnections] id in providerConnections.connections.first { $0.id == id } },
             isEnabled: { [unowned self] in !isRetired && serverSyncEnabled }

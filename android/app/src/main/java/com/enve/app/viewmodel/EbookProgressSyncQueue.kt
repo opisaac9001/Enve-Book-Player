@@ -1,5 +1,6 @@
 package com.enve.app.viewmodel
 
+import com.enve.core.data.sync.SupersededReadingProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -63,7 +64,7 @@ internal class EbookProgressSyncQueue(
         } catch (e: Exception) {
             Result.failure(e)
         }
-        if (result.isFailure) pending = push
+        if (result.isFailure && result.exceptionOrNull() !is SupersededReadingProgress) pending = push
         return result
     }
 }

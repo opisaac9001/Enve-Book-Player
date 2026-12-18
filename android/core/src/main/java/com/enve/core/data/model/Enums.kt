@@ -27,10 +27,15 @@ enum class BookSource(val displayName: String) {
     PREMIUMIZE("Premiumize"),
     REALDEBRID("Real-Debrid"),
     SMB("SMB Share"),
-    LOCAL("Local Files");
+    LOCAL("Local Files"),
+    ENVE_LIBRARY("Enve Library");
+
+    val usesLibraryApi: Boolean
+        get() = this == ENVE_LIBRARY || this == BOOKORBIT
 
     companion object {
         val serverProviders = listOf(
+            ENVE_LIBRARY,
             GRIMMORY,
             STORYTELLER,
             AUDIOBOOKSHELF,

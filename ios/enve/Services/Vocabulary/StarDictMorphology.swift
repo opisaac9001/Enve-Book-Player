@@ -1,6 +1,6 @@
 import Foundation
 
-enum StarDictMorphology {
+nonisolated enum StarDictMorphology {
 
     private static let vowelAccentMap: [Character: Character] = [
         "á": "a", "à": "a", "â": "a", "ä": "a", "ã": "a", "å": "a",

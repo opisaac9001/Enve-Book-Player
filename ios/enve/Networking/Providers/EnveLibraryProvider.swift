@@ -1,0 +1,325 @@
+import Foundation
+
+final class EnveLibraryProvider: LibraryServiceProvider, @unchecked Sendable {
+    private var nativeRenewal: Task<Void, Error>?
+    private var nativePlayback: (bookID: Int, manifest: AudiobookManifestDTO, state: AudiobookPlaybackStateDTO)?
+    private var refreshTokenKey: String { EnveLibrarySession.refreshKey(for: connection.id) }
+
+    override var usesEnveLibraryAPI: Bool { true }
+    override var maximumCatalogOffset: Int { 1_000_000 }
+
+    override var requestHeaders: [String: String] {
+        EnveLibrarySession.gatewayHeaders(connection.customHeaders)
+    }
+
+    struct ReadingGoal: Decodable {
+        let year: Int
+        let goalBooks: Int?
+        let completedBooks: Int
+    }
+
+    struct GoalAccount: Decodable {
+        struct Settings: Codable {
+            let yearlyReadingGoals: [String: Int]
+        }
+
+        let id: Int
+        let settings: Settings
+    }
+
+    func annualReadingGoal() async throws -> ReadingGoal? {
+        let path = "dashboard/widgets/reading-goal"
+        let (data, response) = try await perform(path)
+        if response.statusCode == 404 { return nil }
+        try Self.requireSuccess(response, data: data, path: path)
+        return try JSONDecoder().decode(ReadingGoal.self, from: data)
+    }
+
+    func goalAccount() async throws -> GoalAccount {
+        try await requestJSON("auth/me")
+    }
+
+    func saveReadingGoal(year: Int, target: Int?, account: GoalAccount) async throws -> Bool {
+        struct Update: Encodable {
+            let accountId: Int
+            let expectedYearlyGoals: [String: Int]
+            let settings: GoalAccount.Settings
+        }
+
+        let current = account.settings.yearlyReadingGoals
+        var next = current
+        next[String(year)] = target
+        let body = try JSONEncoder().encode(Update(accountId: account.id, expectedYearlyGoals: current,
+            settings: .init(yearlyReadingGoals: next)))
+        let path = "users/me/settings"
+        let (data, response) = try await perform(path, method: "PATCH", body: body)
+        if response.statusCode == 409 { return false }
+        try Self.requireSuccess(response, data: data, path: path)
+        return true
+    }
+
+    override func applyCustomHeaders(_ request: inout URLRequest) {
+        request.httpShouldHandleCookies = false
+        super.applyCustomHeaders(&request)
+    }
+
+    override func validateConnection() async throws -> Bool {
+        try EnveProvenance.checkServerAddress(connection.url)
+        if connection.password?.isEmpty == false {
+            try await refreshAccessToken()
+            return true
+        }
+        return try await super.validateConnection()
+    }
+
+    private func storedRefreshToken() -> String? { keychain.get(refreshTokenKey) }
+
+    func endNativeSession() {
+        nativeRenewal?.cancel()
+        connection.token = nil
+        connection.isConnected = false
+        nativePlayback = nil
+        let token = storedRefreshToken()
+        keychain.delete(refreshTokenKey)
+        guard let token, let apiBase else { return }
+        let client = EnveLibrarySession(apiBase: apiBase, session: session ?? InsecureURLSession.shared, headers: connection.customHeaders)
+        client.logout(token)
+    }
+
+    override func refreshAccessToken() async throws {
+        if let nativeRenewal { return try await nativeRenewal.value }
+        guard let apiBase else { throw ProviderError.invalidURL }
+        let client = EnveLibrarySession(apiBase: apiBase, session: session ?? InsecureURLSession.shared, headers: connection.customHeaders)
+        let renewal = Task { @MainActor in
+            let credentials: EnveLibrarySession.Credentials
+            let previous = storedRefreshToken()
+            if let username = connection.username, !username.isEmpty,
+                let password = connection.password, !password.isEmpty
+            {
+                credentials = try await client.login(username: username, password: password)
+            } else if let previous, !previous.isEmpty {
+                credentials = try await client.refresh(previous)
+            } else {
+                throw ProviderError.unauthorized
+            }
+            try Task.checkCancellation()
+            guard previous == storedRefreshToken() else {
+                client.logout(credentials.refreshToken)
+                throw CancellationError()
+            }
+            if let user = credentials.user {
+                guard connection.userId == nil || connection.userId == String(user.id) else {
+                    client.logout(credentials.refreshToken)
+                    throw ProviderError.serverError("Sign in with the original Enve Library account or add a new source.")
+                }
+                connection.userId = String(user.id)
+                connection.username = user.username
+            }
+            if connection.password != nil, let previous, previous != credentials.refreshToken {
+                client.logout(previous)
+            }
+            keychain.set(credentials.refreshToken, key: refreshTokenKey)
+            connection.token = credentials.accessToken
+            if connection.password != nil { connection.authMode = .usernamePassword }
+            connection.password = nil
+            connection.isConnected = true
+            connection.lastVerified = Date()
+            notifyTokenUpdated()
+        }
+        nativeRenewal = renewal
+        defer { nativeRenewal = nil }
+        try await renewal.value
+    }
+
+    override func ebookFileId(for book: Book) async throws -> Int {
+        guard book.providerId == connection.id, book.source == .enveLibrary, book.mediaType == .ebook else {
+            throw ProviderError.invalidResponse
+        }
+        let parts = book.id.components(separatedBy: Self.ebookSideIDSeparator)
+        guard let serverID = parts.first.flatMap(Int.init), serverID > 0 else { throw ProviderError.invalidURL }
+        if parts.count != 1 {
+            guard parts.count == 2, let selected = Int(parts[1]), selected > 0,
+                book.audioFileIno == nil || book.audioFileIno == parts[1]
+            else { throw ProviderError.invalidResponse }
+            return selected
+        }
+        if let fileID = book.audioFileIno.flatMap(Int.init), fileID > 0 { return fileID }
+        return try await resolveEbookFileID(bookId: serverID, requireUnambiguous: true)
+    }
+
+    override func playbackBookID(for book: Book) throws -> Int {
+        guard book.providerId == connection.id, book.source == .enveLibrary, book.mediaType == .audiobook,
+            let id = Int(book.id), id > 0
+        else { throw ProviderError.invalidResponse }
+        return id
+    }
+
+    override func updatePlaybackProgress(
+        book: Book,
+        sessionId: String?,
+        currentTime: TimeInterval,
+        isFinished: Bool,
+        timeListened: TimeInterval
+    ) async throws {
+        let bookId = try playbackBookID(for: book)
+        try await saveNativePlayback(bookID: bookId, currentTime: currentTime, book: book)
+    }
+
+    private func saveNativePlayback(bookID: Int, currentTime: TimeInterval, book: Book) async throws {
+        guard currentTime.isFinite, currentTime >= 0 else { throw ProviderError.invalidResponse }
+        let capturedAt = Self.sessionDateFormatter.string(from: book.lastUpdate)
+        let operationID = UUID().uuidString
+        var originalPosition: (assetID: String, milliseconds: Int64)?
+        var revisionConflict = false
+        for attempt in 0...1 {
+            let manifest: AudiobookManifestDTO
+            let state: AudiobookPlaybackStateDTO?
+            if let cached = nativePlayback, cached.bookID == bookID {
+                manifest = cached.manifest
+                state = cached.state
+            } else {
+                manifest = try await fetchAudiobookManifest(bookId: bookID)
+                state = try await fetchNativePlaybackState(bookID: bookID).state
+            }
+            if revisionConflict, state?.capturedAt == nil { throw ProviderError.invalidResponse }
+            if let state, let stamp = state.capturedAt, stamp > book.lastUpdate {
+                invalidateContinueCache()
+                nativePlayback = nil
+                guard state.manifestRevision == manifest.revision, state.positionMs >= 0,
+                    let global = manifest.playbackTime(for: state)
+                else { throw ProviderError.invalidResponse }
+                let duration = manifest.totalDurationMs > 0 ? manifest.totalDurationMs / 1000 : book.duration ?? 0
+                let fraction = state.percentage.map { $0 / 100 } ?? (duration > 0 ? global.seconds / duration : 0)
+                guard (0...1).contains(fraction), duration <= 0 || global.seconds <= duration else {
+                    throw ProviderError.invalidResponse
+                }
+                throw LibraryProgressSuperseded(position: .init(
+                    submitted: book, fileID: book.audioFileIno, progress: fraction, locator: nil,
+                    updatedAt: stamp, isReset: false, positionSeconds: global.seconds, duration: duration
+                ))
+            }
+
+            let assets = manifest.assets.sorted { $0.sequence < $1.sequence }
+            let (asset, offset) = assetAndOffset(in: assets, globalPosition: currentTime, requireMeasuredTracks: true)
+            guard let asset, let positionMs = Int64(exactly: (offset * 1000).rounded()) else {
+                throw ProgressValidationError(message: "The server hasn't measured the tracks needed to save this position.")
+            }
+            if let originalPosition, originalPosition != (asset.assetId, positionMs) {
+                throw ProgressValidationError(message: "The audio files changed. Reopen the book to confirm your position.")
+            }
+            if state?.assetId == asset.assetId, state?.positionMs == Double(positionMs) { return }
+            originalPosition = (asset.assetId, positionMs)
+            let body = try JSONSerialization.data(withJSONObject: [
+                "assetId": asset.assetId, "positionMs": positionMs,
+                "capturedAt": capturedAt,
+                "operationId": operationID, "baseRevision": state?.revision ?? 0,
+                "manifestRevision": manifest.revision,
+            ])
+            let (data, http) = try await perform("audiobooks/\(bookID)/playback-state", method: "PUT", body: body)
+            if http.statusCode == 409 || http.statusCode == 412 {
+                nativePlayback = nil
+                invalidateContinueCache()
+                if http.statusCode == 409,
+                    let error = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                    error["errorCode"] as? String == "PLAYBACK_RESET"
+                {
+                    // The wire timestamp omits sub-millisecond precision.
+                    guard let meta = error["errorMeta"] as? [String: Any], let raw = meta["resetAt"] as? String,
+                        let resetAt = ISO8601Timestamp.parse(raw),
+                        let sentAt = ISO8601Timestamp.parse(capturedAt), resetAt >= sentAt
+                    else { throw ProviderError.invalidResponse }
+                    throw LibraryProgressSuperseded(position: .init(
+                        submitted: book, fileID: book.audioFileIno, progress: 0, locator: nil,
+                        updatedAt: resetAt, isReset: true, duration: book.duration ?? 0
+                    ))
+                }
+                revisionConflict = http.statusCode == 409
+                if attempt == 0 { continue }
+            }
+            try Self.requireSuccess(http, data: data, path: "audiobook playback")
+            let saved = try Self.decoder.decode(AudiobookPlaybackStateDTO.self, from: data)
+            nativePlayback = (bookID, manifest, saved)
+            invalidateContinueCache()
+            return
+        }
+    }
+
+    override func fetchAudiobookProgressState(for book: Book) async throws -> ProviderAudiobookProgress? {
+        let bookId = try playbackBookID(for: book)
+        let response = try await fetchNativePlaybackState(bookID: bookId)
+        invalidateContinueCache()
+        guard let dto = response.state else {
+            if nativePlayback?.bookID == bookId { nativePlayback = nil }
+            guard let resetAt = response.resetAt else { return nil }
+            return ProviderAudiobookProgress(
+                positionSeconds: 0, percentage: 0, trackIndex: nil, updatedAt: resetAt,
+                readState: .unspecified, isExplicitReset: true
+            )
+        }
+        let manifest = try await fetchAudiobookManifest(bookId: bookId)
+        guard let progress = Self.audiobookProgress(manifest: manifest, state: dto) else { return nil }
+        nativePlayback = (bookId, manifest, dto)
+        return progress
+    }
+
+    private func fetchNativePlaybackState(bookID: Int) async throws -> (state: AudiobookPlaybackStateDTO?, resetAt: Date?) {
+        let (data, http) = try await perform("audiobooks/\(bookID)/playback-state")
+        if http.statusCode == 204, let header = http.value(forHTTPHeaderField: "X-Enve-Playback-Reset-At") {
+            guard let stamp = ISO8601Timestamp.parse(header) else { throw ProviderError.invalidResponse }
+            return (nil, stamp)
+        }
+        if http.statusCode == 404 || http.statusCode == 204 { return (nil, nil) }
+        guard http.statusCode == 200 else { throw ProviderError.invalidResponse }
+        if data.isEmpty { return (nil, nil) }
+        return (try Self.decoder.decode(AudiobookPlaybackStateDTO?.self, from: data), nil)
+    }
+
+    override func updatePersonalRating(for book: Book, rating: Int) async throws {
+        guard let bookId = Int(Self.remoteBookID(book.id)) else { throw ProviderError.invalidURL }
+        let stars = min(max(rating, 1), 5)
+        let data = try JSONSerialization.data(withJSONObject: ["rating": stars])
+        try await requestVoid("books/\(bookId)/personal-rating", method: "PATCH", body: data)
+    }
+
+    struct NativeAudioBookmark: Decodable {
+        let id: UUID
+        let title: String
+        let note: String?
+        let positionMs: Int64
+        let createdAt: Date
+    }
+
+    func fetchNativeAudioBookmarks(for book: Book) async throws -> [NativeAudioBookmark] {
+        try await requestJSON(nativeBookmarkPath(for: book))
+    }
+
+    func saveNativeAudioBookmark(_ bookmark: Bookmark, for book: Book) async throws {
+        let path = try nativeBookmarkPath(for: book)
+        guard let id = UUID(uuidString: bookmark.id),
+            let position = Int64(exactly: (bookmark.position * 1000).rounded()), position >= 0
+        else { throw ProviderError.invalidResponse }
+        let title = String(bookmark.title.prefix(500))
+        let note = bookmark.note.map { String($0.prefix(4000)) }
+        var payload: [String: Any] = ["clientId": id.uuidString, "title": title, "positionMs": position]
+        if let note { payload["note"] = note }
+        let saved: NativeAudioBookmark = try await requestJSON(path, method: "POST", body: JSONSerialization.data(withJSONObject: payload))
+        guard saved.id == id else { throw ProviderError.invalidResponse }
+        // Creation returns the existing row on retry, including its original title and note.
+        if saved.title != title || saved.note != note {
+            let edit: [String: Any] = ["title": title, "note": note ?? NSNull()]
+            let _: NativeAudioBookmark = try await requestJSON(
+                "\(path)/\(id.uuidString)", method: "PATCH", body: JSONSerialization.data(withJSONObject: edit)
+            )
+        }
+    }
+
+    func deleteNativeAudioBookmark(for book: Book, id: UUID) async throws {
+        let path = try nativeBookmarkPath(for: book)
+        let (data, http) = try await perform("\(path)/\(id.uuidString)", method: "DELETE")
+        if http.statusCode != 404 { try Self.requireSuccess(http, data: data, path: path) }
+    }
+
+    private func nativeBookmarkPath(for book: Book) throws -> String {
+        return "audiobooks/\(try playbackBookID(for: book))/bookmarks"
+    }
+}

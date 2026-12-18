@@ -1,11 +1,13 @@
 package com.enve.engine.bookorbit
 
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
 import kotlinx.coroutines.flow.Flow
 
 data class BookOrbitAccount(
     val connectionId: String,
     val name: String,
+    val source: BookSource = BookSource.BOOKORBIT,
 )
 
 data class BookOrbitSummary(

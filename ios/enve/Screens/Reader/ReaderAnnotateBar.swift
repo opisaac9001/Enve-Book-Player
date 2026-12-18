@@ -1,35 +1,43 @@
 import SwiftUI
 
 struct ReaderAnnotateBar: View {
-    @Binding var selectedColor: String
-    let onHighlight: (String) -> Void
-    let onUnderline: () -> Void
-    let onStrikethrough: () -> Void
-    let onSquiggle: () -> Void
+    let onMark: (ReaderMarkupTool) -> Void
     let onNote: () -> Void
     let onCopy: () -> Void
     let onDefine: () -> Void
     let onTranslate: () -> Void
+    let onBilingual: () -> Void
     let onWikipedia: () -> Void
     let onLibrarian: (() -> Void)?
+    let onMarkupSettings: () -> Void
+    var shareText: String?
 
     @Environment(\.hearth) private var hearth
+    @Environment(\.profileSession) private var profileSession
+    @State private var recentInks: [String] = []
+    @State private var inks: [ReaderMarkupInk] = ReaderMarkupPalette.standard
+    @State private var tool: ReaderMarkupTool = .standard
 
     private static let target: CGFloat = 44
 
-    private static let inks: [(hex: String, label: String)] = [
-        ("#FFF59D", "Yellow highlight"),
-        ("#A5D6A7", "Green highlight"),
-        ("#90CAF9", "Blue highlight"),
-        ("#F8BBD0", "Pink highlight"),
-    ]
+    private var translates: Bool { ReaderTranslationSupport.current != .unavailable }
+    private var sharesInline: Bool { shareText?.isEmpty == false }
 
     var body: some View {
         GeometryReader { proxy in
             let compact = proxy.size.width < 390
-            let inlineLibrarian = onLibrarian != nil && proxy.size.width >= 370
-            HStack(spacing: inlineLibrarian ? 3 : compact ? 4 : 8) {
-                selectedColorButton(compact: compact)
+            let spacing: CGFloat = compact ? 2 : 4
+            let actionCount = 4 + (translates ? 1 : 0)
+            let slots = ReaderInkRecents.slots(
+                width: min(proxy.size.width - 28, compact ? 348 : 500) - (compact ? 12 : 20),
+                actionCount: actionCount,
+                target: Self.target,
+                spacing: spacing
+            )
+            HStack(spacing: spacing) {
+                ForEach(barInks(slots: slots), id: \.self) { hex in
+                    inkButton(hex, compact: compact)
+                }
                 colorMenu(compact: compact)
 
                 Rectangle()
@@ -37,14 +45,22 @@ struct ReaderAnnotateBar: View {
                     .frame(width: 1, height: compact ? 20 : 22)
 
                 barGlyph("square.and.pencil", label: "Note", compact: compact, action: onNote)
-                barGlyph("doc.on.doc", label: "Copy", compact: compact, action: onCopy)
                 barGlyph("character.book.closed", label: "Define", compact: compact, action: onDefine)
-                if inlineLibrarian, let onLibrarian {
-                    barGlyph("books.vertical", label: "Who is this?", compact: compact, action: onLibrarian)
+                if translates {
+                    barGlyph("translate", label: "Translate", compact: compact, action: onTranslate)
                 }
-                styleMenu(compact: compact, includesLibrarian: !inlineLibrarian)
+                if let shareText, sharesInline {
+                    ShareLink(item: shareText) {
+                        glyph("square.and.arrow.up", compact: compact)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("Share")
+                } else {
+                    barGlyph("doc.on.doc", label: "Copy", compact: compact, action: onCopy)
+                }
+                styleMenu(compact: compact)
             }
-            .padding(.horizontal, compact || inlineLibrarian ? 6 : 10)
+            .padding(.horizontal, compact ? 6 : 10)
             .padding(.vertical, (ReaderAnnotationToolbarLayout.barHeight - Self.target) / 2)
             .frame(maxWidth: proxy.size.width - 28)
             .background {
@@ -59,39 +75,98 @@ struct ReaderAnnotateBar: View {
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .frame(height: ReaderAnnotationToolbarLayout.barHeight)
+        .onAppear(perform: load)
     }
 
-    private func selectedColorButton(compact: Bool) -> some View {
-        Button {
-            onHighlight(selectedColor)
+    private var inkRecents: ReaderInkRecents? {
+        profileSession.map { ReaderInkRecents(defaults: $0.defaults) }
+    }
+
+    private var preferences: ReaderMarkupPreferences? {
+        profileSession.map { ReaderMarkupPreferences(defaults: $0.defaults) }
+    }
+
+    private var palette: ReaderMarkupPalette? {
+        profileSession.map { ReaderMarkupPalette(defaults: $0.defaults) }
+    }
+
+    private func load() {
+        inks = palette?.inks ?? ReaderMarkupPalette.standard
+        tool = preferences?.tool ?? .standard
+        recentInks = inkRecents?.colors ?? []
+    }
+
+    private func barInks(slots: Int) -> [String] {
+        let available = Set(inks.map(\.id))
+        return ReaderInkRecents.palette(
+            recent: recentInks.filter { available.contains($0.uppercased()) },
+            selected: tool.colorHex,
+            base: inks.map(\.hex),
+            slots: slots
+        )
+    }
+
+    private func mark(style: ReaderAnnotationStyle? = nil, hex: String? = nil) {
+        let next = ReaderMarkupTool(style: style ?? tool.style, colorHex: hex ?? tool.colorHex)
+        tool = next
+        preferences?.tool = next
+        if let updated = inkRecents?.record(next.colorHex) { recentInks = updated }
+        onMark(next)
+    }
+
+    private func meaning(_ hex: String) -> String {
+        inks.first { $0.id == hex.uppercased() }?.meaning ?? ReaderInkMeaning(hex: hex)?.title ?? ""
+    }
+
+    private func colorName(_ hex: String) -> String {
+        ReaderInkMeaning(hex: hex)?.colorName ?? "Custom"
+    }
+
+    private func inkButton(_ hex: String, compact: Bool) -> some View {
+        let isCurrent = hex.caseInsensitiveCompare(tool.colorHex) == .orderedSame
+        return Button {
+            mark(hex: hex)
         } label: {
             Circle()
-                .fill(Color(legacyHexString: selectedColor) ?? .yellow)
+                .fill(Color(legacyHexString: hex) ?? .yellow)
                 .frame(width: compact ? 23 : 26, height: compact ? 23 : 26)
                 .overlay {
-                    Circle().strokeBorder(hearth.text, lineWidth: 2)
+                    Circle().strokeBorder(isCurrent ? hearth.text : hearth.hairline, lineWidth: isCurrent ? 2 : 1)
+                }
+                .overlay {
+                    if let meaning = ReaderInkMeaning(hex: hex) {
+                        Image(systemName: meaning.shapeSymbol)
+                            .font(.hearthUI(compact ? 8 : 9))
+                            .foregroundStyle(hearth.text.opacity(0.7))
+                    }
                 }
                 .frame(width: Self.target, height: Self.target)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
-        .accessibilityLabel(currentColorLabel)
+        .accessibilityLabel("\(colorName(hex)) \(tool.style.label.lowercased())")
+        .accessibilityValue(meaning(hex))
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 
     private func colorMenu(compact: Bool) -> some View {
         Menu {
-            ForEach(Self.inks, id: \.hex) { ink in
+            ForEach(inks) { ink in
                 Button {
-                    selectedColor = ink.hex
-                    onHighlight(ink.hex)
+                    mark(hex: ink.hex)
                 } label: {
                     Label {
-                        Text(ink.label)
+                        Text("\(colorName(ink.hex)) \(tool.style.label.lowercased())")
+                        if !ink.meaning.isEmpty { Text(ink.meaning) }
                     } icon: {
-                        Circle()
-                            .fill(Color(legacyHexString: ink.hex) ?? .yellow)
+                        Image(systemName: ReaderInkMeaning.shapeSymbol(forHex: ink.hex))
+                            .foregroundStyle(Color(legacyHexString: ink.hex) ?? .yellow)
                     }
                 }
+            }
+            Divider()
+            Button(action: onMarkupSettings) {
+                Label("Edit Colors and Meanings", systemImage: "paintpalette")
             }
         } label: {
             ZStack {
@@ -114,31 +189,40 @@ struct ReaderAnnotateBar: View {
         .accessibilityLabel("Highlight colors")
     }
 
-    private func styleMenu(compact: Bool, includesLibrarian: Bool) -> some View {
+    private func styleMenu(compact: Bool) -> some View {
         Menu {
-            Section {
-                Button(action: onUnderline) {
-                    Label("Underline", systemImage: "underline")
+            Section("Mark With") {
+                ForEach(ReaderAnnotationStyle.allCases) { style in
+                    Button {
+                        mark(style: style)
+                    } label: {
+                        Label(style.label, systemImage: tool.style == style ? "checkmark" : style.systemImage)
+                    }
+                    .accessibilityAddTraits(tool.style == style ? .isSelected : [])
                 }
-                Button(action: onStrikethrough) {
-                    Label("Strikethrough", systemImage: "strikethrough")
-                }
-                Button(action: onSquiggle) {
-                    Label("Squiggle", systemImage: "scribble.variable")
+            }
+            if sharesInline {
+                Button(action: onCopy) {
+                    Label("Copy", systemImage: "doc.on.doc")
                 }
             }
             Section("Look Up") {
-                if includesLibrarian, let onLibrarian {
+                if let onLibrarian {
                     Button(action: onLibrarian) {
                         Label("Who is this?", systemImage: "books.vertical")
                     }
                 }
-                Button(action: onTranslate) {
-                    Label("Translate", systemImage: "translate")
+                if ReaderTranslationSupport.current == .bilingual {
+                    Button(action: onBilingual) {
+                        Label("Bilingual reading", systemImage: "text.book.closed")
+                    }
                 }
                 Button(action: onWikipedia) {
                     Label("Search Wikipedia", systemImage: "globe")
                 }
+            }
+            Button(action: onMarkupSettings) {
+                Label("Markup Settings", systemImage: "slider.horizontal.3")
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -152,17 +236,17 @@ struct ReaderAnnotateBar: View {
         .accessibilityHint("Show more highlight and lookup actions")
     }
 
-    private var currentColorLabel: String {
-        Self.inks.first(where: { $0.hex == selectedColor })?.label ?? "Highlight"
+    private func glyph(_ systemImage: String, compact: Bool) -> some View {
+        Image(systemName: systemImage)
+            .font(.hearthUI(compact ? 14 : 16, weight: .medium))
+            .foregroundStyle(hearth.text)
+            .frame(width: Self.target, height: Self.target)
+            .contentShape(Rectangle())
     }
 
     private func barGlyph(_ systemImage: String, label: String, compact: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.hearthUI(compact ? 14 : 16, weight: .medium))
-                .foregroundStyle(hearth.text)
-                .frame(width: Self.target, height: Self.target)
-                .contentShape(Rectangle())
+            glyph(systemImage, compact: compact)
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(label)

@@ -3,7 +3,6 @@ package com.enve.app.viewmodel
 import android.util.Log
 import com.enve.app.data.reader.ReaderSearchPreferences
 import com.enve.app.data.reader.search.EbookSearchService
-import com.enve.app.ui.screens.reader.ReaderEngineNavigator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +35,7 @@ data class ReaderSearchResult(
     val id: String,
     val locator: Locator,
     val title: String,
+    val position: ReaderSearchPositionRelation = ReaderSearchPositionRelation.UNKNOWN,
 )
 
 data class ReaderSearchState(
@@ -47,10 +47,12 @@ data class ReaderSearchState(
     val wholeWords: Boolean = true,
     val optionsAvailable: Boolean = false,
     val hasMore: Boolean = false,
+    val hideUnread: Boolean = false,
+    val readingPosition: ReaderSearchReadingPosition? = null,
+    val searchGeneration: Long = 0L,
 )
 
 private sealed interface SearchSource {
-    class Engine(val navigator: ReaderEngineNavigator) : SearchSource
     class IndexedEpub(val publication: Publication, val epubFile: File) : SearchSource
     class Readium(val publication: Publication) : SearchSource
 }
@@ -68,6 +70,7 @@ internal class ReaderSearch(
     private val scope: CoroutineScope,
     private val ebookSearch: EbookSearchService,
     private val preferences: ReaderSearchPreferences,
+    private val currentReadingPosition: () -> ReaderSearchReadingPosition? = { null },
     private val publish: (ReaderSearchState) -> Unit,
 ) {
     private var state = ReaderSearchState()
@@ -76,6 +79,8 @@ internal class ReaderSearch(
             publish(value)
         }
     private var source: SearchSource? = null
+    private var readingOrder = ReaderSearchReadingOrder(emptyList())
+    private var positionCapturedForSession = false
     private var job: Job? = null
     private var typingJob: Job? = null
     private var limit = RESULT_PAGE_SIZE
@@ -86,27 +91,49 @@ internal class ReaderSearch(
         }
     }
 
-    fun attach(engine: ReaderEngineNavigator) {
-        attach(SearchSource.Engine(engine))
-    }
-
     fun attach(publication: Publication, epubFile: File?) {
-        attach(if (epubFile != null) SearchSource.IndexedEpub(publication, epubFile) else SearchSource.Readium(publication))
+        val order = ReaderSearchReadingOrder(publication.readingOrder.map { it.url().toString() })
+        attach(
+            if (epubFile != null) SearchSource.IndexedEpub(publication, epubFile) else SearchSource.Readium(publication),
+            order,
+        )
     }
 
-    private fun attach(source: SearchSource) {
+    private fun attach(source: SearchSource, readingOrder: ReaderSearchReadingOrder) {
         cancel()
         this.source = source
-        state = state.copy(optionsAvailable = source is SearchSource.IndexedEpub)
+        this.readingOrder = readingOrder
+        positionCapturedForSession = false
+        state = state.copy(
+            optionsAvailable = source is SearchSource.IndexedEpub,
+            readingPosition = null,
+            results = emptyList(),
+            hasMore = false,
+            error = null,
+            status = null,
+        )
+    }
+
+    fun captureReadingPosition(position: ReaderSearchReadingPosition?) {
+        positionCapturedForSession = true
+        val reclassified = state.results.map { result ->
+            result.copy(position = classifySearchResultPosition(result.locator, position, readingOrder))
+        }
+        val changed = state.readingPosition != position
+        state = state.copy(
+            readingPosition = position,
+            results = reclassified,
+            searchGeneration = if (changed) state.searchGeneration + 1L else state.searchGeneration,
+        )
     }
 
     fun dismiss() {
         cancel()
-        clearHighlights()
+        positionCapturedForSession = false
     }
 
     fun updateQuery(query: String) {
-        dismiss()
+        cancel()
         state = state.copy(query = query.take(MAX_QUERY_LENGTH), error = null, results = emptyList(), hasMore = false)
         if (query.trim().length < MIN_TYPED_LENGTH) return
         typingJob = scope.launch {
@@ -121,6 +148,11 @@ internal class ReaderSearch(
         state = state.copy(wholeWords = wholeWords, results = emptyList(), hasMore = false)
         scope.launch { preferences.setWholeWords(wholeWords) }
         if (state.query.isNotBlank()) run()
+    }
+
+    fun updateHideUnread(hideUnread: Boolean) {
+        if (state.hideUnread == hideUnread) return
+        state = state.copy(hideUnread = hideUnread)
     }
 
     fun cancel() {
@@ -146,7 +178,6 @@ internal class ReaderSearch(
         val trimmed = query.trim()
         cancel()
         if (trimmed.isEmpty() || trimmed.length > MAX_QUERY_LENGTH) {
-            clearHighlights()
             state = state.copy(
                 query = query,
                 results = emptyList(),
@@ -160,6 +191,15 @@ internal class ReaderSearch(
             state = state.copy(error = "Search is not ready yet.")
             return
         }
+        if (!positionCapturedForSession || state.readingPosition == null) {
+            val captured = currentReadingPosition()
+            positionCapturedForSession = true
+            if (captured != null) {
+                state = state.copy(readingPosition = captured)
+            }
+        }
+        val searchPosition = state.readingPosition
+        val order = readingOrder
         state = state.copy(
             query = query,
             results = if (keepResults) state.results else emptyList(),
@@ -167,13 +207,19 @@ internal class ReaderSearch(
             error = null,
             status = SEARCHING,
             hasMore = false,
+            searchGeneration = if (keepResults) state.searchGeneration else state.searchGeneration + 1L,
         )
         job = scope.launch {
             try {
                 matches.collect { found ->
                     ensureActive()
                     state = state.copy(
-                        results = found.locators.mapIndexed { index, locator -> locator.toSearchResult(index) },
+                        results = found.locators.mapIndexed { index, locator ->
+                            locator.toSearchResult(
+                                index = index,
+                                position = classifySearchResultPosition(locator, searchPosition, order),
+                            )
+                        },
                         hasMore = found.hasMore,
                         status = found.status,
                     )
@@ -201,7 +247,6 @@ internal class ReaderSearch(
         val limit = limit
         return when (val source = source) {
             null -> null
-            is SearchSource.Engine -> flow { emit(cappedMatches(source.navigator.search(query, limit + 1), limit)) }
             is SearchSource.IndexedEpub ->
                 ebookSearch.search(source.publication, source.epubFile, query, state.wholeWords, limit).map { update ->
                     SearchMatches(
@@ -241,18 +286,15 @@ internal class ReaderSearch(
     private fun fail(message: String) {
         state = state.copy(loading = false, status = null, error = message)
     }
-
-    private fun clearHighlights() {
-        (source as? SearchSource.Engine)?.navigator?.clearSearch()
-    }
 }
 
-private fun Locator.toSearchResult(index: Int): ReaderSearchResult {
+private fun Locator.toSearchResult(index: Int, position: ReaderSearchPositionRelation): ReaderSearchResult {
     val section = title?.takeIf { it.isNotBlank() }
         ?: href.toString().substringAfterLast('/').substringBefore('#').ifBlank { "Result" }
     return ReaderSearchResult(
         id = "${href}#${locations.fragments.joinToString(",")}:$index",
         locator = this,
         title = section,
+        position = position,
     )
 }

@@ -11,7 +11,7 @@ struct DragAndDropScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
+            overline: "Sources & imports",
             title: "Drag & drop",
             subtitle: "Drop files into the Enve folder from a computer, then scan."
         ) {

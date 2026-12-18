@@ -7,6 +7,7 @@ struct JournalRecapCard: View {
     let context: String?
     let activity: JournalPeriodActivity
     let tint: Color
+    var moments: [JournalRecapMoment] = []
 
     static let size = CGSize(width: 360, height: 480)
 
@@ -78,6 +79,9 @@ struct JournalRecapCard: View {
                     if let narrator = activity.topNarrator {
                         leader("Top narrator", narrator.name)
                     }
+                    ForEach(moments) { moment in
+                        leader(momentLabel(moment.kind), moment.kind == .passage ? "\u{201C}\(moment.text)\u{201D}" : moment.text)
+                    }
                 }
 
                 Spacer(minLength: 16)
@@ -110,6 +114,14 @@ struct JournalRecapCard: View {
                 .font(.hearthUI(10, weight: .semibold))
                 .tracking(1.2)
                 .foregroundStyle(palette.textSecondary)
+        }
+    }
+
+    private func momentLabel(_ kind: JournalRecapMoment.Kind) -> String {
+        switch kind {
+        case .passage: "Passage"
+        case .bookmark: "Bookmark"
+        case .word: "Word"
         }
     }
 

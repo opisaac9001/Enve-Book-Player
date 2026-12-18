@@ -16,7 +16,7 @@ nonisolated struct BookTTSActivityAttributes: ActivityAttributes {
 #endif
 
 enum BookWidgetShared {
-    static let appGroup = "group.com.enve.enve"
+    nonisolated static let appGroup = "group.com.enve.enve"
     static let continueKind = "EnveBookContinue"
     static let lockScreenKind = "EnveBookLockScreen"
     static let darwinCommandName = "com.enve.enve.widget.command"
@@ -24,7 +24,7 @@ enum BookWidgetShared {
     private static let snapshotKey = "enve.widget.currentBook"
     private static let commandKey = "enve.widget.command"
 
-    static var defaults: UserDefaults? { UserDefaults(suiteName: appGroup) }
+    nonisolated static var defaults: UserDefaults? { UserDefaults(suiteName: appGroup) }
 
     static var artworkFileURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?

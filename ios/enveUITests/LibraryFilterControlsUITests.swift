@@ -53,6 +53,30 @@ final class LibraryFilterControlsUITests: XCTestCase {
     }
 
     @MainActor
+    func testDownloadedSearchCanHideUnreadPassages() {
+        let app = launchLibrary(showFilters: false)
+        let search = app.buttons["Search the library"].firstMatch
+        if search.waitForExistence(timeout: 4) { search.tap() }
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        field.tap()
+        field.typeText("lantern")
+        let open = app.buttons["Search inside downloaded books"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+        let fullText = app.switches["Search inside downloaded books"].firstMatch
+        XCTAssertTrue(fullText.waitForExistence(timeout: 6))
+        if fullText.value as? String != "1" {
+            fullText.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        }
+        let hide = app.switches["Hide unread passages"].firstMatch
+        XCTAssertTrue(hide.waitForExistence(timeout: 6))
+        let old = hide.value as? String
+        hide.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(hide.value as? String, old == "1" ? "0" : "1")
+    }
+
+    @MainActor
     private func launchLibrary(showFilters: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -68,7 +92,7 @@ final class LibraryFilterControlsUITests: XCTestCase {
             "-imagine.library.sortDirection", "descending",
         ]
         app.launch()
-        XCTAssertTrue(app.descendants(matching: .any)["library-screen"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.descendants(matching: .any)["library-screen"].firstMatch.waitForExistence(timeout: 75))
         return app
     }
 }

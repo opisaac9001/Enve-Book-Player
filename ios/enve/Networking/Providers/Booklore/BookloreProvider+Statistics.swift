@@ -17,15 +17,7 @@ extension BookloreProvider {
 
     func fetchGrimmoryShelves() async throws -> [GrimmoryShelf] {
         guard !useLegacyRestAPI, !useKomgaFallback else { return [] }
-        return try await fetchShelfSummaries().map {
-            GrimmoryShelf(
-                id: $0.id,
-                name: $0.name,
-                bookCount: $0.bookCount,
-                icon: $0.icon,
-                publicShelf: $0.publicShelf
-            )
-        }
+        return try await fetchShelfSummaries()
     }
 
     func fetchReadingSessions(limit: Int = 20, recentBooks: Int = 25) async throws -> [GrimmoryReadingSessionEntry] {

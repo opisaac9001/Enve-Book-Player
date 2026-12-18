@@ -7,7 +7,7 @@ struct RestReminderSettingsScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Playback & experience",
+            overline: "Reading",
             title: "Rest your eyes",
             subtitle: "A gentle reminder to look away from the page after you've been reading for a while."
         ) {
@@ -40,16 +40,22 @@ struct RestReminderSettingsScreen: View {
 }
 
 struct StoredRestReminderSettingsScreen: View {
-    @State private var appearance = ClassicReaderAppearance.load()
+    @Environment(\.profileSession) private var profileSession
+    @State private var appearance = ClassicReaderAppearance()
+
+    private var defaults: UserDefaults { profileSession?.defaults ?? .standard }
 
     var body: some View {
-        RestReminderSettingsScreen(appearance: $appearance)
-            .onAppear { appearance = ClassicReaderAppearance.load() }
-            .onChange(of: appearance) { _, updated in
-                var stored = ClassicReaderAppearance.load()
+        RestReminderSettingsScreen(appearance: Binding(
+            get: { appearance },
+            set: { updated in
+                var stored = ClassicReaderAppearance.load(defaults: defaults)
                 stored.restReminderEnabled = updated.restReminderEnabled
                 stored.restReminderMinutes = updated.restReminderMinutes
-                stored.persist()
+                stored.persist(defaults: defaults)
+                appearance = stored
             }
+        ))
+        .onAppear { appearance = ClassicReaderAppearance.load(defaults: defaults) }
     }
 }

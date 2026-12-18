@@ -28,8 +28,15 @@ struct LibraryScreen: View {
     @State private var showPositionScanner = false
     #if os(iOS)
     @State private var showBookClubs = false
+    @State private var showStoryUpdates = false
+    @State private var showTextSearch = false
+    @State private var textSearchTarget: (Book, String?)?
     #endif
     @State private var detailSplit = BookDetailSplitState()
+    @State private var undoableHide: Book?
+    @State private var shelfContinuity = LibraryShelfContinuity()
+    @Namespace private var coverNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if DEBUG
     @State private var didPresentDebugCollectionSelection = false
     @State private var didPresentDebugLibraryControls = false
@@ -41,33 +48,45 @@ struct LibraryScreen: View {
         BookDetailSplit(state: detailSplit) {
             GeometryReader { geo in
                 let contentWidth = HearthAdaptive.contentWidth(for: geo.size.width, maximum: HearthAdaptive.wideReadableWidth)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        header(width: contentWidth)
-                        scopeRow
-                        if let failure = refreshFailure {
-                            refreshFailureNotice(failure)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            header(width: contentWidth)
+                            scopeRow
+                            if let failure = refreshFailure {
+                                refreshFailureNotice(failure)
+                            }
+                            controlsRow
+                            if model.remoteFacet == nil, !model.nameFilters.isEmpty {
+                                nameFilterRow
+                            }
+                            if !model.isSearchActive {
+                                facetRow
+                            }
+                            content(width: contentWidth)
                         }
-                        controlsRow
-                        if model.remoteFacet == nil, !model.nameFilters.isEmpty {
-                            nameFilterRow
-                        }
-                        if !model.isSearchActive {
-                            facetRow
-                        }
-                        content(width: contentWidth)
+                        .hearthReadableFrame(width: geo.size.width, maximum: HearthAdaptive.wideReadableWidth)
+                        .padding(.top, 8)
+                        .padding(.bottom, mantelInset + (model.isSelecting ? 76 : 80))
                     }
-                    .hearthReadableFrame(width: geo.size.width, maximum: HearthAdaptive.wideReadableWidth)
-                    .padding(.top, 8)
-
-                    .padding(.bottom, mantelInset + (model.isSelecting ? 76 : 80))
-                }
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.interactively)
-                .refreshable {
-                    await refreshVisibleLibraryScope()
+                    .scrollIndicators(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
+                    .refreshable {
+                        await refreshVisibleLibraryScope()
+                    }
+                    .coordinateSpace(.named(LibraryShelfAnchor.coordinateSpace))
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shelfContinuity.viewportHeight = $0 }
+                    // Pins the opened or playing book where it sat, including while its detail covers the shelf, so the zoom returns to it.
+                    .onChange(of: shelfOrder) { _, order in
+                        guard order.anchorIndex != nil, let target = shelfContinuity.restoringTarget() else { return }
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { proxy.scrollTo(target.id, anchor: target.anchor) }
+                    }
                 }
             }
+            .environment(\.coverTransitionNamespace, coverNamespace)
+            .environment(\.libraryShelfContinuity, shelfContinuity)
             .overlay(alignment: .bottom) {
                 if model.isSelecting {
                     LibrarySelectionBar(model: model) { books in
@@ -75,16 +94,35 @@ struct LibraryScreen: View {
                         collectionSelection = LibraryCollectionSelection(books: books)
                     }
                     .padding(.bottom, mantelInset + 10)
+                    .transition(.calmRise(reduceMotion: reduceMotion))
                 } else {
-                    HearthFloatingSearch(
-                        text: $searchText,
-                        expanded: $searchExpanded,
-                        focused: $searchFocused,
-                        restInset: mantelInset - 4,
-                        prompt: model.remoteFacet?.searchPrompt ?? "Find a story…"
-                    )
+                    VStack(spacing: 12) {
+                        if let book = undoableHide {
+                            undoHideBanner(book)
+                                .transition(.calmRise(reduceMotion: reduceMotion))
+                        }
+                        HearthFloatingSearch(
+                            text: $searchText,
+                            expanded: $searchExpanded,
+                            focused: $searchFocused,
+                            restInset: mantelInset - 4,
+                            prompt: model.remoteFacet?.searchPrompt ?? "Find a story…"
+                        )
+                    }
+                    .transition(.opacity)
                 }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: undoableHide?.uniqueId)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.isSelecting)
+        }
+        .onChange(of: engine.playback.currentBook?.uniqueId, initial: true) { _, id in
+            shelfContinuity.playingID = id
+        }
+        .task(id: undoableHide?.uniqueId) {
+            guard undoableHide != nil else { return }
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            undoableHide = nil
         }
         .navigationDestination(for: BrowseSeriesAggregate.self) { aggregate in
             LibrarySeriesDestination(aggregate: aggregate, mediaScope: model.mediaScope, comicFilter: model.comicSeriesFilter)
@@ -144,6 +182,22 @@ struct LibraryScreen: View {
                 .hearthPresentationBackground()
         }
         #if os(iOS)
+        .storyUpdates(isPresented: $showStoryUpdates, session: profileSession ?? .owner)
+        .sheet(isPresented: $showTextSearch, onDismiss: {
+            if let (book, locator) = textSearchTarget {
+                textSearchTarget = nil
+                if let locator {
+                    engine.playback.openEbook(book, at: locator)
+                } else {
+                    engine.playback.play(book)
+                }
+            }
+        }) {
+            let session = profileSession ?? .owner
+            DownloadedBookSearchSheet(session: session, initialQuery: searchText) { book, locator in
+                textSearchTarget = (book, locator)
+            }.enveEnvironment(session: session)
+        }
         .sheet(isPresented: $showBookClubs, onDismiss: {
             (profileSession ?? .owner).clubs?.openQueuedBook(using: engine.playback)
         }) {
@@ -212,7 +266,6 @@ struct LibraryScreen: View {
             searchExpanded = false
         }
         .onChange(of: searchFocused) { _, isFocused in
-
             if !isFocused && searchText.isEmpty {
                 searchExpanded = false
             }
@@ -229,14 +282,27 @@ struct LibraryScreen: View {
             : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
         return layout {
             VStack(alignment: .leading, spacing: 6) {
-                Overline("The Reading Room")
-                Text("Library")
-                    .font(.hearthScreenTitle)
-                    .foregroundStyle(hearth.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityAddTraits(.isHeader)
+                if model.isSelecting {
+                    Overline("Choosing books")
+                    Text(selectionTitle)
+                        .font(.hearthScreenTitle)
+                        .foregroundStyle(hearth.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .contentTransition(reduceMotion ? .opacity : .numericText(value: Double(model.selectedIds.count)))
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    Overline("The Reading Room")
+                    Text("Library")
+                        .font(.hearthScreenTitle)
+                        .foregroundStyle(hearth.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .accessibilityAddTraits(.isHeader)
+                }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: model.selectedIds.count)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.isSelecting)
             if !stacked {
                 Spacer(minLength: 8)
             }
@@ -263,6 +329,12 @@ struct LibraryScreen: View {
                     PlatformHaptics.selection()
                     model.toggleSelecting()
                 }
+            }
+            if !model.isSelecting {
+                Button { destination = .settings } label: {
+                    headerMenuGlyph("gearshape")
+                }
+                .accessibilityLabel("Settings")
             }
             importMenu
             moreMenu(effectiveColumns: effectiveColumns, cycleRange: cycleRange)
@@ -302,16 +374,20 @@ struct LibraryScreen: View {
                 Label("Scan book position", systemImage: "qrcode.viewfinder")
             }
             #if os(iOS)
+            Button { showTextSearch = true } label: {
+                Label("Search inside downloaded books", systemImage: "text.magnifyingglass")
+            }
+            #endif
+            if model.status == .downloaded {
+                Toggle(isOn: Binding(get: { model.fullyOfflineOnly }, set: { _ in model.toggleFullyOfflineOnly() })) {
+                    Label("Only fully offline", systemImage: "checkmark.icloud")
+                }
+            }
+            #if os(iOS)
             if (profileSession ?? .owner).clubs != nil {
                 Button { showBookClubs = true } label: { Label("Book Clubs", systemImage: "person.2") }
             }
             #endif
-            Divider()
-            Button {
-                destination = .settings
-            } label: {
-                Label("Settings", systemImage: "gearshape")
-            }
         } label: {
             headerMenuGlyph("ellipsis")
         }
@@ -338,6 +414,69 @@ struct LibraryScreen: View {
 
     private var showsBookControls: Bool {
         model.isSearchActive || model.facet == .books
+    }
+
+    private var selectionTitle: String {
+        switch model.selectedIds.count {
+        case 0: "None selected"
+        case let count: "\(count) selected"
+        }
+    }
+
+    private var visibleOrderKey: [String] {
+        model.displayBooks.prefix(48).map(\.uniqueId)
+    }
+
+    private var shelfOrder: LibraryShelfOrder {
+        let anchorID = shelfContinuity.anchorID
+        return LibraryShelfOrder(
+            leading: visibleOrderKey,
+            anchorIndex: anchorID.flatMap { id in model.displayBooks.firstIndex { $0.uniqueId == id } }
+        )
+    }
+
+    private func hide(_ book: Book) {
+        model.hide(book)
+        undoableHide = book
+    }
+
+    private func undoHide(_ book: Book) {
+        undoableHide = nil
+        PlatformHaptics.selection()
+        let store = (profileSession ?? .owner).preferences
+        var preferences = store.loadPreferences()
+        preferences.hiddenBookIds.remove(book.stableId)
+        preferences.hiddenBookNames.removeValue(forKey: book.stableId)
+        store.savePreferences(preferences)
+        Task {
+            await engine.library.restoreHiddenBooks(stableIds: [book.stableId])
+            await model.reload()
+        }
+    }
+
+    private func undoHideBanner(_ book: Book) -> some View {
+        HStack(spacing: 12) {
+            Text("Hid \u{201C}\(book.title)\u{201D}")
+                .font(.hearthUI(13, weight: .medium))
+                .foregroundStyle(hearth.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            Button("Undo") { undoHide(book) }
+                .font(.hearthUI(14, weight: .semibold))
+                .foregroundStyle(hearth.ember)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityHint("Returns the book to your library")
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 8)
+        .frame(maxWidth: 520)
+        .background {
+            HearthChromeBackground(shape: .capsule, fill: hearth.bgElevated, stroke: hearth.hairline, tint: hearth.bgElevated)
+        }
+        .padding(.horizontal, 20)
+        .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Undo") { undoHide(book) }
     }
 
     private func refreshVisibleLibraryScope() async {
@@ -437,7 +576,7 @@ struct LibraryScreen: View {
                 }
             }
             if !bookOrbitConnections.isEmpty {
-                Section("BookOrbit smart scopes") {
+                Section("Smart scopes") {
                     ForEach(bookOrbitConnections, id: \.id) { connection in
                         Button {
                             destination = .bookOrbitScopes(connection.id)
@@ -467,6 +606,14 @@ struct LibraryScreen: View {
             } label: {
                 Label("Import from link", systemImage: "link")
             }
+            #if os(iOS)
+            if !engine.sources.webFollows.follows.isEmpty {
+                Button { showStoryUpdates = true } label: {
+                    Label("Story updates", systemImage: "text.badge.plus")
+                }
+                .badge(engine.sources.webFollows.totalBadgeCount)
+            }
+            #endif
             Button {
                 showFilesImport = true
             } label: {
@@ -483,7 +630,7 @@ struct LibraryScreen: View {
                 Label("Add a source", systemImage: "externaldrive.badge.plus")
             }
             if !bookOrbitConnections.isEmpty {
-                Section("BookOrbit Book Drop") {
+                Section("Book Drop") {
                     ForEach(bookOrbitConnections, id: \.id) { connection in
                         Button {
                             destination = .bookOrbitDrop(connection.id)
@@ -496,6 +643,13 @@ struct LibraryScreen: View {
             }
         } label: {
             headerMenuGlyph("plus")
+                #if os(iOS)
+                .overlay(alignment: .topTrailing) {
+                    if engine.sources.webFollows.totalBadgeCount > 0 {
+                        Circle().fill(hearth.ember).frame(width: 8, height: 8).allowsHitTesting(false)
+                    }
+                }
+                #endif
         }
         .accessibilityLabel("Add books")
         .accessibilityShowsLargeContentViewer()
@@ -707,7 +861,7 @@ struct LibraryScreen: View {
     }
 
     private var bookOrbitConnections: [LibrarySourceConnectionSummary] {
-        activeConnections.filter { $0.type == .bookOrbit }
+        activeConnections.filter { $0.type.usesLibraryAPI }
     }
 
     private var activeProviderLibraries: [LibrarySourceLibrarySummary] {
@@ -839,6 +993,12 @@ struct LibraryScreen: View {
                 emptyLibrary
             }
         } else if model.isSearchActive {
+            #if os(iOS)
+            QuietButton(title: "Search inside downloaded books", systemImage: "text.magnifyingglass") {
+                searchFocused = false
+                showTextSearch = true
+            }.padding(.horizontal, 20)
+            #endif
             if model.displayBooks.isEmpty {
                 if model.searchAttribution == nil {
                     quietNote("Nothing answers to that name.")
@@ -971,7 +1131,7 @@ struct LibraryScreen: View {
                 width: width,
                 columns: gridColumns,
                 onBookAppear: { model.loadNextPageIfNeeded(currentBookId: $0.uniqueId) },
-                onHide: { model.hide($0) },
+                onHide: { hide($0) },
                 workRefFor: { model.consolidatedWork(for: $0) },
                 isDownloaded: { model.isDownloaded($0) },
                 isSelecting: model.isSelecting,
@@ -979,6 +1139,7 @@ struct LibraryScreen: View {
                 onToggleSelect: { model.toggleSelected($0) },
                 onOpen: detailSplit.openHandler
             )
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: visibleOrderKey)
         } else {
             LazyVStack(spacing: 14) {
                 ForEach(model.displayBooks, id: \.uniqueId) { book in
@@ -986,15 +1147,19 @@ struct LibraryScreen: View {
                         book: book,
                         workRef: model.consolidatedWork(for: book),
                         isDownloaded: model.isDownloaded(book),
+                        offlineGap: model.offlineGap(for: book),
                         isSelecting: model.isSelecting,
                         isSelected: model.isSelected(book),
                         onToggleSelect: { model.toggleSelected($0) },
-                        onHide: { model.hide($0) },
+                        onHide: { hide($0) },
                         onOpen: detailSplit.openHandler
                     )
+                    .id(book.uniqueId)
+                    .libraryShelfAnchor(book.uniqueId)
                     .onAppear { model.loadNextPageIfNeeded(currentBookId: book.uniqueId) }
                 }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: visibleOrderKey)
             .padding(.horizontal, 24)
         }
     }
@@ -1563,111 +1728,6 @@ private struct LibraryScopeMenuLabel: View {
     }
 }
 
-struct HearthFloatingSearch: View {
-    @Binding var text: String
-    @Binding var expanded: Bool
-    var focused: FocusState<Bool>.Binding
-
-    let restInset: CGFloat
-    var prompt = "Find a story…"
-
-    @Environment(\.hearth) private var hearth
-
-    var body: some View {
-        HStack(spacing: 0) {
-            if expanded {
-                field
-            } else {
-                Spacer(minLength: 0)
-                glass
-            }
-        }
-        // Keep the open field reachable from the trailing edge on wide canvases instead of spanning them.
-        .frame(maxWidth: 680)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.horizontal, 20)
-
-        .padding(.bottom, restInset)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: expanded)
-    }
-
-    private var glass: some View {
-        Button {
-            expanded = true
-        } label: {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 19 * Hearth.visionFactor, weight: .semibold))
-                .foregroundStyle(hearth.ember)
-                .frame(width: 54, height: 54)
-                .background {
-                    HearthChromeBackground(
-                        shape: .circle,
-                        fill: hearth.bgElevated,
-                        stroke: hearth.hairline,
-                        tint: hearth.ember
-                    )
-                }
-                .shadow(color: .black.opacity(hearth.isInk ? 0.55 : 0.18), radius: 12, y: 4)
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel("Search the library")
-        .accessibilityShowsLargeContentViewer()
-        .transition(.scale.combined(with: .opacity))
-    }
-
-    private var field: some View {
-        HStack(spacing: 11) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(16, weight: .medium))
-                .foregroundStyle(hearth.textTertiary)
-            ZStack(alignment: .leading) {
-                if text.isEmpty {
-                    Text(prompt)
-                        .font(.hearthDisplay(19, weight: .regular))
-                        .italic()
-                        .foregroundStyle(hearth.textTertiary)
-                }
-                TextField("", text: $text)
-                    .font(.hearthDisplay(19, weight: .regular))
-                    .foregroundStyle(hearth.text)
-                    .focused(focused)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .onSubmit { focused.wrappedValue = false }
-            }
-            Button {
-                text = ""
-                focused.wrappedValue = false
-                expanded = false
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.hearthUI(17))
-                    .foregroundStyle(hearth.textTertiary)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close search")
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 4)
-        .padding(.vertical, 3)
-        .background {
-            HearthChromeBackground(
-                shape: .capsule,
-                fill: hearth.bgElevated,
-                stroke: hearth.hairline,
-                tint: hearth.bgElevated
-            )
-            .contentShape(Capsule())
-        }
-        .shadow(color: .black.opacity(hearth.isInk ? 0.55 : 0.18), radius: 14, y: 4)
-        .transition(.move(edge: .trailing).combined(with: .opacity))
-        .onAppear { focused.wrappedValue = true }
-    }
-}
-
 struct LibraryMenuChip: View {
     let title: String
     var systemImage: String? = nil
@@ -1866,15 +1926,7 @@ private struct LibraryControlsSheet: View {
                     }
                 }
 
-                controlSection("Find filters") {
-                    TextField("Find a genre or language", text: $filterSearch)
-                        .font(.hearthUI(16))
-                        .foregroundStyle(hearth.text)
-                        .padding(14)
-                        .background(hearth.bgElevated, in: RoundedRectangle(cornerRadius: 12))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .accessibilityIdentifier("library-filter-search")
+                if model.hasMoreAdvancedFilterOptions || model.advancedFilterOptionsError != nil {
                     if model.hasMoreAdvancedFilterOptions {
                         Text("Search to find more genres and languages.")
                             .font(.hearthCaption)
@@ -1958,6 +2010,7 @@ private struct LibraryControlsSheet: View {
             .padding(.bottom, 32)
         }
         .accessibilityIdentifier("library-controls-sheet")
+        .hearthSearch(text: $filterSearch, prompt: "Find a genre or language", aboveMantel: false, fieldID: "library-filter-search")
         .background(HearthBackground())
         .task(id: "\(model.advancedFilterOptionsScope)|\(filterSearch)|\(filterOptionsRetry)") {
             do {

@@ -66,7 +66,7 @@ struct LibrarySortDescriptor: Hashable, Codable {
     }
 }
 
-enum DetailSeriesOrder {
+nonisolated enum DetailSeriesOrder {
     static func sorted(_ books: [Book]) -> [Book] {
         books.sorted { lhs, rhs in
             let l = sequence(of: lhs)

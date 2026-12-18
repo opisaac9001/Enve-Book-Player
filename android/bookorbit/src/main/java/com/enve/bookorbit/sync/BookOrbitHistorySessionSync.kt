@@ -8,7 +8,6 @@ import com.enve.bookorbit.BookOrbitRepository
 import com.enve.core.data.history.HistorySessionRepository
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
-import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.HistorySession
 import com.enve.core.data.model.HistorySessionOrigin
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -31,7 +30,7 @@ class BookOrbitHistorySessionSync @Inject constructor(
 
     suspend fun submit(book: Book, session: HistorySession): Boolean {
         if (!serverSync.accepts(session.startTimeMs)) return false
-        if (session.source != BookSource.BOOKORBIT ||
+        if (!session.source.usesLibraryApi || session.source != book.source ||
             session.origin != HistorySessionOrigin.LOCAL ||
             session.activeDurationSeconds < 10L
         ) {
@@ -65,7 +64,7 @@ class BookOrbitHistorySessionSync @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "BookOrbit session upload failed; will retry", e)
+            Log.w(TAG, "Session upload failed (${e.javaClass.simpleName})")
             return false
         }
         receipts.edit().putBoolean(receipt, true).apply()
@@ -90,11 +89,11 @@ class BookOrbitHistorySessionSync @Inject constructor(
             .filter { it.durationSeconds > 0L }
             .map { record ->
                 HistorySession(
-                    id = "bookorbit:$connectionId:${record.id}",
+                    id = "${book.source.name.lowercase()}:$connectionId:${record.id}",
                     bookId = book.id,
                     bookKey = book.uniqueKey,
                     connectionId = connectionId,
-                    source = BookSource.BOOKORBIT,
+                    source = book.source,
                     mediaType = record.mediaType,
                     startTimeMs = record.startedAtMs,
                     endTimeMs = record.endedAtMs,

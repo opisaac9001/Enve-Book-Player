@@ -9,9 +9,11 @@ struct HomePreferencesScreen: View {
 
     @State private var preferences: UserPreferences
     @State private var dropTarget: UserPreferences.HomeSection?
+    @State private var startup: StartupReopenPreferences
 
     init(profileSession: ProfileSession = .owner) {
         _preferences = State(initialValue: profileSession.preferences.loadPreferences())
+        _startup = State(initialValue: StartupReopenPreferences(defaults: profileSession.defaults))
     }
 
     private var session: ProfileSession { profileSession ?? .owner }
@@ -53,6 +55,10 @@ struct HomePreferencesScreen: View {
                         }
                     }
                     Text("The new tab is used the next time Enve launches.")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textTertiary)
+                    reopenCard
+                    Text("Opens the book you had open last. Ebooks open only when the file is already on this device. Audiobooks open paused in the player. Links, shared files and the tour take priority.")
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.textTertiary)
                 }
@@ -110,6 +116,51 @@ struct HomePreferencesScreen: View {
                     .foregroundStyle(hearth.text)
             }
             Spacer(minLength: 0)
+        }
+    }
+
+    private var reopenCard: some View {
+        SourcesCard {
+            Toggle(isOn: $startup.isEnabled) {
+                HStack(spacing: 12) {
+                    Image(systemName: "book.closed")
+                        .foregroundStyle(hearth.ember)
+                        .frame(minWidth: 24)
+                        .accessibilityHidden(true)
+                    Text("Reopen last book")
+                        .font(.hearthBody)
+                        .foregroundStyle(hearth.text)
+                }
+            }
+            .tint(hearth.ember)
+            .accessibilityIdentifier("home-startup-reopen-toggle")
+
+            if startup.isEnabled {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    HStack(spacing: 12) {
+                        Image(systemName: "rectangle.on.rectangle")
+                            .foregroundStyle(hearth.ember)
+                            .frame(minWidth: 24)
+                            .accessibilityHidden(true)
+                        Text("Format")
+                            .font(.hearthBody)
+                            .foregroundStyle(hearth.text)
+                        Spacer(minLength: 0)
+                    }
+                    Picker("Format", selection: $startup.format) {
+                        ForEach(StartupReopenFormat.allCases) { format in
+                            Text(format.displayName).tag(format)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .tint(hearth.ember)
+                    .accessibilityIdentifier("home-startup-reopen-format")
+                }
+            }
         }
     }
 

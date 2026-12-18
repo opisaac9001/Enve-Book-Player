@@ -12,7 +12,7 @@ struct BookOrbitInsightsScreen: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    JournalScreenHeader(overline: "Kept by your server", title: "BookOrbit")
+                    JournalScreenHeader(overline: "Server insights", title: model.serverName)
 
                     if model.connections.count > 1 {
                         serverChips
@@ -55,8 +55,8 @@ struct BookOrbitInsightsScreen: View {
 
     private var unavailableLine: String {
         model.connections.isEmpty
-            ? "No BookOrbit server is connected. Add one in Settings to see what it keeps."
-            : "This BookOrbit server doesn't publish reading statistics. Update the server to see them here."
+            ? "Connect an Enve Library or BookOrbit source in Settings to see reading statistics."
+            : "This server doesn't publish reading statistics. Update the server to see them here."
     }
 
     private var serverChips: some View {
@@ -475,7 +475,7 @@ struct BookOrbitInsightsScreen: View {
         JournalCard("Highlight of the day") {
             JournalQuoteView(
                 text: highlight.text,
-                attribution: highlight.chapterTitle ?? highlight.bookTitle ?? "BookOrbit"
+                attribution: highlight.chapterTitle ?? highlight.bookTitle ?? model.serverName
             )
             if let note = highlight.note, !note.isEmpty {
                 Text(note)
@@ -665,6 +665,7 @@ enum BookOrbitInsightsFormat {
 
     static func sourceName(_ bucket: String) -> String {
         switch bucket {
+        case "envelibrary": "Enve Library"
         case "bookorbit": "BookOrbit"
         case "koreader": "KOReader"
         case "kobo": "Kobo"

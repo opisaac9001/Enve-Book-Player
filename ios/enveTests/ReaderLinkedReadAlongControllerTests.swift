@@ -10,6 +10,41 @@ import UIKit
 struct ReaderLinkedReadAlongControllerTests {
     typealias Fixture = PassageAlignmentServiceTests.Fixture
 
+    @Test func previewResolvesTheSentenceWithoutStartingOrSeeking() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.prepareNarratedSentence()
+        let reader = try await Reader(fixture: fixture)
+        reader.transport.load(fixture.audiobook, position: 40, isPlaying: false)
+        let match = await reader.controller.listenFromHere(preview: true)
+        if case .preview(let locator, let time, let id) = match {
+            #expect(time == 10)
+            #expect(id == fixture.audiobook.stableId)
+            #expect(locator.text.highlight != nil)
+        } else {
+            Issue.record("Missing passage preview")
+        }
+        #expect(reader.transport.seeks.isEmpty)
+        #expect(reader.transport.plays == 0)
+        #expect(!reader.controller.isFollowRequested)
+        await fixture.session.retire()
+    }
+
+    @Test func spokenHandoffUsesTheNarratedSentenceInsteadOfTheVisiblePage() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.prepareNarratedSentence()
+        let reader = try await Reader(fixture: fixture)
+        let spoken = try Locator(jsonString: reader.engine.visibleLocatorJSON)
+        reader.engine.visibleLocatorJSON = "{}"
+        reader.transport.load(fixture.audiobook, position: 40, isPlaying: false)
+        #expect(await reader.controller.listenFromHere(spoken: spoken) == .started)
+        #expect(reader.transport.seeks == [10])
+        #expect(reader.engine.locatorRequests == 0)
+        reader.controller.stopFollowing()
+        await fixture.session.retire()
+    }
+
     @Test func listenFromHereSeeksTheLoadedAudiobookToTheVisibleSentence() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -1314,7 +1349,7 @@ struct ReaderLinkedReadAlongControllerTests {
 
         func applyTTSDecoration(locatorJSON: String?) async { ttsDecorations += 1 }
 
-        let kind = ReaderEngineKind.foliate
+        let kind = ReaderEngineKind.readium
         let viewController = UIViewController()
         let capabilities = Set(ReaderEngineCapability.allCases)
         let currentLocatorJSON: String? = nil

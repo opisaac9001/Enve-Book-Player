@@ -129,6 +129,19 @@ fun ServerManagementHubScreen(
             }
 
             serverGroup(
+                title = "Enve Library",
+                subtitle = "${state.forSource(BookSource.ENVE_LIBRARY).size} server(s)",
+                source = BookSource.ENVE_LIBRARY,
+                icon = Icons.Default.AutoStories,
+                iconTint = EmberAccent,
+                state = state,
+                dividerColor = dividerColor,
+                onRefreshConnection = viewModel::refreshConnection,
+                onSetConnectionEnabled = viewModel::setConnectionEnabled,
+                onRemoveConnection = { pendingRemoval = it },
+                onOpenTools = onOpenServerTools,
+            )
+            serverGroup(
                 title = "Audiobookshelf",
                 subtitle = "${state.forSource(BookSource.AUDIOBOOKSHELF).size} server(s)",
                 source = BookSource.AUDIOBOOKSHELF,
@@ -655,6 +668,7 @@ private fun featureLabel(feature: ServerFeature): String = when (feature) {
     ServerFeature.BOOKMARKS -> "Bookmarks"
     ServerFeature.HISTORY -> "History"
     ServerFeature.RECOMMENDATIONS -> "Recommendations"
+    ServerFeature.READING_GOAL -> "Reading goal"
 }
 
 @Composable

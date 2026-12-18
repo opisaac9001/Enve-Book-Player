@@ -27,6 +27,9 @@ interface BookExtrasDao {
     @Query("SELECT * FROM book_extras WHERE cacheKey = :cacheKey")
     suspend fun get(cacheKey: String): BookExtras?
 
+    @Query("SELECT * FROM book_extras WHERE cacheKey IN (:cacheKeys)")
+    suspend fun getByCacheKeys(cacheKeys: List<String>): List<BookExtras>
+
     @Query("DELETE FROM book_extras WHERE cacheKey = :cacheKey")
     suspend fun delete(cacheKey: String)
 

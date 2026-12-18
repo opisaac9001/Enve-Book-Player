@@ -7,7 +7,7 @@ struct StoryAlignScreen: View {
 
     var body: some View {
         if profileSession?.isOwner == false {
-            SettingsScaffold(overline: "Library & content", title: "StoryAlign", subtitle: "Available in the original adult profile") {
+            SettingsScaffold(overline: "Books & metadata", title: "StoryAlign", subtitle: "Available in the original adult profile") {
                 SourcesCard {
                     Text("You can import and read completed read-aloud books in this profile. Create new alignments in the original adult profile.")
                         .font(.hearthBody)
@@ -18,7 +18,7 @@ struct StoryAlignScreen: View {
         } else if StoryAlignMethod.allCases.contains(where: \.isAvailable) {
             StoryAlignHub()
         } else {
-            SettingsScaffold(overline: "Library & content", title: "StoryAlign", subtitle: "Preparation unavailable") {
+            SettingsScaffold(overline: "Books & metadata", title: "StoryAlign", subtitle: "Preparation unavailable") {
                 SourcesCard {
                     Text("This build can play completed read-aloud books. Creating new alignments is not available on this platform and system version.")
                         .font(.hearthBody)
@@ -186,7 +186,7 @@ private struct StoryAlignHub: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
+            overline: "Books & metadata",
             title: "StoryAlign",
             subtitle: "Make read-aloud EPUBs: synced text, audio, and live highlighting."
         ) {

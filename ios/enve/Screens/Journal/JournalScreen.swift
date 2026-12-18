@@ -14,7 +14,7 @@ struct JournalScreen: View {
     @State private var weekReading: TimeInterval = 0
     @State private var streak = 0
     @State private var daily: [String: TimeInterval] = [:]
-    @State private var dailyReading: [String: TimeInterval] = [:]
+    @State private var goalLedger = ReadingGoalLedger()
     @State private var hasHeatmap = false
     @State private var quotes: [JournalQuote] = []
     @State private var finished: [Book] = []
@@ -43,7 +43,7 @@ struct JournalScreen: View {
                     .padding(.horizontal, 24)
 
                     if loaded, session.preferences.readingEnabled {
-                        JournalReadingGoalCard(store: session.readingGoal, dailySeconds: dailyReading)
+                        JournalReadingGoalCard(store: session.readingGoal, ledger: goalLedger)
                             .padding(.horizontal, 24)
                     }
 
@@ -94,8 +94,11 @@ struct JournalScreen: View {
             loaded = true
         }
         .onReceive(Self.refreshSignal) { _ in
-            guard isActive else { return }
-            Task { await load() }
+            if isActive {
+                Task { await load() }
+            } else if session.readingGoal.reminderMinute != nil {
+                Task { await reconcileGoalReminders() }
+            }
         }
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -267,6 +270,26 @@ struct JournalScreen: View {
                 } label: {
                     JournalLinkRow(glyph: "rosette", title: "Achievements", subtitle: "Goals kept, streaks, honors earned")
                 }
+                if session.preferences.readingEnabled {
+                    NavigationLink {
+                        JournalNotebooks(session: session)
+                    } label: {
+                        JournalLinkRow(glyph: "book.pages", title: "Notebooks", subtitle: "Highlights, notes, words and recordings by book")
+                    }
+                    .accessibilityIdentifier("journal-notebooks")
+                    NavigationLink {
+                        VocabularyHubScreen()
+                    } label: {
+                        JournalLinkRow(glyph: "rectangle.on.rectangle.angled", title: "Vocabulary", subtitle: "Review saved words and practice by book")
+                    }
+                    .accessibilityIdentifier("journal-vocabulary")
+                    NavigationLink {
+                        LibraryInsightsScreen(session: session)
+                    } label: {
+                        JournalLinkRow(glyph: "books.vertical.fill", title: "Library insights", subtitle: "Compare writing styles, vocabulary and difficulty")
+                    }
+                    .accessibilityIdentifier("journal-library-insights")
+                }
                 NavigationLink {
                     JournalLibraryStatsScreen()
                 } label: {
@@ -291,13 +314,20 @@ struct JournalScreen: View {
 
         weekListening = JournalStats.weekTotal(listening.dailySeconds)
         weekReading = JournalStats.weekTotal(reading.dailySecondsRead)
-        dailyReading = reading.dailySecondsRead
+        goalLedger = await ReadingGoalLedger.load(session: session)
         daily = listening.dailySeconds.merging(reading.dailySecondsRead, uniquingKeysWith: +)
         streak = JournalStats.streak(daily)
         hasHeatmap = JournalStats.hasActivity(daily, withinDays: JournalHeatmap.weeks * 7)
 
         quotes = await engine.journal.recentQuotes(limit: 5)
         finished = await engine.journal.recentlyFinishedBooks(limit: 6)
+    }
+
+    // Keeps today's reminder from firing after the goal is met while another tab is showing.
+    private func reconcileGoalReminders() async {
+        let store = session.readingGoal
+        let ledger = await ReadingGoalLedger.load(session: session)
+        await store.reconcileReminders(ledger: ledger)
     }
 }
 

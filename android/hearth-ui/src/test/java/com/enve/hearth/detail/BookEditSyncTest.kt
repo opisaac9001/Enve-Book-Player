@@ -24,6 +24,16 @@ class BookEditSyncTest {
     )
 
     @Test
+    fun localResetShowsAcceptedReadingWhileUnsentEditsKeepPrecedence() {
+        val reset = mutation(PendingBookMutationFailure.LOCAL_ONLY).copy(
+            source = "GRIMMORY", kind = PendingBookMutationKind.READ_STATUS, value = "UNREAD",
+        )
+        assertEquals("READING", displayedReadStatus(reset, "reading", false))
+        assertEquals("READ", displayedReadStatus(reset, null, true))
+        assertEquals("UNREAD", displayedReadStatus(reset.copy(failure = null), "reading", false))
+    }
+
+    @Test
     fun unsentEditReadsAsWaitingNotSaved() {
         val status = bookEditSyncStatus(mutation(null), "BookOrbit")
 
@@ -55,6 +65,24 @@ class BookEditSyncTest {
             assertTrue(status.canRetry)
             assertTrue(status.canDiscard)
         }
+    }
+
+    @Test
+    fun localOnlyEditExplainsItselfAndCanOnlyBeDiscarded() {
+        val reason = "Unread on this device only. Grimmory keeps its saved position and status."
+        val status = bookEditSyncStatus(
+            mutation(PendingBookMutationFailure.LOCAL_ONLY).copy(failureReason = reason),
+            "Grimmory",
+        )
+
+        assertFalse(status.isError)
+        assertFalse(status.canRetry)
+        assertTrue(status.canDiscard)
+        assertEquals(reason, status.message)
+        assertEquals(
+            "Saved on this device only. Grimmory was not changed.",
+            bookEditSyncStatus(mutation(PendingBookMutationFailure.LOCAL_ONLY), "Grimmory").message,
+        )
     }
 
     @Test

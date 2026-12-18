@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 import javax.inject.Inject
@@ -125,6 +126,11 @@ class HearthJournalViewModel @Inject constructor(
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), List(HEATMAP_DAYS) { 0f })
 
+    internal val dailyActivity: StateFlow<Map<LocalDate, List<HistorySession>>> = sessions
+        .map { JournalActivityPolicy.dailySessions(it) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     private fun inProgress(b: Book): Boolean =
         !b.isFinished && (b.readProgress in 0.01f..FINISHED_PROGRESS_THRESHOLD || b.currentTime > 0L || (b.epubProgress ?: 0f) in 0.01f..FINISHED_PROGRESS_THRESHOLD)
 
@@ -176,12 +182,8 @@ internal object JournalActivityPolicy {
     ): List<Float> {
         val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
         val firstDay = today.minusDays((HEATMAP_DAYS - 1).toLong())
-        val dailySeconds = sessions
-            .asSequence()
-            .filter { it.activeDurationSeconds > 0L }
-            .map { it to Instant.ofEpochMilli(it.endTimeMs).atZone(zone).toLocalDate() }
-            .filter { (_, day) -> !day.isBefore(firstDay) && !day.isAfter(today) }
-            .groupBy(keySelector = { it.second }, valueTransform = { it.first })
+        val dailySeconds = dailySessions(sessions, nowMs, zone)
+            .filterKeys { it in firstDay..today }
             .mapValues { (_, entries) -> entries.sumOf(HistorySession::activeDurationSeconds) }
         val maximum = dailySeconds.values.maxOrNull()?.coerceAtLeast(1L) ?: 1L
         return List(HEATMAP_DAYS) { index ->
@@ -189,6 +191,14 @@ internal object JournalActivityPolicy {
             (dailySeconds[day] ?: 0L).toFloat() / maximum.toFloat()
         }
     }
+
+    fun dailySessions(
+        sessions: List<HistorySession>,
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Map<LocalDate, List<HistorySession>> = ReadingHistory.validSessions(sessions, nowMs)
+        .sortedByDescending(HistorySession::endTimeMs)
+        .groupBy { ReadingHistory.day(it.endTimeMs, zone) }
 
     private fun streak(sessions: List<HistorySession>, nowMs: Long, zone: ZoneId): Int {
         val activeDays = sessions.asSequence()

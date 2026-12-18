@@ -2,7 +2,10 @@ package com.enve.app.webimport
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -10,12 +13,30 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class WebStoryImportViewModel(application: Application) : AndroidViewModel(application) {
+internal class WebStoryImportViewModel(
+    application: Application,
+    updates: WebStoryUpdateService,
+    queueFile: File,
+) : AndroidViewModel(application) {
 
     private val root = File(application.cacheDir, WORK_DIRECTORY)
-    private val session = WebStoryImportSession(viewModelScope, WebStoryImporter(), File(root, UUID.randomUUID().toString()))
+    private val workDir = File(root, UUID.randomUUID().toString())
+    private val session = WebStoryImportSession(
+        scope = viewModelScope,
+        importer = WebStoryImporter(),
+        workDir = workDir,
+        onFollow = updates::follow,
+    )
+    private val queue = WebStoryQueueSession(
+        scope = viewModelScope,
+        importer = WebStoryImporter(),
+        store = WebStoryQueueStore(queueFile),
+        workDir = File(root, "$QUEUE_DIRECTORY-${UUID.randomUUID()}"),
+        savedKeys = { updates.follows.value.mapNotNullTo(HashSet()) { WebStoryQueue.key(it.sourceUrl) } },
+    )
 
     val state: StateFlow<WebStoryImportUiState> = session.state
+    val queueState: StateFlow<WebStoryQueueState> = queue.state
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -28,16 +49,37 @@ class WebStoryImportViewModel(application: Application) : AndroidViewModel(appli
 
     fun previewCaptured(url: String, html: String) = session.previewCaptured(url, html)
 
-    fun import(scope: WebStoryScope, onImport: suspend (File) -> Unit) = session.import(scope, onImport)
+    fun import(scope: WebStoryScope, follow: Boolean, range: IntRange?, onImport: suspend (File) -> String) =
+        session.import(scope, follow, range, onImport)
 
     fun cancel() = session.cancel()
 
     fun startOver() = session.startOver()
 
-    override fun onCleared() = session.close()
+    fun enqueue(text: String) = queue.add(text)
 
-    private companion object {
-        const val WORK_DIRECTORY = "web-story-import"
-        const val STALE_HOURS = 6L
+    fun startQueue(onImport: suspend (File) -> String) = queue.start(onImport)
+
+    fun pauseQueue() = queue.pause()
+
+    fun retryQueue(onImport: suspend (File) -> String) = queue.retryFailed(onImport)
+
+    fun removeQueued(url: String) = queue.remove(url)
+
+    fun clearFinishedQueue() = queue.clearFinished()
+
+    override fun onCleared() {
+        queue.pause()
+        session.close()
+    }
+
+    companion object {
+        private const val WORK_DIRECTORY = "web-story-import"
+        private const val QUEUE_DIRECTORY = "queue"
+        private const val STALE_HOURS = 6L
+
+        fun factory(application: Application, updates: WebStoryUpdateService, queueFile: File): ViewModelProvider.Factory = viewModelFactory {
+            initializer { WebStoryImportViewModel(application, updates, queueFile) }
+        }
     }
 }

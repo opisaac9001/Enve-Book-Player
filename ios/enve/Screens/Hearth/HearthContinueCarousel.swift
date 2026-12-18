@@ -3,6 +3,7 @@ import SwiftUI
 struct HearthContinueCarousel<MenuItems: View>: View {
     let books: [Book]
     let sourceLabel: (Book) -> String
+    let linkedEdition: (Book) -> Book?
     @ViewBuilder let menu: (Book) -> MenuItems
 
     @Environment(\.hearth) private var hearth
@@ -16,7 +17,7 @@ struct HearthContinueCarousel<MenuItems: View>: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
                         ForEach(books, id: \.stableId) { book in
-                            HearthBookCard(book: book, sourceLabel: sourceLabel(book))
+                            HearthBookCard(book: book, sourceLabel: sourceLabel(book), linkedEdition: linkedEdition(book))
                                 .contextMenu { menu(book) }
                                 .containerRelativeFrame(.horizontal) { width, _ in
                                     books.count > 1 ? width - 72 : width - 48
@@ -72,6 +73,7 @@ struct HearthBookCard: View {
     let book: Book
     let sourceLabel: String
     var prominent = false
+    var linkedEdition: Book?
 
     @Environment(EnveEngine.self) private var engine
     @Environment(\.profileSession) private var capturedSession
@@ -128,18 +130,44 @@ struct HearthBookCard: View {
         prominent && (counterpart != nil || readAloudBook != nil)
     }
 
+    private var transitionID: String { "hearth-card|\(book.stableId)" }
+
+    private var pairsEditions: Bool {
+        !prominent && readingEnabled && linkedEdition != nil && counterpart != nil
+    }
+
+    private var editionPositions: String? {
+        guard prominent || linkedEdition != nil, let counterpart, readingEnabled else { return nil }
+        let other = engine.playback.progressFraction(for: counterpart)
+        let otherPercent = Int((other * 100).rounded())
+        guard otherPercent != percent else { return nil }
+        let ebookPercent = isEbook ? percent : otherPercent
+        let audioPercent = isEbook ? otherPercent : percent
+        return "Ebook \(ebookPercent)% · Audiobook \(audioPercent)%"
+    }
+
     var body: some View {
         NavigationLink {
             BookDetailScreen(book: book)
+                .coverTransitionDestination(transitionID)
         } label: {
             VStack(alignment: .leading, spacing: prominent ? 16 : 12) {
                 percentBar
                 HStack(alignment: .top, spacing: prominent ? 18 : 14) {
-                    CoverTile(book: book, width: coverHeight / book.hearthCoverRatio, badges: false, corner: prominent ? 12 : 8)
+                    CoverTile(book: book, width: coverHeight / book.hearthCoverRatio, badges: false, corner: prominent ? 12 : 8, featured: prominent)
+                        .coverTransitionSource(transitionID, corner: prominent ? 12 : 8)
                     details
                 }
                 positionBar
-                    .padding(.trailing, prominent ? 0 : 56)
+                    .padding(.trailing, prominent ? 0 : (pairsEditions ? 108 : 56))
+                if let editionPositions {
+                    Label(editionPositions, systemImage: "arrow.triangle.branch")
+                        .font(.hearthUI(12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(hearth.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
                 if prominent {
                     heroActions.hidden()
                 }
@@ -156,17 +184,29 @@ struct HearthBookCard: View {
         .overlay(alignment: prominent ? .bottom : .bottomTrailing) {
             if prominent {
                 heroActions.padding(padding)
+            } else if pairsEditions {
+                HStack(spacing: 8) {
+                    if isEbook {
+                        circleButton(systemImage: "book.fill", label: "Read \(book.title)", action: read)
+                        circleButton(systemImage: "play.fill", label: "Listen to \(book.title)", action: listen)
+                    } else {
+                        circleButton(systemImage: "play.fill", label: "Listen to \(book.title)", action: listen)
+                        circleButton(systemImage: "book.fill", label: "Read \(book.title)", action: read)
+                    }
+                }
+                .padding(10)
             } else {
                 playButton.padding(10)
             }
         }
-        .task(id: book.stableId) {
+        .task(id: "\(book.stableId)|\(linkedEdition?.stableId ?? "")") {
+            counterpart = linkedEdition
             tint = await AmbientColorStore.shared.resolve(for: book)
             if isEbook {
                 pageTotal = await ReadingStatsTracker.shared.currentSnapshot().perBook[book.id]?.totalPages
             }
-            if prominent, book.mediaType != .podcast {
-                counterpart = await engine.library.detailSnapshot(for: book, current: nil).counterpart
+            if prominent, linkedEdition == nil, book.mediaType != .podcast {
+                counterpart = await engine.library.linkedCounterpart(for: book)
             }
         }
     }
@@ -347,10 +387,17 @@ struct HearthBookCard: View {
     }
 
     private var playButton: some View {
-        Button {
+        circleButton(
+            systemImage: isEbook ? "book.fill" : "play.fill",
+            label: isEbook ? "Read \(book.title)" : "Listen to \(book.title)"
+        ) {
             engine.playback.play(book)
-        } label: {
-            Image(systemName: isEbook ? "book.fill" : "play.fill")
+        }
+    }
+
+    private func circleButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
                 .font(.hearthUI(16, weight: .bold))
                 .foregroundStyle(HearthPalette.readableForeground(on: tint, dark: hearth.onEmber))
                 .frame(width: 44, height: 44)
@@ -358,7 +405,7 @@ struct HearthBookCard: View {
                 .shadow(color: .black.opacity(0.3), radius: 6, y: 3)
         }
         .buttonStyle(PressableStyle())
-        .accessibilityLabel(isEbook ? "Read \(book.title)" : "Listen to \(book.title)")
+        .accessibilityLabel(label)
     }
 
     private var backdrop: some View {
@@ -383,6 +430,7 @@ struct HearthBookCard: View {
         parts.append("\(percent) percent")
         parts.append(positionReading.label)
         if let chapterTitle { parts.append(chapterTitle) }
+        if let editionPositions { parts.append(editionPositions) }
         return parts.joined(separator: ", ")
     }
 }

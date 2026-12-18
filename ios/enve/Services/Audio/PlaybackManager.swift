@@ -149,6 +149,7 @@ final class PlaybackManager {
     private var playbackGeneration = 0
     private var audioSessionGeneration = 0
     private var isStartPending = false
+    private var rewindPause: (date: Date, interrupted: Bool)?
     private var needsResumeProgressRefresh = false
     private var isRefreshingResumeProgress = false
     private var operations: [UUID: Task<Void, Never>] = [:]
@@ -194,6 +195,7 @@ final class PlaybackManager {
     }
     var currentBook: Book? {
         didSet {
+            if oldValue?.stableId != currentBook?.stableId { rewindPause = nil }
             currentBookSubject.send(currentBook)
             updateNowPlayingInfo()
             stateDidChangeSubject.send(())
@@ -833,7 +835,7 @@ final class PlaybackManager {
 
                     if wasPlaying {
                         AppLogger.player.info("Audio interrupted; pausing playback")
-                        self.pause(userInitiated: false)
+                        self.pause(userInitiated: false, interrupted: true)
                     }
 
                 case .ended:
@@ -1864,6 +1866,17 @@ final class PlaybackManager {
         }
     }
 
+    static func isLocalPlaybackProxy(_ url: URL, provider: (any PlaybackSessionProvider)?, book: Book?, assetID: String?) -> Bool {
+        guard url.host == "127.0.0.1" || url.host == "localhost" || url.host == "::1" || url.host == "[::1]" else { return false }
+        // A library on a loopback tunnel still needs authentication. Local playback proxies do not.
+        guard let library = provider as? EnveLibraryProvider,
+            let book, book.source == .enveLibrary, book.providerId == library.connection.id,
+            let bookID = Int(book.id), let assetID, !assetID.isEmpty, !assetID.contains("/"),
+            library.audiobookAssetURL(bookId: bookID, assetId: assetID) == url
+        else { return true }
+        return false
+    }
+
     private func loadAndPlayTrack(
         _ track: AudioTrackInfo,
         seekTime: TimeInterval = 0,
@@ -1892,19 +1905,19 @@ final class PlaybackManager {
             throw PlaybackError.invalidURL
         }
 
-        let isLocalhost = url.host == "127.0.0.1" || url.host == "localhost"
+        let isLocalProxy = Self.isLocalPlaybackProxy(url, provider: currentProvider, book: currentBook, assetID: track.id)
         let isPodcastDirect = currentBook?.isPodcastEpisode == true && currentProvider == nil
 
-        if !url.isFileURL && !isLocalhost && !isPodcastDirect && currentProvider == nil {
+        if !url.isFileURL && !isLocalProxy && !isPodcastDirect && currentProvider == nil {
             throw PlaybackError.noProvider
         }
 
         debugLog(" [PlaybackManager] Loading track index: \(track.index)")
         debugLog(" [PlaybackManager] Track URL: \(url.redacted)")
-        debugLog(" [PlaybackManager] Is localhost streaming: \(isLocalhost)")
+        debugLog(" [PlaybackManager] Is local proxy: \(isLocalProxy)")
 
         let asset: AVURLAsset
-        if url.isFileURL || isLocalhost || isPodcastDirect {
+        if url.isFileURL || isLocalProxy || isPodcastDirect {
             asset = AVURLAsset(url: url)
         } else {
             let headers = currentProvider?.getStreamingHeaders() ?? [:]
@@ -2242,8 +2255,8 @@ final class PlaybackManager {
             guard !(error is CancellationError),
                 let sessionId,
                 let url = URL(string: track.contentUrl), !url.isFileURL,
-                url.host != "127.0.0.1", url.host != "localhost",
-                let provider = currentProvider, let book = currentBook
+                let provider = currentProvider, let book = currentBook,
+                !Self.isLocalPlaybackProxy(url, provider: provider, book: book, assetID: track.id)
             else { throw error }
             AppLogger.player.warning("Track \(track.index) failed to load; reopening the playback session once")
             // Await the close: a late stop for the old session can tear down the replacement's server-side state.
@@ -2403,6 +2416,7 @@ final class PlaybackManager {
                 )
                 try validatePlaybackSession(sessionId, expectedGeneration: generation)
                 if abs(resolved - position) > 0.25 {
+                    rewindPause = nil
                     seekInCurrentSession(to: resolved)
                 }
             }
@@ -2412,6 +2426,12 @@ final class PlaybackManager {
 
         if duration > 0, currentTime >= duration {
             seek(to: 0)
+        } else if let pause = rewindPause {
+            rewindPause = nil
+            let seconds = profileSession.preferences.loadPreferences().rewindSeconds(
+                after: Date().timeIntervalSince(pause.date), interrupted: pause.interrupted
+            )
+            if seconds > 0 { seekInCurrentSession(to: max(0, currentTime - seconds)) }
         }
 
         announcePlaybackOwnership()
@@ -2455,7 +2475,10 @@ final class PlaybackManager {
         pause(userInitiated: true)
     }
 
-    private func pause(userInitiated: Bool) {
+    private func pause(userInitiated: Bool, interrupted: Bool = false) {
+        if isPlaying, !isOverlayPlaybackActive, currentBook?.mediaType == .audiobook {
+            rewindPause = (.now, interrupted)
+        }
         AppLogger.player.info("pause() called")
         let wasRefreshingResumeProgress = isRefreshingResumeProgress
         isRefreshingResumeProgress = false
@@ -2540,6 +2563,8 @@ final class PlaybackManager {
     }
 
     func stop(invalidatePendingOverlayPreparation: Bool = true) {
+        rewindPause = nil
+        shouldResumeAfterInterruption = false
         AppLogger.player.info("stop() called")
         let wasRefreshingResumeProgress = isRefreshingResumeProgress
         isRefreshingResumeProgress = false
@@ -2656,6 +2681,7 @@ final class PlaybackManager {
     }
 
     private func cancelResumeProgressRefresh() {
+        rewindPause = nil
         needsResumeProgressRefresh = false
         guard isRefreshingResumeProgress else { return }
         isRefreshingResumeProgress = false

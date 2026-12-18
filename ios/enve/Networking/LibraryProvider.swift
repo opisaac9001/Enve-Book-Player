@@ -69,6 +69,7 @@ struct ProviderAudiobookProgress: Sendable {
     let trackIndex: Int?
     let updatedAt: Date?
     let readState: ProviderReadState
+    var isExplicitReset = false
 }
 
 protocol ProviderConnectionHandling: AnyObject {

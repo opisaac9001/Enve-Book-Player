@@ -132,13 +132,13 @@ internal fun BatchCollectionPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add to BookOrbit collection") },
+        title = { Text("Add to collection") },
         text = {
             when {
                 state.isLoading -> Box(Modifier.fillMaxWidth().padding(Hearth.Spacing.XL), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Hearth.palette.ember, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
                 }
-                state.connection == null -> Text("No editable BookOrbit collections are available.")
+                state.connection == null -> Text("No editable collections are available.")
                 else -> Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
                     TextButton(onClick = onCreate) { Text("+ New collection", color = Hearth.palette.ember) }
                     if (state.collections.isEmpty()) {
@@ -192,7 +192,7 @@ internal fun BookOrbitCollectionDialog(
 
     if (!confirmDelete) AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (collection == null) "New BookOrbit collection" else "Edit collection") },
+        title = { Text(if (collection == null) "New collection" else "Edit collection") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
                 if (collection == null && connections.size > 1) {
@@ -247,7 +247,7 @@ internal fun BookOrbitCollectionDialog(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete this collection?") },
-            text = { Text("This permanently deletes \"$name\" from BookOrbit. Books in the collection remain in the library.") },
+            text = { Text("This permanently deletes \"$name\" from the server. Books in the collection remain in the library.") },
             confirmButton = {
                 TextButton(onClick = { confirmDelete = false; onDelete?.invoke() }) {
                     Text("Delete", color = Hearth.palette.statusError)

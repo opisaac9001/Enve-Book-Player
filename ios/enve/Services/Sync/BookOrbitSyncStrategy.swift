@@ -3,8 +3,10 @@ import Logging
 
 @MainActor
 final class BookOrbitSyncStrategy: ProviderSyncStrategy {
-    let id = "bookorbit"
-    let displayName = "BookOrbit"
+    private let providerType: ProviderType
+    private var source: Book.BookSource { providerType == .enveLibrary ? .enveLibrary : .bookOrbit }
+    var id: String { providerType.rawValue }
+    var displayName: String { providerType == .enveLibrary ? "Enve Library" : "BookOrbit" }
 
     private let minimumServerSyncInterval: TimeInterval = 60
     private var lastSyncTime: Date?
@@ -20,11 +22,13 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
     private let lastOpened: LastOpenedBookStore
     private let readerArtifacts: BookOrbitReaderArtifactSync
     private let historySync: ProviderHistorySessionSync
+    private let syncEnabled: @MainActor () -> Bool
     private let isEbookReaderOpen: @MainActor () -> Bool
     // Resolved on demand so registration does not construct the session's progress owner.
     private let progressStore: @MainActor () -> UserProgressStore
 
     init(
+        providerType: ProviderType = .bookOrbit,
         providerConnections: any ProviderConnectionAccessing,
         books: any BookQuerying,
         bookWriter: any BookWriting,
@@ -35,9 +39,11 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         lastOpened: LastOpenedBookStore,
         historySync: ProviderHistorySessionSync,
         readerArtifacts: BookOrbitReaderArtifactSync,
+        syncEnabled: @escaping @MainActor () -> Bool,
         isEbookReaderOpen: @escaping @MainActor () -> Bool,
         progress: @escaping @MainActor () -> UserProgressStore
     ) {
+        self.providerType = providerType
         self.providerConnections = providerConnections
         self.books = books
         self.bookWriter = bookWriter
@@ -48,6 +54,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         self.lastOpened = lastOpened
         self.historySync = historySync
         self.readerArtifacts = readerArtifacts
+        self.syncEnabled = syncEnabled
         self.isEbookReaderOpen = isEbookReaderOpen
         self.progressStore = progress
     }
@@ -59,7 +66,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         }
         lastSyncTime = now
 
-        let connections = providerConnections.activeConnections(of: .bookOrbit)
+        let connections = providerConnections.activeConnections(of: providerType)
         guard !connections.isEmpty else { return .zero }
 
         var pulled = 0
@@ -67,15 +74,14 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         var pushed = 0
 
         for connection in connections {
-            guard let provider = providerConnections.provider(for: connection.id) as? BookOrbitProvider else {
+            guard let provider = providerConnections.provider(for: connection.id) as? LibraryServiceProvider else {
                 continue
             }
             do {
+                if launchOptimized || source == .enveLibrary {
+                    pulled += try await pullContinueSnapshot(providerId: connection.id, through: provider, refresh: force)
+                }
                 if launchOptimized {
-                    pulled += try await pullLegacyContinueSnapshot(
-                        providerId: connection.id,
-                        through: provider
-                    )
                     pushed += await historySync.retryPending(providerId: connection.id)
                     let pendingBooks = await userDataBooks(records: [], providerId: connection.id)
                     for book in pendingBooks {
@@ -86,14 +92,13 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
                     continue
                 }
 
-                let records: [BookOrbitProvider.ActivityRecord]
+                let records: [LibraryServiceProvider.ActivityRecord]
                 do {
                     records = try await provider.fetchActivitySnapshot()
-                } catch BookOrbitProvider.ActivitySnapshotError.unsupported {
-                    pulled += try await pullLegacyContinueSnapshot(
-                        providerId: connection.id,
-                        through: provider
-                    )
+                } catch LibraryServiceProvider.ActivitySnapshotError.unsupported {
+                    if source != .enveLibrary {
+                        pulled += try await pullContinueSnapshot(providerId: connection.id, through: provider, refresh: force)
+                    }
                     pushed += await historySync.retryPending(providerId: connection.id)
                     let books = await userDataBooks(records: [], providerId: connection.id, includeAll: true)
                     for book in books {
@@ -107,7 +112,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
                 let result = await apply(
                     records,
                     providerId: connection.id,
-                    reconcileMissing: true
+                    reconcileMissing: source != .enveLibrary
                 )
                 guard result.didApplySnapshot else { continue }
                 pulled += result.appliedCount
@@ -148,7 +153,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
                     return ProviderSyncResult(pulled: pulled, pushed: pushed, failedBackends: failedBackends, wasCancelled: true)
                 }
                 if !failedBackends.contains(connection.name) { failedBackends.append(connection.name) }
-                AppLogger.sync.error("[BookOrbit] activity sync failed: \(error.localizedDescription)")
+                AppLogger.sync.error("[\(self.displayName)] activity sync failed: \(error.localizedDescription)")
             }
         }
 
@@ -158,23 +163,31 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         return ProviderSyncResult(pulled: pulled, pushed: pushed, failedBackends: failedBackends)
     }
 
-    private func pullLegacyContinueSnapshot(
+    func pullContinueSnapshot(
         providerId: UUID,
-        through provider: BookOrbitProvider
+        through provider: LibraryServiceProvider,
+        refresh: Bool
     ) async throws -> Int {
-        let progress = try await provider.fetchUserMediaProgress(libraryId: "")
-        let uniqueIds = Set(progress.map(\.uniqueId))
+        guard syncEnabled(), provider.connection.type == providerType, provider.connection.id == providerId else { return 0 }
+        let account = ServerMirrorFingerprint.accountKey(for: provider.connection)
+        let snapshot = try await provider.fetchContinueSnapshot(refresh: refresh)
+        let progress = snapshot.progress
+        var uniqueIds = Set(progress.map(\.uniqueId))
+        uniqueIds.formUnion(snapshot.resets.flatMap { $0.candidateIDs(providerId: providerId) })
         let booksById = await books.booksByAnyIds(uniqueIds)
+        guard syncEnabled(), providerConnections.provider(for: providerId) as? LibraryServiceProvider === provider,
+            ServerMirrorFingerprint.accountKey(for: provider.connection) == account
+        else { return 0 }
         let pendingIds = pendingBookIds(providerId: providerId)
         var updates: [(progress: UserMediaProgress, book: Book)] = []
 
         for remote in progress {
-            guard !pendingIds.uniqueIds.contains("\(providerId)_\(BookOrbitProvider.remoteBookID(remote.libraryItemId))"),
+            guard !pendingIds.uniqueIds.contains("\(providerId)_\(LibraryServiceProvider.remoteBookID(remote.libraryItemId))"),
                 let book = booksById[remote.uniqueId],
                 !pendingIds.stableIds.contains(book.stableId),
                 book.providerId == providerId,
                 book.id == remote.libraryItemId,
-                book.source == .bookOrbit,
+                book.source == source,
                 !isActivelyReading(book),
                 !Self.serverProgressIsStale(book: book, serverProgress: remote, serverLocator: remote.epubLocator)
             else {
@@ -183,12 +196,34 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
             updates.append((remote, book))
         }
 
-        await progressStore().applyAuthoritativeServerProgress(updates)
-        return updates.count
+        let active = Set(progress.map(\.uniqueId))
+        var clears: [(progress: UserMediaProgress, book: Book, hideFromContinue: Bool, epubLocator: String?, serverReadStatus: String?)] = []
+        for reset in snapshot.resets {
+            guard !pendingIds.uniqueIds.contains("\(providerId)_\(reset.bookId)"),
+                let book = reset.candidateIDs(providerId: providerId).compactMap({ booksById[$0] })
+                    .first(where: { candidate in
+                        guard reset.matches(candidate, providerId: providerId) else { return false }
+                        guard let live = libraryCache.bookInMemory(uniqueId: candidate.uniqueId) else { return true }
+                        return live.matchesLibraryFiles(of: candidate) && reset.matches(live, providerId: providerId)
+                    }),
+                !active.contains(book.uniqueId), !pendingIds.stableIds.contains(book.stableId), !isActivelyReading(book)
+            else { continue }
+            let cleared = UserMediaProgress(
+                id: "\(providerType.rawValue)-\(book.id)", libraryItemId: book.id, providerId: providerId,
+                episodeId: nil, currentTime: 0, progress: 0, isFinished: false,
+                duration: book.duration ?? 0, lastUpdate: reset.resetAt, ebookProgress: book.mediaType == .ebook ? 0 : nil
+            )
+            clears.append((cleared, book, false, nil, "UNREAD"))
+        }
+        let changes = updates.map { remote, book in
+            (remote, book, book.hideFromContinue, remote.epubLocator ?? book.epubLocator, book.serverReadStatus)
+        }
+        await progressStore().applyAuthoritativeServerActivity(clears + changes)
+        return updates.count + clears.count
     }
 
     private func apply(
-        _ records: [BookOrbitProvider.ActivityRecord],
+        _ records: [LibraryServiceProvider.ActivityRecord],
         providerId: UUID,
         reconcileMissing: Bool
     ) async -> (didApplySnapshot: Bool, appliedCount: Int) {
@@ -208,23 +243,23 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
 
         for record in records {
             let uniqueId = "\(providerId)_\(record.bookId)"
-            guard !pendingIds.uniqueIds.contains("\(providerId)_\(BookOrbitProvider.remoteBookID(record.bookId))"),
+            guard !pendingIds.uniqueIds.contains("\(providerId)_\(LibraryServiceProvider.remoteBookID(record.bookId))"),
                 let book = booksById[uniqueId],
                 !pendingIds.stableIds.contains(book.stableId),
                 book.providerId == providerId,
                 book.id == record.bookId,
-                book.source == .bookOrbit
+                book.source == source
             else {
                 continue
             }
             if isActivelyReading(book) { return (false, 0) }
-            if !pendingRatingIds.contains(BookOrbitProvider.remoteBookID(record.bookId)), book.personalRating != record.rating,
+            if !pendingRatingIds.contains(LibraryServiceProvider.remoteBookID(record.bookId)), book.personalRating != record.rating,
                 let updated = libraryCache.mutateBook(uniqueId: book.uniqueId, { $0.personalRating = record.rating })
             {
                 ratingSnapshots.append(updated)
             }
             guard record.hasProgress else { continue }
-            let update = activityUpdate(record: record, book: book)
+            let update = Self.activityUpdate(record: record, book: book)
             guard !Self.serverProgressIsStale(
                 book: book,
                 serverProgress: update.progress,
@@ -238,20 +273,20 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
 
         if reconcileMissing {
             let localActivityBooks = await books.booksWithProgress(providerId: providerId)
-            let serverBookIds = Set(records.map { BookOrbitProvider.remoteBookID($0.bookId) })
+            let serverBookIds = Set(records.map { LibraryServiceProvider.remoteBookID($0.bookId) })
             let resetDate = Date()
             for book in localActivityBooks
             where
-                book.source == .bookOrbit
-                && !serverBookIds.contains(BookOrbitProvider.remoteBookID(book.id))
-                && !pendingIds.uniqueIds.contains("\(providerId)_\(BookOrbitProvider.remoteBookID(book.id))")
+                book.source == source
+                && !serverBookIds.contains(LibraryServiceProvider.remoteBookID(book.id))
+                && !pendingIds.uniqueIds.contains("\(providerId)_\(LibraryServiceProvider.remoteBookID(book.id))")
                 && !pendingIds.stableIds.contains(book.stableId)
             {
                 if isActivelyReading(book) { return (false, 0) }
                 updates.append(
                     (
                         UserMediaProgress(
-                            id: "bookorbit-\(book.id)",
+                            id: "\(providerType.rawValue)-\(book.id)",
                             libraryItemId: book.id,
                             providerId: providerId,
                             episodeId: nil,
@@ -279,13 +314,13 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
     }
 
     private func userDataBooks(
-        records: [BookOrbitProvider.ActivityRecord],
+        records: [LibraryServiceProvider.ActivityRecord],
         providerId: UUID,
         includeAll: Bool = false
     ) async -> [Book] {
         if includeAll {
             return await books.books(
-                source: Book.BookSource.bookOrbit.rawValue,
+                source: source.rawValue,
                 providerId: providerId
             )
         }
@@ -297,13 +332,13 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         return lookup.values
             .filter {
                 $0.providerId == providerId
-                    && $0.source == .bookOrbit
+                    && $0.source == source
                     && seen.insert($0.stableId).inserted
             }
     }
 
-    private func activityUpdate(
-        record: BookOrbitProvider.ActivityRecord,
+    static func activityUpdate(
+        record: LibraryServiceProvider.ActivityRecord,
         book: Book
     ) -> (
         progress: UserMediaProgress,
@@ -312,7 +347,9 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         epubLocator: String?,
         serverReadStatus: String?
     ) {
-        let isFinished = record.status == .read || record.status == .skimmed
+        let isFinished = record.hasIndependentPosition
+            ? record.progress >= Book.finishedProgressThreshold
+            : record.status == .read || record.status == .skimmed
         let hideFromContinue: Bool
         let fraction: Double
         switch record.status {
@@ -324,13 +361,13 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
             fraction = record.progress
         case .read, .skimmed:
             hideFromContinue = true
-            fraction = 1
+            fraction = record.hasIndependentPosition ? record.progress : 1
         case .unread, .wantToRead:
             hideFromContinue = record.status == .wantToRead
             fraction = 0
         }
 
-        let duration = book.duration ?? 0
+        let duration = record.audioDuration ?? book.duration ?? 0
         let currentTime =
             book.mediaType == .audiobook && duration > 0
             ? duration * fraction
@@ -346,7 +383,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
             : nil
         return (
             UserMediaProgress(
-                id: "bookorbit-\(book.id)",
+                id: "\(book.source.rawValue)-\(book.id)",
                 libraryItemId: book.id,
                 providerId: book.providerId,
                 episodeId: nil,
@@ -390,10 +427,13 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
         isExplicitReset: Bool = false
     ) -> Bool {
         if isExplicitReset { return serverProgress.lastUpdate < book.lastUpdate }
+        if book.source == .enveLibrary { return serverProgress.lastUpdate < book.lastUpdate }
         if book.mediaType == .ebook,
             EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: book.epubLocator)) != nil,
             EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: serverLocator)) == nil,
-            ((EpubCFI.jsonObject(serverLocator ?? "")?["locations"] as? [String: Any])?["enveSpineIndex"] as? Int) == nil
+            ((EpubCFI.jsonObject(serverLocator ?? "")?["locations"] as? [String: Any])?["enveSpineIndex"] as? Int) == nil,
+            // A restorable Readium server locator must not lose to a legacy local CFI.
+            !EpubLocationBridge.canRestoreDirectly(serverLocator)
         {
             return true
         }
@@ -412,7 +452,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
     private func pendingBookIds(providerId: UUID) -> (uniqueIds: Set<String>, stableIds: Set<String>) {
         let stableIds = Set(
             pendingSync.entries.values
-                .filter { $0.source == .bookOrbit }
+                .filter { $0.source == source }
                 .map(\.stableId)
         )
         let editedStatusIds = pendingEditBookIds(.readStatus, providerId: providerId)
@@ -421,7 +461,7 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
 
     /// Queued rating and status edits overlay the server snapshot until the server acknowledges them.
     private func pendingEditBookIds(_ kind: PendingBookEditKind, providerId: UUID) -> Set<String> {
-        (providerConnections.provider(for: providerId) as? BookOrbitProvider)?.pendingEditBookIds(kind) ?? []
+        (providerConnections.provider(for: providerId) as? LibraryServiceProvider)?.pendingEditBookIds(kind) ?? []
     }
 
     private func isActivelyReading(_ book: Book) -> Bool {

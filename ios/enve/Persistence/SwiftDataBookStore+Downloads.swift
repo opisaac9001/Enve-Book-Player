@@ -45,26 +45,20 @@ extension SwiftDataBookStore {
 
     func downloadedEbooks(limit: Int) async -> [Book] {
         guard limit > 0 else { return [] }
-        let worker = await makeBackgroundWorker()
-        do {
-            let pageSize = 200
-            let availability = await ebookImporter.offlineAvailability()
-            var cursor: Worker.DownloadedEbookCursor?
-            var books: [Book] = []
-            repeat {
-                try Task.checkCancellation()
-                let page = try await worker.fetchDownloadedEbookCandidates(after: cursor, limit: pageSize)
-                let offline = await availability.existingBooks(in: page.books)
-                books.append(contentsOf: offline.prefix(limit - books.count))
-                cursor = page.next
-            } while books.count < limit && cursor != nil
-            return books
-        } catch is CancellationError {
-            return []
-        } catch {
-            AppLogger.general.error("BookStore.downloadedEbooks failed: \(error)")
-            return []
-        }
+        let availability = await ebookImporter.offlineAvailability()
+        var cursor: DownloadedEbookCursor?
+        var books: [Book] = []
+        repeat {
+            guard !Task.isCancelled else { return [] }
+            let page: (books: [Book], next: DownloadedEbookCursor?) =
+                await readInBackground("downloadedEbooks", fallback: (books: [], next: nil)) { [cursor] context in
+                    try Self.fetchDownloadedEbookCandidates(in: context, after: cursor, limit: 200)
+                }
+            let offline = await availability.existingBooks(in: page.books)
+            books.append(contentsOf: offline.prefix(limit - books.count))
+            cursor = page.next
+        } while books.count < limit && cursor != nil
+        return Task.isCancelled ? [] : books
     }
 
     func registerDownloadIfMissing(_ book: Book) async throws {
@@ -163,9 +157,13 @@ extension SwiftDataBookStore.Worker {
         }
     }
 
-    typealias DownloadedEbookCursor = (lastUpdate: Date, uniqueId: String)
+}
 
-    func fetchDownloadedEbookCandidates(
+extension SwiftDataBookStore {
+    private typealias DownloadedEbookCursor = (lastUpdate: Date, uniqueId: String)
+
+    nonisolated private static func fetchDownloadedEbookCandidates(
+        in context: ModelContext,
         after cursor: DownloadedEbookCursor?,
         limit: Int
     ) throws -> (books: [Book], next: DownloadedEbookCursor?) {
@@ -204,14 +202,16 @@ extension SwiftDataBookStore.Worker {
         }
         descriptor.fetchLimit = limit
         return try autoreleasepool {
-            let records = try modelContext.fetch(descriptor)
+            let records = try context.fetch(descriptor)
             let next = records.count == limit
                 ? records.last.map { (lastUpdate: $0.lastUpdate, uniqueId: $0.uniqueId) }
                 : nil
             return (records.compactMap { $0.toBook() }, next)
         }
     }
+}
 
+extension SwiftDataBookStore.Worker {
     func registerDownloadIfMissing(_ book: Book) throws {
         let uid = book.uniqueId
         var descriptor = FetchDescriptor<BookRecord>(predicate: #Predicate { $0.uniqueId == uid })

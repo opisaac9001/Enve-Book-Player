@@ -32,6 +32,13 @@ import com.enve.bookorbit.dto.BookOrbitCollectionDto
 import com.enve.bookorbit.dto.BookOrbitCollectionOrderRequest
 import com.enve.bookorbit.dto.BookOrbitCollectionRequest
 import com.enve.bookorbit.dto.BookOrbitCurrentlyReadingWidgetDto
+import com.enve.bookorbit.dto.EnveAudioBookmark
+import com.enve.bookorbit.dto.EnveAudioBookmarkRequest
+import com.enve.bookorbit.dto.EnveBookmarkEdit
+import com.enve.bookorbit.dto.EnveHearthDto
+import com.enve.bookorbit.dto.EnveReadingProgressList
+import com.enve.bookorbit.dto.EnveReadingProgressRequest
+import com.enve.bookorbit.dto.EnveReadingProgressResponse
 import com.enve.bookorbit.dto.BookOrbitDailyReadingDto
 import com.enve.bookorbit.dto.BookOrbitDiversityScoreWidgetDto
 import com.enve.bookorbit.dto.BookOrbitEbookProgressRequest
@@ -144,6 +151,15 @@ interface BookOrbitApi {
         @Body request: BookOrbitRatingRequest,
     ): Response<BookOrbitBookDetailDto>
 
+    @PATCH("api/v1/books/{bookId}/personal-rating")
+    suspend fun updatePersonalRating(
+        @Path("bookId") bookId: Int,
+        @Body request: BookOrbitRatingRequest,
+    ): Response<BookOrbitBookDetailDto>
+
+    @GET("api/v1/enve/hearth")
+    suspend fun hearth(): Response<EnveHearthDto>
+
     @GET("api/v1/dashboard/widgets/currently-reading")
     suspend fun currentlyReading(): Response<BookOrbitCurrentlyReadingWidgetDto>
 
@@ -157,7 +173,19 @@ interface BookOrbitApi {
     suspend fun updateAudiobookPlaybackState(
         @Path("bookId") bookId: Int,
         @Body request: BookOrbitAudiobookPlaybackStateRequest,
+    ): Response<BookOrbitAudiobookPlaybackStateDto>
+
+    @PUT("api/v1/audiobooks/{bookId}/playback-state")
+    suspend fun updateLegacyAudiobookPlaybackState(
+        @Path("bookId") bookId: Int,
+        @Body request: BookOrbitAudiobookPlaybackStateRequest,
     ): Response<Unit>
+
+    @GET("api/v1/reading-progress")
+    suspend fun readingProgress(@Query("fileId") fileId: Int): Response<EnveReadingProgressList>
+
+    @PUT("api/v1/reading-progress")
+    suspend fun saveReadingProgress(@Body request: EnveReadingProgressRequest): Response<EnveReadingProgressResponse>
 
     @GET("api/v1/books/files/{fileId}/progress")
     suspend fun ebookProgress(@Path("fileId") fileId: Int): Response<BookOrbitFileProgressDto>
@@ -175,7 +203,10 @@ interface BookOrbitApi {
     ): Response<Unit>
 
     @GET("api/v1/books/{bookId}/annotations")
-    suspend fun annotations(@Path("bookId") bookId: Int): Response<List<BookOrbitAnnotationDto>>
+    suspend fun annotations(
+        @Path("bookId") bookId: Int,
+        @Query("readerFileId") readerFileId: Int? = null,
+    ): Response<List<BookOrbitAnnotationDto>>
 
     @POST("api/v1/books/{bookId}/annotations")
     suspend fun createAnnotation(
@@ -197,7 +228,39 @@ interface BookOrbitApi {
     ): Response<Unit>
 
     @GET("api/v1/books/{bookId}/bookmarks")
-    suspend fun bookmarks(@Path("bookId") bookId: Int): Response<List<BookOrbitBookmarkDto>>
+    suspend fun bookmarks(
+        @Path("bookId") bookId: Int,
+        @Query("readerFileId") readerFileId: Int? = null,
+    ): Response<List<BookOrbitBookmarkDto>>
+
+    @PATCH("api/v1/books/{bookId}/bookmarks/{bookmarkId}")
+    suspend fun editBookmark(
+        @Path("bookId") bookId: Int,
+        @Path("bookmarkId") bookmarkId: Int,
+        @Body request: EnveBookmarkEdit,
+    ): Response<BookOrbitBookmarkDto>
+
+    @GET("api/v1/audiobooks/{bookId}/bookmarks")
+    suspend fun audioBookmarks(@Path("bookId") bookId: Int): Response<List<EnveAudioBookmark>>
+
+    @POST("api/v1/audiobooks/{bookId}/bookmarks")
+    suspend fun createAudioBookmark(
+        @Path("bookId") bookId: Int,
+        @Body request: EnveAudioBookmarkRequest,
+    ): Response<EnveAudioBookmark>
+
+    @PATCH("api/v1/audiobooks/{bookId}/bookmarks/{bookmarkId}")
+    suspend fun editAudioBookmark(
+        @Path("bookId") bookId: Int,
+        @Path("bookmarkId") bookmarkId: String,
+        @Body request: EnveBookmarkEdit,
+    ): Response<EnveAudioBookmark>
+
+    @retrofit2.http.DELETE("api/v1/audiobooks/{bookId}/bookmarks/{bookmarkId}")
+    suspend fun deleteAudioBookmark(
+        @Path("bookId") bookId: Int,
+        @Path("bookmarkId") bookmarkId: String,
+    ): Response<Unit>
 
     @POST("api/v1/books/{bookId}/bookmarks")
     suspend fun createBookmark(

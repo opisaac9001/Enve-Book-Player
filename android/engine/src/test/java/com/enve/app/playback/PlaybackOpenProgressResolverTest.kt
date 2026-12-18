@@ -56,6 +56,15 @@ class PlaybackOpenProgressResolverTest {
                 if (firstRead) { firstRead = false; afterFirstCacheRead() }
                 read
             }
+            "resolveEnveAudioConflict" -> {
+                val snapshot = values[2] as SyncSnapshot
+                assertEquals(null, values[1])
+                assertTrue(snapshot.isReset)
+                if (stored == values[0] && dirty == null) {
+                    stored = stored.copy(readProgress = 0f, currentTime = 0L, lastReadTime = requireNotNull(snapshot.updatedAt))
+                    true
+                } else false
+            }
             "updateAudiobookProgressIfUnchanged" -> {
                 remoteWrites++
                 val expected = values[0] as CachedBook
@@ -113,6 +122,27 @@ class PlaybackOpenProgressResolverTest {
         pull = { remote() }
         assertEquals(250L, resolver.resolveStartSeconds(book, hasLocalAudio = true))
         assertEquals(250L, stored.currentTime)
+    }
+
+    @Test
+    fun datedNativeResetUsesServerTimeAndYieldsToPlaybackQueuedDuringThePull() = runBlocking {
+        val native = book.copy(source = BookSource.ENVE_LIBRARY, hasEbook = true, epubProgress = .42f)
+        val cleared = SyncCoordinator.OpenSyncResult.Apply(
+            SyncSnapshot(0f, positionMs = 0L, source = native.source.displayName, updatedAt = 3000L, isReset = true), true,
+        )
+        stored = native.toCachedBook()
+        pull = { cleared }
+        assertEquals(0L, resolver.resolveStartSeconds(native, hasLocalAudio = true))
+        assertEquals(3000L, stored.lastReadTime)
+        assertEquals(.42f, requireNotNull(stored.epubProgress), 0f)
+        stored = native.toCachedBook()
+        pull = {
+            dirty = PendingProgressPush(native.id, native.source.name, "one", "AUDIOBOOK", .12f, false, 4000L)
+            cleared
+        }
+        assertEquals(120L, resolver.resolveStartSeconds(native))
+        assertEquals(1000L, stored.lastReadTime)
+        assertEquals(0, remoteWrites)
     }
 
     @Test

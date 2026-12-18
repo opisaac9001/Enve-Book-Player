@@ -83,6 +83,7 @@ private val BookSource.requiresConfiguredServer: Boolean
         BookSource.EMBY,
         BookSource.KOMGA,
         BookSource.KAVITA,
+        BookSource.ENVE_LIBRARY,
         BookSource.BOOKORBIT,
         BookSource.SILO,
         BookSource.OPDS,
@@ -96,34 +97,8 @@ private val BookSource.requiresConfiguredServer: Boolean
 
 private val GRIMMORY_EBOOK_PROGRESS_TYPES = setOf("EPUB", "PDF", "CBX", "FB2", "MOBI", "AZW3")
 
-internal suspend fun GrimmoryApi.resetEbookReadStatus(
-    book: Book,
-    isCurrent: suspend () -> Boolean,
-): Result<Unit> = runSuspendCatching {
-    if (!isCurrent()) return@runSuspendCatching
-    val bookId = book.id.grimmoryServerBookId().toLong()
-    val detail = getBook(bookId.toString(), withDescription = false)
-    if (!detail.isSuccessful) throw retrofit2.HttpException(detail)
-    val fileId = detail.body()?.toBookDetailDto()
-        ?.progressFile(locator = null, preferredType = book.primaryFileType)?.id?.toLongOrNull()
-        ?: throw UnsupportedOperationException("Grimmory could not identify the ebook file")
-    if (!isCurrent()) return@runSuspendCatching
-    val progress = postBookProgress(GrimmoryProgressRequest(bookId, GrimmoryFileProgressDto(fileId, progressPercent = 0.0)))
-    if (!progress.isSuccessful) throw retrofit2.HttpException(progress)
-    if (!isCurrent()) return@runSuspendCatching
-    val koreader = resetKoreaderProgress(listOf(bookId))
-    if (!koreader.isSuccessful) throw retrofit2.HttpException(koreader)
-    if (!isCurrent()) return@runSuspendCatching
-    val status = updateReadStatus(ReadStatusUpdateRequest(bookIds = listOf(bookId), status = "UNREAD"))
-    if (!status.isSuccessful) throw retrofit2.HttpException(status)
-}
-
-private fun BookDetailDto.progressFile(locator: String?, preferredType: String? = null): BookFileDto? {
+private fun BookDetailDto.progressFile(locator: String?): BookFileDto? {
     val candidates = (listOfNotNull(primaryFile) + files.orEmpty()).distinctBy { it.id }
-    val format = normalizeGrimmoryProgressType(preferredType)
-    if (format in GRIMMORY_EBOOK_PROGRESS_TYPES) {
-        return candidates.firstOrNull { it.resolvedProgressType() == format }
-    }
     val expectedType = when {
         Regex("""\"page\"\s*:\s*\d+""").containsMatchIn(locator.orEmpty()) -> "PDF"
         Regex("""^(cbz|cbx|cbr)-page:""", RegexOption.IGNORE_CASE).containsMatchIn(locator.orEmpty()) -> "CBX"
@@ -740,7 +715,7 @@ class GrimmoryRepository @Inject constructor(
                     if (!response.isSuccessful) {
                         return Result.failure(Exception("Failed to fetch libraries (HTTP ${response.code()})"))
                     }
-                    val dto = response.body().orEmpty()
+                    val dto = api.withLibraryBookCounts(response.body().orEmpty())
                     saveLibrariesToDisk(source, serverUrl, dto)
                     dto.map { it.toLibrary() }
                 }
@@ -1647,7 +1622,8 @@ class GrimmoryRepository @Inject constructor(
             val body = response.body() ?: return Result.success(null)
             val snapshot = grimmoryAudiobookProgressSnapshot(
                 body = body,
-                updatedAtMs = parseIsoToEpochMs(body.audiobookProgress?.updatedAt),
+                updatedAtMs = parseIsoToEpochMs(body.audiobookProgress?.updatedAt)
+                    ?.coerceAtMost(System.currentTimeMillis()),
             ) ?: return Result.success(null)
             val ab = body.audiobookProgress
             val trackStarts = if ((ab?.trackIndex ?: 0) > 0) {
@@ -1708,7 +1684,7 @@ class GrimmoryRepository @Inject constructor(
             val info = resolveAudiobookInfo(book.id)
             val bookFileId = info?.bookFileId?.toLongOrNull()?.takeIf { it > 0 }
             if (bookFileId == null) {
-                Log.w("GrimmoryRepository", "No bookFileId for '${book.title}' - skipping audiobook position push")
+                Log.w("GrimmoryRepository", "Missing file ID for audiobook progress sync")
                 return Result.success(Unit)
             }
 

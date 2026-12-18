@@ -13,6 +13,7 @@ enum class ServerFeature {
     BOOKMARKS,
     HISTORY,
     RECOMMENDATIONS,
+    READING_GOAL,
 }
 
 data class ServerToolsTarget(
@@ -34,6 +35,14 @@ data class ServerStat(
 data class ServerStatGroup(
     val title: String,
     val stats: List<ServerStat>,
+)
+
+data class ServerReadingGoal(
+    val year: Int,
+    val goalBooks: Int?,
+    val completedBooks: Int,
+    val accountId: Int,
+    val yearlyGoals: Map<String, Int>,
 )
 
 data class ServerAchievement(
@@ -82,6 +91,11 @@ interface ServerToolsFacade {
     val targets: Flow<List<ServerToolsTarget>>
 
     suspend fun stats(connectionId: String): List<ServerStatGroup>
+
+    suspend fun readingGoal(connectionId: String): ServerReadingGoal? = null
+
+    suspend fun saveReadingGoal(connectionId: String, goal: ServerReadingGoal, target: Int?): Boolean =
+        throw ServerFeatureUnsupportedException()
 
     suspend fun achievements(connectionId: String): ServerAchievementSummary?
 

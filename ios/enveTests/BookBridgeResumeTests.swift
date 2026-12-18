@@ -162,6 +162,61 @@ struct BookBridgeResumeTests {
         await session.retire()
     }
 
+    @Test(arguments: [-792.0, 0.0, 792.0])
+    func libraryFormatSwitchKeepsEachPositionAndTimestamp(audioOffset: TimeInterval) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let session = fixture.session
+        let providerID = UUID()
+        let textDate = Date(timeIntervalSince1970: 1_767_268_800.316)
+        let audioDate = textDate.addingTimeInterval(audioOffset)
+        let locator = try #require(EpubLocationBridge.readiumLocator(
+            href: nil, epubCFI: "epubcfi(/6/4!/4/2:1)", fraction: 0.42, sourceEngine: .foliate
+        ))
+        let asset = session.storage.documentsDirectory.appendingPathComponent("winter.epub")
+        try FileManager.default.createDirectory(at: session.storage.documentsDirectory, withIntermediateDirectories: true)
+        try Data().write(to: asset)
+        var audio = Book(id: "41", title: "Winter Atlas", duration: 18, source: .enveLibrary,
+            hasAlternateFormat: true, currentTime: 10, lastUpdate: audioDate, providerId: providerID)
+        let text = Book(id: "41_ebook_412", title: "Winter Atlas", source: .enveLibrary,
+            audioFileIno: "412", mediaType: .ebook, ebookFormat: "epub", epubLocator: locator,
+            ebookProgress: 0.42, ebookFileURL: asset, linkedAudiobookStableId: audio.stableId,
+            hasAlternateFormat: true, lastUpdate: textDate, providerId: providerID)
+        audio.linkedAudiobookStableId = text.stableId
+        await session.bookStore.upsertBooks([audio, text])
+        session.appState.hotCache.insert(audio)
+        session.appState.hotCache.insert(text)
+        session.bookProgress.saveProgress(for: audio, progress: 10, duration: 18, at: audioDate)
+
+        var presented: Book?
+        let coordinator = ReaderOpenCoordinator(appState: session.appState, downloads: session.downloads,
+            linkedProgress: session.linkedProgress, present: { presented = $0 }, profileSession: session,
+            pullRemoteProgress: { _ in })
+        coordinator.open(text)
+        for _ in 0..<300 where presented == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(presented?.canonicalEbookProgress == 0.42)
+        #expect(presented?.epubLocator == locator)
+        #expect(presented?.lastUpdate == textDate)
+        await session.linkedProgress.reconcilePair(for: audio)
+        let later = max(audioDate, textDate).addingTimeInterval(5)
+        await session.linkedProgress.recordEbookProgress(
+            book: text, progression: 0.2, observedAt: later, authoritative: true
+        )
+        await session.linkedProgress.recordAudiobookProgress(
+            book: audio, currentTime: 14, isFinished: false, observedAt: later, authoritative: true
+        )
+        let untouchedText = try #require(await session.bookStore.book(uniqueId: text.uniqueId))
+        let untouchedAudio = try #require(await session.bookStore.book(uniqueId: audio.uniqueId))
+        #expect(untouchedText.ebookProgress == 0.42)
+        #expect(untouchedText.epubLocator == locator)
+        #expect(untouchedText.lastUpdate == textDate)
+        #expect(untouchedAudio.currentTime == 10)
+        #expect(untouchedAudio.lastUpdate == audioDate)
+        #expect(session.bookProgress.loadProgress(for: audio)?.progress == 10)
+        #expect(session.pendingSync.entries.isEmpty)
+        await session.retire()
+    }
+
     private func progress(_ percentage: Double, location: String, timestamp: Double?) throws -> KOReaderProgress {
         var object: [String: Any] = ["document": String(repeating: "a", count: 32),
             "progress": location, "percentage": percentage, "device": "abs-kosync-bridge", "device_id": "bridge"]

@@ -168,12 +168,12 @@ final class PodcastsEngine {
                         shows.append(contentsOf: try await provider.fetchPodcasts(libraryId: library.id))
                     } catch {
                         sawFailure = true
-                        AppLogger.general.error("Failed to fetch podcasts from library \(library.name): \(error)")
+                        AppLogger.general.error("Podcast fetch failed: \(type(of: error))")
                     }
                 }
             } catch {
                 sawFailure = true
-                AppLogger.general.error("Failed to fetch libraries from \(connection.name): \(error)")
+                AppLogger.general.error("Library fetch failed: \(type(of: error))")
             }
         }
 

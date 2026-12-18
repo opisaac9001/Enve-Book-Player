@@ -159,7 +159,7 @@ public actor ListeningStatsTracker {
     public func currentSnapshot() async -> ListeningStatsSnapshot {
         await ensureLoaded()
         var merged = snapshot
-        let remoteSessions = await historyStore.loadListeningSessions().filter { $0.source == .bookOrbit }
+        let remoteSessions = await historyStore.loadListeningSessions().filter { $0.source == .enveLibrary || $0.source == .bookOrbit }
         let remotelyCompleted = Set(
             remoteSessions.compactMap { session in
                 session.endProgress.map { $0 >= Book.finishedProgressThreshold ? session.bookId : nil } ?? nil

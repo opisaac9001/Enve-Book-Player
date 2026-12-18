@@ -3,6 +3,7 @@ package com.enve.app.playback
 import com.enve.audiobookshelf.AudiobookshelfRepository
 import com.enve.audiobookshelf.listening.AbsSessionDelivery
 import com.enve.bookorbit.sync.BookOrbitHistorySessionSync
+import com.enve.core.data.history.EnveHistorySync
 import com.enve.silo.SiloRepository
 import com.enve.app.data.history.HistorySessionStore
 import com.enve.app.data.history.AbsCrossProviderHistorySync
@@ -71,6 +72,7 @@ class PlayerSessionService @Inject constructor(
     private val grimmorySessions: GrimmoryReadingSessionUploader,
     private val audiobookshelfRepository: AudiobookshelfRepository,
     private val bookOrbitHistorySync: BookOrbitHistorySessionSync,
+    private val enveHistorySync: EnveHistorySync,
     private val siloRepository: SiloRepository,
     private val history: HistorySessionStore,
     private val crossProviderHistory: AbsCrossProviderHistorySync,
@@ -359,6 +361,9 @@ class PlayerSessionService @Inject constructor(
         val startInstant = Instant.ofEpochMilli(session.startedAtMs)
         val endInstant = Instant.ofEpochMilli(endAtMs)
         when (session.book.source) {
+            BookSource.ENVE_LIBRARY -> withConnection(session.book) {
+                historySession?.let { enveHistorySync.submit(session.book, it) }
+            }
             BookSource.BOOKORBIT -> {
                 withConnection(session.book) {
                     historySession?.let { bookOrbitHistorySync.submit(session.book, it) }

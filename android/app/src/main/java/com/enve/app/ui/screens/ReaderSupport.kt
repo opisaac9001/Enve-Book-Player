@@ -1,6 +1,9 @@
 package com.enve.app.ui.screens
 
 import com.enve.core.data.local.PreferencesManager
+import com.enve.core.data.local.readerPercentage
+import com.enve.core.data.local.readerUpdatedAt
+import com.enve.core.data.model.BookSource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -175,6 +178,29 @@ internal fun parseSavedPage(locator: String?, format: ReaderFormat): Int {
     }.coerceAtLeast(0)
 }
 
+internal fun libraryReaderPage(
+    format: ReaderFormat,
+    pageCount: Int,
+    cached: com.enve.core.data.local.CachedBook?,
+    argsLocator: String?,
+    server: com.enve.core.data.sync.SyncSnapshot?,
+): Int {
+    fun exactPage(locator: String?): Int? = locator
+        ?.takeIf { it.contains("\"page\"") || it.startsWith("cb") }
+        ?.let { parseSavedPage(it, format) }
+        ?.takeIf { it in 0 until pageCount }
+
+    val local = exactPage(cached?.epubLocator) ?: exactPage(argsLocator)
+    val remote = exactPage(server?.locatorJson)
+    val localAt = cached?.readerUpdatedAt ?: 0L
+    val remoteAt = server?.updatedAt ?: 0L
+    if (server?.isReset == true && remoteAt > 0L && remoteAt >= localAt) return 0
+    if (remote != null && (remoteAt > localAt || local == null && localAt == 0L)) return remote
+    if (local != null) return local
+    val progress = if (remoteAt > localAt || cached == null) server?.percentage else cached.readerPercentage
+    return pageIndexFromProgress(progress, pageCount)
+}
+
 internal fun pageIndexFromProgress(progress: Float?, pageCount: Int): Int {
     val pages = pageCount.coerceAtLeast(1)
     val fraction = progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: return 0
@@ -184,8 +210,11 @@ internal fun pageIndexFromProgress(progress: Float?, pageCount: Int): Int {
         .coerceIn(1, pages) - 1
 }
 
-internal fun buildPageLocator(format: ReaderFormat, pageIndex: Int): String? {
+internal fun buildPageLocator(format: ReaderFormat, pageIndex: Int, source: BookSource? = null): String? {
     val pageNumber = pageIndex.coerceAtLeast(0) + 1
+    if (source == BookSource.ENVE_LIBRARY && format in setOf(ReaderFormat.PDF, ReaderFormat.CBZ, ReaderFormat.CBX, ReaderFormat.CBR)) {
+        return """{"page":$pageNumber,"observedAt":${System.currentTimeMillis()}}"""
+    }
     return when (format) {
         ReaderFormat.PDF -> "{\"page\":$pageNumber}"
         ReaderFormat.CBZ -> "cbz-page:$pageNumber"

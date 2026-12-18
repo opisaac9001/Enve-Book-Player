@@ -5,6 +5,7 @@ import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.Chapter
 import com.enve.core.data.model.Library
 import com.enve.core.data.model.PodcastShow
+import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.model.ReaderAnnotation
 import com.enve.core.data.sync.AnnotationsPushResult
 import com.enve.core.data.sync.SyncCapability
@@ -181,6 +182,8 @@ interface ProviderAdapter {
         Result.failure(UnsupportedOperationException("${source.displayName} library metadata refresh is not supported"))
 
     fun invalidateCaches()
+
+    suspend fun revokeSession(connection: ProviderConnection) = Unit
 
     suspend fun validateConnection(): Result<Boolean> = getLibraries().map { true }
 

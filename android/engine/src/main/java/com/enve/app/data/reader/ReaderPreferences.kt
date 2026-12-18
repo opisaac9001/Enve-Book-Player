@@ -1,10 +1,13 @@
 ﻿package com.enve.app.data.reader
 
 import com.enve.core.reader.ReadAloudHighlightStyle
+import kotlinx.serialization.Serializable
 import org.readium.r2.navigator.epub.EpubPreferences
+import org.readium.r2.navigator.preferences.Color
 import org.readium.r2.navigator.preferences.ColumnCount
 import org.readium.r2.navigator.preferences.FontFamily
 import org.readium.r2.navigator.preferences.TextAlign
+import org.readium.r2.navigator.preferences.Theme
 import org.readium.r2.shared.ExperimentalReadiumApi
 
 enum class ReaderTheme { LIGHT, SEPIA, DARK, OLED }
@@ -58,6 +61,7 @@ enum class ReaderProgressDisplay(val label: String) {
 }
 
 @OptIn(ExperimentalReadiumApi::class)
+@Serializable
 data class ReaderPreferences(
     val theme:            ReaderTheme   = ReaderTheme.DARK,
     val font:             ReaderFont    = ReaderFont.SERIF,
@@ -102,6 +106,7 @@ data class ReaderPreferences(
     val edgeBrightnessSwipe: Boolean = true,
 
     val bionicReading:    Boolean = false,
+    val studio:           ReaderStudioSettings = ReaderStudioSettings(),
 ) {
 
     val backgroundColor: Int get() = when (theme) {
@@ -124,10 +129,12 @@ data class ReaderPreferences(
     val accentColor: Int get() = 0xFFBB86FC.toInt()
 
     fun toEpubPreferences(einkBoldText: Boolean = false, einkActive: Boolean = false): EpubPreferences {
-        val readiumTheme = when (theme) {
-            ReaderTheme.LIGHT -> org.readium.r2.navigator.preferences.Theme.LIGHT
-            ReaderTheme.SEPIA -> org.readium.r2.navigator.preferences.Theme.SEPIA
-            ReaderTheme.DARK, ReaderTheme.OLED -> org.readium.r2.navigator.preferences.Theme.DARK
+        val customTheme = studio.customTheme
+        val readiumTheme = when {
+            customTheme != null -> if (customTheme.isDark) Theme.DARK else Theme.LIGHT
+            theme == ReaderTheme.LIGHT -> Theme.LIGHT
+            theme == ReaderTheme.SEPIA -> Theme.SEPIA
+            else -> Theme.DARK
         }
         val ff = customFontName?.let { FontFamily(it) } ?: when (font) {
             ReaderFont.SERIF      -> FontFamily.SERIF
@@ -141,6 +148,8 @@ data class ReaderPreferences(
         }
         return EpubPreferences(
             theme           = readiumTheme,
+            backgroundColor = customTheme?.let { Color(it.background or OPAQUE) },
+            textColor       = customTheme?.let { Color(it.text or OPAQUE) },
             fontFamily      = ff,
             fontSize        = fontSize.toDouble(),
             lineHeight      = lineHeight.toDouble(),
@@ -159,3 +168,5 @@ data class ReaderPreferences(
         )
     }
 }
+
+private val OPAQUE = 0xFF000000.toInt()

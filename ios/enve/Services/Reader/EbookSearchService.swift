@@ -12,6 +12,7 @@ struct EbookSearchResult: Identifiable, Equatable {
     let chapterTitle: String?
     let contextBefore: String
     let contextAfter: String
+    let place: ReaderSearchPlace?
 
     init(
         text: String,
@@ -19,7 +20,8 @@ struct EbookSearchResult: Identifiable, Equatable {
         locatorJSON: String? = nil,
         chapterTitle: String?,
         contextBefore: String,
-        contextAfter: String
+        contextAfter: String,
+        place: ReaderSearchPlace? = nil
     ) {
         self.text = text
         self.locator = locator
@@ -27,6 +29,7 @@ struct EbookSearchResult: Identifiable, Equatable {
         self.chapterTitle = chapterTitle
         self.contextBefore = Self.snippetLead(contextBefore)
         self.contextAfter = Self.collapsingWhitespace(contextAfter)
+        self.place = place
     }
 
     // A result row shows three lines, so a long lead-in would push the match out of view.
@@ -56,14 +59,17 @@ final class EbookSearchService {
     var isSearching = false
     var currentIndex: Int = 0
     var query: String = ""
+    private(set) var anchor: ReaderSearchPlace?
 
     @ObservationIgnored private var searchIterator: SearchIterator?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
 
-    func search(in publication: Publication, query: String) {
+    func search(in publication: Publication, query: String, from anchor: Locator?) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let readingOrder = publication.readingOrder
         searchTask?.cancel()
         self.query = trimmed
+        self.anchor = anchor.map { ReaderSearchPlace(locator: $0, readingOrder: readingOrder) }
         guard !trimmed.isEmpty else {
             results = []
             currentIndex = 0
@@ -98,7 +104,8 @@ final class EbookSearchService {
                             locator: locator,
                             chapterTitle: locator.title,
                             contextBefore: locator.text.before ?? "",
-                            contextAfter: locator.text.after ?? ""
+                            contextAfter: locator.text.after ?? "",
+                            place: ReaderSearchPlace(locator: locator, readingOrder: readingOrder)
                         )
                     }
                     results.append(contentsOf: newResults)

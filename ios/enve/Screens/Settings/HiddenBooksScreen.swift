@@ -18,7 +18,7 @@ struct HiddenBooksScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
+            overline: "Books & metadata",
             title: "Hidden books",
             subtitle: hiddenIds.isEmpty ? nil : "\(hiddenIds.count) hidden from the library."
         ) {

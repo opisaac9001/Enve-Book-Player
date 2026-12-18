@@ -41,20 +41,21 @@ struct ReaderPageTurnTests {
         #expect(!animator.isTurning)
     }
 
-    @Test func aPendingTurnRejectsASecondCommandAndReleasesAfterFailure() async {
+    @Test func aTurnQueuedBehindAFailedMoveIsDroppedAndTheAnimatorReleases() async {
         let animator = ReaderPageTurnAnimator()
         var calls = 0
         let moved = await animator.turn(in: nil, forward: true) { _ in
             calls += 1
-            let repeated = await animator.turn(in: nil, forward: false) { _ in
+            let queued = await animator.turn(in: nil, forward: false) { _ in
                 calls += 1
                 return true
             }
-            #expect(!repeated)
+            #expect(queued)
             return false
         }
         #expect(!moved)
         #expect(calls == 1)
+        #expect(animator.queuedMoveCount == 0)
         #expect(!animator.isTurning)
         let next = await animator.turn(in: nil, forward: false) { _ in true }
         #expect(next)

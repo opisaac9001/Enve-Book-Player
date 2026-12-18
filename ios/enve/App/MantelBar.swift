@@ -134,6 +134,13 @@ struct MantelBar: View {
                     accessibleTabs
                         .padding(.vertical, 6)
                 }
+            } else if let book, verticalSizeClass != .compact {
+                VStack(spacing: 0) {
+                    emberPill(book: book)
+                        .frame(minHeight: 54)
+                    Divider().overlay(hearth.hairline)
+                    HStack(spacing: 0) { fullTabs }.frame(minHeight: 56)
+                }
             } else {
                 HStack(spacing: 0) {
                     if let book {
@@ -197,23 +204,25 @@ struct MantelBar: View {
 
     private var standardLiquidGlassBar: some View {
         let book = showsPill ? mantelBook : nil
-        return HStack(spacing: 10) {
+        let compact = verticalSizeClass == .compact
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 6))
+        return layout {
             if let book {
                 glassSurface(cornerRadius: 26) {
                     emberPill(book: book)
                         .frame(height: 64)
                 }
-                .frame(minWidth: 0, maxWidth: 390)
+                .frame(minWidth: 0, maxWidth: compact ? 390 : 540)
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
 
             glassSurface(cornerRadius: 30) {
-                liquidTabs(hasBook: book != nil)
+                liquidTabs(hasBook: compact && book != nil)
             }
-            .frame(width: book == nil ? nil : 224)
-            .frame(maxWidth: book == nil ? 540 : nil)
+            .frame(width: compact && book != nil ? 224 : nil)
+            .frame(maxWidth: 540)
         }
-        .frame(height: Self.liquidHeight)
+        .frame(height: compact || book == nil ? Self.liquidHeight : nil)
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .padding(.bottom, -Self.liquidSink)
@@ -491,7 +500,11 @@ struct MantelBar: View {
     }
 
     private func pillCover(book: Book) -> some View {
-        let artworkWidth = 42 / book.hearthCoverRatio
+        let height: CGFloat = 42
+        let artworkWidth = height / book.hearthCoverRatio
+        let outline = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let lineWidth: CGFloat = 2.5
+        let progress = pillFraction(book)
         return CachedAsyncCoverImage(
             url: book.coverURL,
             fallbackColor: "Blue",
@@ -499,26 +512,26 @@ struct MantelBar: View {
             book: book
         )
         .aspectRatio(contentMode: .fill)
-        .frame(width: artworkWidth, height: 42)
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .frame(width: artworkWidth, height: height)
         .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(hearth.hairline, lineWidth: 1)
+            outline.strokeBorder(hearth.hairline, lineWidth: 1)
+            if progress > 0.001 {
+                // Swap axes so the progress starts at the top of portrait covers too.
+                outline.inset(by: lineWidth / 2)
+                    .trim(from: 0, to: progress)
+                    .stroke(pillTint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .frame(width: height, height: artworkWidth)
+                    .rotationEffect(.degrees(-90))
+            }
         }
-        .padding(2.5)
-        .overlay {
-            // Transpose before rotation to preserve the portrait cover contour.
-            RoundedRectangle(cornerRadius: 11.5, style: .continuous)
-                .trim(from: 0, to: pillFraction(book))
-                .stroke(pillTint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .frame(width: 47, height: artworkWidth + 5)
-                .rotationEffect(.degrees(-90))
-                .opacity(pillFraction(book) > 0.001 ? 1 : 0)
-        }
+        .clipShape(outline)
+        #if os(iOS)
+        .mantelPlayerSource()
+        #endif
         .task(id: book.stableId) {
             pillTint = await profileSession.ambientColors.resolve(for: book)
         }
-        .frame(width: 42, height: 42)
+        .frame(width: height, height: height)
     }
 
     private func emberPill(book: Book) -> some View {

@@ -47,6 +47,14 @@ internal object ReaderLookup {
         .build()
         .toString()
 
+    fun languageName(tag: String?, display: Locale): String? {
+        val code = tag?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val locale = Locale.forLanguageTag(code)
+        if (locale.language.isEmpty() || locale.language == "und") return null
+        return locale.getDisplayLanguage(display).takeIf { it.isNotBlank() && !it.equals(locale.language, ignoreCase = true) }
+            ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase(display) else it.toString() }
+    }
+
     fun language(locale: Locale): String =
         locale.toLanguageTag().substringBefore('-').lowercase(Locale.ROOT)
             .takeIf { it != "und" && languageTag.matches(it) } ?: "en"

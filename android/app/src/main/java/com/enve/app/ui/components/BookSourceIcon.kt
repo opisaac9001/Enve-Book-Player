@@ -39,6 +39,7 @@ fun rememberBookSourceIconRes(source: BookSource): Int? = when (source) {
     BookSource.KOMGA -> R.drawable.ic_komga
     BookSource.KAVITA -> R.drawable.ic_kavita
     BookSource.SILO -> R.drawable.ic_silo
+    BookSource.ENVE_LIBRARY -> R.drawable.ic_enve_library
     BookSource.BOOKORBIT -> R.drawable.ic_bookorbit
     BookSource.OPDS -> R.drawable.ic_opds
     BookSource.WEBDAV -> R.drawable.ic_webdav

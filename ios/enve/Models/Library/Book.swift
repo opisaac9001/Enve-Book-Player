@@ -54,6 +54,8 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
     var publisher: String?
     var isbn: String?
     var asin: String?
+    var hardcoverBookId: Int?
+    var hardcoverSlug: String?
     var addedAt: Date?
     var libraryName: String?
     var backendName: String?
@@ -161,9 +163,12 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
         case kavita
         case opds
         case storyteller
+        case enveLibrary = "envelibrary"
         case bookOrbit = "bookorbit"
         case silo
         case oneDrive = "onedrive"
+
+        nonisolated var usesLibraryAPI: Bool { self == .enveLibrary || self == .bookOrbit }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.singleValueContainer()
@@ -536,6 +541,8 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
         publisher = try c.decodeIfPresent(String.self, forKey: .publisher)
         isbn = try c.decodeIfPresent(String.self, forKey: .isbn)
         asin = try c.decodeIfPresent(String.self, forKey: .asin)
+        hardcoverBookId = try c.decodeIfPresent(Int.self, forKey: .hardcoverBookId)
+        hardcoverSlug = try c.decodeIfPresent(String.self, forKey: .hardcoverSlug)
         addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt)
         libraryName = try c.decodeIfPresent(String.self, forKey: .libraryName)
         backendName = try c.decodeIfPresent(String.self, forKey: .backendName)
@@ -739,8 +746,8 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
             return "opds:\(backendId ?? providerId.uuidString):\(id)"
         case .storyteller:
             return "storyteller:\(backendId ?? providerId.uuidString):\(id)"
-        case .bookOrbit:
-            return "bookorbit:\(backendId ?? providerId.uuidString):\(id)"
+        case .enveLibrary, .bookOrbit:
+            return "\(source.rawValue):\(backendId ?? providerId.uuidString):\(id)"
         case .silo:
             return "silo:\(backendId ?? providerId.uuidString):\(id)"
         case .oneDrive:
@@ -749,6 +756,13 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
     }
 
     nonisolated var downloadKey: String { stableId }
+
+    nonisolated func matchesLibraryFiles(of other: Book) -> Bool {
+        guard mediaType == other.mediaType, audioFileIno == other.audioFileIno else { return false }
+        // SwiftData retains the primary file ID while the live catalog also knows the track list.
+        guard let tracks = audioFileInos, let otherTracks = other.audioFileInos else { return true }
+        return tracks == otherTracks
+    }
 
     nonisolated var isMultiFile: Bool {
         guard let tracks = audioTracks else { return false }
@@ -840,6 +854,8 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
         )
         copy.seriesSequence = seriesSequence
         copy.serverReadStatus = serverReadStatus
+        copy.hardcoverBookId = hardcoverBookId
+        copy.hardcoverSlug = hardcoverSlug
         return copy
     }
 

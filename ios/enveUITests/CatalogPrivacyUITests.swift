@@ -35,13 +35,14 @@ final class CatalogPrivacyUITests: XCTestCase {
 
     @MainActor
     private func openPrivacy(_ app: XCUIApplication) {
-        let library = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Library & content")).firstMatch
+        let library = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Books & metadata")).firstMatch
         XCTAssertTrue(library.waitForExistence(timeout: 15))
         let settings = app.scrollViews["settings-screen"].firstMatch
         for _ in 0..<4 where !library.isHittable { settings.swipeUp() }
         library.tap()
-        let privacy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "External services")).firstMatch
+        let privacy = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Catalog privacy")).firstMatch
         XCTAssertTrue(privacy.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !privacy.isHittable { app.scrollViews.firstMatch.swipeUp() }
         privacy.tap()
         XCTAssertTrue(app.descendants(matching: .any)["external-services-screen"].firstMatch.waitForExistence(timeout: 5))
     }

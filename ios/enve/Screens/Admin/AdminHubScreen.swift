@@ -27,7 +27,7 @@ struct AdminHubScreen: View {
                 AdminSiloScreen(connection: connection, profileSession: profileSession ?? .owner)
             case .kavita:
                 AdminKavitaScreen(connection: connection, profileSession: profileSession ?? .owner)
-            case .bookOrbit:
+            case .enveLibrary, .bookOrbit:
                 AdminBookOrbitScreen(connection: connection)
             case .storyteller:
                 AdminStorytellerScreen(connection: connection, profileSession: profileSession ?? .owner)

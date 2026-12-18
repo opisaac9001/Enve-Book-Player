@@ -5,7 +5,9 @@ import com.enve.bookorbit.dto.BookOrbitBookmarkDto
 import com.enve.bookorbit.dto.BookOrbitBookmarkRequest
 import com.enve.core.data.model.AnnotationKind
 import com.enve.core.data.model.AnnotationMedia
+import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ReaderAnnotation
+import com.enve.core.reader.enveReadiumLocator
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -171,5 +173,23 @@ class BookOrbitReaderArtifactsTest {
 
         assertEquals("epubcfi(/6/2!)", payload.getValue("cfi").jsonPrimitive.content)
         assertFalse(payload.containsKey("positionSeconds"))
+    }
+
+    @Test
+    fun libraryMarksRoundTripWithoutDeviceMetadataOrCfi() {
+        val source = BookSource.ENVE_LIBRARY.name.lowercase()
+        val local = """{"href":"Text/ch1.xhtml","type":"application/xhtml+xml","providerFileId":"42","locations":{"progression":0.4}}"""
+        val location = requireNotNull(enveReadiumLocator(local))
+        val mark = annotation(providerSource = source, cfi = null).copy(locatorJson = local)
+        assertEquals(BookOrbitArtifactPush.CREATE_HIGHLIGHT, mark.bookOrbitArtifactPush(source))
+        assertEquals(BookOrbitArtifactPush.UNSUPPORTED, annotation(providerSource = source).bookOrbitArtifactPush(source))
+        val body = BookOrbitBookmarkRequest(title = "Chapter", bookFileId = 42, locator = location)
+        val sent = Json.parseToJsonElement(serverJson.encodeToString(body)).jsonObject
+        assertFalse("cfi" in sent)
+        assertFalse("providerFileId" in sent.getValue("locator").jsonObject)
+        val bookmark = BookOrbitBookmarkDto(id = 2, locator = location).toReaderAnnotationOrNull("7", source)
+        assertEquals(location, enveReadiumLocator(bookmark?.locatorJson))
+        val highlight = BookOrbitAnnotationDto(id = 3, locator = location).toReaderAnnotationOrNull("7", source)
+        assertEquals(location, enveReadiumLocator(highlight?.locatorJson))
     }
 }

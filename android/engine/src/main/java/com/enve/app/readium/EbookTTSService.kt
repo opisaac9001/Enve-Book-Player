@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import com.enve.app.readium.narrator.NarratorAudio
+import com.enve.app.readium.pronunciation.SpokenText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -20,7 +21,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.readium.r2.shared.publication.Locator
 
-data class EbookTTSParagraph(val text: String, val locator: Locator? = null)
+data class EbookTTSParagraph(val text: String, val locator: Locator? = null, val literal: Boolean = false)
+
+data class SpeechPauses(val sentenceMs: Long = 0, val ellipsisMs: Long = 0) {
+    val active: Boolean get() = sentenceMs > 0 || ellipsisMs > 0
+}
 
 data class EbookTTSState(
     val active: Boolean = false,
@@ -29,6 +34,7 @@ data class EbookTTSState(
     val paragraph: Int = 0,
     val spoken: Locator? = null,
     val passage: String = "",
+    val sleep: ReadBackSleep? = null,
 )
 
 class EbookTTSService(
@@ -41,12 +47,19 @@ class EbookTTSService(
     private val prepareSpeech: (String) -> Unit = {},
     private val pauseSpeech: () -> Boolean = { false },
     private val resumeSpeech: () -> Boolean = { false },
+    private val pronounce: (String) -> SpokenText = { SpokenText(it) },
 ) {
+    var pauses = SpeechPauses()
+    var prepareAhead = 1
+        set(value) { field = value.coerceAtLeast(1) }
     private val _state = MutableStateFlow(EbookTTSState())
     val state = _state.asStateFlow()
     private val history = mutableListOf<EbookTTSParagraph>()
+    private var speech: SpokenText? = null
+    private var speechIndex = -1
     private var nextParagraph: (suspend () -> EbookTTSParagraph?)? = null
     private var contentJob: Job? = null
+    private var pauseJob: Job? = null
     private var generation = 0L
     private var sequence = 0L
     private var ready = false
@@ -58,6 +71,12 @@ class EbookTTSService(
     private var needsNext = false
     private var exhausted = false
     private var held = false
+    private var automaticAdvance = false
+
+    fun setSleep(sleep: ReadBackSleep?) {
+        if (!_state.value.active) return
+        _state.value = _state.value.copy(sleep = sleep)
+    }
 
     fun setReady(ready: Boolean) {
         this.ready = ready
@@ -104,6 +123,30 @@ class EbookTTSService(
         if (!needsNext) speakCurrent()
     }
 
+    fun refreshPronunciations() {
+        val current = speech?.takeIf { speechIndex == index }
+        speech = null
+        speechIndex = -1
+        if (!_state.value.active || needsNext || current == null) return
+        offset = speechAt(index).spokenOffset(current.sourceOffset(offset))
+        restart()
+    }
+
+    fun narrationAnchor(): Locator? {
+        val paragraph = history.getOrNull(index)?.takeUnless { it.literal } ?: return null
+        val base = paragraph.locator ?: return null
+        val text = paragraph.text
+        val cursor = speechAt(index).sourceOffset(offset).coerceIn(0, text.length)
+        val first = text.lastIndexOfAny(charArrayOf('.', '!', '?', '。', '！', '？'), cursor - 1) + 1
+        val last = text.indexOfAny(charArrayOf('.', '!', '?', '。', '！', '？'), cursor).let { if (it < 0) text.length else it + 1 }
+        val quote = text.substring(first, last).trim().takeIf(String::isNotEmpty) ?: return null
+        return base.copy(text = Locator.Text(
+            before = (base.text.before.orEmpty() + text.take(first)).takeLast(SPOKEN_CONTEXT),
+            highlight = quote,
+            after = (text.drop(last) + base.text.after.orEmpty()).take(SPOKEN_CONTEXT),
+        ))
+    }
+
     fun previous() {
         if (!_state.value.active || history.isEmpty()) return
         interrupt()
@@ -113,17 +156,37 @@ class EbookTTSService(
         if (_state.value.playing) speakCurrent()
     }
 
-    fun next() {
+    fun next() = advance(automatic = false)
+
+    private fun advance(automatic: Boolean) {
         if (!_state.value.active || (needsNext && contentJob?.isActive == true)) return
         interrupt()
         offset = 0
+        automaticAdvance = automatic
         if (index < history.lastIndex) {
             index += 1
             _state.value = _state.value.copy(paragraph = index)
+            if (sleepsBetween(history[index - 1], history[index])) return
             if (_state.value.playing) speakCurrent()
         } else {
             loadNext()
         }
+    }
+
+    private fun sleepsBetween(from: EbookTTSParagraph?, to: EbookTTSParagraph): Boolean {
+        val sleep = _state.value.sleep as? ReadBackSleep.Chapters ?: return false
+        if (!automaticAdvance || !from.startsNewChapter(to)) return false
+        if (sleep.remaining > 1) {
+            _state.value = _state.value.copy(sleep = ReadBackSleep.Chapters(sleep.remaining - 1))
+            return false
+        }
+        sleepNow()
+        return true
+    }
+
+    private fun sleepNow() {
+        _state.value = _state.value.copy(sleep = null)
+        pause()
     }
 
     fun stop() {
@@ -133,6 +196,8 @@ class EbookTTSService(
         interrupt()
         nextParagraph = null
         history.clear()
+        speech = null
+        speechIndex = -1
         index = 0
         offset = 0
         needsNext = false
@@ -143,25 +208,50 @@ class EbookTTSService(
     fun onStart(id: String?) {
         if (id == null || id != utteranceId) return
         val paragraph = history.getOrNull(index)
+        if (paragraph == null) {
+            _state.value = _state.value.copy(preparing = false, spoken = null, passage = "")
+            return
+        }
+        val spoken = speechAt(index)
+        val start = spoken.sourceOffset(spokenOffset)
         _state.value = _state.value.copy(
             preparing = false,
-            spoken = paragraph?.spokenWord(spokenOffset),
-            passage = paragraph?.text?.substring(spokenOffset, spokenOffset + spokenLength)?.trim().orEmpty(),
+            spoken = paragraph.spokenWord(start),
+            passage = paragraph.text.substring(start, spoken.sourceOffset(spokenOffset + spokenLength, end = true)).trim(),
         )
-        paragraph?.locator?.let(onNavigate)
+        paragraph.locator?.let(onNavigate)
     }
 
     fun onRangeStart(id: String?, start: Int) {
         if (id == null || id != utteranceId || start !in 0 until spokenLength) return
         offset = spokenOffset + start
-        history.getOrNull(index)?.spokenWord(offset)?.let { _state.value = _state.value.copy(spoken = it) }
+        val paragraph = history.getOrNull(index) ?: return
+        paragraph.spokenWord(speechAt(index).sourceOffset(offset))?.let { _state.value = _state.value.copy(spoken = it) }
     }
 
     fun onDone(id: String?) {
         if (id == null || id != utteranceId) return
         utteranceId = null
         offset = spokenOffset + spokenLength
-        if (offset < history[index].text.length) speakCurrent() else next()
+        val text = speechAt(index).text
+        val pause = pauseAfter(text, offset)
+        if (pause <= 0) {
+            continueAfter(text)
+            return
+        }
+        pauseJob = scope.launch {
+            delay(pause)
+            pauseJob = null
+            if (_state.value.playing && utteranceId == null) continueAfter(text)
+        }
+    }
+
+    private fun continueAfter(text: String) {
+        when {
+            offset < text.length -> speakCurrent()
+            _state.value.sleep == ReadBackSleep.Paragraph -> sleepNow()
+            else -> advance(automatic = true)
+        }
     }
 
     fun onError(id: String?) {
@@ -170,6 +260,8 @@ class EbookTTSService(
     }
 
     private fun interrupt() {
+        pauseJob?.cancel()
+        pauseJob = null
         held = false
         utteranceId = null
         stopSpeech()
@@ -181,30 +273,79 @@ class EbookTTSService(
             _state.value = _state.value.copy(preparing = true)
             return
         }
-        val paragraph = history.getOrNull(index) ?: return
-        val end = chunkEnd(paragraph.text, offset)
+        if (history.getOrNull(index) == null) return
+        val text = speechAt(index).text
+        if (offset >= text.length) {
+            advance(automatic = true)
+            return
+        }
+        val end = chunkEnd(text, offset)
         spokenOffset = offset
         spokenLength = end - offset
         val id = "enve-tts-${++sequence}"
         utteranceId = id
         _state.value = _state.value.copy(preparing = true)
-        if (!speak(paragraph.text.substring(offset, end), id)) {
+        if (!speak(text.substring(offset, end), id)) {
             onError(id)
             return
         }
+        prepareUpcoming(text, end)
+    }
+
+    private fun prepareUpcoming(text: String, from: Int) {
+        var start = from
+        var remaining = prepareAhead
+        while (remaining > 0 && start < text.length) {
+            val end = chunkEnd(text, start)
+            prepareSpeech(text.substring(start, end))
+            start = end
+            remaining--
+        }
+        if (remaining == 0) return
         when {
-            end < paragraph.text.length -> prepareSpeech(paragraph.text.substring(end, chunkEnd(paragraph.text, end)))
             index < history.lastIndex -> prepareOpening(history[index + 1])
             contentJob?.isActive != true && !exhausted -> fetch()
         }
     }
 
-    private fun prepareOpening(paragraph: EbookTTSParagraph) {
-        prepareSpeech(paragraph.text.substring(0, chunkEnd(paragraph.text, 0)))
+    private fun chunksAfter(text: String, from: Int): Int {
+        var start = from
+        var count = 0
+        while (start < text.length && count < prepareAhead) {
+            start = chunkEnd(text, start)
+            count++
+        }
+        return count
     }
+
+    private fun pauseAfter(text: String, end: Int): Long {
+        if (!pauses.active) return 0
+        return when (text.pauseBefore(end)) {
+            SpeechBreak.ELLIPSIS -> pauses.ellipsisMs
+            SpeechBreak.SENTENCE -> pauses.sentenceMs
+            null -> 0
+        }
+    }
+
+    private fun prepareOpening(paragraph: EbookTTSParagraph) {
+        val text = speechFor(paragraph).text
+        prepareSpeech(text.substring(0, chunkEnd(text, 0)))
+    }
+
+    private fun speechAt(paragraph: Int): SpokenText {
+        speech?.takeIf { speechIndex == paragraph }?.let { return it }
+        return speechFor(history[paragraph]).also {
+            speech = it
+            speechIndex = paragraph
+        }
+    }
+
+    private fun speechFor(paragraph: EbookTTSParagraph): SpokenText =
+        if (paragraph.literal) SpokenText(paragraph.text) else pronounce(paragraph.text)
 
     private fun chunkEnd(text: String, start: Int): Int {
         val limit = (start + maxInputLength).coerceAtMost(text.length)
+        if (pauses.active) pauseBoundary(text, start, limit)?.let { return it }
         if (limit == text.length) return limit
         var space = -1
         for (i in limit - 1 downTo start + maxInputLength / 2 + 1) {
@@ -217,6 +358,15 @@ class EbookTTSService(
             text[limit - 1].isHighSurrogate() -> limit - 1
             else -> limit
         }
+    }
+
+    private fun pauseBoundary(text: String, start: Int, limit: Int): Int? {
+        for (i in start + 1 until limit) {
+            if (text[i] != ' ' || pauseAfter(text, i) <= 0) continue
+            if (text.pauseBefore(i) == SpeechBreak.SENTENCE && text.nextLetterIsLowercase(i)) continue
+            return i + 1
+        }
+        return null
     }
 
     private fun loadNext() {
@@ -245,16 +395,18 @@ class EbookTTSService(
                     if (needsNext) finish()
                     return@launch
                 }
+                val previous = history.lastOrNull()
                 history += paragraph
                 if (needsNext) {
                     needsNext = false
                     index = history.lastIndex
                     offset = 0
                     _state.value = _state.value.copy(paragraph = index)
+                    if (sleepsBetween(previous, paragraph)) return@launch
                     if (_state.value.playing) speakCurrent()
                 } else if (
                     utteranceId != null && index == history.lastIndex - 1 &&
-                    spokenOffset + spokenLength == history[index].text.length
+                    chunksAfter(speechAt(index).text, spokenOffset + spokenLength) < prepareAhead
                 ) {
                     prepareOpening(paragraph)
                 }
@@ -282,6 +434,12 @@ class EbookTTSService(
 
 private const val SPOKEN_CONTEXT = 80
 
+internal fun EbookTTSParagraph?.startsNewChapter(next: EbookTTSParagraph): Boolean {
+    val before = this?.locator?.href?.toString()?.substringBefore('#') ?: return false
+    val after = next.locator?.href?.toString()?.substringBefore('#') ?: return false
+    return before != after
+}
+
 internal fun EbookTTSParagraph.spokenWord(from: Int): Locator? {
     val base = locator ?: return null
     var start = from.coerceIn(0, text.length)
@@ -307,6 +465,35 @@ private fun String.endsSentenceBefore(space: Int): Boolean {
     return this[i] in SENTENCE_ENDS
 }
 
+private enum class SpeechBreak { SENTENCE, ELLIPSIS }
+
+private fun String.pauseBefore(end: Int): SpeechBreak? {
+    var i = end - 1
+    while (i >= 0 && (this[i].isWhitespace() || this[i] in SENTENCE_CLOSERS)) i--
+    if (i < 0) return null
+    return when {
+        this[i] == '…' || (this[i] == '.' && i > 0 && this[i - 1] == '.') -> SpeechBreak.ELLIPSIS
+        this[i] == '.' && abbreviationBefore(i) -> null
+        this[i] in ".!?" -> SpeechBreak.SENTENCE
+        else -> null
+    }
+}
+
+private val SPOKEN_ABBREVIATIONS = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "e.g", "i.e")
+
+private fun String.abbreviationBefore(period: Int): Boolean {
+    var start = period
+    while (start > 0 && (this[start - 1].isLetter() || this[start - 1] == '.')) start--
+    return substring(start, period).lowercase(java.util.Locale.ROOT) in SPOKEN_ABBREVIATIONS
+}
+
+private fun String.nextLetterIsLowercase(from: Int): Boolean {
+    for (i in from until length) {
+        if (this[i].isLetter()) return this[i].isLowerCase()
+    }
+    return false
+}
+
 interface NarratorAudioOutput {
     suspend fun play(audio: NarratorAudio, paused: StateFlow<Boolean>, onProgress: (Float) -> Unit)
 }
@@ -320,6 +507,11 @@ class LocalNarratorSpeaker(
     private val onDone: (String) -> Unit,
     private val onError: (String) -> Unit,
 ) {
+    var capacity = 2
+        set(value) {
+            field = value.coerceAtLeast(1)
+            while (prepared.size > field) prepared.remove(prepared.keys.first())?.cancel()
+        }
     private val prepared = LinkedHashMap<String, Deferred<Result<NarratorAudio>>>()
     private var paused = MutableStateFlow(false)
     private var playback: Job? = null
@@ -363,7 +555,7 @@ class LocalNarratorSpeaker(
     fun prepare(text: String) {
         if (text in prepared) return
         prepared[text] = render(text)
-        while (prepared.size > MAX_PREPARED) prepared.remove(prepared.keys.first())?.cancel()
+        while (prepared.size > capacity) prepared.remove(prepared.keys.first())?.cancel()
     }
 
     fun pause(): Boolean {
@@ -416,15 +608,14 @@ class LocalNarratorSpeaker(
         }
     }
 
-    private companion object {
-        const val MAX_PREPARED = 2
-    }
 }
 
 private fun String.wordStartAt(fraction: Float): Int =
     lastIndexOf(' ', (fraction * length).toInt().coerceIn(0, lastIndex)) + 1
 
 class AudioTrackNarratorOutput : NarratorAudioOutput {
+    @Volatile var preservesPitch = true
+
     override suspend fun play(audio: NarratorAudio, paused: StateFlow<Boolean>, onProgress: (Float) -> Unit) {
         withContext(Dispatchers.IO) {
             val samples = audio.samples
@@ -456,7 +647,8 @@ class AudioTrackNarratorOutput : NarratorAudioOutput {
             var reportedAt = 0L
             try {
                 if (audio.playbackSpeed != 1f) {
-                    track.playbackParams = android.media.PlaybackParams().setSpeed(audio.playbackSpeed).setPitch(1f)
+                    val pitch = if (preservesPitch) 1f else audio.playbackSpeed
+                    track.playbackParams = android.media.PlaybackParams().setSpeed(audio.playbackSpeed).setPitch(pitch)
                 }
                 track.play()
                 while (true) {

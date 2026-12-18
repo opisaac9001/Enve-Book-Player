@@ -10,7 +10,7 @@ protocol BookOrbitSmartScopeSource: AnyObject {
     ) async throws -> BookOrbitProvider.CollectionPage
 }
 
-extension BookOrbitProvider: BookOrbitSmartScopeSource {}
+extension LibraryServiceProvider: BookOrbitSmartScopeSource {}
 
 @MainActor
 @Observable

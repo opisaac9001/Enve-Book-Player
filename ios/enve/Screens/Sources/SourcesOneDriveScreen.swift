@@ -9,6 +9,11 @@ struct SourcesOneDriveScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model = SourcesOneDriveModel()
 
+    private var isBrowsing: Bool {
+        if case .browsing = model.phase { return true }
+        return false
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -42,13 +47,7 @@ struct SourcesOneDriveScreen: View {
                         .foregroundStyle(hearth.textSecondary)
                 }
             }
-            .searchable(
-                text: $model.searchText,
-                isPresented: $model.isSearching,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Search OneDrive"
-            )
-            .onSubmit(of: .search) {
+            .hearthSearch(text: $model.searchText, prompt: "Search OneDrive", aboveMantel: false, enabled: isBrowsing) {
                 Task { await model.search() }
             }
             .onChange(of: model.searchText) { _, value in
@@ -290,7 +289,6 @@ final class SourcesOneDriveModel {
     private(set) var isLoading = false
     var errorMessage: String?
     var searchText = ""
-    var isSearching = false
 
     private let connectionId = UUID()
     private let provider: OneDriveProvider

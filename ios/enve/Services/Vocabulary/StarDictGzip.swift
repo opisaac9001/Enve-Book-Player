@@ -1,7 +1,7 @@
 import Compression
 import Foundation
 
-enum StarDictGzip {
+nonisolated enum StarDictGzip {
 
     static func decompress(_ gz: Data) -> Data? {
         guard gz.count > 10, gz[0] == 0x1f, gz[1] == 0x8b else { return nil }

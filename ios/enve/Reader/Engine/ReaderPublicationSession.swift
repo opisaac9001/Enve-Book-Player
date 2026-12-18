@@ -27,7 +27,7 @@ final class ReaderPublicationSession {
     private(set) var fileURL: URL?
     private var streaming: GrimmoryEpubStreamingSession?
     private var openTask: Task<Void, Never>?
-    private var streamedPositionsTask: Task<Void, Never>?
+    private var positionIndexTask: Task<Void, Never>?
     private var cacheOwner = UUID().uuidString
     private let preparationOwner: String?
 
@@ -57,7 +57,7 @@ final class ReaderPublicationSession {
 
     deinit {
         openTask?.cancel()
-        streamedPositionsTask?.cancel()
+        positionIndexTask?.cancel()
     }
 
     func begin(_ operation: @escaping () async -> Void) {
@@ -65,7 +65,7 @@ final class ReaderPublicationSession {
     }
 
     func retire() async {
-        let tasks = [openTask, streamedPositionsTask]
+        let tasks = [openTask, positionIndexTask]
         cleanup()
         for task in tasks { await task?.value }
     }
@@ -74,8 +74,8 @@ final class ReaderPublicationSession {
         let opening = openTask
         openTask?.cancel()
         openTask = nil
-        streamedPositionsTask?.cancel()
-        streamedPositionsTask = nil
+        positionIndexTask?.cancel()
+        positionIndexTask = nil
         streaming = nil
         profileSession.downloads.cancelReaderAssetPreparation(for: book)
         let owner = cacheOwner
@@ -173,26 +173,24 @@ final class ReaderPublicationSession {
         return Opened(publication: publication, fileURL: nil)
     }
 
-    func scheduleStreamedPositions(apply: @escaping (Publication, [[Locator]]) async -> Void) {
-        streamedPositionsTask?.cancel()
-        guard !Task.isCancelled, let streaming, let publication else { return }
-        streamedPositionsTask = Task {
-            await streaming.prefetchAllResources()
+    func schedulePositionIndex(
+        positions: [[Locator]]? = nil,
+        apply: @escaping (Publication, [[Locator]]) async -> Void
+    ) {
+        positionIndexTask?.cancel()
+        guard !Task.isCancelled, let publication else { return }
+        positionIndexTask = Task(priority: .utility) { [streaming] in
+            if let streaming { await streaming.prefetchAllResources() }
             guard !Task.isCancelled else { return }
-            let positionsByReadingOrder = (try? await publication.positionsByReadingOrder().get()) ?? []
+            let positionsByReadingOrder: [[Locator]]
+            if let positions {
+                positionsByReadingOrder = positions
+            } else {
+                positionsByReadingOrder = (try? await publication.positionsByReadingOrder().get()) ?? []
+            }
             guard !Task.isCancelled else { return }
             await apply(publication, positionsByReadingOrder)
         }
-    }
-
-    func foliateSource() throws -> FoliateBookSource {
-        if let streaming {
-            return .streamed(streaming)
-        }
-        guard let fileURL else {
-            throw ClassicReaderError.fileNotFound(nil)
-        }
-        return .file(fileURL, fileExtension: fileURL.pathExtension)
     }
 
     func discardUnreadableAsset(at fileURL: URL) {

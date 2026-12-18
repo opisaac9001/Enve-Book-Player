@@ -7,6 +7,32 @@ import org.junit.Test
 
 class BookOrbitProgressResolverTest {
     @Test
+    fun nativePercentagesDoNotDiscardAnExactAnchorAtTheSamePosition() {
+        val saved = bookOrbitEpubLocator("epubcfi(/6/4!/4/2:1)", .42f, 4, 1000L)
+        val percent = bookOrbitEpubLocator(null, .42f, 4, 2000L)
+        fun resolve(from: String, to: String, progress: Float = .42f) =
+            BookOrbitProgressResolver.resolve(.42f, 1000L, progress, 2000L, from, to, nativeLibrary = true)
+        assertEquals(BookOrbitProgressDecision.NONE, resolve(saved, percent))
+        assertEquals(BookOrbitProgressDecision.NONE, resolve("""{"page":10}""", percent))
+        assertEquals(BookOrbitProgressDecision.PULL, resolve(saved, percent, .16f))
+        assertEquals(BookOrbitProgressDecision.PULL, resolve("""{"page":10}""", """{"page":11}"""))
+        assertEquals(BookOrbitProgressDecision.PULL, resolve(percent, saved))
+    }
+
+    @Test
+    fun nativeLibraryHonorsTheLastEditEvenWhenReopeningAFinishedBook() {
+        fun resolve(local: Float, remote: Float, time: Long?) =
+            BookOrbitProgressResolver.resolve(local, 1000L, remote, time, nativeLibrary = true)
+        assertEquals(BookOrbitProgressDecision.PULL, resolve(1f, .16f, 2001L))
+        assertEquals(BookOrbitProgressDecision.PULL, resolve(.42f, .419f, 1001L))
+        assertEquals(BookOrbitProgressDecision.NONE, resolve(.42f, .64f, 1000L))
+        assertEquals(BookOrbitProgressDecision.NONE, resolve(0f, .47f, 999L))
+        assertEquals(BookOrbitProgressDecision.NONE, resolve(.42f, .64f, null))
+        assertEquals(BookOrbitProgressDecision.PUSH, resolve(.16f, 1f, 999L))
+        assertEquals(BookOrbitProgressDecision.CONFLICT, BookOrbitProgressResolver.resolve(1f, 1000L, .16f, 2001L))
+    }
+
+    @Test
     fun newerNarrationCanRewindToARepeatedFragmentInAnotherChapter() {
         val local = bookOrbitEpubLocator(null, 0.85f, narration = EpubNarrationPosition(1, "s3", 85000))
         val server = bookOrbitEpubLocator(null, 0.85f, narration = EpubNarrationPosition(0, "s3"))

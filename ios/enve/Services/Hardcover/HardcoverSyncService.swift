@@ -129,6 +129,10 @@ final class HardcoverSyncService {
                     else { update.match = try await resolveMatch(for: update.book) }
                     try Task.checkCancellation()
                     guard let match = update.match else { throw HardcoverError.noMatchFound }
+                    #if os(iOS)
+                    guard HardcoverReconciliationCoordinator.shared.permitsAutomaticMatch(update.book.stableId, remoteId: match.hardcoverBookId)
+                    else { throw HardcoverError.noMatchFound }
+                    #endif
                     try store.replace(update)
                     let pending = update
                     var failure: Error?
@@ -247,6 +251,10 @@ final class HardcoverSyncService {
     private func resolveMatch(for book: HardcoverBookSnapshot) async throws -> HardcoverBookMatch {
         let identifiers = HardcoverIdentifiers(isbn: book.isbn, asin: book.asin)
         if let edition = try await HardcoverService.shared.findEdition(identifiers: identifiers) {
+            #if os(iOS)
+            guard HardcoverReconciliationCoordinator.shared.permitsAutomaticMatch(book.stableId, remoteId: edition.bookId)
+            else { throw HardcoverError.noMatchFound }
+            #endif
             return HardcoverBookMatch(localBookId: book.stableId, hardcoverBookId: edition.bookId,
                 hardcoverEditionId: edition.id, editionPageCount: edition.pages, matchType: .automatic,
                 localBookTitle: book.title, hardcoverBookTitle: edition.book.title)
@@ -255,6 +263,10 @@ final class HardcoverSyncService {
         guard let matched = Self.bestMatch(title: book.title, author: book.author, results: results) else {
             throw HardcoverSyncError.bookNotFound(title: book.title)
         }
+        #if os(iOS)
+        guard HardcoverReconciliationCoordinator.shared.permitsAutomaticMatch(book.stableId, remoteId: matched.id)
+        else { throw HardcoverError.noMatchFound }
+        #endif
         return HardcoverBookMatch(
             localBookId: book.stableId,
             hardcoverBookId: matched.id,

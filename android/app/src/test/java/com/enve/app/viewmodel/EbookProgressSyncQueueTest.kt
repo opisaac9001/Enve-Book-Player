@@ -1,5 +1,6 @@
 package com.enve.app.viewmodel
 
+import com.enve.core.data.sync.SupersededReadingProgress
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -65,6 +66,20 @@ class EbookProgressSyncQueueTest {
         queue.submit(20) { sent.complete(Unit); Result.success(Unit) }
         withTimeout(2_000) { sent.await() }
         queue.flush()
+    }
+
+    @Test
+    fun supersededPositionIsNeverReportedAsWrittenOrRetriedOnClose() = runBlocking<Unit> {
+        val sent = mutableListOf<Int>()
+        val queue = EbookProgressSyncQueue(this) { 0L }
+        val result = queue.submit(0) {
+            sent += 1
+            Result.failure(SupersededReadingProgress("4", null))
+        }
+        assertTrue(result.exceptionOrNull() is SupersededReadingProgress)
+        queue.flush()
+        queue.submit(0) { sent += 2; Result.success(Unit) }
+        assertEquals(listOf(1, 2), sent)
     }
 
     @Test

@@ -20,7 +20,7 @@ struct BookOrbitAchievementsScreen: View {
                     JournalLoadingNote(text: "Opening the case…")
                 case .unavailable:
                     BookOrbitUnavailableCard(
-                        line: "This BookOrbit server doesn't keep an achievement catalogue. Update the server to see it here."
+                        line: "This server doesn't keep an achievement catalogue. Update the server to see it here."
                     )
                 case .failed(let message):
                     BookOrbitErrorCard(message: message) {

@@ -21,7 +21,7 @@ struct SettingsBackupScreen: View {
     }
 
     var body: some View {
-        SettingsScaffold(overline: "Settings", title: importOnly ? "Import from backup" : "Backup & transfer") {
+        SettingsScaffold(overline: "Sync & transfer", title: importOnly ? "Import from backup" : "Backup & transfer") {
             if let status {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")

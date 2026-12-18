@@ -25,7 +25,6 @@ import com.enve.core.data.local.toCachedBook
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
-import com.enve.core.reader.ReaderEngineKind
 import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.util.UUID
@@ -50,7 +49,7 @@ import kotlin.coroutines.resume
 @RunWith(AndroidJUnit4::class)
 class ReaderSelectionHandleTest {
     @Test
-    fun firstWordSelectionCapturesNativeHandlesForBothEngines() = runBlocking {
+    fun firstWordSelectionCapturesNativeHandles() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val xhtml = instrumentation.context.assets.open("reader/hyphenated-first-word.xhtml").bufferedReader().use { it.readText() }
@@ -64,109 +63,103 @@ class ReaderSelectionHandleTest {
         val lastOpened = component.lastOpenedBookStore()
         val previousLastOpened = lastOpened.lastOpenedBookKey.first()
         val failures = mutableListOf<String>()
-        for (engine in ReaderEngineKind.entries) {
-            val id = "selection-handles-${UUID.randomUUID()}"
-            val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
-            check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
-            writeEPUB(file, xhtml)
-            val book = Book(id = id, title = "Hyphenated first-word fixture", source = BookSource.LOCAL,
-                mediaType = AppMediaType.EBOOK, primaryFileType = "EPUB")
-            component.bookCacheDao().upsert(listOf(book.toCachedBook()))
-            var vm: ReaderViewModel? = null
-            var original: ReaderPreferences? = null
-            val scenario = ActivityScenario.launch<EbookReaderActivity>(EbookReaderActivity.createIntent(
-                context, id, BookSource.LOCAL, title = book.title, author = "Enve tests", bookFormat = "EPUB",
-                epubLocator = null, epubProgress = 0f, readerEngine = engine))
-            try {
-                await("$engine reader ready") {
-                    var matches = false
-                    scenario.onActivity { activity ->
-                        vm = ViewModelProvider(activity)[ReaderViewModel::class.java]
-                        val readium = activity.supportFragmentManager.fragments.any { it is EpubNavigatorFragment }
-                        val foliate = webViews(activity.window.decorView).any {
-                            it.isShown && it.url?.contains("/assets/foliate-reader.html") == true
-                        }
-                        matches = if (engine == ReaderEngineKind.READIUM) readium else foliate && !readium
-                    }
-                    matches && checkNotNull(vm).state.value.totalPages > 0
+        val id = "selection-handles-${UUID.randomUUID()}"
+        val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
+        check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
+        writeEPUB(file, xhtml)
+        val book = Book(id = id, title = "Hyphenated first-word fixture", source = BookSource.LOCAL,
+            mediaType = AppMediaType.EBOOK, primaryFileType = "EPUB")
+        component.bookCacheDao().upsert(listOf(book.toCachedBook()))
+        var vm: ReaderViewModel? = null
+        var original: ReaderPreferences? = null
+        val scenario = ActivityScenario.launch<EbookReaderActivity>(EbookReaderActivity.createIntent(
+            context, id, BookSource.LOCAL, title = book.title, author = "Enve tests", bookFormat = "EPUB",
+            epubLocator = null, epubProgress = 0f))
+        try {
+            await("reader ready") {
+                var matches = false
+                scenario.onActivity { activity ->
+                    vm = ViewModelProvider(activity)[ReaderViewModel::class.java]
+                    matches = activity.supportFragmentManager.fragments.any { it is EpubNavigatorFragment }
                 }
-                val reader = checkNotNull(vm)
-                val baseline = reader.state.value.prefs
-                original = baseline
+                matches && checkNotNull(vm).state.value.totalPages > 0
+            }
+            val reader = checkNotNull(vm)
+            val baseline = reader.state.value.prefs
+            original = baseline
+            withContext(Dispatchers.Main) {
+                reader.updatePreferences(baseline.copy(publisherStyles = true, justified = true,
+                    fontSize = 1f, scroll = false))
+            }
+            delay(600)
+            for (paragraph in listOf("auto", "soft")) {
                 withContext(Dispatchers.Main) {
-                    reader.updatePreferences(baseline.copy(publisherStyles = true, justified = true,
-                        fontSize = 1f, scroll = false))
+                    reader.navigateTo(TocEntry(paragraph, paragraph, "fixture.xhtml#$paragraph", 0))
                 }
-                delay(600)
-                for (paragraph in listOf("auto", "soft")) {
-                    withContext(Dispatchers.Main) {
-                        reader.navigateTo(TocEntry(paragraph, paragraph, "fixture.xhtml#$paragraph", 0))
-                    }
-                    var target: Pair<WebView, JSONObject>? = null
-                    await("$engine #$paragraph first word visible") {
-                        target = metrics(scenario, paragraph)
-                        target?.second?.optBoolean("wordVisible") == true
-                    }
-                    val hit = checkNotNull(target)
-                    val matcher = object : TypeSafeMatcher<View>() {
-                        override fun describeTo(description: Description) { description.appendText("fixture WebView") }
-                        override fun matchesSafely(item: View): Boolean = item === hit.first
-                    }
-                    onView(matcher).perform(GeneralClickAction(Tap.LONG, CoordinatesProvider { view ->
-                        val location = IntArray(2)
-                        view.getLocationOnScreen(location)
-                        val scale = view.width / hit.second.getDouble("viewportWidth")
-                        floatArrayOf((location[0] + hit.second.getDouble("x") * scale).toFloat(),
-                            (location[1] + hit.second.getDouble("y") * scale).toFloat())
-                    }, Press.FINGER, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0))
-                    val selectionDeadline = android.os.SystemClock.elapsedRealtime() + 5_000L
-                    var selected: JSONObject? = null
-                    do {
-                        selected = metrics(scenario, paragraph)?.second
-                        if (!selected?.optString("selection").isNullOrEmpty()) break
-                        delay(100)
-                    } while (android.os.SystemClock.elapsedRealtime() < selectionDeadline)
-                    delay(500)
-                    val stem = "${engine.name.lowercase()}-$paragraph"
-                    val screenshot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
-                    File(output, "$stem.png").outputStream().use {
-                        check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
-                    }
-                    screenshot.recycle()
-                    val evidence = metrics(scenario, paragraph)?.second ?: selected ?: JSONObject()
-                    withContext(Dispatchers.Main) {
-                        evidence.put("webViewVersion", WebView.getCurrentWebViewPackage()?.versionName)
-                        val location = IntArray(2)
-                        hit.first.getLocationOnScreen(location)
-                        evidence.put("webViewScreenX", location[0]).put("webViewScreenY", location[1])
-                        evidence.put("webViewPixelWidth", hit.first.width).put("webViewPixelHeight", hit.first.height)
-                    }
-                    evidence.put("engine", engine.name).put("paragraphId", paragraph)
-                    File(output, "$stem.json").writeText(evidence.toString(2))
-                    val expected = if (paragraph == "auto") "Extraordinarily" else "Incomprehensibility"
-                    val actual = evidence.optString("selection").replace("\u00ad", "").trim()
-                    if (actual != expected) failures += "$stem DOM selection was '$actual', expected '$expected'"
-                    evaluate(hit.first, clearSelectionScript())
-                    delay(350)
+                var target: Pair<WebView, JSONObject>? = null
+                await("#$paragraph first word visible") {
+                    target = metrics(scenario, paragraph)
+                    target?.second?.optBoolean("wordVisible") == true
                 }
-            } finally {
-                val preferences = original
-                val reader = vm
-                if (preferences != null && reader != null) {
-                    withContext(Dispatchers.Main) { reader.updatePreferences(preferences) }
-                    delay(300)
+                val hit = checkNotNull(target)
+                val matcher = object : TypeSafeMatcher<View>() {
+                    override fun describeTo(description: Description) { description.appendText("fixture WebView") }
+                    override fun matchesSafely(item: View): Boolean = item === hit.first
                 }
-                scenario.close()
-                component.bookCacheDao().deleteByCacheKeys(listOf(book.uniqueKey))
-                component.database().openHelper.writableDatabase.delete(
-                    "epub_bridge_checkpoints", "bookKey LIKE ?", arrayOf("%|$id|%"))
-                file.delete()
-                val current = lastOpened.lastOpenedBookKey.first()
-                if (current == "LOCAL:$id") {
-                    if (previousLastOpened == null) lastOpened.forget(current)
-                    else lastOpened.record(previousLastOpened.substringAfter(':'), BookSource.LOCAL,
-                        previousLastOpened.substringBefore(':'))
+                onView(matcher).perform(GeneralClickAction(Tap.LONG, CoordinatesProvider { view ->
+                    val location = IntArray(2)
+                    view.getLocationOnScreen(location)
+                    val scale = view.width / hit.second.getDouble("viewportWidth")
+                    floatArrayOf((location[0] + hit.second.getDouble("x") * scale).toFloat(),
+                        (location[1] + hit.second.getDouble("y") * scale).toFloat())
+                }, Press.FINGER, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0))
+                val selectionDeadline = android.os.SystemClock.elapsedRealtime() + 5_000L
+                var selected: JSONObject? = null
+                do {
+                    selected = metrics(scenario, paragraph)?.second
+                    if (!selected?.optString("selection").isNullOrEmpty()) break
+                    delay(100)
+                } while (android.os.SystemClock.elapsedRealtime() < selectionDeadline)
+                delay(500)
+                val stem = "readium-$paragraph"
+                val screenshot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                File(output, "$stem.png").outputStream().use {
+                    check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
+                screenshot.recycle()
+                val evidence = metrics(scenario, paragraph)?.second ?: selected ?: JSONObject()
+                withContext(Dispatchers.Main) {
+                    evidence.put("webViewVersion", WebView.getCurrentWebViewPackage()?.versionName)
+                    val location = IntArray(2)
+                    hit.first.getLocationOnScreen(location)
+                    evidence.put("webViewScreenX", location[0]).put("webViewScreenY", location[1])
+                    evidence.put("webViewPixelWidth", hit.first.width).put("webViewPixelHeight", hit.first.height)
+                }
+                evidence.put("paragraphId", paragraph)
+                File(output, "$stem.json").writeText(evidence.toString(2))
+                val expected = if (paragraph == "auto") "Extraordinarily" else "Incomprehensibility"
+                val actual = evidence.optString("selection").replace("\u00ad", "").trim()
+                if (actual != expected) failures += "$stem DOM selection was '$actual', expected '$expected'"
+                evaluate(hit.first, clearSelectionScript())
+                delay(350)
+            }
+        } finally {
+            val preferences = original
+            val reader = vm
+            if (preferences != null && reader != null) {
+                withContext(Dispatchers.Main) { reader.updatePreferences(preferences) }
+                delay(300)
+            }
+            scenario.close()
+            component.bookCacheDao().deleteByCacheKeys(listOf(book.uniqueKey))
+            component.database().openHelper.writableDatabase.delete(
+                "epub_bridge_checkpoints", "bookKey LIKE ?", arrayOf("%|$id|%"))
+            file.delete()
+            val current = lastOpened.lastOpenedBookKey.first()
+            if (current == "LOCAL:$id") {
+                if (previousLastOpened == null) lastOpened.forget(current)
+                else lastOpened.record(previousLastOpened.substringAfter(':'), BookSource.LOCAL,
+                    previousLastOpened.substringBefore(':'))
             }
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
@@ -220,14 +213,14 @@ class ReaderSelectionHandleTest {
 
     private fun clearSelectionScript(): String = """
         (() => {
-            const docs = document.querySelector('foliate-view')?.renderer?.getContents?.().map(x => x.doc) ?? [document];
+            const docs = [document];
             for (const doc of docs) doc.defaultView.getSelection()?.removeAllRanges();
         })()
     """.trimIndent()
 
     private fun metricsScript(id: String): String = """
         (() => {
-            const docs = document.querySelector('foliate-view')?.renderer?.getContents?.().map(x => x.doc) ?? [document];
+            const docs = [document];
             const rectJSON = r => ({left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height});
             for (const doc of docs) {
                 const p = doc.getElementById('$id');

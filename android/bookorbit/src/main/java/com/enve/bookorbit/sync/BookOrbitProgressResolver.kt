@@ -1,6 +1,11 @@
 package com.enve.bookorbit.sync
 
 import com.enve.core.reader.EpubBridgeCheckpointCodec
+import com.enve.core.reader.enveReadiumLocator
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 internal enum class BookOrbitProgressDecision { NONE, PULL, PUSH, CONFLICT }
 
@@ -16,7 +21,23 @@ internal object BookOrbitProgressResolver {
         remoteUpdatedAt: Long?,
         localLocator: String? = null,
         remoteLocator: String? = null,
+        nativeLibrary: Boolean = false,
     ): BookOrbitProgressDecision {
+        if (nativeLibrary) {
+            if (remoteUpdatedAt == null) return BookOrbitProgressDecision.NONE
+            if (localUpdatedAt == null) return BookOrbitProgressDecision.PULL
+            if (remoteUpdatedAt == localUpdatedAt) return BookOrbitProgressDecision.NONE
+            val pull = remoteUpdatedAt > localUpdatedAt
+            if (!pull && localPercentage <= ZERO_EPSILON) return BookOrbitProgressDecision.NONE
+            if (localPercentage == remotePercentage) {
+                val newer = if (pull) remoteLocator else localLocator
+                val older = if (pull) localLocator else remoteLocator
+                if (newer == null && older != null) return BookOrbitProgressDecision.NONE
+                if (newer != null && !hasNewAnchor(newer, older)) return BookOrbitProgressDecision.NONE
+                if (!pull && newer == null) return BookOrbitProgressDecision.NONE
+            }
+            return if (pull) BookOrbitProgressDecision.PULL else BookOrbitProgressDecision.PUSH
+        }
         val remoteNarration = EpubBridgeCheckpointCodec.narration(remoteLocator)
         val localNarration = EpubBridgeCheckpointCodec.narration(localLocator)
         if (localNarration != remoteNarration && localUpdatedAt != null && remoteUpdatedAt != null) {
@@ -49,5 +70,16 @@ internal object BookOrbitProgressResolver {
         if (localIsNewer && local >= remote) return BookOrbitProgressDecision.PUSH
         if (remoteIsNewer || localIsNewer) return BookOrbitProgressDecision.CONFLICT
         return if (remote > local) BookOrbitProgressDecision.PULL else BookOrbitProgressDecision.PUSH
+    }
+
+    private fun hasNewAnchor(newer: String, older: String?): Boolean {
+        EpubBridgeCheckpointCodec.narration(newer)?.let {
+            if (it != EpubBridgeCheckpointCodec.narration(older)) return true
+        }
+        EpubBridgeCheckpointCodec.foliateCfi(newer)?.let { return it != EpubBridgeCheckpointCodec.foliateCfi(older) }
+        enveReadiumLocator(newer)?.let { return it != enveReadiumLocator(older) }
+        fun page(locator: String?) = locator?.let { runCatching { Json.parseToJsonElement(it).jsonObject["page"]?.jsonPrimitive?.intOrNull }.getOrNull() }
+        val current = page(newer) ?: return false
+        return current > 0 && current != page(older)
     }
 }

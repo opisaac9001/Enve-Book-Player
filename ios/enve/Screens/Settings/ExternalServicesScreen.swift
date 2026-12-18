@@ -12,8 +12,8 @@ struct ExternalServicesScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Privacy",
-            title: "External services",
+            overline: "Books & metadata",
+            title: "Catalog privacy",
             subtitle: "Public catalogs Enve can ask for book details and discovery. These switches apply to this device and every profile on it."
         ) {
             ForEach(ExternalService.allCases) { service in

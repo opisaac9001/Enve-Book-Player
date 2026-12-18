@@ -14,13 +14,14 @@ import kotlinx.serialization.json.jsonPrimitive
 
 class ReaderEngineContractTest {
     @Test
-    fun azw3UsesFoliateEvenWithAReadiumOverride() {
-        for (source in listOf(BookSource.GRIMMORY, BookSource.LOCAL)) {
-            assertEquals(
-                ReaderEngineKind.FOLIATE,
-                ReaderEnginePolicy.select(request(source, format = "azw3", override = ReaderEngineKind.READIUM)),
-            )
-        }
+    fun checkpointBookPrefixMatchesOnlyItsOwnBookAndConnection() {
+        val prefix = ReaderCheckpointIdentity.bookPrefix(BookSource.GRIMMORY, "conn", "42")
+
+        assertTrue(ReaderCheckpointIdentity.key(BookSource.GRIMMORY, "conn", "42", "501", "ABC").startsWith(prefix))
+        assertTrue(ReaderCheckpointIdentity.key(BookSource.GRIMMORY, "conn", "42", null, "abc").startsWith(prefix))
+        assertFalse(ReaderCheckpointIdentity.key(BookSource.GRIMMORY, "conn", "421", "501", "abc").startsWith(prefix))
+        assertFalse(ReaderCheckpointIdentity.key(BookSource.GRIMMORY, "conn2", "42", "501", "abc").startsWith(prefix))
+        assertFalse(ReaderCheckpointIdentity.key(BookSource.KOMGA, "conn", "42", "501", "abc").startsWith(prefix))
     }
 
     @Test
@@ -34,86 +35,6 @@ class ReaderEngineContractTest {
 
         assertEquals("ch1-sentence320", locations.getValue("fragments").jsonArray.single().jsonPrimitive.content)
         assertEquals("#ch1-sentence320", locations.getValue("cssSelector").jsonPrimitive.content)
-    }
-
-    @Test
-    fun ordinaryReflowableCfiBackedEpubsUseFoliate() {
-        assertEquals(
-            ReaderEngineKind.FOLIATE,
-            ReaderEnginePolicy.select(request(BookSource.GRIMMORY)),
-        )
-        assertEquals(
-            ReaderEngineKind.FOLIATE,
-            ReaderEnginePolicy.select(request(BookSource.SILO, format = "epub")),
-        )
-        assertEquals(
-            ReaderEngineKind.FOLIATE,
-            ReaderEnginePolicy.select(request(BookSource.BOOKORBIT)),
-        )
-        assertEquals(
-            ReaderEngineKind.FOLIATE,
-            ReaderEnginePolicy.select(request(BookSource.GRIMMORY, format = "KEPUB")),
-        )
-    }
-
-    @Test
-    fun StorytellerAndOtherProvidersStayOnReadium() {
-        assertEquals(
-            ReaderEngineKind.READIUM,
-            ReaderEnginePolicy.select(request(BookSource.STORYTELLER)),
-        )
-        assertEquals(
-            ReaderEngineKind.READIUM,
-            ReaderEnginePolicy.select(request(BookSource.AUDIOBOOKSHELF)),
-        )
-    }
-
-    @Test
-    fun readAlongFixedLayoutAndNonEpubBooksStayOnReadium() {
-        assertEquals(
-            ReaderEngineKind.READIUM,
-            ReaderEnginePolicy.select(request(BookSource.GRIMMORY, readAlong = true)),
-        )
-        assertEquals(
-            ReaderEngineKind.READIUM,
-            ReaderEnginePolicy.select(request(BookSource.SILO, isReflowable = false)),
-        )
-        assertEquals(
-            ReaderEngineKind.READIUM,
-            ReaderEnginePolicy.select(request(BookSource.GRIMMORY, format = "PDF")),
-        )
-    }
-
-    @Test
-    fun overridesApplyOnlyToOrdinaryReflowableEpubs() {
-        assertEquals(
-            ReaderEngineKind.READIUM,
-            ReaderEnginePolicy.select(
-                request(
-                    source = BookSource.GRIMMORY,
-                    override = ReaderEngineKind.READIUM,
-                ),
-            ),
-        )
-        assertEquals(
-            ReaderEngineKind.FOLIATE,
-            ReaderEnginePolicy.select(
-                request(
-                    source = BookSource.LOCAL,
-                    override = ReaderEngineKind.FOLIATE,
-                ),
-            ),
-        )
-        assertEquals(
-            ReaderEngineKind.READIUM,
-            ReaderEnginePolicy.select(
-                request(
-                    source = BookSource.GRIMMORY,
-                    format = "PDF",
-                    override = ReaderEngineKind.FOLIATE,
-                ),
-            ),
-        )
     }
 
     @Test
@@ -635,18 +556,4 @@ class ReaderEngineContractTest {
             ),
         )
     }
-
-    private fun request(
-        source: BookSource,
-        format: String = "EPUB",
-        readAlong: Boolean = false,
-        isReflowable: Boolean = true,
-        override: ReaderEngineKind? = null,
-    ) = ReaderEngineRequest(
-        source = source,
-        format = format,
-        readAlong = readAlong,
-        isReflowable = isReflowable,
-        override = override,
-    )
 }

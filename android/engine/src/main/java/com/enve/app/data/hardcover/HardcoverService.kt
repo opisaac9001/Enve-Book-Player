@@ -604,6 +604,178 @@ class HardcoverService @Inject constructor(
         hardcoverMutationResult(data, "update_user_book_read")
     }
 
+    suspend fun transferBooks(session: HardcoverSession): List<HardcoverTransferBook> =
+        hardcoverTransferBooks(
+            transferRows(session, hardcoverTransferUserBooks, bookId = null),
+            transferRows(session, hardcoverTransferLists, bookId = null),
+        )
+
+    suspend fun transferBook(session: HardcoverSession, id: Int): HardcoverTransferBook? =
+        hardcoverTransferBooks(
+            transferRows(session, hardcoverTransferUserBooks, id),
+            transferRows(session, hardcoverTransferLists, id),
+        ).firstOrNull { it.id == id }
+
+    suspend fun transferRating(session: HardcoverSession, userBookId: Int, rating: Double) {
+        if (!rating.isFinite() || rating !in 0.0..5.0) throw HardcoverException("Hardcover ratings must be between 0 and 5.")
+        val row = transferUpdateUserBook(session, userBookId, buildJsonObject { put("rating", rating) })
+        if (!hardcoverTransferRatingConfirmed(row, rating)) throw HardcoverException("Hardcover did not confirm the rating.")
+    }
+
+    suspend fun transferReview(session: HardcoverSession, userBookId: Int, review: String) {
+        val text = review.trim()
+        if (text.isEmpty()) throw HardcoverException("The review is empty.")
+        val row = transferUpdateUserBook(
+            session,
+            userBookId,
+            buildJsonObject {
+                put("review_markdown", text)
+                put("reviewed_at", hardcoverDate(System.currentTimeMillis()))
+                put("privacy_setting_id", HARDCOVER_PRIVATE_PRIVACY_SETTING)
+            },
+        )
+        if (row.optString("review_markdown")?.trim() != text || row.optInt("privacy_setting_id") != HARDCOVER_PRIVATE_PRIVACY_SETTING) {
+            throw HardcoverException("Hardcover did not confirm the review.")
+        }
+    }
+
+    suspend fun transferStatus(session: HardcoverSession, id: Int, status: Int) {
+        if (status !in HARDCOVER_TRANSFER_STATUSES) throw HardcoverException("Unknown Hardcover status $status.")
+        val existing = bookState(session, id).userBook
+        val row = when {
+            existing == null -> {
+                val data = performQuery(
+                    """
+                    mutation HardcoverTransferInsertUserBook(${'$'}object: UserBookCreateInput!) {
+                        insert_user_book(object: ${'$'}object) { id error user_book { $HARDCOVER_TRANSFER_USER_BOOK_RESULT } }
+                    }
+                    """.trimIndent(),
+                    session.token,
+                    buildJsonObject {
+                        put("object", buildJsonObject {
+                            put("book_id", id)
+                            put("status_id", status)
+                            put("date_added", hardcoverDate(System.currentTimeMillis()))
+                        })
+                    },
+                )
+                hardcoverTransferUserBookResult(data, "insert_user_book", session.userId, userBookId = null)
+            }
+            existing.statusId == status -> return
+            else -> transferUpdateUserBook(session, existing.id, buildJsonObject { put("status_id", status) })
+        }
+        if (row.optInt("book_id") != id || row.optInt("status_id") != status) throw HardcoverException("Hardcover did not confirm the shelf.")
+    }
+
+    suspend fun transferProgress(session: HardcoverSession, id: Int, editionId: Int, progress: Double) {
+        val data = performQuery(
+            """
+            query HardcoverTransferProgressState(${'$'}bookId: Int!, ${'$'}editionId: Int!) {
+                me {
+                    id
+                    user_books(where: {book_id: {_eq: ${'$'}bookId}}, limit: 1) {
+                        id status_id edition_id
+                        user_book_reads(order_by: {id: desc}, limit: 1) { id edition_id finished_at }
+                    }
+                }
+                editions_by_pk(id: ${'$'}editionId) { id book_id pages audio_seconds }
+            }
+            """.trimIndent(),
+            session.token,
+            buildJsonObject {
+                put("bookId", id)
+                put("editionId", editionId)
+            },
+        )
+        val userBook = transferAccount(session, data).optArray("user_books")?.firstOrNull()?.jsonObject
+        val write = hardcoverTransferProgressWrite(id, editionId, progress, userBook, data.optObject("editions_by_pk"))
+        val now = System.currentTimeMillis()
+        val read = buildJsonObject {
+            put("edition_id", write.editionId)
+            write.pages?.let { put("progress_pages", it) }
+            write.seconds?.let { put("progress_seconds", it) }
+            put("action_at", hardcoverTimestamp(now))
+            if (write.readId == null) put("started_at", hardcoverDate(now))
+        }
+        if (write.readId == null) {
+            val result = performQuery(
+                """
+                mutation HardcoverTransferInsertRead(${'$'}userBookId: Int!, ${'$'}read: DatesReadInput!) {
+                    insert_user_book_read(user_book_id: ${'$'}userBookId, user_book_read: ${'$'}read) { id error user_book_read { $HARDCOVER_TRANSFER_READ_RESULT } }
+                }
+                """.trimIndent(),
+                session.token,
+                buildJsonObject {
+                    put("userBookId", write.userBookId)
+                    put("read", read)
+                },
+            )
+            hardcoverTransferReadConfirmed(result, "insert_user_book_read", write)
+        } else {
+            val result = performQuery(
+                """
+                mutation HardcoverTransferUpdateRead(${'$'}id: Int!, ${'$'}object: DatesReadInput!) {
+                    update_user_book_read(id: ${'$'}id, object: ${'$'}object) { id error user_book_read { $HARDCOVER_TRANSFER_READ_RESULT } }
+                }
+                """.trimIndent(),
+                session.token,
+                buildJsonObject {
+                    put("id", write.readId)
+                    put("object", read)
+                },
+            )
+            hardcoverTransferReadConfirmed(result, "update_user_book_read", write)
+        }
+    }
+
+    private suspend fun transferRows(session: HardcoverSession, collection: HardcoverTransferCollection, bookId: Int?): List<JsonObject> {
+        val rows = mutableListOf<JsonObject>()
+        do {
+            val page = transferAccount(session, performQuery(collection.pageQuery(bookId), session.token, collection.pageVariables(rows.size, bookId)))
+                .optArray(collection.root).orEmpty().map { it.jsonObject }
+            rows += page
+        } while (page.size == HARDCOVER_TRANSFER_PAGE)
+        val unique = rows.distinctBy { it.hardcoverTransferId() }
+        val children = unique.associateTo(LinkedHashMap()) { row ->
+            row.hardcoverTransferId() to row.optArray(collection.child).orEmpty().mapTo(mutableListOf()) { it.jsonObject }
+        }
+        var pending = children.filterValues { it.size == HARDCOVER_TRANSFER_PAGE }.keys.toList()
+        var offset = HARDCOVER_TRANSFER_PAGE
+        while (pending.isNotEmpty()) {
+            val data = performQuery(collection.overflowQuery(bookId), session.token, collection.overflowVariables(pending, offset, bookId))
+            pending = transferAccount(session, data).optArray(collection.root).orEmpty().mapNotNull { element ->
+                val row = element.jsonObject
+                val items = row.optArray(collection.child).orEmpty().map { it.jsonObject }
+                children[row.hardcoverTransferId()]?.addAll(items)
+                row.hardcoverTransferId().takeIf { items.size == HARDCOVER_TRANSFER_PAGE }
+            }
+            offset += HARDCOVER_TRANSFER_PAGE
+        }
+        return unique.map { row -> JsonObject(row + (collection.child to JsonArray(children.getValue(row.hardcoverTransferId())))) }
+    }
+
+    private fun transferAccount(session: HardcoverSession, data: JsonObject): JsonObject {
+        val me = data.optArray("me")?.firstOrNull()?.jsonObject ?: throw HardcoverException("Hardcover account not found.")
+        if (me.optInt("id") != session.userId) throw HardcoverAccountChangedException()
+        return me
+    }
+
+    private suspend fun transferUpdateUserBook(session: HardcoverSession, userBookId: Int, input: JsonObject): JsonObject {
+        val data = performQuery(
+            """
+            mutation HardcoverTransferUpdateUserBook(${'$'}id: Int!, ${'$'}object: UserBookUpdateInput!) {
+                update_user_book(id: ${'$'}id, object: ${'$'}object) { id error user_book { $HARDCOVER_TRANSFER_USER_BOOK_RESULT } }
+            }
+            """.trimIndent(),
+            session.token,
+            buildJsonObject {
+                put("id", userBookId)
+                put("object", input)
+            },
+        )
+        return hardcoverTransferUserBookResult(data, "update_user_book", session.userId, userBookId)
+    }
+
     private fun activeToken(): String? = vault.get(CredentialVault.HARDCOVER_API_KEY)?.takeIf { it.isNotBlank() }
 
     private fun requireActiveToken(): String =
@@ -771,7 +943,7 @@ class HardcoverService @Inject constructor(
         )
     }
 
-    private suspend fun performQuery(
+    internal suspend fun performQuery(
         query: String,
         token: String,
         variables: JsonObject? = null,

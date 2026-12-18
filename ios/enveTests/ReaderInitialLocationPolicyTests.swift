@@ -9,21 +9,15 @@ import Testing
 struct ReaderInitialLocationPolicyTests {
     private static let highlight = "a memorable sentence"
 
-    @Test func foliateCFIOnlyInitialLocationSurvivesWithoutAReadiumLocator() {
-        let json = """
-            {"href":"","type":"application/xhtml+xml","locations":{"totalProgression":0.42,"cfi":"epubcfi(/6/8!/4/260,/5:18,/5:145)","enveSourceEngine":"foliate"}}
-            """
-        #expect((try? Locator(jsonString: json)) == nil)
-        let candidate = ReaderInitialLocation(locator: nil, locatorJSON: json)
-        #expect(ReaderInitialLocationResolver.validating(candidate, readingOrderHrefs: ["chapter.xhtml"]) == candidate)
-    }
-
-    @Test func unmarkedCFIOnlyInitialLocationIsRejected() {
-        let json = """
-            {"href":"","type":"application/xhtml+xml","locations":{"totalProgression":0.42,"cfi":"epubcfi(/6/8!/4/260,/5:18,/5:145)"}}
-            """
-        let candidate = ReaderInitialLocation(locator: nil, locatorJSON: json)
-        #expect(ReaderInitialLocationResolver.validating(candidate, readingOrderHrefs: ["chapter.xhtml"]) == .unresolved)
+    @Test func cfiOnlyInitialLocationIsRejectedWithoutAReadiumLocator() {
+        for marker in [#","enveSourceEngine":"foliate""#, ""] {
+            let json = """
+                {"href":"","type":"application/xhtml+xml","locations":{"totalProgression":0.42,"cfi":"epubcfi(/6/8!/4/260,/5:18,/5:145)"\(marker)}}
+                """
+            #expect((try? Locator(jsonString: json)) == nil)
+            let candidate = ReaderInitialLocation(locator: nil, locatorJSON: json)
+            #expect(ReaderInitialLocationResolver.validating(candidate, readingOrderHrefs: ["chapter.xhtml"]) == .unresolved)
+        }
     }
 
     private func locator(href: String, progression: Double = 0.25) throws -> Locator {
@@ -67,6 +61,16 @@ struct ReaderInitialLocationPolicyTests {
 
         #expect(ReaderInitialLocationResolver.selectedLocation(from: missing) == nil)
         #expect(ReaderInitialLocationResolver.selectedLocation(from: malformed) == nil)
+    }
+
+    @Test func aLocalResetRequiresAStrictlyNewerCheckpoint() {
+        let reset = Date(timeIntervalSince1970: 1_000_000)
+        for delta in [-0.1, 0, 0.1] {
+            let accepted = ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
+                observedAt: reset.addingTimeInterval(delta), bookLastUpdate: reset, afterReset: true
+            )
+            #expect(accepted == (delta > 0))
+        }
     }
 
     @Test func aBridgeCheckpointAllowsOneSecondOfClockSkewBeforeTheBookRecord() {

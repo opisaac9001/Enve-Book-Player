@@ -12,6 +12,8 @@ import com.enve.bookorbit.BookOrbitDiscoveryRepository
 import com.enve.bookorbit.BookOrbitInsightsRepository
 import com.enve.bookorbit.BookOrbitRelatedBook as BookOrbitRelatedBookDto
 import com.enve.bookorbit.BookOrbitRepository
+import com.enve.envelibrary.EnveLibraryRepository
+import com.enve.envelibrary.EnveLibraryShelves
 import com.enve.bookorbit.dto.BookOrbitAchievementCatalogueDto
 import com.enve.bookorbit.dto.BookOrbitAnnotationHubItemDto
 import com.enve.bookorbit.dto.BookOrbitAnnotationHubPageDto
@@ -99,6 +101,8 @@ class BookOrbitFacadeImpl @Inject constructor(
     private val connectionRegistry: ConnectionRegistry,
     private val bookCache: BookCacheDao,
     private val repository: BookOrbitRepository,
+    private val enveCatalog: EnveLibraryRepository,
+    private val enveShelves: EnveLibraryShelves,
     private val insightsRepository: BookOrbitInsightsRepository,
     private val discoveryRepository: BookOrbitDiscoveryRepository,
     private val annotationHub: BookOrbitAnnotationHubRepository,
@@ -109,8 +113,8 @@ class BookOrbitFacadeImpl @Inject constructor(
 
     override val accounts: Flow<List<BookOrbitAccount>> = connectionRegistry.connections.map { connections ->
         connections
-            .filter { it.enabled && it.source == BookSource.BOOKORBIT }
-            .map { BookOrbitAccount(it.id, it.name.ifBlank { it.serverUrl }) }
+            .filter { it.enabled && it.source.usesLibraryApi }
+            .map { BookOrbitAccount(it.id, it.name.ifBlank { it.serverUrl }, it.source) }
     }
 
     override suspend fun insights(connectionId: String, days: Int): BookOrbitInsights? = scoped(connectionId) {
@@ -122,7 +126,7 @@ class BookOrbitFacadeImpl @Inject constructor(
     }
 
     override suspend fun related(book: Book): BookOrbitRelated? {
-        if (book.source != BookSource.BOOKORBIT) return null
+        if (!book.source.usesLibraryApi) return null
         val connectionId = book.connectionId ?: return null
         return scoped(connectionId) {
             val related = discoveryRepository.getRelatedBooks(book.id).getOrNull() ?: return@scoped null
@@ -181,10 +185,19 @@ class BookOrbitFacadeImpl @Inject constructor(
 
     override suspend fun openBook(connectionId: String, bookId: Int): Book? {
         bookCache.getByIdAndConnection(bookId.toString(), connectionId)?.let { return it.toBook() }
-        return scoped(connectionId) { repository.getBook(bookId.toString(), null).getOrNull() }
+        return scoped(connectionId) {
+            if (connectionRegistry.getScopedConnectionSync()?.source == BookSource.ENVE_LIBRARY) {
+                enveCatalog.getBook(bookId.toString(), null).getOrNull()
+            } else repository.getBook(bookId.toString(), null).getOrNull()
+        }
     }
 
     override suspend fun smartScopes(connectionId: String): List<BookOrbitSmartScope>? = scoped(connectionId) {
+        if (connectionRegistry.getScopedConnectionSync()?.source == BookSource.ENVE_LIBRARY) {
+            return@scoped enveShelves.smartShelves().getOrThrow().map {
+                BookOrbitSmartScope(it.id, it.name, it.bookCount, shared = !it.isOwner)
+            }
+        }
         smartScopeSource.list().fold(
             onSuccess = { scopes -> scopes.map { it.toSmartScope() } },
             onFailure = { failure ->
@@ -200,15 +213,17 @@ class BookOrbitFacadeImpl @Inject constructor(
         page: Int,
         search: String,
     ): BookOrbitSmartScopePage = tool(connectionId) {
-        smartScopeSource.books(scopeId, page, search).map { result ->
-            val remote = result.books.map { it.copy(connectionId = connectionId) }
-            val cached = bookCache.getByCacheKeys(remote.map(Book::uniqueKey)).associateBy { it.cacheKey }
-            BookOrbitSmartScopePage(
-                books = remote.map { book -> cached[book.uniqueKey]?.toBook() ?: book },
-                total = result.total,
-                page = result.page,
-            )
+        if (connectionRegistry.getScopedConnectionSync()?.source == BookSource.ENVE_LIBRARY) {
+            enveShelves.smartShelf(scopeId, page, search).map { scopePage(it.items, it.total, it.page, connectionId) }
+        } else {
+            smartScopeSource.books(scopeId, page, search).map { scopePage(it.books, it.total, it.page, connectionId) }
         }
+    }
+
+    private suspend fun scopePage(books: List<Book>, total: Int, page: Int, connectionId: String): BookOrbitSmartScopePage {
+        val remote = books.map { it.copy(connectionId = connectionId) }
+        val cached = bookCache.getByCacheKeys(remote.map(Book::uniqueKey)).associateBy { it.cacheKey }
+        return BookOrbitSmartScopePage(remote.map { cached[it.uniqueKey]?.toBook() ?: it }, total, page)
     }
 
     override suspend fun bookDropAccess(connectionId: String): BookOrbitBookDropAccess = tool(connectionId) {
@@ -277,7 +292,7 @@ class BookOrbitFacadeImpl @Inject constructor(
             }
         }
         val fileName = (name ?: uri.lastPathSegment)?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: throw BookOrbitToolException(BookOrbitFailureReason.REJECTED, "This file has no name BookOrbit can use.")
+            ?: throw BookOrbitToolException(BookOrbitFailureReason.REJECTED, "This file has no usable name.")
         return BookOrbitDockUpload(fileName, length?.takeIf { it > 0L }) {
             resolver.openInputStream(uri) ?: throw IOException("The selected file can no longer be read")
         }
@@ -489,7 +504,8 @@ private fun String.normalizedHighlightColor(): String = highlightColorHex(this) 
 private const val DEFAULT_HIGHLIGHT_COLOR = "#FACC15"
 
 private fun String.sourceLabel(): String = when (lowercase()) {
-    "bookorbit" -> "BookOrbit"
+    "bookorbit" -> "Web reader"
+    "envelibrary", "enve_library" -> "Enve Library"
     "koreader" -> "KOReader"
     "kobo" -> "Kobo"
     else -> replaceFirstChar { it.titlecase(Locale.getDefault()) }

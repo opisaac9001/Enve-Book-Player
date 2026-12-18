@@ -7,21 +7,12 @@ enum ReaderBionicScript {
             (function() {
                 var FLAG_CLASS = 'br-bionic-word';
                 var FOCUS_CLASS = 'br-bionic-focus';
-                var STYLE_ID = 'enve-bionic-style';
 
                 function focusLength(len) {
                     if (len === 0) return 0;
                     if (len === 1) return 1;
                     var f = Math.ceil(len * 0.4) + (len < 5 ? 1 : 0);
                     return Math.min(f, len - 1);
-                }
-
-                function ensureStyle() {
-                    if (document.getElementById(STYLE_ID)) return;
-                    var s = document.createElement('style');
-                    s.id = STYLE_ID;
-                    s.textContent = '.' + FOCUS_CLASS + ' { font-weight: 700; }';
-                    document.head.appendChild(s);
                 }
 
                 function isWordCore(token) {
@@ -53,8 +44,6 @@ enum ReaderBionicScript {
                             parent.replaceChild(document.createTextNode(text), span);
                         }
                     }
-                    var style = document.getElementById(STYLE_ID);
-                    if (style && style.parentNode) style.parentNode.removeChild(style);
                 }
 
                 function appendBionic(doc, fragment, text) {
@@ -80,6 +69,7 @@ enum ReaderBionicScript {
                         wrap.className = FLAG_CLASS;
                         var focus = doc.createElement('span');
                         focus.className = FOCUS_CLASS;
+                        focus.style.setProperty('font-weight', '700', 'important');
                         focus.textContent = lead;
                         wrap.appendChild(focus);
                         if (tail) wrap.appendChild(doc.createTextNode(tail));
@@ -89,7 +79,7 @@ enum ReaderBionicScript {
                 }
 
                 function apply() {
-                    ensureStyle();
+                    if (!document.body || document.querySelector('.' + FLAG_CLASS)) return;
                     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
                         acceptNode: function(node) {
                             return shouldSkip(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;

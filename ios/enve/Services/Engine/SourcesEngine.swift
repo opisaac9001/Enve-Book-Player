@@ -82,6 +82,41 @@ final class SourcesEngine {
         self.catalog = catalog
     }
 
+    #if !os(tvOS)
+    @ObservationIgnored private var webFollowsStorage: WebStoryFollowService?
+
+    var webFollows: WebStoryFollowService {
+        if let webFollowsStorage { return webFollowsStorage }
+        let session = profileSession ?? .owner
+        let service = WebStoryFollowService(
+            storage: session.storage,
+            isReaderOpen: { [weak session] in
+                guard let session, !session.isRetired else { return true }
+                return session.sync.isEbookReaderOpen
+            },
+            importBook: { [weak session] url in
+                guard let session, !session.isRetired else { throw CancellationError() }
+                let books = try await session.engine.sources.importFiles(urls: [url], mode: .groupByFolder)
+                return books.first { $0.mediaType == .ebook }
+            },
+            refreshLibrary: { [weak session] in
+                guard let session, !session.isRetired else { throw CancellationError() }
+                _ = try await session.engine.sources.scanDragDropLibrary()
+                guard !session.isRetired else { throw CancellationError() }
+                return Set(session.engine.sources.dragDropBooks().map(\.id))
+            },
+            readerMarks: { [weak session] bookID in
+                guard let session, !session.isRetired, let store = session.bookStore as? SwiftDataBookStore else {
+                    throw WebStoryRevisionError.libraryRejectedRevision
+                }
+                return try WebStoryReaderMarks(store: store, bookID: bookID, artifacts: session.readerArtifacts, progress: session.progress, defaults: session.defaults)
+            }
+        )
+        webFollowsStorage = service
+        return service
+    }
+    #endif
+
     var librarySourceSnapshot: LibrarySourceSnapshot {
         _ = librarySourceRevision
         let connections = appState.providerConnections.connections
@@ -199,6 +234,7 @@ final class SourcesEngine {
         case .audiobookshelf: AudiobookshelfLoginDelegate(profileSession: profileSession ?? .owner)
         case .storyteller: StorytellerLoginDelegate(profileSession: profileSession ?? .owner)
         case .booklore: GrimmoryLoginDelegate(appState: appState, profileSession: profileSession ?? .owner)
+        case .enveLibrary: ValidatedConnectionLoginDelegate(appState: appState, providerType: .enveLibrary, defaultName: "Enve Library", profileSession: profileSession ?? .owner)
         case .bookOrbit: BookOrbitLoginDelegate(appState: appState, profileSession: profileSession ?? .owner)
         case .silo: SiloLoginDelegate(appState: appState, profileSession: profileSession ?? .owner)
         case .webdav: ValidatedConnectionLoginDelegate(appState: appState, providerType: .webdav, defaultName: "WebDAV", profileSession: profileSession ?? .owner)
@@ -486,7 +522,7 @@ enum SourcesFinalizer {
 
     private static func duplicateIndex(for connection: ServerConnection, in connections: [ServerConnection]) -> Int? {
         // Silo profiles and offline progress belong to the login's connection identity.
-        guard connection.type != .silo else { return nil }
+        guard connection.type != .silo, connection.type != .enveLibrary else { return nil }
         if connection.type == .oneDrive, let driveId = connection.userId, !driveId.isEmpty {
             return connections.firstIndex {
                 $0.id != connection.id

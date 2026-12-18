@@ -675,10 +675,10 @@ class BookCacheDaoTest {
         db.pendingProgressPushDao().upsert(dirty)
         dao.upsert(listOf(row.copy(title = "Refreshed", cachedAt = 3000L)))
         assertEquals(1, dao.acknowledgeAudiobookProgress(row, dirty.createdAt, dirty.percentage))
-        assertNull(db.pendingProgressPushDao().get(row.id, row.source, row.connectionId.orEmpty()))
+        assertNull(db.pendingProgressPushDao().get(row.id, row.source, row.connectionId.orEmpty(), row.mediaType))
         db.pendingProgressPushDao().upsert(dirty.copy(createdAt = 4000L))
         assertEquals(0, dao.acknowledgeAudiobookProgress(row, dirty.createdAt, dirty.percentage))
-        assertEquals(4000L, db.pendingProgressPushDao().get(row.id, row.source, row.connectionId.orEmpty())!!.createdAt)
+        assertEquals(4000L, db.pendingProgressPushDao().get(row.id, row.source, row.connectionId.orEmpty(), row.mediaType)!!.createdAt)
     }
 
     @Test
@@ -692,7 +692,7 @@ class BookCacheDaoTest {
         assertEquals(0, dao.acknowledgeAudiobookProgress(row, dirty.createdAt, dirty.percentage))
         assertEquals(0, dao.commitAudiobookCommandIfUnchanged(row, 1f, 1000L, true, false, "READ", 4000L, dirty.createdAt, dirty.percentage))
         assertEquals(0L, dao.getByCacheKey(row.cacheKey)!!.currentTime)
-        assertEquals(3000L, db.pendingProgressPushDao().get(row.id, row.source, row.connectionId.orEmpty())!!.createdAt)
+        assertEquals(3000L, db.pendingProgressPushDao().get(row.id, row.source, row.connectionId.orEmpty(), row.mediaType)!!.createdAt)
     }
 
     @Test
@@ -704,7 +704,7 @@ class BookCacheDaoTest {
         assertEquals(1, dao.commitAudiobookCommandIfUnchanged(row, 0f, 0L, false, false, null, 3000L, dirty.createdAt, dirty.percentage))
         assertEquals(0L, dao.getByCacheKey(row.cacheKey)!!.currentTime)
         assertEquals(0f, dao.getByCacheKey(row.cacheKey)!!.readProgress)
-        assertNull(db.pendingProgressPushDao().get(row.id, row.source, row.connectionId.orEmpty()))
+        assertNull(db.pendingProgressPushDao().get(row.id, row.source, row.connectionId.orEmpty(), row.mediaType))
     }
 
     @Test

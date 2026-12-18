@@ -71,6 +71,7 @@ struct BookDetailScreen: View {
     }
 
     private var shown: Book { live ?? book }
+    @State private var insightsFile: URL?
     private var isEbook: Bool { shown.mediaType == .ebook }
     private var alignedListenBook: Book? {
         if shown.epub3Features?.hasMediaOverlay == true { return shown }
@@ -98,6 +99,11 @@ struct BookDetailScreen: View {
 
                     #if os(iOS)
                     if let clubs = profileSession.clubs {
+                        if LibraryClubSource.available(in: profileSession).contains(where: { $0.bookID(for: shown) != nil }) {
+                            QuietButton(title: "Read with a club", systemImage: "person.3") { showBookClubs = true }
+                                .padding(.horizontal, 24)
+                                .accessibilityIdentifier("detail-library-clubs")
+                        }
                         ClubBookPanel(book: shown, connections: clubs) { clubDiscussion = $0 }
                     }
                     #endif
@@ -108,6 +114,13 @@ struct BookDetailScreen: View {
                             .foregroundStyle(hearth.statusError)
                             .padding(.horizontal, 24)
                     }
+
+                    #if os(iOS)
+                    if (workSummary?.editions ?? 0) > 1 || counterpart != nil {
+                        DetailEditionsFan(workKey: workSummary?.key, current: shown, linked: counterpart)
+                            .padding(.horizontal, 24)
+                    }
+                    #endif
 
                     if let summary = workSummary {
                         HearthDoorway(
@@ -165,15 +178,41 @@ struct BookDetailScreen: View {
                         chaptersEmptySection
                     }
 
+                    if isEbook, !shown.isComic, profileSession.preferences.readingEnabled,
+                        let file = insightsFile,
+                        file.isFileURL, file.pathExtension.lowercased() == "epub"
+                    {
+                        BookInsightsLink(book: shown, file: file, session: profileSession)
+                            .padding(.horizontal, 24)
+                    }
+
                     DetailHistorySection(book: shown, tint: tint)
+
+                    if profileSession.preferences.readingEnabled, shown.mediaType == .ebook || shown.mediaType == .audiobook {
+                        NavigationLink {
+                            ReaderNotebookScreen(book: shown, profileSession: profileSession)
+                        } label: {
+                            HStack {
+                                Label("Notebook", systemImage: "book.pages")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .accessibilityHidden(true)
+                            }
+                            .font(.hearthUI(16, weight: .semibold))
+                            .padding(.horizontal, 24)
+                            .frame(minHeight: 48)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("detail-notebook")
+                    }
 
                     DetailBookmarksSection(book: shown, tint: tint)
 
                     if !inSeries.isEmpty {
-                        seriesShelf
+                        DetailSeriesRun(current: shown, siblings: inSeries)
                     }
 
-                    if shown.source == .bookOrbit {
+                    if shown.source.usesLibraryAPI {
                         DetailBookOrbitShelves(book: shown, includesSeries: inSeries.isEmpty)
                     }
 
@@ -203,6 +242,9 @@ struct BookDetailScreen: View {
             }
             .padding(.leading, 20)
             .accessibilityIdentifier("book-detail-close")
+        }
+        .task(id: "\(shown.stableId)-\(engine.downloads.isDownloaded(shown))") {
+            insightsFile = isEbook && !shown.isComic ? profileSession.downloads.existingReaderAsset(for: shown) : nil
         }
         .overlay(alignment: .topTrailing) {
             moreMenu
@@ -439,6 +481,7 @@ struct BookDetailScreen: View {
                 switch shown.source {
                 case .booklore: "Grimmory"
                 case .storyteller: "Storyteller"
+                case .enveLibrary: "Enve Library"
                 case .bookOrbit: "BookOrbit"
                 default: "the source service"
                 }
@@ -474,7 +517,7 @@ struct BookDetailScreen: View {
         return Group {
             if isWideLandscape {
                 HStack(alignment: .center, spacing: 26) {
-                    CoverTile(book: shown, width: coverWidth)
+                    CoverTile(book: shown, width: coverWidth, featured: true)
                         .shadow(color: tint.opacity(0.22), radius: 20, y: 7)
 
                     VStack(alignment: .leading, spacing: 16) {
@@ -486,7 +529,7 @@ struct BookDetailScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 VStack(spacing: 20) {
-                    CoverTile(book: shown, width: coverWidth)
+                    CoverTile(book: shown, width: coverWidth, featured: true)
                         .shadow(color: tint.opacity(0.25), radius: 22, y: 8)
                     headerText(alignment: .center)
                     progressBlock(alignment: .center)
@@ -831,7 +874,9 @@ struct BookDetailScreen: View {
             }
 
             #if os(iOS)
-            if let clubs = profileSession.clubs, clubs.signedInStores.contains(where: { $0.canCreateClubs || $0.profile == nil }),
+            if let clubs = profileSession.clubs,
+               !LibraryClubSource.available(in: profileSession).contains(where: { $0.bookID(for: shown) != nil }),
+               clubs.signedInStores.contains(where: { $0.canCreateClubs || $0.profile == nil }),
                shown.mediaType == .ebook || shown.mediaType == .audiobook {
                 Button { showBookClubs = true } label: { Label("Start a Club", systemImage: "person.2") }
             }
@@ -894,7 +939,7 @@ struct BookDetailScreen: View {
                 }
             }
 
-            if shown.source == .bookOrbit {
+            if shown.source.usesLibraryAPI {
                 Divider()
                 Menu {
                     shelfButton("Want to Read", glyph: "bookmark", status: .wantToRead)
@@ -903,13 +948,13 @@ struct BookDetailScreen: View {
                     shelfButton("Finished", glyph: "checkmark.circle", status: .read)
                     shelfButton("Abandoned", glyph: "flag.slash", status: .abandoned)
                 } label: {
-                    Label("BookOrbit shelf", systemImage: "books.vertical")
+                    Label("Reading shelf", systemImage: "books.vertical")
                 }
                 if canManageBookOrbitCollections {
                     Button {
                         bookOrbitCollectionsShown = true
                     } label: {
-                        Label("BookOrbit collections", systemImage: "rectangle.stack.badge.plus")
+                        Label("Server collections", systemImage: "rectangle.stack.badge.plus")
                     }
                 }
             }
@@ -983,7 +1028,7 @@ struct BookDetailScreen: View {
     }
 
     private func toggleFinished() {
-        if shown.source == .bookOrbit {
+        if shown.source.usesLibraryAPI {
             setShelfStatus(shown.isFinished ? .reading : .read)
             return
         }
@@ -995,7 +1040,7 @@ struct BookDetailScreen: View {
         live = engine.library.toggleFinished(shown)
     }
 
-    private func shelfButton(_ title: String, glyph: String, status: BookOrbitProvider.BookOrbitReadStatus) -> some View {
+    private func shelfButton(_ title: String, glyph: String, status: LibraryServiceProvider.BookOrbitReadStatus) -> some View {
         Button {
             setShelfStatus(status)
         } label: {
@@ -1004,7 +1049,7 @@ struct BookDetailScreen: View {
         .disabled(shelf.isUpdating)
     }
 
-    private func setShelfStatus(_ status: BookOrbitProvider.BookOrbitReadStatus) {
+    private func setShelfStatus(_ status: LibraryServiceProvider.BookOrbitReadStatus) {
         PlatformHaptics.impact(.light)
         Task {
             await shelf.set(status, book: shown, library: engine.library, profileSession: profileSession)
@@ -1349,26 +1394,6 @@ struct BookDetailScreen: View {
     private func playChapter(_ chapter: Chapter) {
         PlatformHaptics.selection()
         engine.playback.playChapter(chapter, in: shown)
-    }
-
-    private var seriesShelf: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ShelfHeader(title: "In this series")
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .bottom, spacing: 16) {
-                    ForEach(inSeries, id: \.stableId) { sibling in
-                        NavigationLink {
-                            BookDetailScreen(book: sibling)
-                        } label: {
-                            ShelfCoverCell(book: sibling, width: 104)
-                        }
-                        .buttonStyle(PressableStyle())
-                    }
-                }
-                .padding(.horizontal, 24)
-            }
-            .scrollIndicators(.hidden)
-        }
     }
 
     #if os(iOS)

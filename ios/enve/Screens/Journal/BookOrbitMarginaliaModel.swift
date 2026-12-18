@@ -137,13 +137,13 @@ final class BookOrbitMarginaliaModel {
 
     func trash(_ item: BookOrbitProvider.AnnotationHubItem) async {
         if await mutate(item, { try await $0.trashAnnotations(ids: [item.id]) }) {
-            actionMessage = "Moved to the BookOrbit trash"
+            actionMessage = "Moved to the server trash"
         }
     }
 
     func restore(_ item: BookOrbitProvider.AnnotationHubItem) async {
         if await mutate(item, { try await $0.restoreAnnotations(ids: [item.id]) }) {
-            actionMessage = "Restored on BookOrbit"
+            actionMessage = "Restored on the server"
         }
     }
 

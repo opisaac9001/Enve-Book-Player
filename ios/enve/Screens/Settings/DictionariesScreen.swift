@@ -1,3 +1,4 @@
+#if os(iOS)
 import Combine
 import SwiftUI
 import UniformTypeIdentifiers
@@ -11,9 +12,11 @@ struct DictionariesScreen: View {
     @State private var importError: String?
     @State private var lastInstalled: String?
 
+    @State private var download: ReadingDictionaryPack?
+
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
+            overline: "Reading",
             title: "Dictionaries",
             subtitle: "Offline lookups for Define. Without one, Enve falls back to the online service and Apple's dictionaries."
         ) {
@@ -37,6 +40,36 @@ struct DictionariesScreen: View {
                 if let importError { SourcesErrorText(message: importError) }
             }
 
+            SourcesCard {
+                Overline("Download offline dictionaries")
+                Text("Wiktionary headwords with definitions in English. Installed packs are shared on this device.")
+                    .font(.hearthCaption).foregroundStyle(hearth.textSecondary)
+                ForEach(ReadingDictionaryPack.available) { pack in
+                    let installed = store.dictionaries.contains { $0.displayName.hasPrefix(pack.name) }
+                    Button {
+                        download = download?.id == pack.id ? nil : pack
+                    } label: {
+                        HStack {
+                            Text(pack.id)
+                            Spacer()
+                            if installed {
+                                Image(systemName: "checkmark.circle.fill").accessibilityLabel("Installed")
+                            } else if download?.id == pack.id {
+                                ProgressView()
+                                Text("Cancel")
+                            } else {
+                                Text("\(pack.megabytes) MB")
+                                Image(systemName: "arrow.down.circle")
+                            }
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("dictionary-pack-\(pack.id)")
+                    .disabled(installed || (download != nil && download?.id != pack.id))
+                }
+                Link("Wiktionary contributors · Vuizur", destination: URL(string: "https://github.com/Vuizur/Wiktionary-Dictionaries")!)
+                Link("CC BY-SA 3.0 · Headword index only", destination: URL(string: "https://creativecommons.org/licenses/by-sa/3.0/")!)
+            }
             if store.dictionaries.isEmpty {
                 SourcesCard {
                     Text("No dictionaries installed yet.")
@@ -64,6 +97,19 @@ struct DictionariesScreen: View {
                         }
                     }
                 }
+            }
+        }
+        .task(id: download?.id) {
+            guard let pack = download else { return }
+            importError = nil
+            defer { if download?.id == pack.id { download = nil } }
+            do {
+                let folder = try await pack.download()
+                defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+                try Task.checkCancellation()
+                lastInstalled = try store.installFromFolder(folderURL: folder).displayName
+            } catch {
+                if !Task.isCancelled { importError = error.localizedDescription }
             }
         }
         .fileImporter(
@@ -94,3 +140,5 @@ struct DictionariesScreen: View {
         }
     }
 }
+
+#endif

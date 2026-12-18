@@ -16,7 +16,7 @@ final class InstalledDictionariesStore: ObservableObject {
     @Published private(set) var dictionaries: [InstalledDictionary] = []
 
     private let rootURL: URL
-    private var cache: [String: StarDictDictionary] = [:]
+    private let reader = DictionaryReader()
 
     private init() {
         let appSupport =
@@ -36,18 +36,13 @@ final class InstalledDictionariesStore: ObservableObject {
         dictionaries = installed
     }
 
-    func lookup(_ word: String) -> StarDictDictionary.Definition? {
-        for dictionary in dictionaries {
-            guard let stardict = loaded(slug: dictionary.id) else { continue }
-            let hits = stardict.lookupFuzzy(word)
-            if let first = hits.first { return first }
-        }
-        return nil
+    func lookup(_ word: String) async -> StarDictDictionary.Definition? {
+        await reader.lookup(word, in: dictionaries.map(\.folder))
     }
 
     func delete(_ dictionary: InstalledDictionary) {
         try? FileManager.default.removeItem(at: dictionary.folder)
-        cache.removeValue(forKey: dictionary.id)
+        Task { await reader.invalidate(dictionary.folder) }
         refresh()
     }
 
@@ -107,29 +102,6 @@ final class InstalledDictionariesStore: ObservableObject {
         return StarDictFiles(ifo: ifo, all: relevant)
     }
 
-    private func loaded(slug: String) -> StarDictDictionary? {
-        if let cached = cache[slug] { return cached }
-        let folder = rootURL.appendingPathComponent(slug, isDirectory: true)
-        guard
-            let ifo =
-                (try? FileManager.default.contentsOfDirectory(
-                    at: folder,
-                    includingPropertiesForKeys: nil
-                ))?.first(where: { $0.pathExtension.lowercased() == "ifo" })
-        else {
-            return nil
-        }
-        let dictionary = StarDictDictionary(ifoURL: ifo)
-        do {
-            try dictionary.load()
-        } catch {
-            AppLogger.library.warning("StarDict load failed for \(slug): \(error.localizedDescription)")
-            return nil
-        }
-        cache[slug] = dictionary
-        return dictionary
-    }
-
     private func scan() -> [InstalledDictionary] {
         let folders =
             (try? FileManager.default.contentsOfDirectory(
@@ -154,7 +126,7 @@ final class InstalledDictionariesStore: ObservableObject {
                 return nil
             }
             let dictionary = StarDictDictionary(ifoURL: ifoURL)
-            try? dictionary.load()
+            try? dictionary.parseIfo()
             return InstalledDictionary(
                 id: slug,
                 displayName: dictionary.name,
@@ -189,5 +161,31 @@ private extension FileManager {
             try removeItem(at: dst)
         }
         try copyItem(at: src, to: dst)
+    }
+}
+
+private actor DictionaryReader {
+    private var last: (folder: URL, dictionary: StarDictDictionary)?
+
+    func invalidate(_ folder: URL) {
+        if last?.folder == folder { last = nil }
+    }
+
+    func lookup(_ word: String, in folders: [URL]) -> StarDictDictionary.Definition? {
+        for folder in folders {
+            guard !Task.isCancelled else { return nil }
+            if last?.folder != folder {
+                guard let ifo = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                    .first(where: { $0.pathExtension.lowercased() == "ifo" }) else { continue }
+                last = nil
+                let dictionary = StarDictDictionary(ifoURL: ifo)
+                guard (try? dictionary.load()) != nil else { continue }
+                last = (folder, dictionary)
+            }
+            if let hits = last?.dictionary.lookupFuzzy(word), !hits.isEmpty {
+                return hits.first(where: { $0.headword == word }) ?? hits.first
+            }
+        }
+        return nil
     }
 }

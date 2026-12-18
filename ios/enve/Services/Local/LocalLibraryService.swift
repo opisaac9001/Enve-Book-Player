@@ -1768,7 +1768,8 @@ public actor LocalLibraryService {
 
         let fileSize: Int64 = (try? ebookURL.resourceValues(forKeys: [.fileSizeKey]).fileSize.map { Int64($0) }) ?? 0
         let fileHash = try? calculateFileHash(filePath: filePath)
-        let stableId = "\(LocalLibraryService.fileSharingLibraryId):\(fileHash ?? UUID().uuidString)"
+        let stableId = fileHash.flatMap { WebStoryRevisionIDMap(storage: storage).originalID(forFileAt: ebookURL, sha256: $0) }
+            ?? "\(LocalLibraryService.fileSharingLibraryId):\(fileHash ?? UUID().uuidString)"
 
         var localMetadata: LocalBookMetadata? = nil
         var sidecarPath: String? = nil

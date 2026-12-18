@@ -3,6 +3,7 @@ package com.enve.bookorbit.auth
 
 import android.net.Uri
 import android.util.Base64
+import com.enve.bookorbit.EnveLibraryAuthApi
 import com.enve.bookorbit.dto.BookOrbitOidcCallbackRequest
 import com.enve.bookorbit.dto.BookOrbitOidcProviderDto
 import com.enve.bookorbit.dto.BookOrbitOidcStateDto
@@ -10,6 +11,8 @@ import com.enve.bookorbit.dto.BookOrbitOidcTokenDto
 import com.enve.core.auth.CredentialVault
 import com.enve.core.auth.OAuthRedirectUris
 import com.enve.core.data.local.PreferencesManager
+import com.enve.core.data.model.BookSource
+import com.enve.core.data.remote.LoginAttemptScope
 import com.enve.core.di.RefreshClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,8 +26,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -35,7 +40,7 @@ sealed class BookOrbitOidcStart {
 }
 
 sealed class BookOrbitOidcCallback {
-    data class Success(val serverUrl: String, val username: String) : BookOrbitOidcCallback()
+    data class Success(val serverUrl: String, val username: String, val source: BookSource) : BookOrbitOidcCallback()
     data object NoPending : BookOrbitOidcCallback()
     data class Failed(val message: String) : BookOrbitOidcCallback()
 }
@@ -46,7 +51,8 @@ class BookOrbitOidcFlow @Inject constructor(
     private val prefs: PreferencesManager,
     private val vault: CredentialVault,
 ) {
-    private data class Pending(
+    private class Pending(
+        val source: BookSource,
         val serverUrl: String,
         val verifier: String,
         val state: String,
@@ -55,18 +61,26 @@ class BookOrbitOidcFlow @Inject constructor(
         val headers: Map<String, String>,
     )
 
-    @Volatile private var pending: Pending? = null
+    private val pending = AtomicReference<Pending?>()
 
     private val client get() = clientProvider.get()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
 
-    suspend fun start(normalizedServerUrl: String, headers: Map<String, String>): BookOrbitOidcStart = withContext(Dispatchers.IO) {
+    suspend fun start(
+        normalizedServerUrl: String, headers: Map<String, String>, source: BookSource = BookSource.BOOKORBIT,
+    ): BookOrbitOidcStart = withContext(Dispatchers.IO) {
+        pending.set(null)
         runCatching {
-            val provider = publicProvider(normalizedServerUrl, headers)
-            val state = oidcState(normalizedServerUrl, provider.slug, headers)
+            val native = source == BookSource.ENVE_LIBRARY
+            val (provider, state) = if (native) {
+                EnveLibraryAuthApi(client).startOidc(normalizedServerUrl, headers)
+            } else {
+                val provider = publicProvider(normalizedServerUrl, headers)
+                provider to oidcState(normalizedServerUrl, provider.slug, headers)
+            }
             val verifier = generateVerifier()
             val nonce = generateState() + generateState()
-            val redirectUri = OAuthRedirectUris.BOOKORBIT
+            val redirectUri = if (native) OAuthRedirectUris.ENVE_LIBRARY else OAuthRedirectUris.BOOKORBIT
             val authUrl = authorizationUrl(
                 endpoint = state.authorizationEndpoint,
                 provider = provider,
@@ -75,52 +89,50 @@ class BookOrbitOidcFlow @Inject constructor(
                 state = state.state,
                 nonce = nonce,
             )
-            pending = Pending(
+            pending.set(Pending(
+                source = source,
                 serverUrl = normalizedServerUrl,
                 verifier = verifier,
                 state = state.state,
                 nonce = nonce,
                 redirectUri = redirectUri,
-                headers = headers,
-            )
+                headers = headers.toMap(),
+            ))
             BookOrbitOidcStart.Ready(authUrl = authUrl, serverUrl = normalizedServerUrl)
         }.getOrElse { e ->
-            pending = null
             if (e is CancellationException) throw e
-            BookOrbitOidcStart.Failed(e.message ?: "Failed to start BookOrbit SSO login")
+            BookOrbitOidcStart.Failed((e as? IOException)?.message ?: "Could not start ${source.displayName} sign-in.")
         }
     }
 
-    suspend fun completeCallback(uri: Uri): BookOrbitOidcCallback = withContext(Dispatchers.IO) {
-        val p = pending ?: return@withContext BookOrbitOidcCallback.NoPending
-        if (uri.scheme != "bookorbit" || uri.host != "oauth2-callback" || !uri.path.isNullOrEmpty()) {
-            return@withContext BookOrbitOidcCallback.Failed("Invalid BookOrbit SSO callback URL.")
-        }
-        val returnedState = uri.getQueryParameter("state")
-        if (returnedState != p.state) {
-            pending = null
-            return@withContext BookOrbitOidcCallback.Failed("BookOrbit SSO state mismatch. Try again.")
-        }
-        val authError = uri.getQueryParameter("error")
-        if (!authError.isNullOrBlank()) {
-            pending = null
-            return@withContext BookOrbitOidcCallback.Failed("BookOrbit SSO error: $authError")
-        }
-        val code = uri.getQueryParameter("code")
-        if (code.isNullOrBlank()) {
-            pending = null
-            return@withContext BookOrbitOidcCallback.Failed("BookOrbit SSO response was missing a code.")
+    suspend fun completeCallback(uri: Uri, expectedUsername: String? = null): BookOrbitOidcCallback = withContext(Dispatchers.IO) {
+        val p = pending.get() ?: return@withContext BookOrbitOidcCallback.NoPending
+        val native = p.source == BookSource.ENVE_LIBRARY
+        val attempt = LoginAttemptScope.get()
+        if (native && (attempt?.source != p.source || attempt.serverUrl.trimEnd('/') != p.serverUrl.trimEnd('/') ||
+                attempt.headers != p.headers)
+        ) return@withContext BookOrbitOidcCallback.NoPending
+        if (uri.toString().substringBefore('?') != p.redirectUri || uri.fragment != null ||
+            uri.getQueryParameters("state").singleOrNull() != p.state
+        ) return@withContext BookOrbitOidcCallback.Failed("Invalid sign-in callback. Try again.")
+        if (!pending.compareAndSet(p, null)) return@withContext BookOrbitOidcCallback.NoPending
+        val code = uri.getQueryParameters("code").singleOrNull()
+        if (uri.getQueryParameters("error").isNotEmpty() || code.isNullOrBlank()) {
+            return@withContext BookOrbitOidcCallback.Failed("Sign-in did not complete. Try again.")
         }
 
         runCatching {
-            val token = exchangeCode(p, code)
+            val token = if (native) {
+                val (tokens, username) = EnveLibraryAuthApi(client).exchangeOidc(
+                    p.serverUrl, p.headers, code, p.verifier, p.nonce, p.state, expectedUsername,
+                )
+                TokenResult(tokens.accessToken, tokens.refreshToken, username)
+            } else exchangeCode(p, code)
             prefs.saveAuth(token.accessToken, token.refreshToken)
-            pending = null
-            BookOrbitOidcCallback.Success(serverUrl = p.serverUrl, username = token.username)
+            BookOrbitOidcCallback.Success(serverUrl = p.serverUrl, username = token.username, source = p.source)
         }.getOrElse { e ->
-            pending = null
             if (e is CancellationException) throw e
-            BookOrbitOidcCallback.Failed(e.message ?: "BookOrbit SSO token exchange failed")
+            BookOrbitOidcCallback.Failed((e as? IOException)?.message ?: "${p.source.displayName} sign-in failed.")
         }
     }
 
@@ -139,7 +151,7 @@ class BookOrbitOidcFlow @Inject constructor(
     }
 
     fun cancel() {
-        pending = null
+        pending.set(null)
     }
 
     private fun publicProvider(serverUrl: String, headers: Map<String, String>): BookOrbitOidcProviderDto {
@@ -179,16 +191,18 @@ class BookOrbitOidcFlow @Inject constructor(
         state: String,
         nonce: String,
     ): String {
-        val base = endpoint.toHttpUrlOrNull() ?: error("BookOrbit SSO provider returned an invalid authorization endpoint.")
+        val base = endpoint.toHttpUrlOrNull()?.takeIf {
+            it.username.isEmpty() && it.password.isEmpty() && it.fragment == null
+        } ?: throw IOException("Invalid sign-in provider address.")
         return base.newBuilder()
-            .addQueryParameter("response_type", "code")
-            .addQueryParameter("client_id", provider.clientId)
-            .addQueryParameter("redirect_uri", redirectUri)
-            .addQueryParameter("scope", provider.scopes)
-            .addQueryParameter("code_challenge", challenge)
-            .addQueryParameter("code_challenge_method", "S256")
-            .addQueryParameter("state", state)
-            .addQueryParameter("nonce", nonce)
+            .setQueryParameter("response_type", "code")
+            .setQueryParameter("client_id", provider.clientId)
+            .setQueryParameter("redirect_uri", redirectUri)
+            .setQueryParameter("scope", provider.scopes)
+            .setQueryParameter("code_challenge", challenge)
+            .setQueryParameter("code_challenge_method", "S256")
+            .setQueryParameter("state", state)
+            .setQueryParameter("nonce", nonce)
             .build()
             .toString()
     }
@@ -240,7 +254,7 @@ class BookOrbitOidcFlow @Inject constructor(
         return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
 
-    private data class TokenResult(
+    private class TokenResult(
         val accessToken: String,
         val refreshToken: String?,
         val username: String,

@@ -195,7 +195,7 @@ internal fun SourceDetailPage(
 
             onOpenBookOrbitTool?.let { open ->
                 SourceCard {
-                    Overline("BookOrbit tools")
+                    Overline("${connection.source.displayName} tools")
                     Text(
                         "Browse the smart scopes saved on this server, review its Book Drop inbox, and search this account's highlights.",
                         style = HearthText.Body,

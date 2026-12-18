@@ -13,6 +13,7 @@ final class SiloSSOOfficialUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 30))
         app.buttons["Settings"].firstMatch.tap()
+        app.buttons["Sources & imports"].firstMatch.tap()
         app.buttons["Add a source"].firstMatch.tap()
         app.buttons["Browse all sources"].firstMatch.tap()
         app.buttons["Silo"].firstMatch.tap()
@@ -81,6 +82,7 @@ final class SiloSSOOfficialUITests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 30))
         settings.tap()
+        app.buttons["Sources & imports"].firstMatch.tap()
         let addSource = app.buttons["Add a source"].firstMatch
         XCTAssertTrue(addSource.waitForExistence(timeout: 10))
         addSource.tap()

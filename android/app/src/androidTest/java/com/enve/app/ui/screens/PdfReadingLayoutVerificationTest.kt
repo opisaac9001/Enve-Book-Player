@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
@@ -97,7 +98,7 @@ class PdfReadingLayoutVerificationTest {
                 assertEquals(initial.epubLocator, opened.epubLocator)
                 assertEquals(initial.readProgress, opened.readProgress, 0f)
 
-                compose.onNodeWithContentDescription("Appearance").performClick()
+                compose.onNodeWithContentDescription("Reader tools").performClick()
                 awaitText("Two-page view")
                 compose.onNodeWithText("Two-page view").assertIsOff()
                 compose.onNodeWithText("Show cover separately").assertIsNotEnabled()
@@ -119,7 +120,7 @@ class PdfReadingLayoutVerificationTest {
                 assertEquals(initial.lastReadTime, afterToggle.lastReadTime)
                 assertEquals(initial.epubLocator, afterToggle.epubLocator)
 
-                compose.onNodeWithContentDescription("Appearance").performClick()
+                compose.onNodeWithContentDescription("Reader tools").performClick()
                 awaitText("Show cover separately")
                 compose.onNodeWithText("Show cover separately").performClick()
                 awaitText("Page 1 of 6")
@@ -161,7 +162,7 @@ class PdfReadingLayoutVerificationTest {
                 val selectedSecond = bookCache.awaitProgress(first) { it.epubLocator?.contains("\"page\":2") == true }
                 assertEquals(2f / 6f, selectedSecond.readProgress, 0.001f)
 
-                compose.onNodeWithContentDescription("Appearance").performClick()
+                compose.onNodeWithContentDescription("Reader tools").performClick()
                 awaitText("Two-page view")
                 compose.onNodeWithText("Two-page view").performClick()
                 awaitText("Page 2 of 6")
@@ -212,7 +213,7 @@ class PdfReadingLayoutVerificationTest {
                 awaitContentDescription("PDF pages 2-3 of 6")
                 compose.onNodeWithContentDescription("Page position")
                     .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Page 2 of 6"))
-                compose.onNodeWithContentDescription("Appearance").performClick()
+                compose.onNodeWithContentDescription("Reader tools").performClick()
                 awaitText("Two-page view")
                 compose.onNodeWithText("Two-page view").assertIsOn()
                 compose.onNodeWithText("Show cover separately").assertIsOn()
@@ -224,7 +225,7 @@ class PdfReadingLayoutVerificationTest {
             ActivityScenario.launch<PdfReaderActivity>(second.intent(context)).use {
                 awaitText("Page 1 of 6")
                 awaitContentDescription("PDF page 1 of 6")
-                compose.onNodeWithContentDescription("Appearance").performClick()
+                compose.onNodeWithContentDescription("Reader tools").performClick()
                 awaitText("Two-page view")
                 compose.onNodeWithText("Two-page view").assertIsOff()
                 compose.onNodeWithText("Show cover separately").assertIsNotEnabled()
@@ -240,6 +241,58 @@ class PdfReadingLayoutVerificationTest {
             }
             bookCache.deleteByCacheKeys(fixtures.map { it.key })
             fixtureDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 35)
+    fun sampleConvertAndReturnToOriginalPage() = verifyConversion(landscape = false)
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 35)
+    fun landscapeConversionKeepsBothActionsVisible() = verifyConversion(landscape = true)
+
+    private fun verifyConversion(landscape: Boolean) = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val coordinator = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
+        ActivityScenario.launch(MainActivity::class.java).use { await { coordinator.activeRuntime.value != null } }
+        val component = checkNotNull(coordinator.activeRuntime.value).component
+        val connectionId = component.connections().connections.first().firstOrNull { it.enabled && it.source == BookSource.LOCAL }?.id
+        val file = File(context.cacheDir, "reflow-${UUID.randomUUID()}.pdf")
+        writeSixPagePdf(file, "sample")
+        val fixture = Fixture(Uri.fromFile(file).toString(), connectionId, "PDF conversion")
+        try {
+            component.bookCacheDao().upsert(listOf(fixture.book.toCachedBook()))
+            ActivityScenario.launch<PdfReaderActivity>(fixture.intent(context)).use { scenario ->
+                val orientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                val expected = if (landscape) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+                scenario.onActivity { it.requestedOrientation = orientation }
+                await {
+                    var current = Configuration.ORIENTATION_UNDEFINED
+                    scenario.onActivity { current = it.resources.configuration.orientation }
+                    current == expected
+                }
+                awaitText("Page 1 of 6")
+                compose.onNodeWithContentDescription("Next page").performClick()
+                awaitText("Page 2 of 6")
+                compose.onNodeWithText("Text").performClick()
+                awaitText("Convert all 6 pages")
+                compose.onNodeWithText("Keep original").assertIsDisplayed().performClick()
+                awaitNoText("Convert all 6 pages")
+                awaitText("Page 2 of 6")
+                compose.onNodeWithText("Text").performClick()
+                awaitText("Convert all 6 pages")
+                compose.onNodeWithText("Convert all 6 pages").assertIsDisplayed().performClick()
+                awaitText("Original")
+                compose.onNodeWithText("Original").performClick()
+                awaitContentDescription("PDF page 2 of 6")
+                assertTrue(file.length() > 0)
+            }
+        } finally {
+            component.lastOpenedBookStore().forget(fixture.key)
+            component.bookCacheDao().deleteByCacheKeys(listOf(fixture.key))
+            File(component.storageLocations().cacheDirectory, "reader-files/${fixture.cachedName}.pdf").delete()
+            file.delete()
         }
     }
 

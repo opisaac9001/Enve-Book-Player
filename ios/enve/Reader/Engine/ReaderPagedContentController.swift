@@ -561,16 +561,17 @@ final class ReaderPagedContentController {
         updatePDFPageState(currentPDFPageIndex, shouldRecordStats: false, preservingProgress: true)
     }
 
+    func comicSpread(at index: Int) -> ClosedRange<Int> {
+        ReaderPagedPagePolicy.comicSpread(
+            containing: index, pageCount: comicPages.count, step: comicPageStep, isWidePage: isWideComicPage
+        )
+    }
+
     // The spread's last page drives progress, so a final pair reads as finished.
     func setComicPage(_ index: Int, shouldRecordStats: Bool = true) {
         guard !comicPages.isEmpty else { return }
         let pageIndex = ReaderPagedPagePolicy.boundedPageIndex(index, pageCount: comicPages.count)
-        let spread = ReaderPagedPagePolicy.comicSpread(
-            containing: pageIndex,
-            pageCount: comicPages.count,
-            step: comicPageStep,
-            isWidePage: isWideComicPage
-        )
+        let spread = comicSpread(at: pageIndex)
         let visibleRange = (spread.lowerBound + 1)...(spread.upperBound + 1)
         guard pageIndex != currentComicPageIndex || visiblePageRange != visibleRange else { return }
 

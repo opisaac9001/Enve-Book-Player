@@ -25,8 +25,27 @@ struct PlayerSpeedSheet: View {
                 .contentTransition(.numericText())
                 .animation(.snappy(duration: 0.2), value: speed)
 
+            if speed > 0, playerVM.duration > playerVM.progress {
+                let remaining = (playerVM.duration - playerVM.progress) / speed
+                VStack(spacing: 4) {
+                    if let chapter = playerVM.currentChapter, chapter.end > playerVM.progress {
+                        Text("\(HearthFormat.duration((chapter.end - playerVM.progress) / speed)) left in chapter")
+                    }
+                    let finish = Date.now.addingTimeInterval(remaining)
+                    Text("Finish \(finish.formatted(date: .abbreviated, time: .shortened))")
+                }
+                .font(.hearthUI(14, weight: .medium))
+                .foregroundStyle(hearth.textSecondary)
+            }
+
             ruler
                 .padding(.horizontal, 28)
+                .accessibilityElement()
+                .accessibilityLabel("Playback speed")
+                .accessibilityValue(label(for: speed))
+                .accessibilityAdjustableAction { direction in
+                    set(speed + (direction == .increment ? 0.05 : -0.05))
+                }
 
             QuietButton(title: "Reset to 1×") {
                 set(1.0)

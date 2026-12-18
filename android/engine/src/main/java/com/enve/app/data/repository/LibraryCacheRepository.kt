@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.stateIn
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.Library
 import com.enve.core.data.provider.LibraryAccessRevocations
+import com.enve.core.data.sync.ProviderSyncStrategy
 import com.enve.core.data.util.FINISHED_PROGRESS_THRESHOLD
 import com.enve.core.data.util.runSuspendCatching
 import kotlinx.coroutines.CoroutineScope
@@ -66,6 +67,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 @Singleton
@@ -82,6 +84,7 @@ class LibraryCacheRepository @Inject constructor(
     private val libraryRevocations: LibraryAccessRevocations,
     private val torBoxCatalog: TorBoxCatalogStore,
     private val catalogImports: CatalogImportStore,
+    private val syncStrategies: Provider<Set<@JvmSuppressWildcards ProviderSyncStrategy>>,
     private val refreshLifecycle: CatalogRefreshLifecycle,
     private val offlineDownloads: OfflineDownloadManager,
     private val comicDownloads: ComicOfflineService,
@@ -361,6 +364,7 @@ class LibraryCacheRepository @Inject constructor(
             } else {
                 for (connectionId in enabledIds) fetchAndUpsert(libraryId = null, connectionId = connectionId)
             }
+            restoreImportedProgress(enabledIds)
             rebuildAutomaticLinks()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -370,6 +374,15 @@ class LibraryCacheRepository @Inject constructor(
         } finally {
             _isRefreshing.value = false
             refreshMutex.unlock()
+        }
+    }
+
+    private suspend fun restoreImportedProgress(connectionIds: Set<String>) {
+        if (!serverSync.isEnabled || connectionIds.isEmpty()) return
+        val imported = connectionRegistry.connections.first().filter { it.enabled && it.id in connectionIds }
+        for (strategy in syncStrategies.get()) {
+            runSuspendCatching { strategy.afterCatalogImport(imported) }
+                .onFailure { Log.w(TAG, "Initial ${strategy.displayName} sync failed (${it.javaClass.simpleName})") }
         }
     }
 
@@ -472,6 +485,8 @@ class LibraryCacheRepository @Inject constructor(
             }
             val libraries: List<Library> = refreshLifecycle.load { aggregator.getLibraries(connectionIds) }.getOrThrow()
             Log.i(TAG, "Discovered ${libraries.size} libraries")
+            val initialConnections = libraries.mapNotNull { it.connectionId }.distinct()
+                .filter { dao.countForConnection(it) == 0 }.toSet()
 
             if (libraries.isNotEmpty()) {
                 val nowMs = System.currentTimeMillis()
@@ -487,6 +502,7 @@ class LibraryCacheRepository @Inject constructor(
                     fetchAndUpsert(libraryId = library.id, connectionId = library.connectionId, pruneTorBox = completedTorBox)
                 }
             }
+            restoreImportedProgress(initialConnections)
             rebuildAutomaticLinks()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -664,7 +680,9 @@ class LibraryCacheRepository @Inject constructor(
                                 ?: book.supersededCacheKey()?.let(supersededByKey::get)
                             val key = existing?.cacheKey ?: book.cacheKey
                             val protected = state.hasPendingCapture(key) || state.changedSince(key, fetchSequence)
-                            val dirty = pending.get(book.id, book.source, book.connectionId.orEmpty())?.mediaType == "AUDIOBOOK"
+                            val dirty = if (book.source == BookSource.ENVE_LIBRARY.name) {
+                                dao.hasPendingEnveProgress(book.id, book.connectionId.orEmpty())
+                            } else pending.get(book.id, book.source, book.connectionId.orEmpty(), "AUDIOBOOK") != null
                             val merged = book.preservingLocalProgress(existing,
                                 allowServerProgress = serverSync.isEnabled,
                                 hasPendingAudioPush = dirty,

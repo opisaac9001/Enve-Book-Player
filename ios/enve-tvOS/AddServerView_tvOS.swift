@@ -35,7 +35,7 @@ struct AddServerView_tvOS: View {
             case .webdav: self = .webdav
             case .premiumize: self = .premiumize
             case .realdebrid: self = .realdebrid
-            case .torbox, .local, .bookOrbit, .silo, .oneDrive: return nil
+            case .torbox, .local, .enveLibrary, .bookOrbit, .silo, .oneDrive: return nil
             }
         }
 

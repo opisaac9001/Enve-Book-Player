@@ -75,6 +75,83 @@ struct PendingBookEditQueueTests {
         }
     }
 
+    @Test func resumedReadingDoesNotReviveAPullStartedBeforeReset() throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        var connection = fixture.connect()
+        connection.type = .booklore
+        fixture.connections[connection.id] = connection
+        let book = Book(id: "42", title: "Book", providerId: connection.id, source: .booklore)
+        let other = Book(id: "43", title: "Other", providerId: connection.id, source: .booklore)
+        let before = fixture.store.resetGeneration
+        let reset = try #require(fixture.queue.submit(.grimmoryReset, for: book))
+        let during = fixture.store.resetGeneration
+        #expect(fixture.store.acknowledge(reset))
+        #expect(fixture.store.hasGrimmoryReset(for: book, connection: connection, since: before))
+        #expect(fixture.store.hasGrimmoryReset(for: book, connection: connection, since: during))
+        #expect(!fixture.store.hasGrimmoryReset(for: other, connection: connection, since: before))
+        #expect(!fixture.store.hasGrimmoryReset(for: book, connection: connection, since: fixture.store.resetGeneration))
+    }
+
+    @Test func localResetDoesNotEnterTheRollbackQueueOrReplay() async throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        var connection = fixture.connect()
+        connection.type = .booklore
+        fixture.connections[connection.id] = connection
+        let book = Book(id: "42", title: "Book", providerId: connection.id, source: .booklore)
+        let rating = try #require(fixture.queue.submit(.rating(4), for: book))
+        let reset = try #require(fixture.queue.submit(.readStatus("UNREAD"), for: book))
+        let persisted = try #require(fixture.defaults.data(forKey: "pendingBookEdits.v1"))
+        let rollback = try JSONDecoder().decode([String: PendingBookEdit].self, from: persisted)
+        #expect(Array(rollback.values) == [rating])
+        #expect(fixture.reopenedStore().entry(for: reset.key) == reset)
+        await fixture.queue.retry(book, kind: .readStatus)
+        await fixture.queue.flush(afterReconnect: true)
+        #expect(fixture.transport.sent == [rating])
+        #expect(fixture.queue.status(for: book, kind: .readStatus) == .localReset)
+        let finish = try #require(fixture.queue.submit(.readStatus("READ"), for: book))
+        #expect(!fixture.store.discard(reset))
+        #expect(fixture.reopenedStore().entry(for: reset.key) == finish)
+    }
+
+    @Test func migratesDraftResetPayloadOutOfTheSharedQueue() throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        let book = fixture.book("42", on: fixture.connect())
+        let rating = try #require(fixture.queue.submit(.rating(4), for: book))
+        let reset = try #require(fixture.queue.submit(.grimmoryReset, for: book))
+        let encoded = try JSONEncoder().encode(fixture.store.entries)
+        let old = String(decoding: encoded, as: UTF8.self).replacingOccurrences(
+            of: #""grimmoryReset":{}"#, with: #""grimmoryReset":{"_0":{"fileId":"501"}}"#
+        )
+        try #require(old.contains("fileId"))
+        fixture.defaults.removeObject(forKey: "pendingBookEdits.v1.localResets")
+        fixture.defaults.set(Data(old.utf8), forKey: "pendingBookEdits.v1")
+        let restored = fixture.reopenedStore()
+        #expect(restored.entry(for: reset.key) == reset)
+        #expect(restored.entriesReady() == [rating])
+        let rollback = try #require(fixture.defaults.data(forKey: "pendingBookEdits.v1"))
+        #expect(!String(decoding: rollback, as: UTF8.self).contains("grimmoryReset"))
+    }
+
+    @Test func upgradingAnOldGrimmoryResetPreservesUnrelatedEdits() throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        var connection = fixture.connect()
+        connection.type = .booklore
+        fixture.connections[connection.id] = connection
+        let key = PendingBookEditKey(connectionId: connection.id, accountKey: ServerMirrorFingerprint.accountKey(for: connection),
+                                     bookId: "42", kind: .readStatus)
+        let ratingKey = PendingBookEditKey(connectionId: connection.id, accountKey: key.accountKey, bookId: "51", kind: .rating)
+        let rating = fixture.store.enqueue(.rating(5), key: ratingKey)
+        fixture.store.enqueue(.readStatus("UNREAD"), key: key)
+        #expect(fixture.queue.store.entry(for: key)?.value == .grimmoryReset)
+        let restored = fixture.reopenedStore()
+        #expect(restored.entriesReady() == [rating])
+        #expect(restored.entry(for: key)?.value == .grimmoryReset)
+    }
+
     @Test func editsAreScopedByConnectionAccountBookAndKind() throws {
         let fixture = Fixture()
         defer { fixture.close() }

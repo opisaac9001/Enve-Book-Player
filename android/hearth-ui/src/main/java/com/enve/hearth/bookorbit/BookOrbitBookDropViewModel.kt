@@ -182,7 +182,7 @@ class BookOrbitBookDropViewModel @Inject constructor(
 
     fun importFile(contentUri: String) = act(BookOrbitBookDropBusy.IMPORTING, "import that file") { connectionId ->
         val imported = bookOrbit.importBookDropFile(connectionId, contentUri)
-        afterMutation(connectionId, "Imported ${imported.fileName}. BookOrbit is reading its details.")
+        afterMutation(connectionId, "Imported ${imported.fileName}. Your server is reading its details.")
     }
 
     fun save(itemId: Int, edit: BookOrbitBookDropEdit) = act(BookOrbitBookDropBusy.SAVING, "save those changes") { connectionId ->

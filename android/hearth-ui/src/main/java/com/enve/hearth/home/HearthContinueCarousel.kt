@@ -50,7 +50,11 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.hearth.design.CoverBinding
+import com.enve.hearth.design.CoverFlightSource
 import com.enve.hearth.design.CoverTile
+import com.enve.hearth.design.LocalCoverFlightOrigin
+import com.enve.hearth.design.bookCoverFlightKey
 import com.enve.hearth.design.EmberButton
 import com.enve.hearth.design.EmberGlow
 import com.enve.hearth.design.Hearth
@@ -78,10 +82,12 @@ internal fun ContinueCarousel(
     onPlay: (Book) -> Unit,
     onSeeAll: () -> Unit,
     onContextBook: (Book) -> Unit,
+    companions: Map<String, Book> = emptyMap(),
 ) {
     val palette = Hearth.palette
     val pagerState = rememberPagerState(pageCount = { books.size })
     val peek = if (books.size > 1) 24.dp else 0.dp
+    val flightOrigin = LocalCoverFlightOrigin.current
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
         ShelfHeader(title, modifier = Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL), actionLabel = "See all", onAction = onSeeAll)
@@ -93,13 +99,25 @@ internal fun ContinueCarousel(
                 key = { books[it].uniqueKey },
             ) { page ->
                 val book = books[page]
-                BookCard(
-                    book,
-                    onOpen = { onOpen(book) },
-                    onPlay = { onPlay(book) },
-                    readingEnabled = readingEnabled,
-                    onLongClick = { onContextBook(book) },
-                )
+                CoverFlightSource(
+                    key = bookCoverFlightKey(book.uniqueKey),
+                    model = book.coverUrl,
+                    title = book.title,
+                    visible = book.uniqueKey != flightOrigin?.openBookKey,
+                ) {
+                    BookCard(
+                        book,
+                        onOpen = {
+                            onOpen(book)
+                            flightOrigin?.launch(book.uniqueKey)
+                        },
+                        onPlay = { onPlay(book) },
+                        readingEnabled = readingEnabled,
+                        companion = companions[book.uniqueKey],
+                        onPlayEdition = onPlay,
+                        onLongClick = { onContextBook(book) },
+                    )
+                }
             }
             ShelfLedge(Modifier.padding(horizontal = Hearth.Spacing.XL))
         }
@@ -148,6 +166,8 @@ internal fun BookCard(
     readTarget: Book? = null,
     onListen: (Book) -> Unit = {},
     onRead: (Book) -> Unit = {},
+    companion: Book? = null,
+    onPlayEdition: ((Book) -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
     val palette = Hearth.palette
@@ -196,6 +216,9 @@ internal fun BookCard(
                     ambient = tint,
                     mediaType = book.mediaType,
                     isFinished = book.isFinished,
+                    title = book.title,
+                    author = book.podcastName ?: book.author,
+                    binding = if (prominent) CoverBinding.Featured else CoverBinding.Standard,
                     modifier = Modifier.height(coverHeight),
                 )
                 Column(Modifier.weight(1f).height(coverHeight), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
@@ -213,10 +236,29 @@ internal fun BookCard(
                     Text(book.source.displayName, style = hearthUI(if (prominent) 11.sp else 10.sp, FontWeight.SemiBold), color = palette.textSecondary, maxLines = 1)
                 }
             }
+            val separateCompanion = companion?.takeIf { positionsDiffer(book, it) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
-                PositionBar(positionReading(book, progress), tint, prominent, Modifier.weight(1f))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
+                    if (separateCompanion == null) {
+                        PositionBar(positionReading(book, progress), tint, prominent, Modifier.fillMaxWidth())
+                    } else {
+                        PositionBar(labeledPosition(book), tint, prominent, Modifier.fillMaxWidth())
+                        PositionBar(labeledPosition(separateCompanion), tint, prominent, Modifier.fillMaxWidth())
+                    }
+                }
                 if (!prominent) {
-                    PlayButton(opensReader, book.title, tint, onPlay)
+                    val editionActions = if (companion != null && onPlayEdition != null) {
+                        resumeActions(book, companion, readingEnabled).takeIf { it.size == 2 }
+                    } else null
+                    if (editionActions == null) {
+                        PlayButton(opensReader, book.title, tint, onPlay)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
+                            editionActions.forEach { action ->
+                                PlayButton(action.mode == ResumeMode.READ, book.title, tint) { onPlayEdition?.invoke(action.target) }
+                            }
+                        }
+                    }
                 }
             }
             if (prominent) {
@@ -418,6 +460,12 @@ private fun positionReading(book: Book, progress: Float): PositionReading {
         "-" + clock((book.duration - book.currentTime).coerceAtLeast(0L)),
         progress,
     )
+}
+
+private fun labeledPosition(book: Book): PositionReading {
+    val reading = positionReading(book, HearthFormat.progress(book))
+    val mode = if (book.mediaType == AppMediaType.EBOOK) "Reading" else "Listening"
+    return reading.copy(label = "$mode · ${reading.label}")
 }
 
 private fun clock(seconds: Long): String {

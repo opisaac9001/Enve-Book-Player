@@ -1,6 +1,6 @@
 import Foundation
 
-struct OfflineBookMetadata: Codable {
+nonisolated struct OfflineBookMetadata: Codable {
     let id: String
     let stableId: String
     let title: String

@@ -1,5 +1,6 @@
 package com.enve.app.data.servertools
 
+import com.enve.app.data.remote.GRIMMORY_MAX_PAGE_SIZE
 import com.enve.app.data.remote.GrimmoryApi
 import com.enve.app.data.remote.dto.*
 import com.enve.core.data.util.runSuspendCatching
@@ -129,16 +130,31 @@ class GrimmoryToolsRepository @Inject constructor(
     }
 
     suspend fun notes(limit: Int): Result<List<GrimmoryNote>?> = runSuspendCatching {
+        if (limit <= 0) return@runSuspendCatching emptyList()
         val requests = OptionalRequests()
-        val entries = requests.get { api.getNotebookEntries(size = limit.coerceAtLeast(1)) }?.content.orEmpty()
-        requests.requireSupported()
-        val bookIds = entries.map { it.bookId }.filter(String::isNotBlank).distinct()
-        val authors = if (bookIds.isEmpty()) emptyMap() else {
-            requests.list { api.getBooksBatch(bookIds.joinToString(",")) }
-                .associate { book -> book.id to book.metadata?.authors?.joinToString(", ") }
+        val size = limit.coerceAtMost(GRIMMORY_MAX_PAGE_SIZE)
+        val entries = mutableListOf<NotebookEntryDto>()
+        var page = 0
+        while (entries.size < limit) {
+            val result = requests.get { api.getNotebookEntries(page = page, size = size) }
+            requests.requireSupported()
+            if (result == null) {
+                check(page == 0) { "Missing Grimmory notebook page" }
+                break
+            }
+            check(result.page.number == page && (result.content.isNotEmpty() || !result.page.hasNext)) {
+                "Invalid Grimmory notebook page"
+            }
+            entries += result.content.filter { !it.text.isNullOrBlank() || !it.note.isNullOrBlank() }
+                .take(limit - entries.size)
+            if (!result.page.hasNext) break
+            page++
         }
+        val bookIds = entries.map { it.bookId }.filter(String::isNotBlank).distinct()
+        val authors = bookIds.chunked(GRIMMORY_MAX_PAGE_SIZE).flatMap { ids ->
+            requests.list { api.getBooksBatch(ids.joinToString(",")) }
+        }.associate { book -> book.id to book.metadata?.authors?.joinToString(", ") }
         entries.map { entry -> entry.toNote(authors[entry.bookId]) }
-            .filter { it.text.isNotBlank() }
     }
 
     suspend fun recommendedBookIds(bookId: String, limit: Int): Result<List<String>?> = runSuspendCatching {

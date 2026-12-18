@@ -26,6 +26,7 @@ class GrimmoryToolsRepositoryTest {
     private var validEmpty = false
     private var recommendations: String? = null
     private var notebook: String? = null
+    private var nextPage: String? = null
     private val paths = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @Before
@@ -40,7 +41,9 @@ class GrimmoryToolsRepositoryTest {
                 }
                 notebook?.let { body ->
                     if (request.requestUrl?.encodedPath == "/api/v1/notebook") {
-                        return MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+                        val page = request.requestUrl?.queryParameter("page")
+                        val payload = if (page == "1") nextPage ?: return MockResponse().setResponseCode(status) else body
+                        return MockResponse().setHeader("Content-Type", "application/json").setBody(payload)
                     }
                     if (request.requestUrl?.encodedPath == "/api/v1/books/batch") {
                         return MockResponse().setHeader("Content-Type", "application/json")
@@ -98,6 +101,34 @@ class GrimmoryToolsRepositoryTest {
         validEmpty = true
         assertTrue(repository.stats().isSuccess)
         assertTrue(repository.notes(12).isSuccess)
+    }
+
+    @Test
+    fun notesFillTheLimitAcrossShortPagesAndSkipBlankEntries() = runBlocking {
+        notebook = """{"content":[{"id":3,"bookId":5,"text":"First"},{"id":2,"text":" "}],
+            "page":{"size":2,"number":0,"totalElements":5,"totalPages":3}}"""
+        nextPage = """{"content":[{"id":1,"bookId":5,"note":"Second"},{"id":0,"bookId":6,"text":"Extra"}],
+            "page":{"size":2,"number":1,"totalElements":5,"totalPages":3}}"""
+        val notes = repository.notes(2).getOrThrow().orEmpty()
+        assertEquals(listOf("First", "Second"), notes.map { it.text })
+        assertEquals(listOf("Ada, Grace", "Ada, Grace"), notes.map { it.author })
+        assertEquals("0", server.takeRequest().requestUrl?.queryParameter("page"))
+        assertEquals("1", server.takeRequest().requestUrl?.queryParameter("page"))
+        assertEquals("5", server.takeRequest().requestUrl?.queryParameter("ids"))
+        assertEquals(3, paths.size)
+    }
+
+    @Test
+    fun notesRejectRepeatedOrFailedFollowUpPages() = runBlocking {
+        notebook = """{"content":[{"id":1,"text":"First"}],"page":{"size":1,"number":0,"totalElements":2,"totalPages":2}}"""
+        nextPage = notebook
+        assertTrue(repository.notes(12).isFailure)
+        nextPage = null
+        for (code in listOf(404, 503)) {
+            status = code
+            assertTrue(repository.notes(12).isFailure)
+        }
+        assertEquals(6, paths.size)
     }
 
     @Test

@@ -13,6 +13,8 @@ struct SourcesFilesScreen: View {
     @State private var isImporting = false
     @State private var importedCount: Int?
     @State private var error: String?
+    @State private var pendingShelfFolder: URL?
+    @State private var shelfFolder: FolderImportSelection?
 
     var body: some View {
         NavigationStack {
@@ -91,16 +93,36 @@ struct SourcesFilesScreen: View {
                         .foregroundStyle(hearth.textSecondary)
                 }
             }
-            .sheet(item: $activeMode) { mode in
+            .sheet(item: $activeMode, onDismiss: presentShelfFolder) { mode in
                 SourcesDocumentPicker(
                     allowFolders: mode.allowFolders,
                     allowsMultipleSelection: mode.allowsMultipleSelection
                 ) { urls in
-                    handleImport(urls, audioSelectionMode: mode.audioSelectionMode)
+                    if mode == .folderShelves {
+                        pendingShelfFolder = urls.first
+                    } else {
+                        handleImport(urls, audioSelectionMode: mode.audioSelectionMode)
+                    }
                 }
                 .ignoresSafeArea()
             }
+            .sheet(item: $shelfFolder) { selection in
+                FolderImportScreen(folderURL: selection.url) { count in
+                    guard count > 0 else { return }
+                    importedCount = count
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.2))
+                        onAdded()
+                    }
+                }
+            }
         }
+    }
+
+    private func presentShelfFolder() {
+        guard let url = pendingShelfFolder else { return }
+        pendingShelfFolder = nil
+        shelfFolder = FolderImportSelection(url: url)
     }
 
     private func handleImport(_ urls: [URL], audioSelectionMode: SourcesFilesImportMode) {
@@ -129,7 +151,7 @@ struct SourcesFilesScreen: View {
 }
 
 enum SourcesFilesPickerMode: String, CaseIterable, Identifiable {
-    case file, book, folder, multipleBooks
+    case file, book, folder, folderShelves, multipleBooks
 
     var id: String { rawValue }
 
@@ -138,6 +160,7 @@ enum SourcesFilesPickerMode: String, CaseIterable, Identifiable {
         case .file: "A single file"
         case .book: "A book"
         case .folder: "A folder"
+        case .folderShelves: "A folder as shelves"
         case .multipleBooks: "Several books"
         }
     }
@@ -147,6 +170,7 @@ enum SourcesFilesPickerMode: String, CaseIterable, Identifiable {
         case .file: "One audio file or ebook"
         case .book: "All the files of one book"
         case .folder: "Everything inside a folder"
+        case .folderShelves: "Preview nested folders as shelves first"
         case .multipleBooks: "Each selection becomes its own book"
         }
     }
@@ -156,15 +180,16 @@ enum SourcesFilesPickerMode: String, CaseIterable, Identifiable {
         case .file: "doc"
         case .book: "books.vertical"
         case .folder: "folder"
+        case .folderShelves: "folder.badge.gearshape"
         case .multipleBooks: "rectangle.stack.badge.plus"
         }
     }
 
-    var allowFolders: Bool { self == .folder }
+    var allowFolders: Bool { self == .folder || self == .folderShelves }
 
     var allowsMultipleSelection: Bool {
         switch self {
-        case .file, .folder: false
+        case .file, .folder, .folderShelves: false
         case .book, .multipleBooks: true
         }
     }

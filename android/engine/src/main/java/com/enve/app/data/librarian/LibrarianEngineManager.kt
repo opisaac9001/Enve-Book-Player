@@ -293,6 +293,49 @@ class LibrarianEngineManager @Inject constructor(
         throw EnveLibrarianException(errors.firstOrNull() ?: "No on-device Librarian engine is available.")
     }
 
+    suspend fun completeGenerative(
+        instruction: String,
+        prompt: String,
+        allowRemote: Boolean,
+        requestRemoteConsent: suspend (String) -> Boolean,
+    ): LibrarianAnswer {
+        val preference = selectedPreference()
+        if (preference == LibrarianEnginePreference.LOCAL_EXTRACTIVE) {
+            throw EnveLibrarianException("Basic Local can't generate explanations. Pick a generative model in Librarian settings.")
+        }
+        if (preference == LibrarianEnginePreference.AUTOMATIC || preference == LibrarianEnginePreference.REMOTE_SERVER) {
+            if (allowRemote && remoteServerEngine.status().isUsable) {
+                return LibrarianAnswer(remoteServerEngine.complete(instruction, prompt, requestRemoteConsent), remoteServerEngine.title)
+            }
+            if (preference == LibrarianEnginePreference.REMOTE_SERVER) {
+                throw EnveLibrarianException(
+                    if (allowRemote) "Set up the API server in model settings first."
+                    else "Offline-only lookups are on, so the API server can't be used."
+                )
+            }
+        }
+        val ordered = when (preference) {
+            LibrarianEnginePreference.GEMINI_NANO -> listOf(geminiNanoEngine, liteRtEngine)
+            else -> listOf(liteRtEngine)
+        }
+        val errors = mutableListOf<String>()
+        for (engine in ordered) {
+            val status = engine.status()
+            if (!status.isUsable) {
+                errors += "${status.title}: ${status.detail}"
+                continue
+            }
+            try {
+                return LibrarianAnswer(engine.generate("$instruction\n\n$prompt"), status.title)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errors += "${status.title}: ${e.message ?: "failed"}"
+            }
+        }
+        throw EnveLibrarianException(errors.firstOrNull() ?: "No generative Librarian engine is available.")
+    }
+
     private fun automaticStatus(statuses: List<LibrarianEngineStatus>): LibrarianEngineStatus {
         val selected = statuses.firstOrNull {
             it.preference == LibrarianEnginePreference.REMOTE_SERVER && it.isUsable
@@ -336,6 +379,8 @@ interface LibrarianGenerationEngine {
     val title: String
     suspend fun status(): LibrarianEngineStatus
     suspend fun answer(question: String, book: LibrarianBookRef, context: BookContextResult): LibrarianAnswer
+    suspend fun generate(prompt: String): String =
+        throw EnveLibrarianException("$title can't generate free-form answers.")
 }
 
 @Singleton
@@ -400,6 +445,20 @@ class GeminiNanoLibrarianEngine @Inject constructor() : LibrarianGenerationEngin
             throw e
         } catch (e: GenAiException) {
             Log.w("GeminiNanoLibrarian", "Gemini Nano failed with code=${e.errorCode}: ${e.message}")
+            throw mapGeminiException(e)
+        }
+    }
+
+    override suspend fun generate(prompt: String): String {
+        if (model.checkStatus() != FeatureStatus.AVAILABLE) {
+            throw EnveLibrarianException("Gemini Nano is not available on this device.")
+        }
+        try {
+            ensureWarmup()
+            val text = model.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty().trim()
+            if (text.isBlank()) throw EnveLibrarianException("Gemini Nano could not generate a response for this request.")
+            return text
+        } catch (e: GenAiException) {
             throw mapGeminiException(e)
         }
     }
@@ -504,14 +563,18 @@ class LiteRtLibrarianEngine @Inject constructor(
     }
 
     override suspend fun answer(question: String, book: LibrarianBookRef, context: BookContextResult): LibrarianAnswer {
+        val text = generate(context.readingPrompt(question) ?: buildLlmPrompt(question, book, context))
+        return context.generatedAnswer(text, title)
+    }
+
+    override suspend fun generate(prompt: String): String {
         if (!modelFile.isFile) throw EnveLibrarianException("Import a .litertlm model before using Local Model.")
-        val cacheDir = File(this.context.cacheDir, "litert-lm").also { it.mkdirs() }
-        val text = processClient.generate(
+        val cacheDir = File(context.cacheDir, "litert-lm").also { it.mkdirs() }
+        return processClient.generate(
             modelPath = modelFile.absolutePath,
             cacheDir = cacheDir.absolutePath,
-            prompt = context.readingPrompt(question) ?: buildLlmPrompt(question, book, context),
+            prompt = prompt,
         )
-        return context.generatedAnswer(text, title)
     }
 }
 

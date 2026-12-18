@@ -27,12 +27,12 @@ nonisolated struct AtomicDownloadDirectory: Sendable {
         staging = destination.deletingLastPathComponent().appendingPathComponent(stagingName, isDirectory: true)
     }
 
-    var isPublished: Bool { markerMatches(in: destination) }
+    var isPublished: Bool { Self.attemptID(in: destination) == attemptID }
 
     func publish() throws {
         // The marker travels with rename, so replay after a crash cannot swap the old book back.
         if isPublished { discard(); return }
-        guard markerMatches(in: staging) else { throw CocoaError(.fileReadCorruptFile) }
+        guard Self.attemptID(in: staging) == attemptID else { throw CocoaError(.fileReadCorruptFile) }
         if FileManager.default.fileExists(atPath: destination.path) {
             guard renameatx_np(AT_FDCWD, staging.path, AT_FDCWD, destination.path, UInt32(RENAME_SWAP)) == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -43,8 +43,9 @@ nonisolated struct AtomicDownloadDirectory: Sendable {
         discard()
     }
 
-    private func markerMatches(in directory: URL) -> Bool {
-        (try? Data(contentsOf: directory.appendingPathComponent(Self.markerName))) == Data(attemptID.uuidString.utf8)
+    static func attemptID(in directory: URL) -> UUID? {
+        guard let marker = try? String(contentsOf: directory.appendingPathComponent(markerName), encoding: .utf8) else { return nil }
+        return UUID(uuidString: marker)
     }
 
     static func makeBackgroundReadable(_ url: URL) throws {

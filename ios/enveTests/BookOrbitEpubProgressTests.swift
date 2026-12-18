@@ -77,7 +77,6 @@ struct BookOrbitEpubProgressTests {
         #expect((try? Locator(jsonString: locator)) == nil)
         let bridgePosition = try #require(EpubBridgePosition(readiumLocatorJSON: locator))
         #expect(bridgePosition.epubCFI == BookOrbitEpubProtocol.cfi)
-        #expect(EpubLocationBridge.canStoreAlongsidePercentageSync(locator))
         #expect(EpubLocationBridge.epubCFI(from: locator) == BookOrbitEpubProtocol.cfi)
         #expect(EpubLocationBridge.sourceEngine(from: locator) == .foliate)
         try await provider.updateEbookProgress(for: book, progress: remote.progress, epubLocator: locator)

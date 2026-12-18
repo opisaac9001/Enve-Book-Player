@@ -26,7 +26,6 @@ import com.enve.core.data.local.toCachedBook
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.BookSource
-import com.enve.core.reader.ReaderEngineKind
 import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.util.UUID
@@ -63,7 +62,7 @@ class ReaderScrollingNavigationTest {
         try {
             val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
                 title = book.title, author = "Enve tests", bookFormat = "EPUB",
-                epubLocator = locator, epubProgress = 0f, readerEngine = ReaderEngineKind.READIUM)
+                epubLocator = locator, epubProgress = 0f)
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 await(description = { "The CFI should open chapter two even though percentage points to chapter one" }) {
                     var href: String? = null
@@ -97,7 +96,7 @@ class ReaderScrollingNavigationTest {
         component.bookCacheDao().upsert(listOf(book.toCachedBook()))
         fun intent(locator: String?, progress: Float) = EbookReaderActivity.createIntent(context,
             id, BookSource.LOCAL, title = book.title, author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = locator, epubProgress = progress, readerEngine = ReaderEngineKind.READIUM)
+            epubLocator = locator, epubProgress = progress)
         try {
             ActivityScenario.launch<EbookReaderActivity>(intent(staleLocator, 0.32f)).use { scenario ->
                 lateinit var vm: ReaderViewModel
@@ -144,7 +143,7 @@ class ReaderScrollingNavigationTest {
         writeBook(file, narrated = true, longNarration = true)
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = "Underline fixture", author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = null, epubProgress = 0f, readerEngine = ReaderEngineKind.READIUM)
+            epubLocator = null, epubProgress = 0f)
         try {
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 lateinit var vm: ReaderViewModel
@@ -204,7 +203,7 @@ class ReaderScrollingNavigationTest {
         writeBook(file, narrated = true, longNarration = true)
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = "Independent navigation fixture", author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = null, epubProgress = 0f, readerEngine = ReaderEngineKind.READIUM)
+            epubLocator = null, epubProgress = 0f)
         try {
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 lateinit var vm: ReaderViewModel
@@ -288,7 +287,7 @@ class ReaderScrollingNavigationTest {
         writeBook(file, narrated = true)
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = "Read-along centering fixture", author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = null, epubProgress = 0f, readerEngine = ReaderEngineKind.READIUM)
+            epubLocator = null, epubProgress = 0f)
         try {
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 lateinit var vm: ReaderViewModel
@@ -337,7 +336,7 @@ class ReaderScrollingNavigationTest {
         writeBook(file)
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = "Scrolling navigation fixture", author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = null, epubProgress = 0f, readerEngine = ReaderEngineKind.READIUM)
+            epubLocator = null, epubProgress = 0f)
         try {
             ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
                 lateinit var vm: ReaderViewModel
@@ -394,7 +393,7 @@ class ReaderScrollingNavigationTest {
         component.bookCacheDao().upsert(listOf(book.toCachedBook()))
         fun intent(locator: String?, progress: Float) = EbookReaderActivity.createIntent(context,
             id, BookSource.LOCAL, title = book.title, author = "Enve tests", bookFormat = "EPUB",
-            epubLocator = locator, epubProgress = progress, readerEngine = ReaderEngineKind.READIUM)
+            epubLocator = locator, epubProgress = progress)
         try {
             var expected = 0f
             ActivityScenario.launch<EbookReaderActivity>(intent(null, 0f)).use { scenario ->
@@ -432,6 +431,131 @@ class ReaderScrollingNavigationTest {
                     scenario.onActivity { progress = ViewModelProvider(it)[ReaderViewModel::class.java].state.value.progressPct }
                     kotlin.math.abs(progress - (expected * 100).toInt()) <= 2
                 }
+            }
+        } finally {
+            component.bookCacheDao().deleteByCacheKeys(listOf(book.uniqueKey))
+            file.delete()
+        }
+    }
+
+    @Test
+    fun searchFromCurrentPlaceCanHideFutureText() = withReaderPage { scenario, vm ->
+        scenario.onActivity {
+            vm.showSearch(true)
+            vm.runSearch("paragraph")
+        }
+        await { vm.state.value.search.results.isNotEmpty() }
+        assertTrue(vm.state.value.search.readingPosition != null)
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Hide unread").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Hide unread").performClick()
+        await { vm.state.value.search.hideUnread }
+        compose.onNodeWithText("Ahead").assertDoesNotExist()
+    }
+
+    @Test
+    fun librarySearchKeepsQueryAndUnreadFilter() = withReaderPage { scenario, vm ->
+        scenario.onActivity {
+            vm.showLibrarySearch()
+            vm.updateLibrarySearchQuery("paragraph")
+        }
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Hide unread").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Hide unread").performClick()
+        await { vm.librarySearchState.value.hideUnread }
+        scenario.onActivity { vm.closeLibrarySearch() }
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Hide unread").fetchSemanticsNodes().isEmpty() }
+        scenario.onActivity { vm.showLibrarySearch() }
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Hide unread").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(vm.librarySearchState.value.query == "paragraph")
+        assertTrue(vm.librarySearchState.value.hideUnread)
+    }
+
+    @Test
+    fun navigationStaysOpenUntilDismissed() = withReaderPage { scenario, vm ->
+        scenario.onActivity { if (!vm.state.value.showChrome) vm.toggleChrome() }
+        val more = compose.onNodeWithContentDescription("More")
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("More").fetchSemanticsNodes().isNotEmpty() }
+        kotlinx.coroutines.delay(5_000)
+        more.assertIsDisplayed().performClick()
+        val notebook = compose.onNodeWithText("Notebook")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Notebook").fetchSemanticsNodes().isNotEmpty() }
+        kotlinx.coroutines.delay(5_000)
+        notebook.assertIsDisplayed().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Record a thought").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Record a thought").assertIsDisplayed()
+    }
+
+    @Test
+    fun readerStudioAppliesPaperAndInkTogether() = withReaderPage { scenario, vm ->
+        val before = vm.state.value.prefs
+        try {
+            scenario.onActivity { vm.showAppearance(true) }
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Reader Studio").fetchSemanticsNodes().isNotEmpty() }
+            val nextTheme = if (before.theme.name == "SEPIA") "Paper" else "Sepia"
+            compose.onNodeWithText(nextTheme).performScrollTo().performClick()
+            await({ "The reader did not apply the selected paper color" }) { vm.state.value.prefs.theme != before.theme }
+            compose.onNodeWithText("Reader Studio").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Paper texture").fetchSemanticsNodes().isNotEmpty() }
+            if (!before.studio.paperTexture) compose.onNodeWithText("Paper texture").performScrollTo().performClick()
+            await({ "Paper texture switch did not enable the texture" }) { vm.state.value.prefs.studio.paperTexture }
+            compose.onNodeWithText("Linen").performScrollTo().assertIsDisplayed().performClick()
+            await({ "Paper stayed at ${vm.state.value.prefs.studio.paper}" }) { vm.state.value.prefs.studio.paper.name == "LINEN" }
+            compose.onNodeWithText("Indigo").performScrollTo().assertIsDisplayed().performClick()
+            await({ "Ink stayed at ${vm.state.value.prefs.studio.ink}" }) { vm.state.value.prefs.studio.ink.name == "INDIGO" }
+            assertTrue(vm.state.value.prefs.studio.paper.name == "LINEN")
+        } finally {
+            scenario.onActivity { vm.updatePreferences(before) }
+        }
+    }
+
+    @Test
+    fun pageStripCanHoldAndRestoreAPlaceAcrossChapters() = withReaderPage { scenario, vm ->
+        fun showChrome() {
+            scenario.onActivity { if (!vm.state.value.showChrome) vm.toggleChrome() }
+            compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("Reading position").fetchSemanticsNodes().isNotEmpty() }
+        }
+        showChrome()
+        val strip = compose.onNodeWithContentDescription("Reading position")
+        strip.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.onNode(hasText("Save place") or hasContentDescription("Save place")).performClick()
+        val back = hasText("Back to ", substring = true)
+        compose.waitUntil(5000) { compose.onAllNodes(back).fetchSemanticsNodes().isNotEmpty() }
+        suspend fun chapter() = withContext(Dispatchers.Main) {
+            vm.readiumReadingAnchor()?.href?.toString()?.substringBefore('#')
+        }
+        val start = chapter()
+        assertTrue(start?.endsWith("one.xhtml") == true)
+        strip.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(0.8f) }
+        await(description = { "Page strip did not navigate to the second chapter" }) {
+            chapter()?.endsWith("two.xhtml") == true
+        }
+        showChrome()
+        compose.onNode(back).performClick()
+        await(description = { "Saved place did not restore the original chapter" }) { chapter() == start }
+    }
+
+    private fun withReaderPage(
+        verify: suspend (ActivityScenario<EbookReaderActivity>, ReaderViewModel) -> Unit,
+    ) = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val coordinator = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
+        ActivityScenario.launch(MainActivity::class.java).use { await { coordinator.activeRuntime.value != null } }
+        val component = checkNotNull(coordinator.activeRuntime.value).component
+        val id = "strip-${UUID.randomUUID()}"
+        val file = File(component.storageLocations().cacheDirectory, "ebooks/$id.epub")
+        file.parentFile!!.mkdirs()
+        writeBook(file)
+        val book = Book(id, "Page strip fixture", source = BookSource.LOCAL,
+            mediaType = AppMediaType.EBOOK, primaryFileType = "EPUB", epubProgress = 0f, readProgress = 0f)
+        component.bookCacheDao().upsert(listOf(book.toCachedBook()))
+        try {
+            val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
+                title = book.title, author = "Enve tests", bookFormat = "EPUB", epubLocator = null, epubProgress = 0f)
+            ActivityScenario.launch<EbookReaderActivity>(intent).use { scenario ->
+                awaitReaderSurface(scenario)
+                lateinit var vm: ReaderViewModel
+                scenario.onActivity { vm = ViewModelProvider(it)[ReaderViewModel::class.java] }
+                await { vm.state.value.totalPages > 1 }
+                verify(scenario, vm)
             }
         } finally {
             component.bookCacheDao().deleteByCacheKeys(listOf(book.uniqueKey))

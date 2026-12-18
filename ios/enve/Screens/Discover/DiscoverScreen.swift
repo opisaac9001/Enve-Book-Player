@@ -133,7 +133,7 @@ struct DiscoverScreen: View {
             Text("Discover is turned off.")
                 .font(.hearthDisplay(18, weight: .semibold))
                 .foregroundStyle(hearth.text)
-            Text("These shelves come from the Audible catalog, which is off for this device in Settings › External services.")
+            Text("These shelves come from the Audible catalog, which is off for this device in Settings › Books & metadata › Catalog privacy.")
                 .font(.hearthCaption)
                 .foregroundStyle(hearth.textSecondary)
                 .multilineTextAlignment(.center)

@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddToDrive
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
@@ -123,6 +124,7 @@ fun LibraryConnectionsScreen(
     }
 
     val mediaServerOptions = listOf(
+        ConnectionOption(BookSource.ENVE_LIBRARY, "Enve Library", iconRes = R.drawable.ic_enve_library, tint = colors.accent, supported = true),
         ConnectionOption(BookSource.AUDIOBOOKSHELF, "Audiobookshelf", iconRes = R.drawable.ic_audiobookshelf, tint = Color(0xFFC8A45A), supported = true),
         ConnectionOption(BookSource.PLEX, "Plex", iconRes = R.drawable.ic_plex, tint = Color(0xFFE5A319), supported = true),
         ConnectionOption(BookSource.JELLYFIN, "Jellyfin", iconRes = R.drawable.ic_jellyfin, tint = Color(0xFF9C6BDB), supported = true),
@@ -157,6 +159,9 @@ fun LibraryConnectionsScreen(
         ConnectionOption(BookSource.LOCAL, "Local files", iconVector = Icons.Default.Folder, tint = Color(0xFF1E90FF), supported = true),
         ConnectionOption(null, "Web story", iconVector = Icons.Default.Language, tint = Color(0xFFF5921A), supported = true) {
             context.startActivity(WebStoryImportActivity.createIntent(context))
+        },
+        ConnectionOption(null, "Story updates", iconVector = Icons.Default.Refresh, tint = colors.accent, supported = true) {
+            context.startActivity(WebStoryImportActivity.createIntent(context, openUpdates = true))
         },
     )
 
@@ -1093,7 +1098,7 @@ private fun ServerAdminRow(
 }
 
 private fun BookSource.toTint(accent: Color): Color = when (this) {
-    BookSource.GRIMMORY -> accent
+    BookSource.ENVE_LIBRARY, BookSource.GRIMMORY -> accent
     BookSource.STORYTELLER -> Color(0xFF0EA5A4)
     BookSource.AUDIOBOOKSHELF -> Color(0xFFC8A45A)
     BookSource.JELLYFIN -> Color(0xFF9C6BDB)

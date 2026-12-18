@@ -592,7 +592,7 @@ class MediaOverlayEngine(
         val resource = publication.get(link) ?: return null
         return try {
             resource.read().getOrElse {
-                Log.w(TAG, "Failed to read ${link.url()}: ${it.message}")
+                Log.w(TAG, "Publication read failed: ${it.javaClass.simpleName}")
                 return null
             }.decodeToString()
         } finally {

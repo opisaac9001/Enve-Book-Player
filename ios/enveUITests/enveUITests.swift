@@ -138,6 +138,60 @@ final class enveUISmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testPlayerWithCoverArtFitsWindow() {
+        let app = launch(route: "player", extraArguments: ["-imagineUnlinkedPlayerFixture", "YES"])
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 60))
+        let speed = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "×")).firstMatch
+        let controls = [
+            app.buttons["Close player"], app.buttons["Reading options"],
+            speed, app.buttons["Chapters"], app.buttons["More player tools"]
+        ]
+        checkPlayerOrientations(in: app) { window, orientation in
+            attachScreenshot(of: XCUIScreen.main, named: orientation.isLandscape ? "Landscape player" : "Portrait player")
+            for control in controls {
+                XCTAssertTrue(control.exists)
+                XCTAssertTrue(window.frame.contains(control.frame), "\(control.label) extends beyond the window")
+                XCTAssertTrue(control.isHittable, control.label)
+            }
+        }
+        app.buttons["More player tools"].tap()
+        XCTAssertTrue(app.buttons["Bookmarks"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testMiniPlayerFitsWindow() {
+        let app = launch(route: "player", extraArguments: ["-imagineUnlinkedPlayerFixture", "YES"])
+        let close = app.buttons["Close player"]
+        XCTAssertTrue(close.waitForExistence(timeout: 60))
+        close.tap()
+        checkPlayerOrientations(in: app) { window, orientation in
+            let miniPlayer = app.descendants(matching: .any)["mantel-pill"].firstMatch
+            XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+            XCTAssertTrue(window.frame.contains(miniPlayer.frame))
+            XCTAssertTrue(miniPlayer.isHittable)
+            attachScreenshot(of: XCUIScreen.main, named: orientation.isLandscape ? "Wide mini-player" : "Tall mini-player")
+        }
+    }
+
+    @MainActor
+    private func checkPlayerOrientations(
+        in app: XCUIApplication,
+        check: (XCUIElement, UIDeviceOrientation) -> Void
+    ) {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            let window = app.windows.firstMatch
+            let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let frame = window.frame
+                return (frame.width > frame.height) == orientation.isLandscape
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 20), .completed)
+            check(window, orientation)
+        }
+    }
+
+    @MainActor
     func testPassageAvailabilityPrompt() {
         let app = launch(route: "player", extraArguments: ["-imagineUnlinkedPlayerFixture", "YES"])
         let readingOptions = app.buttons["Reading options"]
@@ -464,8 +518,8 @@ final class enveUISmokeTests: XCTestCase {
     }
 
     @MainActor
-    private func attachScreenshot(of app: XCUIApplication, named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+    private func attachScreenshot(of source: any XCUIScreenshotProviding, named name: String) {
+        let attachment = XCTAttachment(screenshot: source.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -478,11 +532,7 @@ final class enveUISmokeTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["settings-screen"].waitForExistence(timeout: 20))
         attachAccessibilityContext(in: app)
         let majorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-        try app.performAccessibilityAudit(for: releaseAuditTypes) { issue in
-            // testSettingsPlaybackRowAtAccessibilityTextSize verifies this iOS 27 prediction is false.
-            majorVersion == 27 && issue.auditType == .textClipped
-                && issue.element?.label == "Home, playback, appearance, and accessibility"
-        }
+        try app.performAccessibilityAudit(for: releaseAuditTypes)
         if majorVersion < 27 {
             try app.performAccessibilityAudit(for: .contrast)
         }
@@ -492,7 +542,7 @@ final class enveUISmokeTests: XCTestCase {
     func testSettingsPlaybackRowAtAccessibilityTextSize() {
         let app = launch(route: "settings", contentSizeCategory: "UICTContentSizeCategoryAccessibilityXXXL")
         XCTAssertTrue(app.scrollViews["settings-screen"].waitForExistence(timeout: 20))
-        let row = app.buttons["Playback & experience"]
+        let row = app.buttons["Playback"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         let window = app.windows.firstMatch
         let visibleFrame = window.frame.insetBy(dx: 24, dy: 100)
@@ -518,7 +568,7 @@ final class enveUISmokeTests: XCTestCase {
         attachScreenshot(of: app, named: "Settings playback row at accessibility XXXL")
         XCTAssertTrue(row.isHittable)
         XCTAssertTrue(visibleFrame.contains(row.frame))
-        XCTAssertEqual(row.value as? String, "Home, playback, appearance, and accessibility")
+        XCTAssertEqual(row.value as? String, "Speed, skips, sleep timer and podcasts")
         XCTAssertGreaterThan(row.frame.height, 100)
     }
 

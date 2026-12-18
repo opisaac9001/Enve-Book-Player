@@ -12,8 +12,8 @@ struct SyncScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Downloads & storage",
-            title: "Sync",
+            overline: "Sync & transfer",
+            title: "iCloud sync",
             subtitle: "Keep reading and listening progress in step across your Apple devices."
         ) {
             SourcesCard {

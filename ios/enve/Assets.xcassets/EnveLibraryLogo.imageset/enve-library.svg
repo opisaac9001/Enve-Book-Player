@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Enve Library</title>
+  <rect id="background" width="512" height="512" fill="#2D2322"/>
+  <g id="library" stroke="#1C1513" stroke-width="6" stroke-linejoin="round" stroke-linecap="round">
+    <g id="bookcase">
+      <path fill="#794B31" d="M79 408h49v42H79zM384 408h49v42h-49z"/>
+      <path fill="#794B31" d="M64 402V192C64 112 142 55 256 55s192 57 192 137v210Z"/>
+      <path fill="#342620" d="M91 385V193C91 127 161 81 256 81s165 46 165 112v192Z"/>
+    </g>
+    <g id="sunrise">
+      <g stroke="#EA9026" stroke-width="7">
+        <path d="M206 158l-15-15m37-3-7-20m85 38 15-15m-37-3 7-20M256 132v-26"/>
+      </g>
+      <path fill="#F4C05F" d="M222 178a34 34 0 0 1 68 0"/>
+      <path fill="#B95726" d="M117 178h278v15H117z"/>
+    </g>
+    <g id="rust-book">
+      <rect x="103" y="230" width="51" height="156" rx="8" fill="#B95726"/>
+      <rect x="117" y="255" width="23" height="56" rx="3" fill="#F6DEAA" stroke="none"/>
+      <path d="M118 350h21m-21 13h21" stroke-width="5"/>
+    </g>
+    <g id="ivory-book">
+      <rect x="154" y="202" width="66" height="184" rx="9" fill="#F6DEAA"/>
+      <path fill="#EA9026" stroke-width="5" d="m187 265 17 26-17 26-17-26z"/>
+      <path d="M170 233h34m-34 120h34" stroke-width="5"/>
+    </g>
+    <g id="amber-book">
+      <rect x="220" y="218" width="52" height="168" rx="7" fill="#EA9026"/>
+      <path d="M234 245h24m-24 13h24m-24 91h24m-24 13h24" stroke-width="5"/>
+    </g>
+    <g id="gold-book" transform="rotate(-23 344 382)">
+      <rect x="344" y="210" width="58" height="172" rx="7" fill="#F4C05F"/>
+      <path d="M358 236h30m-30 121h30" stroke-width="5"/>
+      <rect x="360" y="259" width="26" height="62" rx="4" fill="#B95726" stroke="none"/>
+    </g>
+    <g id="shelf">
+      <rect x="45" y="383" width="422" height="31" rx="9" fill="#794B31"/>
+      <path d="M64 394h384" stroke="#AD6B3B" stroke-width="5"/>
+    </g>
+  </g>
+</svg>

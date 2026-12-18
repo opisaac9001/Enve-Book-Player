@@ -82,9 +82,11 @@ abstract class MediaBrowserProviderAdapter(
     override suspend fun getAudioTracks(book: Book): Result<List<AudioTrack>> = runSuspendCatching {
         if (book.mediaType != AppMediaType.AUDIOBOOK) return@runSuspendCatching emptyList()
         val ctx = requestContext() ?: error("Reconnect to ${providerSource.displayName}")
-        val userId = currentUserId() ?: return@runSuspendCatching singleTrack(book, ctx)
+        val userId = currentUserId() ?: error("${source.displayName} user unavailable")
         val response = audioChildren(userId, book.id)
-        val children = response.body()?.items.orEmpty().filter { it.type == "Audio" }
+        check(response.isSuccessful) { "${source.displayName} track lookup failed: HTTP ${response.code()}" }
+        val listing = checkNotNull(response.body()) { "${source.displayName} returned no track list" }
+        val children = listing.items.filter { it.type == "Audio" }
         if (children.isEmpty()) return@runSuspendCatching singleTrack(book, ctx)
 
         var cumulativeStartMs = 0L

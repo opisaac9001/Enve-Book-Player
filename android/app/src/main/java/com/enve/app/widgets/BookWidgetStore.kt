@@ -47,8 +47,8 @@ internal object BookWidgetStore {
             .putString("profile", snapshot.profileId)
             .putLong("generation", snapshot.generation)
             .putString("cover_identity", snapshot.coverIdentity)
-            .putString("book", snapshot.book?.let { json.encodeToString(it.privateWidgetCopy()) })
-            .putString("reader_book", snapshot.readerBook?.let { json.encodeToString(it.privateWidgetCopy()) })
+            .putString("book", snapshot.book?.let { json.encodeToString(it.widgetSafeCopy()) })
+            .putString("reader_book", snapshot.readerBook?.let { json.encodeToString(it.widgetSafeCopy()) })
             .putBoolean("playing", snapshot.isPlaying)
             .putBoolean("live_audio", snapshot.hasLiveAudio)
             .putString("read_along_session", snapshot.readAlongSessionId)
@@ -84,10 +84,4 @@ internal object BookWidgetStore {
     private fun coordinator(context: Context) = dagger.hilt.android.EntryPointAccessors.fromApplication(
         context.applicationContext, com.enve.app.profiles.ProfileActivityBinding.DeviceEntryPoint::class.java,
     ).profiles()
-
-    private fun Book.privateWidgetCopy() = copy(
-        coverUrl = null, chapters = emptyList(), audioTracks = emptyList(),
-        podcastEnclosureUrl = null, opdsAcquisitionUrl = null, opdsProgressionUrl = null,
-    )
-
 }

@@ -21,6 +21,7 @@ internal fun ProfileRuntimeComponent.completedFileImporter(): CompletedFileImpor
     comicStorage = comicStorage(),
     database = database(),
     locations = storageLocations(),
+    placesStore = readerPlacesStore(),
 ) {
     downloads().refreshCompletedDownloads()
     comicDownloads().refreshCompletedDownloads()

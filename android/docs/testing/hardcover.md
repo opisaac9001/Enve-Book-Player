@@ -1,6 +1,6 @@
 # Hardcover integration verification
 
-Hardcover is an optional outgoing reading tracker. Connect in Hardcover Hub, then enable reading-progress sync. Tokens remain in CredentialVault. Book links and the sync preference are stored per Enve profile.
+Hardcover supports library comparison and optional outgoing progress tracking. Connect in Hardcover Hub. Tokens remain in CredentialVault. Book links and the sync preference are stored per Enve profile.
 
 Audio checkpoints, ebook progress, and marking a library book finished submit progress. Automatic matching first queries editions using validated ISBN/ASIN metadata. Only a unique, consistent edition is selected. Conflicts require the Hub’s Link action; no identifier hit falls back to a single exact normalized title-and-author result. Android’s existing metadata model exposes one `isbn13` field, so ISBN-10 or ASIN matching is available when the provider stores that identifier there. Unlinking prevents automatic rematching. Sync resolves the current account's user-book row directly, rather than searching the displayed shelf.
 
@@ -9,6 +9,25 @@ Progress uses the selected Hardcover edition's duration or page count. Completed
 Disabling sync pauses saved work. Disconnect discards the queue. Account replacement cannot replay another token’s events: rows are scoped to a SHA-256 token fingerprint, with no raw credential or playback URL in the queue. Transient network/408/429/5xx failures use bounded backoff. Rejected operations remain visible in the Hub until retried or discarded; linking a book retries its failed matching events. No operating-system background execution is promised.
 
 All Hub and sync requests use the same per-account request budget within a profile runtime. It accounts for GraphQL root fields, legacy and structured remaining/reset headers, and numeric or HTTP-date `Retry-After`. Long waits are returned to the queue for rescheduling. Cancellation and account checks prevent later requests from continuing after disconnect. Cooldowns are in memory; queued retry deadlines survive restart.
+
+## Comparing libraries
+
+Open Hardcover → Compare libraries to scan the current profile. This reads the local catalog and pages through Hardcover shelf entries, reads and custom lists. The preview makes no server changes. The existing progress tracker has its own switch. Automatic comparison and automatic filling start off and have separate controls. Opening the hub can trigger a scan when enabled. There is no periodic system background job.
+
+Match by saved link, Hardcover ID or slug, ISBN or ASIN, then exact normalized title and author. Review conflicting identifiers, different narrators or lengths and ambiguous editions before linking. Reject incorrect pairs or unlink the book. Room migration 32 → 33 adds nullable Hardcover identifiers. Refresh older Grimmory catalogs to populate them.
+
+Choose rules independently for reading status, rating and progress. The default proposes missing values only. Newest needs usable progress timestamps on both sides. Automatic writes require an approved link, a missing value, a supported direction and no warnings. Completed reads and rereads need special care. An explicit finish can set today's date. History retains Hardcover read dates separately from playback statistics.
+
+Enve checks the provider’s writable statuses. Importing a percentage can advance a compatible single-format audiobook. Enve preserves ebook locators and shared-format positions. A fractional Hardcover rating stays visible without rounding it into a whole-star provider. Review changes before confirming. Retry rechecks the current state. Undo is limited to reversible changes whose recorded new value still matches.
+
+Reading history & discovery keeps a local archive, including rereads, annual summaries, goals, series gaps, wish lists and availability. Custom lists appear as dynamic collections in this screen. They do not create server shelves. Enable alerts for newly available wanted or listed books after the first scan. Friends’ picks use ratings from followed accounts. Private notes stay on this device. Publishing requires separate confirmation and makes the entire Hardcover book entry private. A changed remote review requires another decision.
+
+### Verification with test accounts
+
+1. Scan with two servers, a duplicate format, an ambiguous title and a reread. Verify no mutations. Reject a match and confirm it stays rejected after relaunch.
+2. Approve one match. Confirm a supported rating, refresh both libraries and verify the result. Change a value elsewhere before applying another preview and check that Enve skips the stale change.
+3. Test a reversible edit and an interrupted write. Check history, retry and undo. Verify unsupported directions and protected progress remain blocked.
+4. Check account isolation, offline history and a wanted book added between scans. Test review conflicts and privacy only on a designated private test entry.
 
 ## Local verification
 

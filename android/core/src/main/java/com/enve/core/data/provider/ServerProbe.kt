@@ -54,6 +54,7 @@ object ServerProbe {
     private suspend fun identify(base: String): DetectedServer? = coroutineScope {
 
         val probes = listOf(
+            async { fingerprintEnveLibrary(base) },
             async { fingerprintAudiobookshelf(base) },
             async { fingerprintGrimmory(base) },
             async { fingerprintBookOrbit(base) },
@@ -70,6 +71,13 @@ object ServerProbe {
 
     private fun ssoOrPassword(source: BookSource, oidc: Boolean): ConnectionAuthMode =
         if (oidc && source in AUTO_SSO_SOURCES) ConnectionAuthMode.SSO else ConnectionAuthMode.USERNAME_PASSWORD
+
+    private suspend fun fingerprintEnveLibrary(base: String): DetectedServer? {
+        val response = get(base, "/api/v1/enve") ?: return null
+        if (response.code != 200 || !isEnveLibraryV1(response.body)) return null
+        val source = BookSource.ENVE_LIBRARY
+        return DetectedServer(source, source.displayName, base, false, ConnectionAuthMode.USERNAME_PASSWORD)
+    }
 
     private suspend fun fingerprintAudiobookshelf(base: String): DetectedServer? {
         val r = get(base, "/status") ?: return null

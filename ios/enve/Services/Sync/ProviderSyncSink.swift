@@ -1,5 +1,23 @@
 import Foundation
 
+struct LibraryProgressSuperseded: LocalizedError {
+    struct Position: Sendable {
+        let submitted: Book
+        let fileID: String?
+        let progress: Double
+        let locator: String?
+        let updatedAt: Date
+        let isReset: Bool
+        var positionSeconds: TimeInterval = 0
+        var duration: TimeInterval = 0
+
+        var domain: ProgressSyncDomain { submitted.mediaType == .ebook ? .ebook : .audiobook }
+    }
+
+    let position: Position?
+    var errorDescription: String? { "The server already has a newer position." }
+}
+
 struct DownloadedProgressConflict: Error {
     let serverPosition: TimeInterval
 }
@@ -64,14 +82,15 @@ final class ProviderSyncSink: SyncSink {
                 locator: result.locator,
                 lastUpdate: result.updatedAt ?? .distantPast,
                 isFinished: result.readState.isFinished || result.progress >= Book.finishedProgressThreshold,
-                source: sourceName
+                source: sourceName,
+                isExplicitReset: book.source == .enveLibrary && result.progress == 0 && result.locator == nil && result.updatedAt != nil
             )
         } else {
             guard let progressProvider = provider as? any AudiobookProgressPulling else { return nil }
             guard let result = try await progressProvider.fetchAudiobookProgressState(for: book),
                 result.readState != .notReading
             else { return nil }
-            let dur = book.duration ?? 1
+            let dur = book.duration ?? 0
             let prog = dur > 0 ? result.positionSeconds / dur : result.percentage
             return SyncSnapshot(
                 progress: prog,
@@ -79,7 +98,8 @@ final class ProviderSyncSink: SyncSink {
                 locator: nil,
                 lastUpdate: result.updatedAt ?? .distantPast,
                 isFinished: result.readState.isFinished || result.percentage >= Book.finishedProgressThreshold || prog >= Book.finishedProgressThreshold,
-                source: sourceName
+                source: sourceName,
+                isExplicitReset: result.isExplicitReset
             )
         }
     }

@@ -17,6 +17,7 @@ final class BookloreEbookSyncStrategy: ProviderSyncStrategy {
     private let libraryCache: any RecentlyPlayedLibraryCaching
     private let bookProgress: BookProgressStore
     private let pendingSync: PendingSyncQueueStore
+    private let pendingBookEdits: PendingBookEditStore?
     private let conflicts: EbookConflictStore
     private let ebookLinks: any EbookLinkPersisting
 
@@ -30,7 +31,8 @@ final class BookloreEbookSyncStrategy: ProviderSyncStrategy {
         bookProgress: BookProgressStore = .shared,
         pendingSync: PendingSyncQueueStore = .shared,
         conflicts: EbookConflictStore = .shared,
-        ebookLinks: any EbookLinkPersisting = EbookLinkStore.shared
+        ebookLinks: any EbookLinkPersisting = EbookLinkStore.shared,
+        pendingBookEdits: PendingBookEditStore? = nil
     ) {
         self.providerConnections = providerConnections
         self.books = books
@@ -40,11 +42,13 @@ final class BookloreEbookSyncStrategy: ProviderSyncStrategy {
         self.playbackState = playbackState
         self.bookProgress = bookProgress
         self.pendingSync = pendingSync
+        self.pendingBookEdits = pendingBookEdits
         self.conflicts = conflicts
         self.ebookLinks = ebookLinks
     }
 
     func sync(force: Bool, launchOptimized: Bool) async -> ProviderSyncResult {
+        let generation = pendingBookEdits?.resetGeneration
         let now = Date()
         if !force,
             let lastSyncTime,
@@ -198,13 +202,16 @@ final class BookloreEbookSyncStrategy: ProviderSyncStrategy {
                     AppLogger.sync.debug("Booklore ebook sync cancelled bookDiagnosticID=\(diagnosticID)")
                     return ProviderSyncResult(pulled: pullCount, pushed: pushCount, failedBackends: failedBackends, wasCancelled: true)
                 }
-                guard book.stableId != playingBookId, pendingSync.entries[book.stableId] == nil else { continue }
+                guard book.stableId != playingBookId, pendingSync.entries[book.stableId] == nil,
+                    pendingBookEdits?.hasGrimmoryReset(for: book, connection: provider.connection, since: generation) != true
+                else { continue }
 
                 do {
                     let localProgress = book.ebookProgress ?? 0
                     let localDate = book.lastUpdate
 
                     guard let serverResult = try await provider.fetchEbookProgressState(for: book) else {
+                        guard pendingBookEdits?.hasGrimmoryReset(for: book, connection: provider.connection, since: generation) != true else { continue }
                         guard localProgress > 0.001 else { continue }
                         try await provider.updateEbookProgress(for: book, progress: localProgress, epubLocator: book.epubLocator)
                         AppLogger.sync.info(
@@ -213,6 +220,7 @@ final class BookloreEbookSyncStrategy: ProviderSyncStrategy {
                         pushCount += 1
                         continue
                     }
+                    guard pendingBookEdits?.hasGrimmoryReset(for: book, connection: provider.connection, since: generation) != true else { continue }
 
                     if serverResult.readState.isAbandoned {
                         var hiddenBook = book
@@ -342,6 +350,12 @@ final class BookloreEbookSyncStrategy: ProviderSyncStrategy {
             }
         }
 
+        if let pendingBookEdits {
+            updatedInMemoryBooks.removeAll { book in
+                guard let provider = providerConnections.provider(for: book.providerId) else { return true }
+                return pendingBookEdits.hasGrimmoryReset(for: book, connection: provider.connection, since: generation)
+            }
+        }
         if !updatedInMemoryBooks.isEmpty {
             await bookWriter.upsertBooks(updatedInMemoryBooks)
         }

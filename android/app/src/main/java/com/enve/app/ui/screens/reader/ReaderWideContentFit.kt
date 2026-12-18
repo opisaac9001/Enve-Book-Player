@@ -81,8 +81,6 @@ object ReaderWideContentFit {
 
     fun readiumScript(): String = "($SCRIPT)(document);"
 
-    fun foliateInstallScript(): String = "window.enveReader.installWideContentFit($SCRIPT);"
-
     fun parse(result: String?): Result =
         when (result?.trim()?.removeSurrounding("\"")?.trim()) {
             "changed" -> Result.CHANGED

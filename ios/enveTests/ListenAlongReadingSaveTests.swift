@@ -6,8 +6,8 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct ListenAlongReadingSaveTests {
-    @Test(arguments: [ReaderEngineKind.readium, .foliate])
-    func readingSavesKeepTheListeningPositionWhileListenAlongHasTheAudiobook(_ engine: ReaderEngineKind) async throws {
+    @Test
+    func readingSavesKeepTheListeningPositionWhileListenAlongHasTheAudiobook() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let fixture = try ReaderOfflineOpeningTests.Fixture(mode: .reachable)
         let previousWindow = scene.keyWindow
@@ -27,7 +27,7 @@ struct ListenAlongReadingSaveTests {
             session.passageAlignment.sessionBuilderOverride = { _ in throw CancellationError() }
 
             let transport = ReaderLinkedReadAlongControllerTests.RecordingTransport()
-            let model = ClassicReaderModel(book: ebook, readerEngineOverride: engine, providerResolver: fixture,
+            let model = ClassicReaderModel(book: ebook, providerResolver: fixture,
                 profileSession: session, linkedPlayback: transport)
             reader = model
             model.startIfNeeded()
@@ -40,7 +40,7 @@ struct ListenAlongReadingSaveTests {
                     adapter.viewController.view.layoutIfNeeded()
                 }
                 switch model.state {
-                case .readyEPUB, .readyFoliate: return true
+                case .readyEPUB: return true
                 case .failed(let error): throw error
                 default: return false
                 }

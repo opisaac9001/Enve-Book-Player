@@ -138,7 +138,7 @@ fun HearthStatsHubScreen(
             } else {
                 richGroups.forEach { group -> item(group.title) { RichStatsCard(group) } }
             }
-            if (selected == BookSource.BOOKORBIT) {
+            if (selected?.usesLibraryApi == true) {
                 item {
                     Row(
                         Modifier
@@ -153,7 +153,7 @@ fun HearthStatsHubScreen(
                     ) {
                         Icon(Icons.Outlined.QueryStats, contentDescription = null, tint = palette.ember)
                         Column(Modifier.weight(1f)) {
-                            Text("Full BookOrbit insights", style = HearthText.Label, color = palette.text)
+                            Text("Full ${selected?.displayName} insights", style = HearthText.Label, color = palette.text)
                             Text("Goals, reading rhythm, achievements, and highlights", style = HearthText.Caption, color = palette.textSecondary)
                         }
                         Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = palette.textSecondary)

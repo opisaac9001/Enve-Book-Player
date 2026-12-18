@@ -275,7 +275,7 @@ public class PlexService: @unchecked Sendable {
     }
 
     private func fetchPlexServersFromResources(token: String) async throws -> [PlexServer] {
-        guard let url = URL(string: "\(baseURL)/api/v2/resources?includeHttps=1&includeRelay=1") else {
+        guard let url = URL(string: "\(baseURL)/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1") else {
             throw PlexError.invalidURL
         }
 
@@ -500,20 +500,26 @@ public class PlexService: @unchecked Sendable {
         return port.isEmpty ? host : "\(host):\(port)"
     }
 
-    func verifyConnection(url: String, token: String, serverIdentifier: String? = nil) async -> Bool {
+    func verifyConnection(url: String, token: String, serverIdentifier: String? = nil, timeout: TimeInterval = 4) async -> Bool {
         guard !Task.isCancelled, let baseURL = URL(string: url) else { return false }
         do {
             // A request timeout alone does not bound waitsForConnectivity.
-            return try await withTimeout(seconds: 4) { @MainActor in
+            return try await withTimeout(seconds: timeout) { @MainActor in
                 if let serverIdentifier {
                     var identity = URLRequest(url: baseURL.appendingPathComponent("identity"))
                     identity.setValue("application/json", forHTTPHeaderField: "Accept")
                     identity.cachePolicy = .reloadIgnoringLocalCacheData
                     let (data, response) = try await self.session.data(for: identity)
-                    guard (response as? HTTPURLResponse)?.statusCode == 200,
-                          let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let container = object["MediaContainer"] as? [String: Any],
-                          container["machineIdentifier"] as? String == serverIdentifier else { return false }
+                    let status = (response as? HTTPURLResponse)?.statusCode
+                    guard status == 200 else {
+                        AppLogger.network.info("Plex identity request failed (HTTP \(status ?? 0))")
+                        return false
+                    }
+                    guard !serverIdentifier.isEmpty,
+                          PlexIdentityParser.machineIdentifier(in: data) == serverIdentifier else {
+                        AppLogger.network.info("Plex identity missing or mismatched")
+                        return false
+                    }
                 }
                 try Task.checkCancellation()
                 var request = URLRequest(url: baseURL.appendingPathComponent("library/sections"))
@@ -521,9 +527,17 @@ public class PlexService: @unchecked Sendable {
                 self.applyPlexHeaders(&request, token: token)
                 request.cachePolicy = .reloadIgnoringLocalCacheData
                 let (_, response) = try await self.session.data(for: request)
-                return !Task.isCancelled && (response as? HTTPURLResponse)?.statusCode == 200
+                let status = (response as? HTTPURLResponse)?.statusCode
+                guard status == 200 else {
+                    AppLogger.network.info("Plex library check failed (HTTP \(status ?? 0))")
+                    return false
+                }
+                return !Task.isCancelled
             }
         } catch {
+            if !Task.isCancelled {
+                AppLogger.network.info("Plex connection probe failed (code \((error as NSError).code))")
+            }
             return false
         }
     }
@@ -541,7 +555,8 @@ public class PlexService: @unchecked Sendable {
                 for connection in candidates {
                     group.addTask {
                         let reachable = await self.verifyConnection(
-                            url: connection.uri, token: server.accessToken, serverIdentifier: server.id
+                            url: connection.uri, token: server.accessToken, serverIdentifier: server.id,
+                            timeout: tier < 2 ? 4 : 8
                         )
                         return (tier, reachable ? connection.uri : nil)
                     }
@@ -569,24 +584,24 @@ public class PlexService: @unchecked Sendable {
     func recoverConnection(_ connection: ServerConnection) async throws -> String? {
         guard let token = connection.effectivePlexToken,
               let discoveryToken = connection.plexOwnerToken ?? connection.token else { return nil }
-        return try await withTimeout(seconds: 6) { @MainActor in
-            let servers = try await self.getPlexServers(token: discoveryToken)
-            try Task.checkCancellation()
-            let target = self.normalizedServerURL(connection.url)
-            let matches = servers.filter { server in
-                self.normalizedServerURL(server.uri) == target || server.connections.contains {
-                    self.normalizedServerURL($0.uri) == target
-                }
-            }
-            // Never guess by name or use another server on the same Plex account.
-            guard matches.count == 1, let server = matches.first else { return nil }
-            let scopedServer = PlexServer(
-                id: server.id, name: server.name, uri: server.uri, local: server.local,
-                httpsRequired: server.httpsRequired, owned: server.owned, synced: server.synced,
-                accessToken: token, connections: server.connections
-            )
-            return await self.findBestConnection(server: scopedServer, persistSelection: false)
+        let servers = try await withTimeout(seconds: 6) { @MainActor in
+            try await self.getPlexServers(token: discoveryToken)
         }
+        try Task.checkCancellation()
+        let target = normalizedServerURL(connection.url)
+        let matches = servers.filter { server in
+            normalizedServerURL(server.uri) == target || server.connections.contains {
+                normalizedServerURL($0.uri) == target
+            }
+        }
+        // Never guess by name or use another server on the same Plex account.
+        guard matches.count == 1, let server = matches.first else { return nil }
+        let scopedServer = PlexServer(
+            id: server.id, name: server.name, uri: server.uri, local: server.local,
+            httpsRequired: server.httpsRequired, owned: server.owned, synced: server.synced,
+            accessToken: token, connections: server.connections
+        )
+        return await findBestConnection(server: scopedServer, persistSelection: false)
     }
 
     func getChapters(serverUrl: String, token: String, ratingKey: String) async throws -> [Chapter] {

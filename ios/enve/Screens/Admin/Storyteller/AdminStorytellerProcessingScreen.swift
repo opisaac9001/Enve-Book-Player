@@ -84,7 +84,6 @@ struct AdminStorytellerProcessingScreen: View {
     var body: some View {
         AdminSubScreen(overline: "Storyteller", title: "Alignment quality") {
             if let facets = model.alignmentFacets { facetsCard(facets) }
-            searchField
 
             if filteredBooks.isEmpty {
                 SourcesCard {
@@ -121,6 +120,7 @@ struct AdminStorytellerProcessingScreen: View {
             error: Binding(get: { model.error }, set: { model.error = $0 }),
             success: Binding(get: { model.successMessage }, set: { model.successMessage = $0 })
         )
+        .hearthSearch(text: $search, prompt: "Search alignable books")
         .task(id: activeProcessingKey) {
             guard !activeProcessingKey.isEmpty else { return }
             while !Task.isCancelled {
@@ -167,28 +167,6 @@ struct AdminStorytellerProcessingScreen: View {
                     }
                 }
             }
-        }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14))
-                .foregroundStyle(hearth.textTertiary)
-            TextField("Search alignable books", text: $search)
-                .font(.hearthUI(15))
-                .foregroundStyle(hearth.text)
-                .autocorrectionDisabled()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background {
-            RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                .fill(hearth.bgElevated)
-                .overlay {
-                    RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                        .strokeBorder(hearth.hairline, lineWidth: 1)
-                }
         }
     }
 

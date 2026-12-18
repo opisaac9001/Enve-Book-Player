@@ -5,18 +5,31 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import com.enve.app.data.reader.ReaderControlContrast
+import com.enve.app.data.reader.ReaderDockAction
+import com.enve.app.data.reader.ReaderDockAlignment
+import com.enve.app.data.reader.ReaderLesson
+import com.enve.app.data.reader.ReaderPreferences
+import com.enve.app.data.reader.isDarkPage
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.layout.layout
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.automirrored.outlined.StickyNote2
-import androidx.compose.foundation.gestures.detectTapGestures
+import com.enve.app.data.reader.ReaderPlace
 import com.enve.app.viewmodel.ChapterMark
-import com.enve.app.viewmodel.PageMark
+import com.enve.core.data.model.ReaderAnnotation
 import androidx.compose.ui.text.style.TextOverflow
 import org.readium.r2.shared.publication.Locator
 import kotlin.math.roundToInt
@@ -26,11 +39,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +74,8 @@ import androidx.compose.material.icons.outlined.FormatStrikethrough
 import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Public
@@ -91,21 +104,25 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -115,6 +132,7 @@ import com.enve.app.readium.narrator.NarratorPack
 import com.enve.app.data.reader.ReaderTheme
 import com.enve.app.ui.components.AnnotationEditSheet
 import com.enve.app.ui.screens.PerBookAnnotationsSheet
+import com.enve.app.ui.screens.ReaderPlaceKeyCommand
 import com.enve.app.ui.screens.ReaderStatusStrip
 import com.enve.app.ui.screens.printedPageLabel
 import com.enve.app.viewmodel.ReaderViewModel
@@ -123,7 +141,6 @@ import com.enve.core.data.model.AnnotationStyle
 import com.enve.core.data.model.Book
 import com.enve.engine.prefs.ReadNextPosition
 import com.enve.engine.theme.HearthPaletteStyle
-import com.enve.hearth.design.EmberAccent
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthEink
 import com.enve.hearth.design.HearthMaterialTheme
@@ -131,11 +148,21 @@ import com.enve.hearth.design.HearthPalette
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.LocalHearth
 import com.enve.hearth.design.LocalHearthEink
-import com.enve.hearth.design.parseHexColor
 
 @Composable
-fun HearthReaderChrome(
+internal fun HearthReaderChrome(
+    placeCommands: ReaderPlaceCommands,
+    openNotebook: Boolean,
+    finishedReflection: com.enve.core.data.local.FinishedBookReflection?,
+    onSaveFinishedReflection: suspend (com.enve.core.data.local.FinishedBookReflection) -> Unit,
+    notebookStore: ReaderNotebookStore,
+    notebookBook: NotebookBook,
+    vocab: com.enve.app.data.repository.VocabRepository,
+    playback: com.enve.engine.playback.PlaybackFacade,
+    dictionaries: com.enve.app.data.vocab.InstalledDictionariesStore,
+    onOpenTrail: (TrailEnd) -> Unit,
     vm: ReaderViewModel,
+    bilingualSession: BilingualSession,
     bookTitle: String,
     bookAuthor: String,
     accentColor: Color,
@@ -152,50 +179,172 @@ fun HearthReaderChrome(
     restReminder: ReaderRestReminderSpec,
     pageTurnStyle: ReaderPageTurnStyle,
     onPageTurnStyleChange: (ReaderPageTurnStyle) -> Unit,
+    onOpenSearchMatch: (Book, Locator) -> Unit,
+    onSearchBook: (Book, String) -> Unit,
+    readingRightToLeft: Boolean = false,
+    onTurnPage: (Boolean) -> Unit = { forward -> if (forward) vm.pageForward() else vm.pageBackward() },
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val chromeInteraction by vm.chromeInteraction.collectAsStateWithLifecycle()
+    val places by vm.places.collectAsStateWithLifecycle()
     val knownTags by vm.knownTags.collectAsStateWithLifecycle()
-    val palette = readerChromePalette(state.prefs.theme, einkActive, accentColor, paletteStyle)
+    val palette = readerChromePalette(state.prefs, einkActive, accentColor, paletteStyle)
+    val chromeSettings = state.prefs.studio.chrome
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val readingScope = rememberCoroutineScope()
+    var bilingualPage by remember { mutableStateOf<BilingualPage?>(null) }
+    var fromSelection by remember { mutableStateOf(false) }
+    var sourceLanguage by remember { mutableStateOf<String?>(null) }
+    var openingPage by remember { mutableStateOf(false) }
+    fun openPage(selection: String? = null) {
+        if (openingPage) return
+        openingPage = true
+        readingScope.launch {
+            try {
+                val page = if (selection == null) vm.bilingualPage()
+                else BilingualPage.from(selection, vm.bilingualSourceLanguage)
+                if (page == null) {
+                    vm.postTransientMessage("Couldn’t read the current page. Try selecting a passage.")
+                } else {
+                    sourceLanguage = bilingualSession.detectSource(vm.bilingualSourceLanguage, page.sentences)
+                    fromSelection = selection != null
+                    bilingualPage = page
+                }
+            } finally {
+                openingPage = false
+            }
+        }
+    }
     var webTranslation by remember { mutableStateOf<String?>(null) }
+    var holdPin by rememberSaveable(stateSaver = ReaderPlaceSaver) { mutableStateOf<ReaderPlace?>(null) }
+    var stripExpanded by rememberSaveable { mutableStateOf(false) }
+    var spoilerSafe by rememberSaveable { mutableStateOf(false) }
+    var removingBookmarks by remember { mutableStateOf(emptySet<String>()) }
+    var dockHeight by remember { mutableIntStateOf(0) }
+    var lesson by rememberSaveable { mutableStateOf<ReaderLesson?>(null) }
+    var chapterGoal by rememberSaveable(stateSaver = ReaderChapterGoal.Saver) { mutableStateOf<ReaderChapterGoal?>(null) }
+    var announcement by remember { mutableStateOf("") }
+    val readingFraction = ReaderPageStripMath.readingFraction(state.progressPct, state.currentPage, state.totalPages, state.pageMarks)
+    val goalArrived = chapterGoal?.reached(readingFraction) == true
+    val bookmarks = remember(state.bookmarks, removingBookmarks) { state.bookmarks.filterNot { it.id in removingBookmarks } }
+    fun addBookmark() {
+        if (vm.addBookmark()) vm.postTransientMessage("Bookmark added.")
+        else vm.postTransientMessage("Reader is still loading.")
+    }
+    fun startChapterGoal() {
+        val goal = ReaderChapterGoal.start(readingFraction, state.chapterMarks)
+        if (goal == null) {
+            vm.postTransientMessage("This book has no chapters to finish.")
+            return
+        }
+        chapterGoal = goal
+        vm.postTransientMessage("Goal: finish ${goal.title.ifBlank { "this chapter" }} · ${goal.estimate(readingFraction, state.totalPages, state.minutesLeftInBook)}")
+    }
+    fun openChapter(step: Int) {
+        val index = state.tocEntries.indexOfFirst { it.id == state.currentTocEntryId }
+        val entry = state.tocEntries.getOrNull(if (index < 0 && step > 0) 0 else index + step)
+        if (entry == null) {
+            announcement = if (step > 0) "No later chapter" else "No earlier chapter"
+            return
+        }
+        vm.navigateTo(entry)
+        announcement = "Opened ${entry.title}"
+    }
+    fun holdPlace() {
+        readingScope.launch {
+            val anchor = vm.readiumReadingAnchor()
+            if (anchor == null) {
+                vm.postTransientMessage("Reader is still loading.")
+                return@launch
+            }
+            holdPin = ReaderPlace(
+                locatorJson = anchor.toJSON().toString(),
+                progression = anchor.locations.totalProgression ?: vm.currentReadingProgress(),
+                label = state.currentSection,
+                savedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+    fun returnToPin() {
+        val place = holdPin ?: return
+        holdPin = null
+        vm.goToRecentPlace(place)
+        announcement = "Back to ${placeTitle(place)}"
+    }
+    var pendingJump by remember { mutableStateOf<LinkedJump?>(null) }
+    val liveChapter = rememberLiveNarrationChapter(state.liveReadAlongActive, state.liveReadAlongFollowing, state.currentSection)
+    val handoff by vm.linkedHandoff.collectAsStateWithLifecycle()
+    androidx.compose.runtime.SideEffect { placeCommands.previewPending = pendingJump != null || handoff != null }
+    androidx.activity.compose.BackHandler(enabled = handoff != null || pendingJump != null) {
+        if (handoff != null) vm.dismissLinkedHandoff() else pendingJump = null
+    }
+    LaunchedEffect(handoff) {
+        if (handoff != null) {
+            pendingJump = null
+            if (!vm.state.value.showChrome) vm.toggleChrome()
+        }
+    }
+    fun applyJump(jump: LinkedJump) {
+        pendingJump = null
+        when (jump) {
+            LinkedJump.HELD_PLACE -> returnToPin()
+            LinkedJump.LIVE_AUDIO -> vm.resumeLiveReadAlongFollowing()
+        }
+    }
+    LaunchedEffect(placeCommands) {
+        placeCommands.commands.collect { command ->
+            if (vm.linkedHandoff.value != null) {
+                when (command) {
+                    ReaderPlaceKeyCommand.CONFIRM -> vm.confirmLinkedHandoff()
+                    ReaderPlaceKeyCommand.CANCEL -> vm.dismissLinkedHandoff()
+                    else -> Unit
+                }
+                return@collect
+            }
+            val current = vm.state.value
+            when (val outcome = LinkedPlaceRouting.route(command, pendingJump, current.liveReadAlongActive, current.liveReadAlongFollowing, holdPin != null)) {
+                LinkedPlaceOutcome.Save -> holdPlace()
+                is LinkedPlaceOutcome.Preview -> {
+                    pendingJump = outcome.jump
+                    if (!current.showChrome) vm.toggleChrome()
+                }
+                is LinkedPlaceOutcome.Apply -> applyJump(outcome.jump)
+                LinkedPlaceOutcome.Dismiss -> pendingJump = null
+                is LinkedPlaceOutcome.Unavailable -> vm.postTransientMessage(outcome.message)
+            }
+        }
+    }
+    LaunchedEffect(state.liveReadAlongActive) {
+        if (!state.liveReadAlongActive) pendingJump = null
+    }
+    var notebookOpen by rememberSaveable(notebookBook.key) { mutableStateOf(openNotebook) }
+    var practiceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var voiceAnchor by remember { mutableStateOf<VoiceAnchor?>(null) }
+    val notebook by notebookStore.state.collectAsStateWithLifecycle()
+    LaunchedEffect(notebookStore) { notebookStore.load() }
 
+    fun removeBookmark(mark: ReaderAnnotation) {
+        removingBookmarks = removingBookmarks + mark.id
+        readingScope.launch {
+            var restored = false
+            try {
+                restored = snackbarHostState.showSnackbar(
+                    message = "Bookmark removed.",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Short,
+                ) == SnackbarResult.ActionPerformed
+            } finally {
+                if (restored) removingBookmarks = removingBookmarks - mark.id else vm.deleteAnnotation(mark)
+            }
+        }
+    }
+
+    LaunchedEffect(state.showChrome) {
+        if (!state.showChrome) stripExpanded = false
+    }
     LaunchedEffect(state.prefs.verticalMargins) {
         onVerticalMarginsChanged(state.prefs.verticalMargins)
-    }
-    LaunchedEffect(
-        state.showChrome,
-        state.showAppearanceSheet,
-        state.showTocSheet,
-        state.showSearchSheet,
-        state.showAnnotationDialog,
-        state.showAnnotationsSheet,
-        state.showReadAloudSheet,
-        state.showTtsSheet,
-        state.showReadAloudLyrics,
-        state.showMoreMenu,
-        state.readAlongPreparing,
-        state.liveReadAlongPreparing,
-        chromeInteraction,
-    ) {
-        if (
-            state.showChrome &&
-            !state.showAppearanceSheet &&
-            !state.showTocSheet &&
-            !state.showSearchSheet &&
-            !state.showAnnotationDialog &&
-            !state.showAnnotationsSheet &&
-            !state.showReadAloudSheet &&
-            !state.showTtsSheet &&
-            !state.showReadAloudLyrics &&
-            !state.showMoreMenu &&
-            !state.readAlongPreparing && !state.liveReadAlongPreparing
-        ) {
-            kotlinx.coroutines.delay(if (einkActive) 15_000L else CHROME_AUTO_HIDE_MS)
-            vm.hideChrome()
-        }
     }
     LaunchedEffect(state.transientMessage) {
         val message = state.transientMessage ?: return@LaunchedEffect
@@ -211,6 +360,19 @@ fun HearthReaderChrome(
         )
         if (result == SnackbarResult.ActionPerformed) vm.returnFromInternalLink() else vm.dismissInternalLinkReturn()
     }
+    LaunchedEffect(places.undo) {
+        val left = places.undo ?: return@LaunchedEffect
+        if (holdPin != null) {
+            vm.dismissJumpUndo()
+            return@LaunchedEffect
+        }
+        val result = snackbarHostState.showSnackbar(
+            message = "Jumped from ${placeTitle(left)} · ${(left.progression * 100).roundToInt()}%",
+            actionLabel = "Go back",
+            duration = SnackbarDuration.Long,
+        )
+        if (result == SnackbarResult.ActionPerformed) vm.undoJump() else vm.dismissJumpUndo()
+    }
 
     val ambientTextStyle = LocalTextStyle.current
     CompositionLocalProvider(
@@ -219,7 +381,8 @@ fun HearthReaderChrome(
     ) {
         HearthMaterialTheme {
             CompositionLocalProvider(LocalTextStyle provides ambientTextStyle) {
-                Box(Modifier.fillMaxSize()) {
+                ReaderSceneHost(vm, state) {
+                  Box(Modifier.fillMaxSize()) {
                     val dimmer = readerDimmerAlpha(state.prefs.screenBrightness)
                     if (dimmer > 0f) {
                         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimmer)))
@@ -245,50 +408,77 @@ fun HearthReaderChrome(
                         )
                     }
 
-                    if (einkActive) {
-                        if (state.showChrome) {
-                            Box(Modifier.align(Alignment.TopCenter)) {
-                                TopVeil(
-                                    title = bookTitle,
-                                    menuExpanded = state.showMoreMenu,
-                                    onMenuExpandedChange = vm::showMoreMenu,
-                                    onBack = onBack,
-                                    onBookmark = {
-                                        if (vm.addBookmark()) vm.postTransientMessage("Bookmark added.")
-                                        else vm.postTransientMessage("Reader is still loading.")
-                                    },
-                                    onAddNote = { vm.addStandaloneNote() },
-                                    onAnnotations = { vm.showAnnotationsSheet(true) },
-                                    onLibrarian = onAskLibrarian,
-                                    readerLibrarian = onLookupSelection != null,
-                                    showContents = state.readAlongActive,
-                                    onContents = { vm.showToc(true) },
+                    ReaderSilkBookmark(
+                        mark = remember(bookmarks, state.currentPage, state.totalPages, state.pageMarks) {
+                            ReaderPageStripMath.markOnPage(bookmarks, state.currentPage, state.totalPages, state.pageMarks)
+                        },
+                        currentPage = state.currentPage,
+                        onRemove = ::removeBookmark,
+                        offerAdd = state.showChrome && state.isReady,
+                        onAdd = {
+                            if (vm.addBookmark()) vm.postTransientMessage("Bookmark added.")
+                            else vm.postTransientMessage("Reader is still loading.")
+                        },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(end = Hearth.Spacing.XXL),
+                    )
+
+                    val activeGoal = chapterGoal?.takeUnless { goalArrived }
+                    if (!state.showChrome && (holdPin != null || activeGoal != null)) {
+                        Column(
+                            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = Hearth.Spacing.XXXL),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+                        ) {
+                            holdPin?.let { place ->
+                                ReaderHoldPin(place = place, onReturn = ::returnToPin, onClear = { holdPin = null })
+                            }
+                            activeGoal?.let { goal ->
+                                ChapterGoalPill(
+                                    estimate = goal.estimate(readingFraction, state.totalPages, state.minutesLeftInBook),
+                                    onClear = { chapterGoal = null },
                                 )
                             }
+                        }
+                    }
+
+                    val chromeFade = Hearth.reduceMotion
+                    val topVeil: @Composable () -> Unit = {
+                        TopVeil(
+                            title = bookTitle,
+                            menuExpanded = state.showMoreMenu,
+                            onMenuExpandedChange = vm::showMoreMenu,
+                            onBack = onBack,
+                            onBookmark = ::addBookmark,
+                            onAddNote = { vm.addStandaloneNote() },
+                            onNotebook = { notebookOpen = true },
+                            onAnnotations = { vm.showAnnotationsSheet(true) },
+                            onLibrarian = onAskLibrarian,
+                            onBilingual = { openPage() },
+                            readerLibrarian = onLookupSelection != null,
+                            showContents = state.readAlongActive,
+                            onContents = { vm.showToc(true) },
+                            onRecentPlaces = { vm.showRecentPlaces(true) },
+                            onSearchDownloads = vm::showLibrarySearch,
+                            onCopyText = vm::showCopyText,
+                            chapterGoalActive = chapterGoal != null,
+                            onChapterGoal = if (state.chapterMarks.isEmpty()) null else {
+                                { if (chapterGoal == null) startChapterGoal() else { chapterGoal = null } }
+                            },
+                            onLessons = { lesson = ReaderLesson.TURN },
+                        )
+                    }
+                    if (einkActive) {
+                        if (state.showChrome) {
+                            Box(Modifier.align(Alignment.TopCenter)) { topVeil() }
                         }
                     } else {
                         AnimatedVisibility(
                             visible = state.showChrome,
-                            enter = fadeIn(tween(CHROME_FADE_MS)) + slideInVertically(tween(CHROME_FADE_MS)) { -it / 6 },
-                            exit = fadeOut(tween(CHROME_FADE_MS)) + slideOutVertically(tween(CHROME_FADE_MS)) { -it / 6 },
+                            enter = if (chromeFade) fadeIn(tween(CHROME_FADE_MS)) else fadeIn(tween(CHROME_FADE_MS)) + slideInVertically(tween(CHROME_FADE_MS)) { -it / 6 },
+                            exit = if (chromeFade) fadeOut(tween(CHROME_FADE_MS)) else fadeOut(tween(CHROME_FADE_MS)) + slideOutVertically(tween(CHROME_FADE_MS)) { -it / 6 },
                             modifier = Modifier.align(Alignment.TopCenter),
                         ) {
-                            TopVeil(
-                                title = bookTitle,
-                                menuExpanded = state.showMoreMenu,
-                                onMenuExpandedChange = vm::showMoreMenu,
-                                onBack = onBack,
-                                onBookmark = {
-                                    if (vm.addBookmark()) vm.postTransientMessage("Bookmark added.")
-                                    else vm.postTransientMessage("Reader is still loading.")
-                                },
-                                onAddNote = { vm.addStandaloneNote() },
-                                onAnnotations = { vm.showAnnotationsSheet(true) },
-                                onLibrarian = onAskLibrarian,
-                                readerLibrarian = onLookupSelection != null,
-                                showContents = state.readAlongActive,
-                                onContents = { vm.showToc(true) },
-                            )
+                            topVeil()
                         }
                     }
 
@@ -320,10 +510,23 @@ fun HearthReaderChrome(
                         }
                     }
 
+                    val readAlongSupportedHere = state.readAlongSupported || state.liveReadAlongAvailable
                     val bottomVeil: @Composable () -> Unit = {
                         Column {
-                            if (state.liveReadAlongActive) {
+                            if (state.liveReadAlongActive || handoff != null) {
+                                val livePositionMs by vm.liveNarrationPositionMs.collectAsStateWithLifecycle()
                                 HearthLinkedReadAlongPanel(
+                                    handoff = handoff,
+                                    livePositionMs = livePositionMs,
+                                    onConfirmHandoff = vm::confirmLinkedHandoff,
+                                    onDismissHandoff = vm::dismissLinkedHandoff,
+                                    currentChapter = state.currentSection,
+                                    liveChapter = liveChapter,
+                                    heldPlace = holdPin,
+                                    pendingJump = pendingJump,
+                                    onReturnToHeld = ::returnToPin,
+                                    onConfirmJump = ::applyJump,
+                                    onDismissJump = { pendingJump = null },
                                     status = state.liveReadAlongStatus,
                                     playing = state.liveReadAlongPlaying,
                                     following = state.liveReadAlongFollowing,
@@ -331,13 +534,12 @@ fun HearthReaderChrome(
                                     retryable = state.liveReadAlongRetryable,
                                     onTogglePlayback = vm::toggleReadAlongPlayback,
                                     onFollow = vm::resumeLiveReadAlongFollowing,
-                                    onListenHere = { vm.listenFromHere() },
+                                    onListenHere = { vm.previewListenFromHere() },
                                     onRetry = vm::retryLiveReadAlong,
                                     onClose = vm::toggleReadAlongMode,
                                 )
                             }
                             BottomVeil(
-                                progress = state.progressPct / 100f,
                                 summary = pageSummary(
                                     state.currentPage,
                                     state.totalPages,
@@ -348,17 +550,85 @@ fun HearthReaderChrome(
                                     state.currentSection,
                                     state.minutesLeftInBook,
                                 ),
-                                readAlongSupported = state.readAlongSupported || state.liveReadAlongAvailable,
-                                onSeek = vm::seekToProgress,
-                                onContents = { vm.showToc(true) },
-                                onAppearance = { vm.showAppearance(true) },
-                                onSearch = { vm.showSearch(true) },
-                                chapterMarks = state.chapterMarks,
-                                pageMarks = state.pageMarks,
-                                totalPages = state.totalPages,
-                                currentPage = state.currentPage,
-                                onNarrate = vm::toggleReadAlongPlayback,
-                                onReadBack = vm::toggleTtsPlayback,
+                                chapterSummary = chapterPagesLeft(state.currentPage, state.totalPages, state.chapterMarks),
+                                goalSummary = chapterGoal?.let { goal ->
+                                    if (goalArrived) "Chapter goal reached" else "Finish chapter · ${goal.estimate(readingFraction, state.totalPages, state.minutesLeftInBook)}"
+                                },
+                                actions = chromeSettings.dockOrder(DOCK_ACTIONS).filter { it != ReaderDockAction.READ_ALOUD || readAlongSupportedHere || !state.ttsPlayback.active },
+                                alignment = chromeSettings.dockAlignment,
+                                readAlongSupported = readAlongSupportedHere,
+                                onAction = { action ->
+                                    when (action) {
+                                        ReaderDockAction.CONTENTS -> vm.showToc(true)
+                                        ReaderDockAction.APPEARANCE -> vm.showAppearance(true)
+                                        ReaderDockAction.SEARCH -> vm.showSearch(true)
+                                        ReaderDockAction.READ_ALOUD -> if (readAlongSupportedHere) vm.toggleReadAlongPlayback() else vm.toggleTtsPlayback()
+                                        ReaderDockAction.BOOKMARK -> addBookmark()
+                                        ReaderDockAction.NOTE -> vm.addStandaloneNote()
+                                        ReaderDockAction.HOLD -> if (holdPin == null) holdPlace() else returnToPin()
+                                    }
+                                },
+                                alternatives = { action ->
+                                    when (action) {
+                                        ReaderDockAction.CONTENTS -> listOf(
+                                            "Notes & highlights" to { vm.showAnnotationsSheet(true) },
+                                            "Recent places" to { vm.showRecentPlaces(true) },
+                                        )
+                                        ReaderDockAction.SEARCH -> listOf("Search downloads" to vm::showLibrarySearch)
+                                        ReaderDockAction.HOLD -> if (holdPin != null) listOf("Clear held place" to { holdPin = null }) else emptyList()
+                                        else -> emptyList()
+                                    }
+                                },
+                                holding = holdPin != null,
+                                offersTour = chromeSettings.offersTour,
+                                onTour = { lesson = ReaderLesson.TURN },
+                                onSkipTour = { vm.updateStudio { it.copy(chrome = it.chrome.copy(tourSkipped = true)) } },
+                                navigation = listOf(
+                                    CustomAccessibilityAction("Previous page") { onTurnPage(false); true },
+                                    CustomAccessibilityAction("Next page") { onTurnPage(true); true },
+                                    CustomAccessibilityAction("Previous chapter") { openChapter(-1); true },
+                                    CustomAccessibilityAction("Next chapter") { openChapter(1); true },
+                                    CustomAccessibilityAction("Bookmark this page") { addBookmark(); true },
+                                    if (holdPin == null) CustomAccessibilityAction("Hold this place") { holdPlace(); true }
+                                    else CustomAccessibilityAction("Return to held place") { returnToPin(); true },
+                                    CustomAccessibilityAction("Hide controls") { vm.hideChrome(); true },
+                                ),
+                                pinBar = {
+                                    holdPin?.let { place ->
+                                        ReaderHoldPin(place = place, onReturn = ::returnToPin, onClear = { holdPin = null })
+                                    }
+                                },
+                                strip = {
+                                    ReaderPageStrip(
+                                        excerptAt = vm::stripExcerpt,
+                                        progress = readingFraction,
+                                        chapterMarks = state.chapterMarks,
+                                        pageMarks = state.pageMarks,
+                                        totalPages = state.totalPages,
+                                        positionLabel = stripPositionLabel(
+                                            state.currentPage,
+                                            state.totalPages,
+                                            state.currentPageLabel,
+                                            state.progressPct,
+                                        ),
+                                        minutesLeft = state.minutesLeftInBook,
+                                        marks = bookmarks,
+                                        pin = holdPin,
+                                        expanded = stripExpanded,
+                                        onExpandedChange = { stripExpanded = it },
+                                        spoilerSafe = spoilerSafe,
+                                        onSpoilerSafeChange = { spoilerSafe = it },
+                                        onSeek = vm::seekToProgress,
+                                        onPageBackward = { onTurnPage(false) },
+                                        onPageForward = { onTurnPage(true) },
+                                        onHoldPlace = ::holdPlace,
+                                        onReturnToPin = ::returnToPin,
+                                        onOpenMark = vm::seekToAnnotation,
+                                        onRemoveMark = ::removeBookmark,
+                                        rightToLeft = readingRightToLeft,
+                                    )
+                                },
+                                modifier = Modifier.onSizeChanged { dockHeight = it.height },
                                 ttsActive = state.ttsPlayback.active,
                                 ttsControls = {
                                     ReaderSpeechTransport(
@@ -405,8 +675,8 @@ fun HearthReaderChrome(
                     } else {
                         AnimatedVisibility(
                             visible = state.showChrome && !state.readAlongActive,
-                            enter = fadeIn(tween(CHROME_FADE_MS)) + slideInVertically(tween(CHROME_FADE_MS)) { it / 6 },
-                            exit = fadeOut(tween(CHROME_FADE_MS)) + slideOutVertically(tween(CHROME_FADE_MS)) { it / 6 },
+                            enter = if (chromeFade) fadeIn(tween(CHROME_FADE_MS)) else fadeIn(tween(CHROME_FADE_MS)) + slideInVertically(tween(CHROME_FADE_MS)) { it / 6 },
+                            exit = if (chromeFade) fadeOut(tween(CHROME_FADE_MS)) else fadeOut(tween(CHROME_FADE_MS)) + slideOutVertically(tween(CHROME_FADE_MS)) { it / 6 },
                             modifier = Modifier.align(Alignment.BottomCenter),
                         ) {
                             bottomVeil()
@@ -418,7 +688,15 @@ fun HearthReaderChrome(
                         val wikipediaQuery = ReaderLookup.wikipediaQuery(state.selectionText)
                         SelectionPalette(
                             ink = vm.lastHighlightInk,
-                            onInkChange = { vm.lastHighlightInk = it },
+                            notebook = notebook,
+                            onVoiceNote = {
+                                voiceAnchor = VoiceAnchor.from(state.pendingSelection, state.selectionText, state.currentSection)
+                                vm.hideSelectionPopup()
+                            },
+                            onInkChange = { hex ->
+                                vm.lastHighlightInk = hex
+                                readingScope.launch { notebookStore.rememberInk(hex) }
+                            },
                             onApply = { style, hex ->
                                 vm.addAnnotation(state.pendingSelection!!, style, hex, "", state.selectionText)
                                 vm.hideSelectionPopup()
@@ -461,6 +739,11 @@ fun HearthReaderChrome(
                                     vm.clearSelection()
                                 }
                             } else null,
+                            onBilingual = {
+                                openPage(state.selectionText)
+                                vm.hideSelectionPopup()
+                                vm.clearSelection()
+                            },
                             onTranslate = translation?.let { text ->
                                 {
                                     vm.hideSelectionPopup()
@@ -478,10 +761,19 @@ fun HearthReaderChrome(
                                     }
                                 }
                             },
-                            modifier = state.selectionBounds?.let { Modifier.floatingNear(it) } ?: Modifier
+                            modifier = state.selectionBounds?.let { Modifier.anchoredToSelection(it) } ?: Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
                                 .padding(horizontal = Hearth.Spacing.L, vertical = Hearth.Spacing.L),
+                        )
+                    }
+                    bilingualPage?.let { page ->
+                        BilingualReader(
+                            initial = page,
+                            sourceLanguage = sourceLanguage,
+                            session = bilingualSession,
+                            turn = if (fromSelection) null else { forward -> vm.bilingualPage(forward) },
+                            close = { bilingualPage = null },
                         )
                     }
                     webTranslation?.let { text ->
@@ -501,8 +793,13 @@ fun HearthReaderChrome(
                     val atEnd = state.totalPages > 0 && state.currentPage >= state.totalPages ||
                         state.progressPct >= 98
                     var finishedDismissed by remember { mutableStateOf(false) }
-                    if (atEnd && !finishedDismissed && !(readNextEnabled && nextBook != null) && !state.showChrome) {
+                    val deliberateFinish = rememberDeliberateFinish(atEnd, state.currentPage, state.totalPages, state.progressPct)
+                    if (atEnd && deliberateFinish && !finishedDismissed && !state.showChrome) {
                         FinishedBookCard(
+                            reflection = finishedReflection,
+                            onSaveReflection = onSaveFinishedReflection,
+                            nextInSeriesTitle = nextBook?.title.takeIf { readNextEnabled },
+                            onOpenNextInSeries = nextBook?.let { next -> { onReadNext(next) } },
                             title = bookTitle,
                             onMarkFinished = onMarkFinished,
                             onDismiss = { finishedDismissed = true },
@@ -511,7 +808,7 @@ fun HearthReaderChrome(
                                 .padding(bottom = Hearth.Spacing.XXL, start = Hearth.Spacing.XL, end = Hearth.Spacing.XL),
                         )
                     }
-                    if (readNextEnabled && nextBook != null && atEnd) {
+                    if (readNextEnabled && nextBook != null && atEnd && (!deliberateFinish || finishedDismissed)) {
                         HearthReadNextButton(
                             book = nextBook,
                             onClick = { onReadNext(nextBook) },
@@ -539,12 +836,101 @@ fun HearthReaderChrome(
                             .padding(horizontal = Hearth.Spacing.XL),
                     )
 
+                    val arrivedGoal = chapterGoal?.takeIf { goalArrived && !state.showChrome }
+                    AnimatedVisibility(
+                        visible = arrivedGoal != null,
+                        enter = when {
+                            einkActive -> EnterTransition.None
+                            chromeFade -> fadeIn(tween(CHROME_FADE_MS))
+                            else -> fadeIn(tween(CHROME_FADE_MS)) + slideInVertically(tween(CHROME_FADE_MS)) { it / 8 }
+                        },
+                        exit = ExitTransition.None,
+                        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                            .padding(bottom = Hearth.Spacing.XXL, start = Hearth.Spacing.XL, end = Hearth.Spacing.XL),
+                    ) {
+                        val ttsActive = state.ttsPlayback.active
+                        val narrating = state.readAlongPlaying || state.liveReadAlongPlaying
+                        ChapterGoalCard(
+                            title = arrivedGoal?.title.orEmpty(),
+                            onContinue = { chapterGoal = null },
+                            onStopAudio = if (ttsActive || narrating) {
+                                {
+                                    if (ttsActive) vm.stopTts() else vm.toggleReadAlongPlayback()
+                                    chapterGoal = null
+                                }
+                            } else null,
+                            onNote = {
+                                chapterGoal = null
+                                vm.addStandaloneNote()
+                            },
+                            onBookmark = {
+                                chapterGoal = null
+                                addBookmark()
+                            },
+                        )
+                    }
+
+                    if (announcement.isNotEmpty()) {
+                        Box(
+                            Modifier.size(1.dp).semantics {
+                                liveRegion = LiveRegionMode.Polite
+                                contentDescription = announcement
+                            },
+                        )
+                        LaunchedEffect(announcement) {
+                            kotlinx.coroutines.delay(ANNOUNCEMENT_MS)
+                            announcement = ""
+                        }
+                    }
+
+                    lesson?.let { start ->
+                        ReaderLessonSheet(
+                            start = start,
+                            completed = chromeSettings.completedLessons,
+                            offersSkip = chromeSettings.offersTour,
+                            onComplete = { done ->
+                                vm.updateStudio { it.copy(chrome = it.chrome.copy(completedLessons = it.chrome.completedLessons + done)) }
+                            },
+                            onSkip = {
+                                vm.updateStudio { it.copy(chrome = it.chrome.copy(tourSkipped = true)) }
+                                lesson = null
+                            },
+                            onClose = { lesson = null },
+                        )
+                    }
+
+                    if (notebookOpen && state.isReady) {
+                        ReaderNotebookSheet(
+                            vm, notebookBook, notebookStore, vocab, playback,
+                            onOpenTrail = onOpenTrail,
+                            onDismiss = { notebookOpen = false; practiceId = null },
+                            practiceWordId = practiceId,
+                        )
+                    }
+                    voiceAnchor?.let { anchor ->
+                        ReaderVoiceNoteSheet(anchor, notebookBook.key, notebookStore, vm, playback) {
+                            voiceAnchor = null
+                            vm.clearSelection()
+                        }
+                    }
                     HearthReaderSheets(
+                        dictionaries = dictionaries,
+                        vocabulary = vocab,
+                        bookId = notebookBook.id,
+                        onPractice = {
+                            practiceId = it.id
+                            vm.dismissDefinition()
+                            notebookOpen = true
+                        },
                         vm = vm,
                         state = state,
                         pageTurnStyle = pageTurnStyle,
                         onPageTurnStyleChange = onPageTurnStyleChange,
                     )
+                    ReaderRecentPlacesSheet(vm)
+                    ReaderPronunciationSheet(vm)
+                    ReaderLibrarySearchSheet(vm, onOpenMatch = onOpenSearchMatch, onSearchBook = onSearchBook)
+                    ReaderCopyTextSheet(vm, state.currentSection)
                     if (state.showAnnotationsSheet) {
                         PerBookAnnotationsSheet(
                             bookTitle = bookTitle,
@@ -592,9 +978,11 @@ fun HearthReaderChrome(
                             knownTags = knownTags,
                         )
                     }
+                    val dockClearance = with(LocalDensity.current) { dockHeight.toDp() } + Hearth.Spacing.S
                     SnackbarHost(
                         hostState = snackbarHostState,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .padding(bottom = if (state.showChrome && !state.readAlongActive) maxOf(104.dp, dockClearance) else 104.dp),
                     ) { data ->
                         Snackbar(
                             containerColor = palette.bgElevated,
@@ -610,6 +998,7 @@ fun HearthReaderChrome(
                             Text(data.visuals.message)
                         }
                     }
+                  }
                 }
             }
         }
@@ -623,12 +1012,21 @@ private fun TopVeil(
     onMenuExpandedChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onBookmark: () -> Unit,
+    onBilingual: () -> Unit,
     onAddNote: () -> Unit,
+    onNotebook: () -> Unit,
     onAnnotations: () -> Unit,
     onLibrarian: () -> Unit,
     readerLibrarian: Boolean,
     showContents: Boolean,
     onContents: () -> Unit,
+    onRecentPlaces: () -> Unit,
+    onSearchDownloads: () -> Unit,
+    onCopyText: () -> Unit,
+    chapterGoalActive: Boolean,
+    onChapterGoal: (() -> Unit)?,
+    onLessons: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = Hearth.palette
     val eink = Hearth.eink
@@ -636,7 +1034,7 @@ private fun TopVeil(
     val background = if (eink.active) Modifier.background(palette.bg) else Modifier.background(
         Brush.verticalGradient(0f to palette.bg, 0.7f to palette.bg, 1f to palette.bg.copy(alpha = 0f)),
     )
-    Column(Modifier.fillMaxWidth().then(background)) {
+    Column(modifier.fillMaxWidth().then(background)) {
         Row(
             Modifier.fillMaxWidth().statusBarsPadding()
                 .padding(start = Hearth.Spacing.S, end = Hearth.Spacing.S, top = Hearth.Spacing.XS, bottom = Hearth.Spacing.L),
@@ -682,8 +1080,17 @@ private fun TopVeil(
                     }
                     if (showContents) item("Contents", Icons.AutoMirrored.Outlined.List, onContents)
                     if (!readerLibrarian) item("Ask the Librarian", Icons.Outlined.AutoStories, onLibrarian)
+                    item("Bilingual reading", Icons.Outlined.Translate, onBilingual)
                     item("New note", Icons.Outlined.Edit, onAddNote)
+                    item("Notebook", Icons.AutoMirrored.Outlined.MenuBook, onNotebook)
                     item("Notes & highlights", Icons.AutoMirrored.Outlined.StickyNote2, onAnnotations)
+                    item("Recent places", Icons.Outlined.History, onRecentPlaces)
+                    item("Search downloads", Icons.AutoMirrored.Outlined.ManageSearch, onSearchDownloads)
+                    item("Copy text", Icons.Outlined.ContentCopy, onCopyText)
+                    onChapterGoal?.let {
+                        item(if (chapterGoalActive) "End chapter goal" else "Finish this chapter", Icons.Outlined.Flag, it)
+                    }
+                    item("Reading lessons", Icons.Outlined.School, onLessons)
                 }
             }
         }
@@ -693,62 +1100,159 @@ private fun TopVeil(
 
 @Composable
 private fun BottomVeil(
-    progress: Float,
     summary: String,
+    chapterSummary: String?,
+    goalSummary: String?,
+    actions: List<ReaderDockAction>,
+    alignment: ReaderDockAlignment,
     readAlongSupported: Boolean,
-    onSeek: (Float) -> Unit,
-    onContents: () -> Unit,
-    onAppearance: () -> Unit,
-    onSearch: () -> Unit,
-    chapterMarks: List<ChapterMark>,
-    pageMarks: List<PageMark>,
-    totalPages: Int,
-    currentPage: Int,
-    onNarrate: () -> Unit,
-    onReadBack: () -> Unit,
+    onAction: (ReaderDockAction) -> Unit,
+    alternatives: (ReaderDockAction) -> List<Pair<String, () -> Unit>>,
+    holding: Boolean,
+    offersTour: Boolean,
+    onTour: () -> Unit,
+    onSkipTour: () -> Unit,
+    navigation: List<CustomAccessibilityAction>,
+    pinBar: @Composable () -> Unit,
+    strip: @Composable () -> Unit,
+    modifier: Modifier,
     ttsActive: Boolean,
     ttsControls: @Composable () -> Unit,
 ) {
     val palette = Hearth.palette
     val eink = Hearth.eink
-    var preview by remember { mutableStateOf<Float?>(null) }
-    val background = if (eink.active) Modifier.background(palette.bg) else Modifier.background(
-        Brush.verticalGradient(0f to palette.bg.copy(alpha = 0f), 0.1f to palette.bg.copy(alpha = 0.88f), 0.18f to palette.bg),
-    )
-    Column(Modifier.fillMaxWidth().then(background)) {
-        if (eink.active) Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+    val shape = RoundedCornerShape(if (eink.sharpCorners) 0.dp else Hearth.Radius.Card)
+    val wide = LocalConfiguration.current.screenWidthDp >= COMPACT_WIDTH_DP
+    val dockAlignment = when (alignment) {
+        ReaderDockAlignment.LEFT -> Alignment.BottomStart
+        ReaderDockAlignment.CENTER -> Alignment.BottomCenter
+        ReaderDockAlignment.RIGHT -> Alignment.BottomEnd
+    }
+    Box(
+        modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Hearth.Spacing.M, vertical = Hearth.Spacing.S),
+        contentAlignment = dockAlignment,
+    ) {
         Column(
-            Modifier.fillMaxWidth().navigationBarsPadding()
-                .padding(start = Hearth.Spacing.XL, end = Hearth.Spacing.XL, top = if (eink.active) Hearth.Spacing.M else Hearth.Spacing.XXL, bottom = Hearth.Spacing.S),
+            Modifier.then(if (wide) Modifier.widthIn(max = WIDE_DOCK_MAX) else Modifier).fillMaxWidth()
+                .semantics { customActions = navigation }
+                .then(if (eink.borderInsteadOfShadow) Modifier else Modifier.shadow(8.dp, shape, clip = false))
+                .background(palette.bgElevated, shape)
+                .border(1.dp, palette.hairline, shape)
+                .padding(start = Hearth.Spacing.L, end = Hearth.Spacing.L, top = Hearth.Spacing.M, bottom = Hearth.Spacing.XS),
             verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
         ) {
-            ProgressRibbon(progress, chapterMarks, onPreview = { preview = it }, onSeek = onSeek)
-            var chapterScope by rememberSaveable { mutableStateOf(false) }
-            val chapterSummary = chapterPagesLeft(currentPage, totalPages, chapterMarks)
-            Text(
-                preview?.let { scrubPreview(it, chapterMarks, pageMarks, totalPages) }
-                    ?: chapterSummary?.takeIf { chapterScope } ?: summary,
-                style = HearthText.Caption.copy(fontFeatureSettings = "tnum"),
-                color = if (preview != null) palette.text else palette.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().then(
-                    if (chapterSummary != null) {
-                        Modifier.clickable(
-                            role = Role.Button,
-                            onClickLabel = if (chapterScope) "Show book position" else "Show pages left in chapter",
-                        ) { chapterScope = !chapterScope }
-                    } else Modifier,
-                ),
-            )
-            if (ttsActive) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { ttsControls() }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                ChromeBtn(Icons.AutoMirrored.Outlined.List, "Contents", onContents)
-                ChromeBtn(Icons.Outlined.TextFields, "Appearance", onAppearance)
-                ChromeBtn(Icons.Outlined.Search, "Search", onSearch)
-                if (readAlongSupported) ChromeBtn(Icons.Outlined.RecordVoiceOver, "Read Aloud", onNarrate)
-                else if (!ttsActive) ChromeBtn(Icons.Outlined.RecordVoiceOver, "Read back", onReadBack)
+            pinBar()
+            if (ttsActive) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { ttsControls() }
+            } else {
+                strip()
+                var chapterScope by rememberSaveable { mutableStateOf(false) }
+                Text(
+                    chapterSummary?.takeIf { chapterScope } ?: summary,
+                    style = HearthText.Caption.copy(fontFeatureSettings = "tnum"),
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (chapterSummary != null) {
+                            Modifier.clickable(
+                                role = Role.Button,
+                                onClickLabel = if (chapterScope) "Show book position" else "Show pages left in chapter",
+                            ) { chapterScope = !chapterScope }
+                        } else Modifier,
+                    ),
+                )
             }
+            goalSummary?.let {
+                Text(
+                    it,
+                    style = HearthText.Caption.copy(fontFeatureSettings = "tnum"),
+                    color = if (eink.monochrome) palette.text else palette.ember,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (offersTour) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("New to Enve? Try a one-minute sample book.", style = HearthText.Caption, color = palette.textSecondary, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onSkipTour) { Text("Skip", color = palette.textSecondary) }
+                    TextButton(onClick = onTour) { Text("Start", color = if (eink.monochrome) palette.text else palette.ember) }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = when (alignment) {
+                    ReaderDockAlignment.LEFT -> Arrangement.spacedBy(Hearth.Spacing.XS, Alignment.Start)
+                    ReaderDockAlignment.CENTER -> Arrangement.SpaceEvenly
+                    ReaderDockAlignment.RIGHT -> Arrangement.spacedBy(Hearth.Spacing.XS, Alignment.End)
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                actions.forEach { action ->
+                    val (icon, label) = when (action) {
+                        ReaderDockAction.CONTENTS -> Icons.AutoMirrored.Outlined.List to action.label
+                        ReaderDockAction.APPEARANCE -> Icons.Outlined.TextFields to action.label
+                        ReaderDockAction.SEARCH -> Icons.Outlined.Search to action.label
+                        ReaderDockAction.READ_ALOUD -> Icons.Outlined.RecordVoiceOver to if (readAlongSupported) "Read Aloud" else "Read back"
+                        ReaderDockAction.BOOKMARK -> Icons.Outlined.BookmarkAdd to action.label
+                        ReaderDockAction.NOTE -> Icons.Outlined.Edit to action.label
+                        ReaderDockAction.HOLD -> Icons.Outlined.PushPin to action.label
+                    }
+                    ChromeBtn(icon, label, { onAction(action) }, alternatives(action))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterGoalPill(estimate: String, onClear: () -> Unit) {
+    val palette = Hearth.palette
+    val shape = RoundedCornerShape(if (Hearth.eink.sharpCorners) 0.dp else Hearth.Radius.Bar)
+    Row(
+        Modifier.clip(shape).background(palette.bgElevated).border(1.dp, palette.hairline, shape)
+            .padding(start = Hearth.Spacing.M),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Flag, null, tint = if (Hearth.eink.monochrome) palette.text else palette.ember, modifier = Modifier.size(16.dp))
+        Text(
+            "Finish chapter · $estimate",
+            style = HearthText.Caption.copy(fontFeatureSettings = "tnum"),
+            color = palette.text,
+            modifier = Modifier.padding(start = Hearth.Spacing.XS),
+        )
+        GlyphBtn(Icons.Outlined.Close, "End chapter goal", onClear, palette.textSecondary)
+    }
+}
+
+@Composable
+private fun ChapterGoalCard(
+    title: String,
+    onContinue: () -> Unit,
+    onStopAudio: (() -> Unit)?,
+    onNote: () -> Unit,
+    onBookmark: () -> Unit,
+) {
+    val palette = Hearth.palette
+    val eink = Hearth.eink
+    val shape = RoundedCornerShape(if (eink.sharpCorners) 0.dp else Hearth.Radius.Card)
+    Column(
+        Modifier.widthIn(max = WIDE_DOCK_MAX).fillMaxWidth()
+            .then(if (eink.borderInsteadOfShadow) Modifier else Modifier.shadow(8.dp, shape, clip = false))
+            .background(palette.bgElevated, shape)
+            .border(1.dp, palette.hairline, shape)
+            .padding(Hearth.Spacing.L)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+    ) {
+        Text("Chapter finished", style = HearthText.Label, color = palette.text)
+        if (title.isNotBlank()) Text(title, style = HearthText.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.XS)) {
+            val accent = if (eink.monochrome) palette.text else palette.ember
+            TextButton(onClick = onContinue) { Text("Keep reading", color = accent) }
+            onStopAudio?.let { TextButton(onClick = it) { Text("Stop audio", color = palette.text) } }
+            TextButton(onClick = onNote) { Text("Make a note", color = palette.text) }
+            TextButton(onClick = onBookmark) { Text("Bookmark", color = palette.text) }
         }
     }
 }
@@ -763,103 +1267,16 @@ private fun chapterPagesLeft(currentPage: Int, totalPages: Int, marks: List<Chap
     return listOfNotNull(pages, chapter).joinToString(" · ")
 }
 
-private fun scrubPreview(fraction: Float, marks: List<ChapterMark>, pageMarks: List<PageMark>, totalPages: Int): String {
-    val chapter = marks.lastOrNull { it.start <= fraction + 0.0005f }?.title
-    val page = when {
-        pageMarks.isNotEmpty() -> {
-            val label = (pageMarks.lastOrNull { it.start <= fraction + 0.0005f } ?: pageMarks.first()).label
-            "Page ${printedPageLabel(label)} of ${printedPageLabel(pageMarks.last().label)}"
-        }
-        totalPages > 0 -> "Location ${(fraction * totalPages).roundToInt().coerceIn(1, totalPages)} of $totalPages"
-        else -> null
-    }
-    return listOfNotNull(page, "${(fraction * 100).roundToInt()}%", chapter?.takeIf(String::isNotBlank)).joinToString(" · ")
+private fun stripPositionLabel(currentPage: Int, totalPages: Int, currentPageLabel: String?, progressPct: Int): String = when {
+    currentPageLabel != null -> "p. ${printedPageLabel(currentPageLabel)}"
+    totalPages > 0 && currentPage > 0 -> "$currentPage / $totalPages"
+    else -> "$progressPct%"
 }
 
-@Composable
-private fun ProgressRibbon(
-    progress: Float,
-    chapterMarks: List<ChapterMark>,
-    onPreview: (Float?) -> Unit,
-    onSeek: (Float) -> Unit,
-) {
-    val palette = Hearth.palette
-    val eink = Hearth.eink
-    val haptics = rememberReaderHaptics()
-    var drag by remember { mutableStateOf<Float?>(null) }
-    val shown = drag ?: progress.coerceIn(0f, 1f)
-    val ticks = chapterMarks.map { it.start }.filter { it in 0.005f..0.995f }
-    fun chapterAt(fraction: Float) = ticks.count { it <= fraction }
-    Canvas(
-        Modifier.fillMaxWidth().height(28.dp)
-            .semantics { contentDescription = "Reading position ${(progress * 100).roundToInt()}%" }
-            .pointerInput(ticks) {
-                detectHorizontalDragGestures(
-                    onDragStart = { o ->
-                        val f = (o.x / size.width).coerceIn(0f, 1f)
-                        drag = f
-                        onPreview(f)
-                        haptics.tick()
-                    },
-                    onHorizontalDrag = { c, _ ->
-                        val previous = drag ?: 0f
-                        val f = (c.position.x / size.width).coerceIn(0f, 1f)
-                        if (chapterAt(f) != chapterAt(previous)) haptics.tick()
-                        drag = f
-                        onPreview(f)
-                    },
-                    onDragEnd = {
-                        drag?.let(onSeek)
-                        haptics.confirm()
-                        drag = null
-                        onPreview(null)
-                    },
-                    onDragCancel = { drag = null; onPreview(null) },
-                )
-            }
-            .pointerInput(Unit) {
-                detectTapGestures { o ->
-                    haptics.confirm()
-                    onSeek((o.x / size.width).coerceIn(0f, 1f))
-                }
-            },
-    ) {
-        val h = if (eink.active) 5.dp.toPx() else 3.dp.toPx()
-        val y = size.height / 2f
-        val fill = if (eink.monochrome) palette.text else palette.ember
-        drawLine(palette.hairline, Offset(0f, y), Offset(size.width, y), h, StrokeCap.Round)
-        drawLine(fill, Offset(0f, y), Offset(size.width * shown, y), h, StrokeCap.Round)
-        ticks.forEach { tick ->
-            val x = size.width * tick
-            drawLine(if (tick <= shown) palette.bg.copy(alpha = 0.55f) else palette.textTertiary, Offset(x, y - h * 1.4f), Offset(x, y + h * 1.4f), 1.dp.toPx())
-        }
-        drawCircle(fill, if (drag != null) h * 2.6f else h * 1.9f, Offset(size.width * shown, y))
-    }
-}
-
-@Composable
-private fun Modifier.floatingNear(bounds: com.enve.app.ui.screens.reader.ReaderSelectionBounds): Modifier {
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val topInset = WindowInsets.statusBars.getTop(density)
-    val bottomInset = WindowInsets.navigationBars.getBottom(density)
-    return layout { measurable, constraints ->
-        val margin = 16.dp.roundToPx()
-        val gapAbove = 12.dp.roundToPx()
-        val gapBelow = 28.dp.roundToPx()
-        val palette = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxWidth = constraints.maxWidth - margin * 2))
-        layout(constraints.maxWidth, constraints.maxHeight) {
-            val above = bounds.top.roundToInt() - gapAbove - palette.height
-            val below = bounds.bottom.roundToInt() + gapBelow
-            val y = when {
-                above >= topInset + margin -> above
-                below + palette.height <= constraints.maxHeight - bottomInset - margin -> below
-                else -> constraints.maxHeight - bottomInset - margin - palette.height
-            }
-            palette.place((constraints.maxWidth - palette.width) / 2, y)
-        }
-    }
-}
-private const val CHROME_AUTO_HIDE_MS = 3_500L
+private const val COMPACT_WIDTH_DP = 600
+private val WIDE_DOCK_MAX = 680.dp
+private val DOCK_ACTIONS = ReaderDockAction.entries
+private const val ANNOUNCEMENT_MS = 2_500L
 private const val CHROME_FADE_MS = 300
 
 @Composable
@@ -943,6 +1360,8 @@ internal fun ReaderSpeechTransport(
 
 @Composable
 private fun SelectionPalette(
+    notebook: NotebookState,
+    onVoiceNote: () -> Unit,
     ink: String,
     onInkChange: (String) -> Unit,
     onApply: (AnnotationStyle, String) -> Unit,
@@ -954,34 +1373,30 @@ private fun SelectionPalette(
     onSpeak: () -> Unit,
     onListen: (() -> Unit)?,
     onTranslate: (() -> Unit)?,
+    onBilingual: () -> Unit,
     onWikipedia: (() -> Unit)?,
     modifier: Modifier,
 ) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val haptics = rememberReaderHaptics()
-    val shape = RoundedCornerShape(if (eink.sharpCorners) 0.dp else 28.dp)
     var moreMenu by remember { mutableStateOf(false) }
-    Row(
-        modifier.clip(shape)
-            .background(palette.bgElevated.copy(alpha = if (eink.active) 1f else 0.98f))
-            .border(1.dp, palette.hairline, shape)
-            .padding(horizontal = Hearth.Spacing.S, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    ReaderSelectionPalette(
+        inks = ReaderNotebook.recentInks(notebook.recentInks, notebook.meanings),
+        meanings = notebook.meanings,
+        selectedInk = ink,
+        onInk = { hex ->
+            haptics.confirm()
+            onInkChange(hex)
+            onApply(AnnotationStyle.HIGHLIGHT, hex)
+        },
+        onNote = onNote,
+        onDefine = onDictionary,
+        onTranslate = onTranslate,
+        onShare = onShare,
+        onVoiceNote = onVoiceNote,
+        modifier = modifier,
     ) {
-        SELECTION_INKS.forEach { hex ->
-            InkSwatch(hex, ink == hex) {
-                haptics.confirm()
-                onInkChange(hex)
-                onApply(AnnotationStyle.HIGHLIGHT, hex)
-            }
-        }
-        Box(Modifier.padding(horizontal = Hearth.Spacing.XS).width(1.dp).height(24.dp).background(palette.hairline))
-        StyleGlyph(Icons.Outlined.Edit, "Note", onNote)
-        StyleGlyph(Icons.Outlined.ContentCopy, "Copy") { haptics.confirm(); onCopy() }
-        val compact = LocalConfiguration.current.screenWidthDp < 440
-        if (!compact && onLookup != null) StyleGlyph(Icons.Outlined.AutoStories, "Who is this?", onLookup)
-        StyleGlyph(Icons.AutoMirrored.Outlined.MenuBook, "Define", onDictionary)
         Box {
             StyleGlyph(Icons.Outlined.MoreHoriz, "More") { moreMenu = true }
             DropdownMenu(
@@ -1002,13 +1417,13 @@ private fun SelectionPalette(
                         ),
                     )
                 }
-                if (compact && onLookup != null) item("Who is this?", Icons.Outlined.AutoStories, onLookup)
+                item("Copy", Icons.Outlined.ContentCopy, onCopy)
+                if (onLookup != null) item("Who is this?", Icons.Outlined.AutoStories, onLookup)
                 item("Underline", Icons.Outlined.FormatUnderlined) { haptics.confirm(); onApply(AnnotationStyle.UNDERLINE, ink) }
                 item("Strikethrough", Icons.Outlined.FormatStrikethrough) { haptics.confirm(); onApply(AnnotationStyle.STRIKETHROUGH, ink) }
                 item("Squiggle", Icons.Outlined.Gesture) { haptics.confirm(); onApply(AnnotationStyle.SQUIGGLY, ink) }
-                onTranslate?.let { item("Translate", Icons.Outlined.Translate, it) }
+                item("Bilingual reading", Icons.Outlined.AutoStories, onBilingual)
                 onWikipedia?.let { item("Look up on Wikipedia", Icons.Outlined.Public, it) }
-                item("Share", Icons.Outlined.Share, onShare)
                 item("Speak", Icons.Outlined.RecordVoiceOver, onSpeak)
                 onListen?.let { item("Listen from here", Icons.Outlined.Headphones, it) }
             }
@@ -1044,8 +1459,6 @@ private fun WebTranslationDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     )
 }
 
-private val SELECTION_INKS = listOf("#FFF59D", "#A5D6A7", "#90CAF9", "#F8BBD0")
-
 @Composable
 private fun StyleGlyph(icon: ImageVector, cd: String, onClick: () -> Unit) {
     val palette = Hearth.palette
@@ -1060,34 +1473,54 @@ private fun StyleGlyph(icon: ImageVector, cd: String, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun InkSwatch(hex: String, selected: Boolean, onClick: () -> Unit) {
+private fun ChromeBtn(icon: ImageVector, label: String, onClick: () -> Unit, alternatives: List<Pair<String, () -> Unit>>) {
     val palette = Hearth.palette
     val eink = Hearth.eink
-    val ring = if (eink.monochrome) palette.text else palette.ember
-    val label = annotationColorLabel(hex)
-    Box(
-        Modifier.size(40.dp).clip(CircleShape)
-            .clickable(role = Role.Button, onClickLabel = "Highlight in $label", onClick = onClick)
-            .semantics { contentDescription = "Highlight in $label" },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier.size(26.dp).clip(CircleShape).background(parseHexColor(hex) ?: EmberAccent)
-                .border(if (selected) 2.dp else 1.dp, if (selected) ring else palette.hairline, CircleShape),
-        )
-    }
-}
-
-@Composable
-private fun ChromeBtn(icon: ImageVector, label: String, onClick: () -> Unit) {
-    val palette = Hearth.palette
-    Column(
-        Modifier.clip(RoundedCornerShape(Hearth.Radius.Inner)).clickable(onClick = onClick).padding(Hearth.Spacing.S),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Icon(icon, label, tint = palette.textSecondary, modifier = Modifier.size(22.dp))
-        Text(label, style = HearthText.Overline, color = palette.textSecondary)
+    val haptics = rememberReaderHaptics()
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            Modifier.clip(RoundedCornerShape(if (eink.sharpCorners) 0.dp else Hearth.Radius.Inner))
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClickLabel = if (alternatives.isEmpty()) null else "More $label options",
+                    onLongClick = if (alternatives.isEmpty()) null else {
+                        {
+                            haptics.confirm()
+                            menu = true
+                        }
+                    },
+                )
+                .semantics {
+                    if (alternatives.isNotEmpty()) {
+                        customActions = alternatives.map { (name, action) -> CustomAccessibilityAction(name) { action(); true } }
+                    }
+                }
+                .padding(Hearth.Spacing.S),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Icon(icon, label, tint = palette.textSecondary, modifier = Modifier.size(22.dp))
+            Text(label, style = HearthText.Overline, color = palette.textSecondary, maxLines = 1)
+        }
+        DropdownMenu(
+            expanded = menu,
+            onDismissRequest = { menu = false },
+            shape = RoundedCornerShape(if (eink.sharpCorners) 0.dp else Hearth.Radius.Card),
+            containerColor = palette.bgElevated,
+            border = androidx.compose.foundation.BorderStroke(1.dp, palette.hairline),
+            shadowElevation = if (eink.borderInsteadOfShadow) 0.dp else 8.dp,
+        ) {
+            alternatives.forEach { (name, action) ->
+                DropdownMenuItem(
+                    text = { Text(name, style = HearthText.Body) },
+                    onClick = { menu = false; action() },
+                    colors = androidx.compose.material3.MenuDefaults.itemColors(textColor = palette.text),
+                )
+            }
+        }
     }
 }
 
@@ -1147,6 +1580,21 @@ private fun annotationColorLabel(hex: String): String = when (hex.uppercase()) {
     "#FFCC80" -> "Orange"
     "#CE93D8" -> "Purple"
     else -> hex
+}
+
+internal fun readerChromePalette(
+    prefs: ReaderPreferences,
+    eink: Boolean,
+    accent: Color,
+    style: HearthPaletteStyle,
+): HearthPalette {
+    val contrast = prefs.studio.chrome.contrast
+    return when {
+        eink -> HearthPalette.eink()
+        contrast == ReaderControlContrast.AUTO && prefs.studio.customTheme == null -> readerChromePalette(prefs.theme, false, accent, style)
+        contrast.dark(prefs.isDarkPage) -> HearthPalette.ink(accent, style)
+        else -> HearthPalette.paper(accent, style)
+    }
 }
 
 internal fun readerChromePalette(

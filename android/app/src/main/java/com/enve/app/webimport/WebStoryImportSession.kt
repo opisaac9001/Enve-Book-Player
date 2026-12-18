@@ -18,13 +18,14 @@ sealed interface WebStoryImportUiState {
     data class Ready(val preview: WebStoryPreview, val error: String? = null) : WebStoryImportUiState
     data class Importing(val preview: WebStoryPreview, val progress: WebStoryImportProgress?) : WebStoryImportUiState
     data class Saving(val title: String) : WebStoryImportUiState
-    data class Saved(val title: String, val chapters: Int) : WebStoryImportUiState
+    data class Saved(val title: String, val chapters: Int, val followed: Boolean = false, val note: String? = null) : WebStoryImportUiState
 }
 
 internal class WebStoryImportSession(
     private val scope: CoroutineScope,
     private val importer: WebStoryImporter,
     private val workDir: File,
+    private val onFollow: suspend (String, WebStoryFollowSeed) -> Unit = { _, _ -> },
 ) {
     private val _state = MutableStateFlow<WebStoryImportUiState>(WebStoryImportUiState.Entry())
     val state: StateFlow<WebStoryImportUiState> = _state.asStateFlow()
@@ -38,14 +39,14 @@ internal class WebStoryImportSession(
 
     fun previewCaptured(url: String, html: String) = startPreview { importer.previewCaptured(url, html) }
 
-    fun import(scopeChoice: WebStoryScope, onImport: suspend (File) -> Unit) {
+    fun import(scopeChoice: WebStoryScope, follow: Boolean = false, range: IntRange? = null, onImport: suspend (File) -> String) {
         val ready = _state.value as? WebStoryImportUiState.Ready ?: return
         val dir = operationDir ?: return
         val token = supersede()
         _state.value = WebStoryImportUiState.Importing(ready.preview, null)
         job = scope.launch {
             val result = try {
-                importer.import(ready.preview, scopeChoice, dir) { progress ->
+                importer.import(ready.preview, scopeChoice, dir, follow, range) { progress ->
                     if (token == generation) {
                         _state.update { current ->
                             if (current is WebStoryImportUiState.Importing) current.copy(progress = progress) else current
@@ -62,20 +63,34 @@ internal class WebStoryImportSession(
                 return@launch
             }
             publish(token, WebStoryImportUiState.Saving(result.title))
-            val saved = try {
+            val bookId = try {
                 onImport(result.file)
-                true
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                false
+            } catch (_: Exception) {
+                null
             } finally {
                 result.file.delete()
             }
+            val followNote = if (bookId != null && result.follow != null) {
+                try {
+                    onFollow(bookId, result.follow)
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    FOLLOW_FAILED
+                }
+            } else {
+                null
+            }
             if (token != generation) return@launch
-            if (saved) {
+            if (bookId != null) {
                 discardOperation()
-                publish(token, WebStoryImportUiState.Saved(result.title, result.chapters))
+                publish(
+                    token,
+                    WebStoryImportUiState.Saved(result.title, result.chapters, followed = result.follow != null && followNote == null, note = followNote),
+                )
             } else if (ready.preview is WebStoryPreview.Download) {
                 discardOperation()
                 publish(token, WebStoryImportUiState.Entry(COMMIT_FAILED))
@@ -146,5 +161,6 @@ internal class WebStoryImportSession(
     private companion object {
         const val FILE_FAILED = "Enve couldn’t save the temporary file. Check the available storage and try again."
         const val COMMIT_FAILED = "Enve couldn't add the book to the library. Try again."
+        const val FOLLOW_FAILED = "The book was added, but Enve couldn't follow it for updates."
     }
 }

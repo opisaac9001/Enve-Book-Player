@@ -120,6 +120,8 @@ data class BookSummaryDto(
 
     val publishedDate: String? = null,
     val goodreadsRating: Float? = null,
+    val hardcoverId: String? = null,
+    @Serializable(with = FlexibleIdSerializer::class) val hardcoverBookId: String? = null,
     val pageCount: Int? = null,
     val publisher: String? = null,
     val categories: List<String>? = null,
@@ -152,6 +154,8 @@ data class BookDetailDto(
     val language: String? = null,
     val goodreadsRating: Float? = null,
     val goodreadsReviewCount: Int? = null,
+    val hardcoverId: String? = null,
+    @Serializable(with = FlexibleIdSerializer::class) val hardcoverBookId: String? = null,
     val libraryId: String? = null,
     val libraryName: String? = null,
     val thumbnailUrl: String? = null,
@@ -281,6 +285,8 @@ data class LegacyBookloreMetadataDto(
     val categories: List<String>? = null,
     val goodreadsRating: Float? = null,
     val goodreadsReviewCount: Int? = null,
+    val hardcoverId: String? = null,
+    @Serializable(with = FlexibleIdSerializer::class) val hardcoverBookId: String? = null,
     val isbn10: String? = null,
     val ageRating: Int? = null,
     val contentRating: String? = null,
@@ -681,6 +687,7 @@ data class ReadingSessionResponseDto(
     val durationSeconds: Int? = null,
     val startProgress: Float? = null,
     val endProgress: Float? = null,
+    val bookType: String? = null,
 )
 
 @Serializable

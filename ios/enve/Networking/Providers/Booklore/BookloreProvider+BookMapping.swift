@@ -6,6 +6,31 @@ extension BookloreProvider {
         error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
+    func hardcoverCatalogLinks() async throws -> [Int: (Int?, String?)] {
+        struct Row: Decodable {
+            struct Metadata: Decodable {
+                let hardcoverId: String?
+                let hardcoverBookId: FlexibleID?
+            }
+            let id: FlexibleID
+            let metadata: Metadata?
+        }
+        let request = try makeRequest(path: "/api/v1/books", queryItems: [
+            URLQueryItem(name: "withDescription", value: "false"),
+            URLQueryItem(name: "stripForListView", value: "false")
+        ])
+        let (data, response) = try await performAuthorizedRequest(request)
+        guard response.statusCode == 200 else { throw ProviderError.invalidResponse }
+        let rows = try JSONDecoder().decode([Row].self, from: data)
+        var links: [Int: (Int?, String?)] = [:]
+        for row in rows {
+            guard let id = Int(row.id.stringValue), let metadata = row.metadata else { continue }
+            let number = metadata.hardcoverBookId.flatMap { Int($0.stringValue) }
+            if number != nil || metadata.hardcoverId != nil { links[id] = (number, metadata.hardcoverId) }
+        }
+        return links
+    }
+
     func makeCompanionAudiobooks(forEbooks ebooks: inout [Book]) -> [Book] {
         var companions: [Book] = []
         for index in ebooks.indices {
@@ -59,6 +84,8 @@ extension BookloreProvider {
             personalRating: ebook.personalRating,
             goodreadsRating: ebook.goodreadsRating
         )
+        audiobook.hardcoverBookId = ebook.hardcoverBookId
+        audiobook.hardcoverSlug = ebook.hardcoverSlug
         audiobook.linkedAudiobookStableId = ebookStableId
         return audiobook
     }

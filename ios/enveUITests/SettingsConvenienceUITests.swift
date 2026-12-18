@@ -10,8 +10,9 @@ final class SettingsConvenienceUITests: XCTestCase {
 
         let settings = app.scrollViews["settings-screen"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        let addSource = settings.buttons["Add a source"].firstMatch
-        for _ in 0..<4 where !addSource.isHittable { settings.swipeUp() }
+        settings.buttons["Sources & imports"].firstMatch.tap()
+        let addSource = app.buttons["Add a source"].firstMatch
+        for _ in 0..<4 where !addSource.isHittable { app.swipeUp() }
         XCTAssertTrue(addSource.isHittable)
         addSource.tap()
         let importBackup = app.buttons["sources-import-backup"]
@@ -36,6 +37,44 @@ final class SettingsConvenienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsSearchShortcuts() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-imagineScreen", "settings"]
+        app.launch()
+        let search = app.buttons["Search settings"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 60))
+        search.tap()
+        let field = app.textFields["Search settings"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.isHittable)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(field.frame.maxY, keyboard.frame.minY)
+        for (query, label) in [
+            ("dark mode", "Appearance"), ("librarian", "Librarian setup"),
+            ("bionic", "Reader defaults"), ("auto-download", "Storage"),
+            ("QR transfer", "Backup & transfer")
+        ] {
+            field.typeText(query)
+            let result = app.buttons[label].firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 5), query)
+            if query == "bionic" {
+                let attachment = XCTAttachment(screenshot: app.screenshot())
+                attachment.name = "Settings search with keyboard"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            if query == "QR transfer" {
+                result.tap()
+                XCTAssertTrue(app.buttons["settings-backup-send"].waitForExistence(timeout: 5))
+            } else {
+                app.buttons["Clear search"].firstMatch.tap()
+            }
+        }
+    }
+
+    @MainActor
     func testBackupAndTransferOpensFromSync() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -44,11 +83,11 @@ final class SettingsConvenienceUITests: XCTestCase {
 
         let settings = app.scrollViews["settings-screen"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        let downloads = settings.buttons["Downloads & sync"].firstMatch
+        let downloads = settings.buttons["Sync & transfer"].firstMatch
         for _ in 0..<4 where !downloads.isHittable { settings.swipeUp() }
         XCTAssertTrue(downloads.isHittable)
         downloads.tap()
-        let sync = app.buttons["Sync"].firstMatch
+        let sync = app.buttons["iCloud sync"].firstMatch
         XCTAssertTrue(sync.waitForExistence(timeout: 5))
         for _ in 0..<4 where !sync.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(sync.isHittable)
@@ -137,6 +176,7 @@ final class SettingsConvenienceUITests: XCTestCase {
         let query = app.textFields["Search settings"]
         XCTAssertTrue(query.waitForExistence(timeout: 5))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(query.frame.maxY, app.keyboards.firstMatch.frame.minY)
         app.typeText("kokoro")
         let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "kokoro"), object: query)
         XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 5), .completed)
@@ -151,11 +191,18 @@ final class SettingsConvenienceUITests: XCTestCase {
         app.buttons["Back"].firstMatch.tap()
         XCTAssertTrue(query.waitForExistence(timeout: 5))
         XCTAssertEqual(query.value as? String, "kokoro")
+        XCTAssertTrue(query.isHittable)
+        if app.keyboards.firstMatch.exists {
+            XCTAssertLessThanOrEqual(query.frame.maxY, app.keyboards.firstMatch.frame.minY)
+        }
+        app.buttons["Close search"].firstMatch.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tab_library"].firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor
     private func openHomePreferences(_ app: XCUIApplication) -> XCUIElement {
-        let experience = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Playback & experience")).firstMatch
+        let experience = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Appearance & navigation")).firstMatch
         XCTAssertTrue(experience.waitForExistence(timeout: 15))
         let settings = app.scrollViews["settings-screen"].firstMatch
         for _ in 0..<4 where !experience.isHittable { settings.swipeUp() }

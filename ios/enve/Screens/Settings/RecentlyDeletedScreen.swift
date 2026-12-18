@@ -10,7 +10,7 @@ struct RecentlyDeletedScreen: View {
 
     var body: some View {
         SettingsScaffold(
-            overline: "Library & content",
+            overline: "Books & metadata",
             title: "Recently deleted",
             subtitle: entries.isEmpty ? nil : "\(entries.count) waiting to come back."
         ) {

@@ -29,10 +29,11 @@ struct BookOrbitBookDropScreen: View {
             }
             .padding(.horizontal, 24)
             .padding(.top, 8)
-            .padding(.bottom, mantelInset + (model.isSelecting ? 96 : 16))
+            .padding(.bottom, model.isSelecting ? mantelInset + 96 : (model.state == .ready ? 16 : mantelInset + 16))
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
+        .hearthSearch(text: $model.search, prompt: "Search staged files", enabled: model.state == .ready && !model.isSelecting, fieldID: "bookorbit-drop-search")
         .background(HearthBackground())
         .hearthBackBar()
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -101,7 +102,7 @@ struct BookOrbitBookDropScreen: View {
             .accessibilityIdentifier("bookorbit-drop-confirm-discard")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("BookOrbit removes the staged upload from its Book Drop. Nothing already in a library is touched.")
+            Text("This removes the staged upload from Book Drop. Books already in your library are safe.")
         }
         .confirmationDialog(
             pendingApproval.count == 1 ? "File this book into its library?" : "File \(pendingApproval.count) books into their libraries?",
@@ -115,7 +116,7 @@ struct BookOrbitBookDropScreen: View {
             .accessibilityIdentifier("bookorbit-drop-confirm-approve")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("BookOrbit moves each file into the library and folder chosen for it.")
+            Text("The server moves each file into the library and folder chosen for it.")
         }
     }
 
@@ -151,7 +152,7 @@ struct BookOrbitBookDropScreen: View {
         case .loading:
             JournalLoadingNote(text: "Opening the Book Drop…")
         case .unavailable:
-            BookOrbitUnavailableCard(line: "This BookOrbit server doesn't offer a Book Drop. Update the server to stage uploads here.")
+            BookOrbitUnavailableCard(line: "This server doesn't offer a Book Drop. Update the server to stage uploads here.")
         case .denied(let message):
             SourcesCard {
                 Label("No Library Dock access", systemImage: "lock")
@@ -207,7 +208,6 @@ struct BookOrbitBookDropScreen: View {
                 .foregroundStyle(hearth.textTertiary)
                 .accessibilityIdentifier("bookorbit-drop-summary")
         }
-        searchField
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(BookOrbitBookDropModel.Filter.allCases) { filter in
@@ -255,29 +255,6 @@ struct BookOrbitBookDropScreen: View {
         if summary.error > 0 { parts.append("\(summary.error) failed") }
         if summary.paused == true { parts.append("processing paused") }
         return parts.joined(separator: " · ")
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.hearthUI(14))
-                .foregroundStyle(hearth.textTertiary)
-            TextField("Search staged files", text: $model.search)
-                .font(.hearthUI(15))
-                .foregroundStyle(hearth.text)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("bookorbit-drop-search")
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 44)
-        .background {
-            RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                .fill(hearth.bgElevated)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
-                        .strokeBorder(hearth.hairline, lineWidth: 1)
-                )
-        }
     }
 
     private func row(_ file: BookOrbitProvider.BookDockFile) -> some View {
@@ -527,7 +504,7 @@ private struct BookOrbitBookDropFileSheet: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("BookOrbit removes the staged upload from its Book Drop. Nothing already in a library is touched.")
+            Text("This removes the staged upload from Book Drop. Books already in your library are safe.")
         }
         .confirmationDialog("File this book into its library?", isPresented: $confirmApprove, titleVisibility: .visible) {
             Button("Approve") {
@@ -538,7 +515,7 @@ private struct BookOrbitBookDropFileSheet: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(hasChanges ? "Your changes are saved first, then BookOrbit files the book." : "BookOrbit moves the file into the chosen library and folder.")
+            Text(hasChanges ? "Your changes are saved first, then the server files the book." : "The server moves the file into the chosen library and folder.")
         }
     }
 
@@ -567,7 +544,7 @@ private struct BookOrbitBookDropFileSheet: View {
 
     private var sourcesCard: some View {
         SourcesCard {
-            Overline("What BookOrbit found")
+            Overline("File details")
             AdminInfoRow(label: "In the file", value: Self.brief(file.embeddedMetadata))
             AdminInfoRow(label: "Fetched", value: Self.brief(file.fetchedMetadata))
             HStack(spacing: 10) {
@@ -637,7 +614,7 @@ private struct BookOrbitBookDropFileSheet: View {
             } else {
                 BookOrbitBookDropDestinationPicker(destinations: model.destinations, libraryId: $libraryId, folderId: $folderId)
                 if library != nil, folderId == nil {
-                    Text("Choose the folder BookOrbit files into.")
+                    Text("Choose a folder for this book.")
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.statusWarn)
                 }
@@ -649,17 +626,17 @@ private struct BookOrbitBookDropFileSheet: View {
     private var actionsCard: some View {
         SourcesCard {
             if busy {
-                AdminLoadingRow("Working with BookOrbit…")
+                AdminLoadingRow("Saving changes…")
             }
             QuietButton(title: "Approve and file", systemImage: "checkmark.seal") { confirmApprove = true }
                 .disabled(busy || !model.canFinalize || file.status != "ready" || target == nil)
                 .accessibilityIdentifier("bookorbit-drop-approve")
             if !model.canFinalize {
-                Text("Filing needs the Upload books permission on this BookOrbit account.")
+                Text("Filing needs the Upload books permission on this account.")
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.textTertiary)
             } else if file.status != "ready" {
-                Text("BookOrbit can file this once it has finished reading it.")
+                Text("This book can be filed once processing finishes.")
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.textTertiary)
             } else if target == nil {

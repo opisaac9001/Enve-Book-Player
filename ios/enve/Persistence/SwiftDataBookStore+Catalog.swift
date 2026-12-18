@@ -8,8 +8,18 @@ extension SwiftDataBookStore {
     }
 
     func rediscoverCandidates(after cursor: String?, limit: Int) async -> [RediscoverPolicy.Candidate] {
-        await read("rediscoverCandidates", fallback: []) {
-            try await $0.fetchRediscoverCandidates(after: cursor, limit: limit)
+        await readInBackground("rediscoverCandidates", fallback: []) { context in
+            let lowerBound = cursor ?? ""
+            var descriptor = FetchDescriptor<BookRecord>(
+                predicate: #Predicate { !$0.isDeleted && $0.uniqueId > lowerBound },
+                sortBy: [SortDescriptor(\.uniqueId)]
+            )
+            descriptor.fetchLimit = limit
+            return try autoreleasepool {
+                try context.fetch(descriptor).compactMap { record in
+                    record.toBook().map { RediscoverPolicy.Candidate($0, workKey: record.workKey) }
+                }
+            }
         }
     }
 
@@ -38,8 +48,15 @@ extension SwiftDataBookStore {
     }
 
     func books(source: String, providerId: UUID) async -> [Book] {
-        await read("books(source:providerId:)", fallback: []) {
-            try await $0.fetchBooks(source: source, providerIdString: providerId.uuidString)
+        let providerIdString = providerId.uuidString
+        return await readInBackground("books(source:providerId:)", fallback: []) { context in
+            let descriptor = FetchDescriptor<BookRecord>(
+                predicate: #Predicate {
+                    $0.source == source && $0.providerId == providerIdString && !$0.isDeleted && !$0.isHidden
+                },
+                sortBy: [SortDescriptor(\.title)]
+            )
+            return try context.fetch(descriptor).compactMap { $0.toBook() }
         }
     }
 
@@ -92,20 +109,6 @@ extension SwiftDataBookStore.Worker {
             )
         }
         return books
-    }
-
-    func fetchRediscoverCandidates(after cursor: String?, limit: Int) throws -> [RediscoverPolicy.Candidate] {
-        let lowerBound = cursor ?? ""
-        var descriptor = FetchDescriptor<BookRecord>(
-            predicate: #Predicate { !$0.isDeleted && $0.uniqueId > lowerBound },
-            sortBy: [SortDescriptor(\.uniqueId)]
-        )
-        descriptor.fetchLimit = limit
-        return try autoreleasepool {
-            try modelContext.fetch(descriptor).compactMap { record in
-                record.toBook().map { RediscoverPolicy.Candidate($0, workKey: record.workKey) }
-            }
-        }
     }
 
     func fetchActiveBooks(excludingSource: String, minProgress: Double) throws -> [Book] {
@@ -167,16 +170,6 @@ extension SwiftDataBookStore.Worker {
             )
         }
         return books
-    }
-
-    func fetchBooks(source src: String, providerIdString pid: String) throws -> [Book] {
-        let descriptor = FetchDescriptor<BookRecord>(
-            predicate: #Predicate {
-                $0.source == src && $0.providerId == pid && !$0.isDeleted && !$0.isHidden
-            },
-            sortBy: [SortDescriptor(\.title)]
-        )
-        return try modelContext.fetch(descriptor).compactMap { $0.toBook() }
     }
 
     func fetchBooks(source src: String, providerIdString pid: String, mediaType mt: String) throws -> [Book] {

@@ -6,15 +6,31 @@ struct ReaderAppearanceTray: View {
 
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
-    @ScaledMetric(relativeTo: .body) private var fontPreviewSize: CGFloat = 17
     private let fontLibrary = ReaderFontLibrary.shared
     @State private var showingFontBrowser = false
+    @State private var editingControls = false
+    @State private var expandedType = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
+                DisclosureGroup {
+                    ReaderAppearanceOverridesInspector(model: model)
+                        .padding(.top, 12)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Where settings apply")
+                            .font(.hearthUI(15, weight: .semibold))
+                            .foregroundStyle(hearth.text)
+                        Text("This book's own settings and your profile defaults")
+                            .font(.hearthCaption)
+                            .foregroundStyle(hearth.textSecondary)
+                    }
+                }
+                .tint(hearth.ember)
                 switch model.state {
                 case .readyComic:
+                    brightnessControl
                     comicControls
                     gestureToggles
                 case .readyPDF:
@@ -26,23 +42,30 @@ struct ReaderAppearanceTray: View {
                             .frame(minWidth: 44, minHeight: 44)
                             .accessibilityIdentifier("reader-pdf-appearance-done")
                     }
+                    brightnessControl
                     flowControls
                     pdfLayoutControls
                     gestureToggles
                 default:
                     epubControls
                 }
+                ReaderControlsPreferenceSection(model: model)
+                ReaderPaperSoundControls()
                 nextSeriesControls
             }
             .padding(.horizontal, 20)
             .padding(.top, 26)
-            .padding(.bottom, 30)
+            .padding(.bottom, 44)
         }
         .scrollIndicators(.hidden)
+        .overlay { ReaderSceneWeatherGlimpse(glimpse: ReaderSceneAmbiencePlayer.shared.glimpse) }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(hearth.bg)
         .hearthPresentationBackground()
         .onAppear { fontLibrary.loadInstalledFonts() }
+        .sheet(isPresented: $editingControls) {
+            ReaderToolbarEditor(tapEdges: $model.appearance.tapEdgesTurnPages)
+        }
         .sheet(isPresented: $showingFontBrowser) {
             ReaderFontBrowser(model: model)
         }
@@ -95,6 +118,8 @@ struct ReaderAppearanceTray: View {
             }
         }
 
+        brightnessControl
+
         if !model.isFixedLayoutBook {
             VStack(alignment: .leading, spacing: 4) {
                 ReaderStepperRow(
@@ -105,67 +130,24 @@ struct ReaderAppearanceTray: View {
                     onDecrease: { adjustFontSize(-0.1) },
                     onIncrease: { adjustFontSize(0.1) }
                 )
-                ReaderStepperRow(
-                    title: "Line height",
-                    display: String(format: "%.2f", model.appearance.lineHeight),
-                    decreaseLabel: "Tighter line spacing",
-                    increaseLabel: "Looser line spacing",
-                    onDecrease: { adjustLineHeight(-0.05) },
-                    onIncrease: { adjustLineHeight(0.05) }
-                )
-                ReaderStepperRow(
-                    title: "Margins",
-                    display: String(format: "%.1f", model.appearance.pageMargins),
-                    decreaseLabel: "Narrower margins",
-                    increaseLabel: "Wider margins",
-                    onDecrease: { adjustMargins(-0.1) },
-                    onIncrease: { adjustMargins(0.1) }
-                )
-                ReaderStepperRow(
-                    title: "Top & bottom",
-                    display: String(format: "%.1f", model.appearance.topMargins),
-                    decreaseLabel: "Smaller top and bottom margins",
-                    increaseLabel: "Larger top and bottom margins",
-                    onDecrease: { adjustVerticalMargins(-0.1) },
-                    onIncrease: { adjustVerticalMargins(0.1) }
-                )
-                ReaderStepperRow(
-                    title: "Paragraph spacing",
-                    display: String(format: "%.2f", model.appearance.paragraphSpacing),
-                    decreaseLabel: "Less paragraph spacing",
-                    increaseLabel: "More paragraph spacing",
-                    onDecrease: { adjust(\.paragraphSpacing, by: -0.25, min: 0, max: 2) },
-                    onIncrease: { adjust(\.paragraphSpacing, by: 0.25, min: 0, max: 2) }
-                )
-                ReaderStepperRow(
-                    title: "Paragraph indent",
-                    display: String(format: "%.2f", model.appearance.paragraphIndent),
-                    decreaseLabel: "Less paragraph indentation",
-                    increaseLabel: "More paragraph indentation",
-                    onDecrease: { adjust(\.paragraphIndent, by: -0.25, min: 0, max: 3) },
-                    onIncrease: { adjust(\.paragraphIndent, by: 0.25, min: 0, max: 3) }
-                )
-                ReaderStepperRow(
-                    title: "Word spacing",
-                    display: String(format: "%.2f", model.appearance.wordSpacing),
-                    decreaseLabel: "Less word spacing",
-                    increaseLabel: "More word spacing",
-                    onDecrease: { adjust(\.wordSpacing, by: -0.1, min: 0, max: 1) },
-                    onIncrease: { adjust(\.wordSpacing, by: 0.1, min: 0, max: 1) }
-                )
-                ReaderStepperRow(
-                    title: "Letter spacing",
-                    display: String(format: "%.2f", model.appearance.letterSpacing),
-                    decreaseLabel: "Less letter spacing",
-                    increaseLabel: "More letter spacing",
-                    onDecrease: { adjust(\.letterSpacing, by: -0.05, min: 0, max: 0.5) },
-                    onIncrease: { adjust(\.letterSpacing, by: 0.05, min: 0, max: 0.5) }
-                )
+                DisclosureGroup("Spacing and minimum size", isExpanded: $expandedType) {
+                    spacingControls
+                }
+                .font(.hearthUI(15, weight: .medium))
+                .tint(hearth.ember)
+                .padding(.vertical, 8)
             }
 
-            brightnessControl
+            ReaderEnvironmentControls(model: model)
 
             flowControls
+
+            ReaderScenePageTurnSampler(appearance: model.effectiveAppearance) { style in
+                var appearance = model.appearance
+                appearance.scrollEnabled = style == .scroll
+                if style != .scroll { appearance.pageTurnAnimation = style == .curl ? .curl : .standard }
+                model.appearance = appearance
+            }
 
             typesettingToggles
 
@@ -173,11 +155,91 @@ struct ReaderAppearanceTray: View {
 
             bionicToggle
 
-            fontPicker
+            ReaderFocusControls(model: model)
+
+            ambienceControls
+
+            ReaderStudioControls(model: model, publication: model.readerPublication)
+
+            ReaderSceneTypographyPreview(model: model)
 
             fontLibrarySection
         } else {
             pageTurnControls
+            ambienceControls
+        }
+    }
+
+    private var ambienceControls: some View {
+        ReaderSceneAmbienceControls(model: model, showsGlimpse: model.presetStore.showsWeatherGlimpse)
+    }
+
+    private var spacingControls: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ReaderStepperRow(
+                title: "Minimum size",
+                display: model.appearance.minimumFontSize > 0 ? "\(Int(model.appearance.minimumFontSize)) pt" : "Off",
+                decreaseLabel: "Lower the minimum text size",
+                increaseLabel: "Raise the minimum text size",
+                onDecrease: { adjustMinimumFontSize(-2) },
+                onIncrease: { adjustMinimumFontSize(2) }
+            )
+            ReaderStepperRow(
+                title: "Line height",
+                display: String(format: "%.2f", model.appearance.lineHeight),
+                decreaseLabel: "Tighter line spacing",
+                increaseLabel: "Looser line spacing",
+                onDecrease: { adjustLineHeight(-0.05) },
+                onIncrease: { adjustLineHeight(0.05) }
+            )
+            ReaderStepperRow(
+                title: "Margins",
+                display: String(format: "%.1f", model.appearance.pageMargins),
+                decreaseLabel: "Narrower margins",
+                increaseLabel: "Wider margins",
+                onDecrease: { adjustMargins(-0.1) },
+                onIncrease: { adjustMargins(0.1) }
+            )
+            ReaderStepperRow(
+                title: "Top & bottom",
+                display: String(format: "%.1f", model.appearance.topMargins),
+                decreaseLabel: "Smaller top and bottom margins",
+                increaseLabel: "Larger top and bottom margins",
+                onDecrease: { adjustVerticalMargins(-0.1) },
+                onIncrease: { adjustVerticalMargins(0.1) }
+            )
+            ReaderStepperRow(
+                title: "Paragraph spacing",
+                display: String(format: "%.2f", model.appearance.paragraphSpacing),
+                decreaseLabel: "Less paragraph spacing",
+                increaseLabel: "More paragraph spacing",
+                onDecrease: { adjust(\.paragraphSpacing, by: -0.25, min: 0, max: 2) },
+                onIncrease: { adjust(\.paragraphSpacing, by: 0.25, min: 0, max: 2) }
+            )
+            ReaderStepperRow(
+                title: "Paragraph indent",
+                display: String(format: "%.2f", model.appearance.paragraphIndent),
+                decreaseLabel: "Less paragraph indentation",
+                increaseLabel: "More paragraph indentation",
+                onDecrease: { adjust(\.paragraphIndent, by: -0.25, min: 0, max: 3) },
+                onIncrease: { adjust(\.paragraphIndent, by: 0.25, min: 0, max: 3) }
+            )
+            ReaderStepperRow(
+                title: "Word spacing",
+                display: String(format: "%.2f", model.appearance.wordSpacing),
+                decreaseLabel: "Less word spacing",
+                increaseLabel: "More word spacing",
+                onDecrease: { adjust(\.wordSpacing, by: -0.1, min: 0, max: 1) },
+                onIncrease: { adjust(\.wordSpacing, by: 0.1, min: 0, max: 1) }
+            )
+            ReaderStepperRow(
+                title: "Letter spacing",
+                display: String(format: "%.2f", model.appearance.letterSpacing),
+                decreaseLabel: "Less letter spacing",
+                increaseLabel: "More letter spacing",
+                onDecrease: { adjust(\.letterSpacing, by: -0.05, min: 0, max: 0.5) },
+                onIncrease: { adjust(\.letterSpacing, by: 0.05, min: 0, max: 0.5) }
+            )
         }
     }
 
@@ -214,6 +276,8 @@ struct ReaderAppearanceTray: View {
                     in: 0.2...1.0
                 )
                 .tint(hearth.ember)
+                .accessibilityLabel("Reader dimmer")
+                .accessibilityValue("\(Int((model.appearance.brightness * 100).rounded())) percent brightness")
                 Image(systemName: "sun.max.fill").font(.hearthUI(13)).foregroundStyle(hearth.textSecondary)
             }
         }
@@ -249,6 +313,20 @@ struct ReaderAppearanceTray: View {
     private var gestureToggles: some View {
         VStack(alignment: .leading, spacing: 8) {
             Overline("Page turns")
+            Button {
+                editingControls = true
+            } label: {
+                HStack {
+                    Label("Toolbar and tap zones", systemImage: "hand.tap")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .font(.hearthUI(15, weight: .medium))
+            .tint(hearth.ember)
+            .accessibilityIdentifier("reader-toolbar-editor")
             readerToggle(
                 "Tap the edges",
                 isOn: Binding(
@@ -279,7 +357,7 @@ struct ReaderAppearanceTray: View {
                 )
             )
             .accessibilityIdentifier("reader-game-controller-page-turns")
-            Text("Arrows, Page Up and Down, Space, Return, F1 and F2, or a controller’s shoulder buttons, triggers and D-pad.")
+            Text("Arrows, Page Up and Down, Space, Return, F1 and F2, or a controller’s shoulder buttons, triggers and D-pad. Press Up twice to hold your place or Down twice to return in ebooks and PDFs.")
                 .font(.hearthCaption)
                 .foregroundStyle(hearth.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -360,7 +438,7 @@ struct ReaderAppearanceTray: View {
     @ViewBuilder
     private var pageTurnControls: some View {
         switch model.state {
-        case .readyEPUB, .readyFoliate, .readyPDF:
+        case .readyEPUB, .readyPDF:
             VStack(alignment: .leading, spacing: 12) {
                 Overline("Page turn")
                 HStack(spacing: 8) {
@@ -372,10 +450,9 @@ struct ReaderAppearanceTray: View {
                         .accessibilityIdentifier("reader-page-turn-\(animation.rawValue)")
                     }
                 }
-                Text("Curl animates edge taps and page controls. Ebook swipes keep their usual motion. Reduce Motion turns curl off.")
-                    .font(.hearthCaption)
-                    .foregroundStyle(hearth.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if model.appearance.pageTurnAnimation == .curl {
+                    ReaderCurlControls()
+                }
             }
         default:
             EmptyView()
@@ -446,49 +523,6 @@ struct ReaderAppearanceTray: View {
         }
     }
 
-    private var fontPicker: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Overline("Typeface")
-            VStack(spacing: 0) {
-                ForEach(ReaderFontFamilyOption.allCases) { option in
-                    fontRow(
-                        label: option.label,
-                        font: builtinPreviewFont(option),
-                        isSelected: !model.appearance.usesCustomFont && model.appearance.fontFamily == option
-                    ) {
-                        model.appearance.usesCustomFont = false
-                        model.appearance.customFontFamilyName = nil
-                        model.appearance.fontFamily = option
-                    }
-                }
-                ForEach(installedFamilies) { family in
-                    fontRow(
-                        label: family.displayName,
-                        font: fontLibrary.previewFont(for: family, size: fontPreviewSize)
-                            ?? .hearthUI(15, weight: .medium),
-                        isSelected: model.appearance.usesCustomFont
-                            && model.appearance.customFontFamilyName == family.familyName
-                    ) {
-                        model.appearance.usesCustomFont = true
-                        model.appearance.customFontFamilyName = family.familyName
-                    }
-                }
-            }
-            .background {
-                RoundedRectangle(cornerRadius: Hearth.radiusCover, style: .continuous)
-                    .fill(hearth.bgElevated)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Hearth.radiusCover, style: .continuous)
-                            .strokeBorder(hearth.hairline, lineWidth: 1)
-                    }
-            }
-        }
-    }
-
-    private var installedFamilies: [ReaderFontLibrary.InstalledFontFamily] {
-        fontLibrary.installedFonts.filter { fontLibrary.hasUsableFontFamily(named: $0.familyName) }
-    }
-
     private var fontLibrarySection: some View {
         Button {
             showingFontBrowser = true
@@ -524,39 +558,6 @@ struct ReaderAppearanceTray: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityIdentifier("reader-font-browser")
-    }
-
-    private func fontRow(label: String, font: Font, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            PlatformHaptics.selection()
-            action()
-        } label: {
-            HStack {
-                Text(label)
-                    .font(font)
-                    .foregroundStyle(hearth.text)
-                    .lineLimit(1)
-                Spacer()
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.hearthUI(13, weight: .semibold))
-                        .foregroundStyle(hearth.ember)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableStyle())
-    }
-
-    private func builtinPreviewFont(_ option: ReaderFontFamilyOption) -> Font {
-        switch option {
-        case .serif: .hearthDisplay(17, weight: .regular)
-        case .sansSerif: .system(.body)
-        case .openDyslexic: .system(.body, design: .rounded)
-        case .duospace: .system(.body, design: .monospaced)
-        }
     }
 
     @ViewBuilder
@@ -721,6 +722,15 @@ struct ReaderAppearanceTray: View {
         PlatformHaptics.selection()
     }
 
+    // Steps from Off straight to 8 pt; smaller floors leave ordinary book text unchanged.
+    private func adjustMinimumFontSize(_ delta: Double) {
+        let range = ReaderReadingFocusScript.minimumFontSizeRange
+        let current = model.appearance.minimumFontSize
+        let next = current == 0 && delta > 0 ? 8 : current + delta
+        model.appearance.minimumFontSize = next < 8 ? 0 : min(range.upperBound, next)
+        PlatformHaptics.selection()
+    }
+
     private func adjustLineHeight(_ delta: Double) {
         model.appearance.lineHeight = min(2.0, max(1.1, model.appearance.lineHeight + delta))
         PlatformHaptics.selection()
@@ -801,10 +811,13 @@ private struct ReaderThemeCard: View {
     let action: () -> Void
 
     @Environment(\.hearth) private var hearth
-    @Environment(\.dismiss) private var dismiss
+    @State private var swatchCenter: CGPoint?
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if let swatchCenter { ReaderPaperRevealOrigin.shared.mark(swatchCenter) }
+            action()
+        } label: {
             VStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(option.previewGradient)
@@ -818,6 +831,10 @@ private struct ReaderThemeCard: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(isSelected ? hearth.ember : hearth.hairline, lineWidth: isSelected ? 2 : 1)
                     }
+                    .onGeometryChange(for: CGPoint.self) {
+                        let frame = $0.frame(in: .global)
+                        return CGPoint(x: frame.midX, y: frame.midY)
+                    } action: { swatchCenter = $0 }
                 Text(displayName)
                     .font(.hearthUI(12, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? hearth.text : hearth.textSecondary)
@@ -843,7 +860,7 @@ private struct ReaderThemeCard: View {
     }
 }
 
-private struct ReaderStepperRow: View {
+struct ReaderStepperRow: View {
     let title: String
     let display: String
     let decreaseLabel: String

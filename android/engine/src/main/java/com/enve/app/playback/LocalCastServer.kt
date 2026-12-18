@@ -90,7 +90,7 @@ class LocalCastServer @Inject constructor(
             server = s
             sessionSecret = UUID.randomUUID().toString().replace("-", "")
             acquireLocks()
-            Log.i(TAG, "started on http://$ip:${s.listeningPort}/")
+            Log.i(TAG, "Cast server started")
             true
         } catch (e: Exception) {
             Log.w(TAG, "start failed", e)

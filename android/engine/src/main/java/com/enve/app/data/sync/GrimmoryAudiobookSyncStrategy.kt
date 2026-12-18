@@ -71,7 +71,7 @@ class GrimmoryAudiobookSyncStrategy @Inject constructor(
                         remote = snapshot,
                     )
                     if (decision == ProgressResolutionPolicy.Decision.CONFLICT) {
-                        Log.i(TAG, "Kept local progress for ${book.title}; remote ${(snapshot.percentage * 100).toInt()}% conflicts")
+                        Log.i(TAG, "Kept local progress after a sync conflict")
                         return@withTransaction
                     }
                     if (!appliesRemoteAudiobookProgress(snapshot, decision)) return@withTransaction
@@ -95,7 +95,7 @@ class GrimmoryAudiobookSyncStrategy @Inject constructor(
                         )
                     }
                     pulled += 1
-                    Log.i(TAG, "Pulled ${book.title}: ${(snapshot.percentage * 100).toInt()}%${if (snapshot.finished) " (finished)" else ""}")
+                    Log.i(TAG, "Received reading progress")
                 }
             }.onFailure { complete = false }
         }

@@ -2,15 +2,8 @@ package com.enve.app.viewmodel
 
 import com.enve.core.reader.EpubBridgeCheckpoint
 import com.enve.core.reader.ReaderEngineKind
-import java.io.IOException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderCheckpointSyncTest {
@@ -70,127 +63,6 @@ class ReaderCheckpointSyncTest {
         assertNull(selectCheckpointCandidate(emptyList()))
     }
 
-    @Test
-    fun smallPageTurnAndIdenticalPercentageCfiChangesAreUploaded() = runBlocking {
-        val sync = FoliateCheckpointSync()
-        val uploaded = mutableListOf<String?>()
-        val checkpoints = listOf(first, second, first.copy(totalProgression = second.totalProgression))
-        for (checkpoint in checkpoints) {
-            sync.submit(checkpoint)
-            sync.flush(::commit, { _, _ -> }) {
-                uploaded += it.epubCfi
-                Result.success(Unit)
-            }
-            assertFalse(sync.hasPending)
-        }
-        assertEquals(checkpoints.map { it.epubCfi }, uploaded)
-    }
-
-    @Test
-    fun failedUploadRemainsPendingForCloseFlush() = runBlocking {
-        val sync = FoliateCheckpointSync()
-        sync.submit(second)
-        sync.flush(::commit, { _, _ -> }) { Result.failure(IOException("offline")) }
-        assertTrue(sync.hasPending)
-        var retried: EpubBridgeCheckpoint? = null
-        sync.flush(::commit, { _, _ -> }) {
-            retried = it
-            Result.success(Unit)
-        }
-        assertEquals(second.epubCfi, retried?.epubCfi)
-        assertEquals(second.revision + 2, retried?.revision)
-        assertFalse(sync.hasPending)
-    }
-
-    @Test
-    fun closeFlushDoesNotWaitForDebounce() = runBlocking {
-        val sync = FoliateCheckpointSync()
-        sync.submit(first)
-        sync.submit(second)
-        val uploaded = mutableListOf<String?>()
-        sync.flush(::commit, { _, _ -> }) {
-            uploaded += it.epubCfi
-            Result.success(Unit)
-        }
-        sync.flush(::commit, { _, _ -> }) {
-            uploaded += it.epubCfi
-            Result.success(Unit)
-        }
-        assertEquals(listOf(second.epubCfi), uploaded)
-    }
-
-    @Test
-    fun closingScopeDoesNotCancelStartedFinalUpload() = runBlocking {
-        val sync = FoliateCheckpointSync()
-        val finishRequest = CompletableDeferred<Unit>()
-        var uploaded = false
-        sync.submit(second)
-        val job = launch(start = CoroutineStart.UNDISPATCHED) {
-            sync.flush(::commit, { _, _ -> }) {
-                finishRequest.await()
-                uploaded = true
-                Result.success(Unit)
-            }
-        }
-        job.cancel()
-        finishRequest.complete(Unit)
-        job.join()
-        assertTrue(uploaded)
-        assertFalse(sync.hasPending)
-    }
-
-    @Test
-    fun pageTurnDuringCommitKeepsNewAnchorAndAdvancesItsRevision() = runBlocking {
-        val sync = FoliateCheckpointSync()
-        sync.submit(first)
-        sync.flush(
-            commit = {
-                sync.submit(second)
-                commit(it)
-            },
-            onCommitted = { _, _ -> },
-            push = { Result.success(Unit) },
-        )
-        assertTrue(sync.hasPending)
-        var nextCommit: EpubBridgeCheckpoint? = null
-        sync.flush(
-            commit = { nextCommit = it; commit(it) },
-            onCommitted = { _, _ -> },
-            push = { Result.success(Unit) },
-        )
-        assertEquals(second.epubCfi, nextCommit?.epubCfi)
-        assertEquals(first.revision + 1, nextCommit?.revision)
-        assertFalse(sync.hasPending)
-    }
-
-    @Test
-    fun pageTurnDuringUploadIsNotAcknowledgedByOlderRequest() = runBlocking {
-        val sync = FoliateCheckpointSync()
-        sync.submit(first)
-        sync.flush(::commit, { _, _ -> }) {
-            sync.submit(second.copy(revision = it.revision))
-            Result.success(Unit)
-        }
-        assertTrue(sync.hasPending)
-    }
-
-    @Test
-    fun rejectedCheckpointIsNotUploaded() = runBlocking {
-        val sync = FoliateCheckpointSync()
-        sync.submit(first)
-        sync.flush({ null }, { _, _ -> }) { error("Stale lease must not upload") }
-        assertTrue(sync.hasPending)
-    }
-
-    @Test
-    fun newSessionDoesNotUploadPreviousPendingCheckpoint() = runBlocking {
-        val sync = FoliateCheckpointSync()
-        sync.submit(first)
-        sync.reset()
-        sync.flush(::commit, { _, _ -> }) { error("No user movement in the new session") }
-        assertFalse(sync.hasPending)
-    }
-
     private fun select(local: EpubBridgeCheckpoint, remote: EpubBridgeCheckpoint) =
         selectCheckpointCandidate(
             listOf(
@@ -198,7 +70,4 @@ class ReaderCheckpointSyncTest {
                 CheckpointCandidate(remote, remote.observedAt),
             ),
         )
-
-    private fun commit(checkpoint: EpubBridgeCheckpoint) =
-        checkpoint.copy(revision = checkpoint.revision + 1)
 }

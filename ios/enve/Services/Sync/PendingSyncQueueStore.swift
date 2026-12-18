@@ -49,6 +49,7 @@ struct PendingServerSync: Codable, Equatable {
     let duration: TimeInterval
     let updatedAt: TimeInterval
     let domainRaw: String?
+    let ebookFileID: String?
     let progress: Double?
     let locator: String?
     let isFinished: Bool?
@@ -67,6 +68,7 @@ struct PendingServerSync: Codable, Equatable {
         duration: TimeInterval,
         updatedAt: TimeInterval,
         domainRaw: String? = nil,
+        ebookFileID: String? = nil,
         progress: Double? = nil,
         locator: String? = nil,
         isFinished: Bool? = nil,
@@ -84,6 +86,7 @@ struct PendingServerSync: Codable, Equatable {
         self.duration = duration
         self.updatedAt = updatedAt
         self.domainRaw = domainRaw
+        self.ebookFileID = ebookFileID
         self.progress = progress
         self.locator = locator
         self.isFinished = isFinished
@@ -124,7 +127,7 @@ struct PendingServerSync: Codable, Equatable {
         stableId == other.stableId && sourceRaw == other.sourceRaw && backendId == other.backendId
             && serverItemId == other.serverItemId && position == other.position && duration == other.duration
             && updatedAt == other.updatedAt && domainRaw == other.domainRaw && progress == other.progress
-            && locator == other.locator && isFinished == other.isFinished
+            && ebookFileID == other.ebookFileID && locator == other.locator && isFinished == other.isFinished
     }
 }
 

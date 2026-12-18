@@ -47,7 +47,6 @@ class ReaderIllustrationProbeTest {
     @Test
     fun engineWrappersHandTheProbeTheDocumentAndPoint() {
         assertEquals("(${ReaderIllustrationProbe.SCRIPT})(document, 12.5, 40.0);", ReaderIllustrationProbe.readiumScript(12.5f, 40f))
-        assertTrue(ReaderIllustrationProbe.foliateScript(1f, 2f).startsWith("window.enveReader.illustrationAt(1.0, 2.0, (function (doc, x, y) {"))
     }
 
     @Test

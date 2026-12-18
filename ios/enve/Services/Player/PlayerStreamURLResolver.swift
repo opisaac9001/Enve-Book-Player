@@ -629,7 +629,7 @@ final class PlayerStreamURLResolver {
             AppLogger.player.info("Streaming mode - no local download, will stream from server")
             return try await streamFromSMB(book: book)
 
-        case .booklore, .bookOrbit, .silo:
+        case .booklore, .enveLibrary, .bookOrbit, .silo:
             if let provider = providerConnections.capability(PlaybackSessionProvider.self, for: book) {
                 return provider.getAudioURL(for: book)
             }

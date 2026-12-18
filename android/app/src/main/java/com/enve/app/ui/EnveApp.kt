@@ -5,6 +5,10 @@ import android.os.Build
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import com.enve.app.BuildConfig
+import androidx.lifecycle.compose.LifecycleStartEffect
+import com.enve.app.profiles.ProfileActivityBinding
+import com.enve.app.webimport.StorySyncFolder
+import dagger.hilt.android.EntryPointAccessors
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.Book
 import androidx.compose.animation.*
@@ -110,9 +114,19 @@ fun EnveApp(
     epdRefreshManager: EpdRefreshManager? = null,
     initialRoute: String? = null,
     onExitInitialRoute: () -> Unit = {},
+    serviceLoginRoute: String? = null,
+    onServiceLoginRouteConsumed: () -> Unit = {},
     onOpenDownloadedBook: (Book) -> Unit = {},
 ) {
     val navController = rememberNavController()
+    val appContext = LocalContext.current.applicationContext
+    LifecycleStartEffect(Unit) {
+        val storySync = StorySyncFolder.onForeground(
+            appContext,
+            EntryPointAccessors.fromApplication(appContext, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles(),
+        )
+        onStopOrDispose { storySync?.cancel() }
+    }
     val authViewModel: AuthViewModel = profileViewModel()
     val libraryViewModel: LibraryViewModel = profileViewModel()
     val playerViewModel: PlayerViewModel = profileViewModel()
@@ -188,6 +202,12 @@ fun EnveApp(
 
     BackHandler(enabled = bridgeMode) {
         goBack()
+    }
+
+    LaunchedEffect(serviceLoginRoute) {
+        val route = serviceLoginRoute ?: return@LaunchedEffect
+        navController.navigate(route)
+        onServiceLoginRouteConsumed()
     }
 
     CompositionLocalProvider(
@@ -634,18 +654,35 @@ fun EnveApp(
                 ObsidianSyncScreen(onBack = goBack)
             }
 
-            composable(Routes.VOCABULARY_HUB) {
-                com.enve.app.ui.screens.VocabularyHubScreen(
-                    onBack = goBack,
-                    onStudy = { navController.navigate(Routes.VOCABULARY_STUDY) },
-                    onSettings = { navController.navigate(Routes.VOCABULARY_SETTINGS) },
-                )
+            composable(Routes.VOCABULARY_HUB) { hub ->
+                VocabularyTheme {
+                    VocabularyHubScreen(
+                        onBack = goBack,
+                        onStudy = { navController.navigate(Routes.VOCABULARY_STUDY) },
+                        onPractice = { selection ->
+                            hub.savedStateHandle["practiceSelection"] = selection
+                            navController.navigate("settings/vocabulary/practice")
+                        },
+                        onSettings = { navController.navigate(Routes.VOCABULARY_SETTINGS) },
+                    )
+                }
+            }
+            composable("settings/vocabulary/practice") { entry ->
+                val selection = remember(entry) {
+                    navController.previousBackStackEntry?.savedStateHandle
+                        ?.get<com.enve.app.viewmodel.VocabSelection>("practiceSelection")
+                }
+                if (selection == null) {
+                    LaunchedEffect(entry) { goBack() }
+                } else {
+                    VocabularyTheme { VocabStudyScreen(onBack = goBack, selection = selection) }
+                }
             }
             composable(Routes.VOCABULARY_STUDY) {
-                com.enve.app.ui.screens.VocabStudyScreen(onBack = goBack)
+                VocabularyTheme { VocabStudyScreen(onBack = goBack) }
             }
             composable(Routes.VOCABULARY_SETTINGS) {
-                com.enve.app.ui.screens.VocabSettingsScreen(onBack = goBack)
+                VocabularyTheme { VocabSettingsScreen(onBack = goBack) }
             }
             composable(Routes.DICTIONARIES) {
                 com.enve.app.ui.screens.DictionariesSettingsScreen(onBack = goBack)
