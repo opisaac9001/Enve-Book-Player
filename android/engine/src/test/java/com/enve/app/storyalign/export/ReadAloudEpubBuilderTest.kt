@@ -87,7 +87,7 @@ class ReadAloudEpubBuilderTest {
         val doc = EpubParser.parse(EpubZip.from(ByteArrayInputStream(srcBytes)))
         val chapterItem = doc.spineOrderedManifest.first { it.href == "ch1.xhtml" }
 
-        val audio = AudioFile(index = 0, startTime = 0.0, endTime = 100.0, path = "storyalign/Audio/0000.m4a")
+        val audio = AudioFile(index = 0, startTime = 0.0, endTime = 100.0, path = "storyalign/Audio/0000.m4b")
         val s0 = AlignedSentence(
             xhtmlSentence = "The quick brown fox.",
             sentenceId = 0,
@@ -104,7 +104,7 @@ class ReadAloudEpubBuilderTest {
             original = EpubZip.from(ByteArrayInputStream(srcBytes)),
             doc = doc,
             alignedChapters = listOf(chapter),
-            audioClips = listOf(ReadAloudEpubBuilder.AudioClipFile("0000.m4a", ByteArray(64) { 1 })),
+            audioClips = listOf(ReadAloudEpubBuilder.AudioClipFile("0000.m4b", ByteArray(64) { 1 })),
             modifiedIso = "2026-07-05T00:00:00Z",
         )
 
@@ -112,7 +112,7 @@ class ReadAloudEpubBuilderTest {
         val entries = outZip.entries()
 
         assertNotNull(entries["OEBPS/storyalign/MediaOverlays/chapter-0.smil"])
-        assertNotNull(entries["OEBPS/storyalign/Audio/0000.m4a"])
+        assertNotNull(entries["OEBPS/storyalign/Audio/0000.m4b"])
 
         val smil = entries["OEBPS/storyalign/MediaOverlays/chapter-0.smil"]!!.toString(Charsets.UTF_8)
         assertTrue(smil.contains("<par id=\"c1-sentence0\">"))
@@ -122,7 +122,7 @@ class ReadAloudEpubBuilderTest {
         val chapterOpfItem = opf.select("item").first { it.attr("id") == "c1" }
         assertEquals("c1_overlay", chapterOpfItem.attr("media-overlay"))
         assertTrue(opf.select("item").any { it.attr("id") == "c1_overlay" && it.attr("media-type") == "application/smil+xml" })
-        assertTrue(opf.select("item").any { it.attr("href") == "storyalign/Audio/0000.m4a" })
+        assertEquals("audio/mp4", opf.select("item").single { it.attr("href") == "storyalign/Audio/0000.m4b" }.attr("media-type"))
         assertTrue(opf.select("meta").any { it.attr("property") == "media:duration" })
 
         val ch = entries["OEBPS/ch1.xhtml"]!!.toString(Charsets.UTF_8)

@@ -188,7 +188,7 @@ object ReadAloudEpubBuilder {
 
     private fun audioMediaType(name: String): String = when (name.substringAfterLast('.').lowercase()) {
         "mp3" -> "audio/mpeg"
-        "m4a", "mp4", "aac" -> "audio/mp4"
+        "m4a", "m4b", "mp4", "aac" -> "audio/mp4"
         "oga", "ogg" -> "audio/ogg"
         "wav" -> "audio/wav"
         else -> "audio/mpeg"
