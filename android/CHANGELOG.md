@@ -2,7 +2,12 @@
 
 Release notes for the Android app. Versions are `<name> build <code>`, matching `versionName` and `versionCode` in `app/build.gradle.kts`.
 
-## 1.2 build 65 (unreleased)
+## 1.2 build 70
+
+- StoryAlign now reads audiobooks from Local Files in playback order. If a job failed with an offline download error, tap Retry to use the original pair.
+- Read-aloud EPUBs now identify M4B narration as MP4 audio.
+
+## 1.2 build 65
 
 - Share cover collages from Journal and preview Librarian citations inside the reader.
 - Choose a Grimmory upload destination from book details and sync progress after the EPUB is indexed.

@@ -1,12 +1,12 @@
 package com.enve.app.storyalign
 
 import android.content.Context
-import com.enve.core.data.local.DEFAULT_ADULT_PROFILE_ID
-import com.enve.core.data.local.ProfileStorageLocations
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import com.enve.app.data.offline.ComicOfflineStorage
+import com.enve.app.data.offline.OfflineAudioStorage
 import com.enve.app.data.offline.OfflineDownloadManager
 import com.enve.app.data.offline.OfflineDownloadStatus
 import com.enve.app.data.offline.offlineDownloadKey
@@ -34,6 +34,8 @@ import com.enve.engine.storyalign.StoryAlignGranularity
 import com.enve.app.storyalign.transcribe.WhisperContext
 import com.enve.app.storyalign.transcribe.WhisperModelManager
 import com.enve.core.data.local.BookCacheDao
+import com.enve.core.data.local.BookExtrasDao
+import com.enve.core.data.local.decodeAudioTracks
 import com.enve.core.data.local.toBook
 import com.enve.core.data.local.toCachedBook
 import com.enve.core.data.model.AppMediaType
@@ -59,6 +61,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -77,7 +81,8 @@ class StoryAlignGenerator @Inject constructor(
     private val modelManager: WhisperModelManager,
     private val outputs: StoryAlignOutputStore,
     private val quartzNetModels: QuartzNetModelStore,
-    private val locations: ProfileStorageLocations = ProfileStorageLocations.forProfile(context, DEFAULT_ADULT_PROFILE_ID),
+    private val audioStorage: OfflineAudioStorage,
+    private val bookExtras: BookExtrasDao,
 ) {
     fun interface ProgressSink {
         suspend fun onStage(stage: StoryAlignStage, stageProgress: Float, overallProgress: Float)
@@ -88,6 +93,20 @@ class StoryAlignGenerator @Inject constructor(
     private class Track(val index: Int, val file: File, val durationSec: Double)
 
     suspend fun generate(job: StoryAlignJobEntity, settings: StoryAlignSettings, sink: ProgressSink): Result {
+        val staging = File(job.sessionDir, "local-audio")
+        try {
+            return generate(job, settings, sink, staging)
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    private suspend fun generate(
+        job: StoryAlignJobEntity,
+        settings: StoryAlignSettings,
+        sink: ProgressSink,
+        staging: File,
+    ): Result {
         val ebook = bookCacheDao.getByCacheKey(job.ebookKey)?.toBook()
             ?: throw IllegalStateException("Ebook not found in library")
         val audiobook = bookCacheDao.getByCacheKey(job.audiobookKey)?.toBook()
@@ -111,7 +130,7 @@ class StoryAlignGenerator @Inject constructor(
                 "QuartzNet alignment currently supports sentence highlighting."
             }
         }
-        val tracks = ensureAudioDownloaded(audiobook) { p ->
+        val tracks = prepareAudio(audiobook, staging) { p ->
             sink.onStage(StoryAlignStage.DOWNLOAD, 0.1f + 0.8f * p, 0.02f + 0.28f * p)
         }
         val modelFile = when (settings.engine) {
@@ -251,21 +270,11 @@ class StoryAlignGenerator @Inject constructor(
         val dest = File(sessionDir, "source.epub")
         val fetch: suspend () -> Unit = {
             okHttpClient.withDownloadCalls { calls ->
-            calls.execute(Request.Builder().url(url).get().build()).use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Ebook download HTTP ${resp.code}")
-                val body = resp.body ?: throw IllegalStateException("Empty ebook response")
-                body.byteStream().use { input ->
-                    dest.outputStream().use { output ->
-                        val buffer = ByteArray(32_768)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val count = input.read(buffer)
-                            if (count <= 0) break
-                            output.write(buffer, 0, count)
-                        }
-                    }
+                calls.execute(Request.Builder().url(url).get().build()).use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("Ebook download HTTP ${resp.code}")
+                    val body = resp.body ?: throw IllegalStateException("Empty ebook response")
+                    body.byteStream().use { it.writeTo(dest) }
                 }
-            }
             }
         }
         val scope = book.connectionId?.let { ConnectionScope.asContextElement(it) }
@@ -273,27 +282,102 @@ class StoryAlignGenerator @Inject constructor(
         return dest
     }
 
-    private suspend fun ensureAudioDownloaded(book: Book, onProgress: suspend (Float) -> Unit): List<Track> {
+    private suspend fun InputStream.writeTo(destination: File) {
+        destination.outputStream().use { output ->
+            val buffer = ByteArray(65_536)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = read(buffer)
+                if (count < 0) break
+                output.write(buffer, 0, count)
+            }
+        }
+    }
+
+    private suspend fun prepareAudio(
+        book: Book,
+        staging: File,
+        onProgress: suspend (Float) -> Unit,
+    ): List<Track> {
         val key = book.offlineDownloadKey
+        if (book.source == BookSource.LOCAL) {
+            val tracks = withContext(Dispatchers.IO) {
+                if (offlineDownloads.isDownloaded(key)) {
+                    manifestTracks(checkNotNull(offlineDownloads.getManifest(key)) { LOCAL_AUDIO_MISSING })
+                        .map { localTrack(it.index, it.file, it.durationSec) }
+                } else {
+                    localAudio(book, staging, onProgress)
+                }
+            }
+            onProgress(1f)
+            return tracks
+        }
         if (!offlineDownloads.isDownloaded(key)) {
             downloadAudio(book, onProgress)
         }
         var manifest = offlineDownloads.getManifest(key)
             ?: throw IllegalStateException("Audiobook download did not produce tracks")
         var tracks = manifestTracks(manifest)
-        val badTrack = tracks.firstOrNull { !it.file.hasAudioTrack() }
+        val badTrack = tracks.firstOrNull { it.file.audioDurationSeconds() == null }
         if (badTrack != null) {
             offlineDownloads.removeDownload(key)
             downloadAudio(book, onProgress)
             manifest = offlineDownloads.getManifest(key)
                 ?: throw IllegalStateException("Audiobook download did not produce tracks")
             tracks = manifestTracks(manifest)
-            val retriedBadTrack = tracks.firstOrNull { !it.file.hasAudioTrack() }
+            val retriedBadTrack = tracks.firstOrNull { it.file.audioDurationSeconds() == null }
             if (retriedBadTrack != null) {
                 throw IllegalStateException("Downloaded audio is not playable: ${retriedBadTrack.file.name}")
             }
         }
         return tracks
+    }
+
+    private suspend fun localAudio(
+        book: Book,
+        staging: File,
+        onProgress: suspend (Float) -> Unit,
+    ): List<Track> {
+        val tracks = bookExtras.get(book.uniqueKey)?.decodeAudioTracks().orEmpty().ifEmpty {
+            if (book.connectionId == null) emptyList()
+            else aggregator.getAudioTracks(book).getOrElse {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                error(LOCAL_AUDIO_MISSING)
+            }
+        }
+        val inputs = tracks.sortedBy { it.index }.map {
+            Uri.parse(it.contentUrl ?: it.fileId ?: error(LOCAL_AUDIO_MISSING)) to it.durationMs
+        }.ifEmpty { listOf(Uri.parse(book.id) to book.duration * 1000L) }
+        check(staging.isDirectory || staging.mkdirs()) { "Could not create space for the audiobook." }
+        return inputs.mapIndexed { index, (uri, durationMs) ->
+            currentCoroutineContext().ensureActive()
+            check(uri.scheme == "content" || uri.scheme == "file") { LOCAL_AUDIO_MISSING }
+            val file = try {
+                val extension = uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
+                    ?.takeIf { it.matches(AUDIO_EXTENSION) }
+                    ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(context.contentResolver.getType(uri))
+                    ?: "mp3"
+                val target = File(staging, "track-$index.$extension")
+                checkNotNull(context.contentResolver.openInputStream(uri)) { LOCAL_AUDIO_MISSING }.use { it.writeTo(target) }
+                target
+            } catch (_: SecurityException) {
+                error(LOCAL_AUDIO_MISSING)
+            } catch (_: FileNotFoundException) {
+                error(LOCAL_AUDIO_MISSING)
+            } catch (_: IOException) {
+                currentCoroutineContext().ensureActive()
+                error("Could not copy local audio. Check available storage and retry.")
+            }
+            if (index < inputs.lastIndex) onProgress((index + 1f) / inputs.size)
+            localTrack(index, file, durationMs / 1000.0)
+        }
+    }
+
+    private fun localTrack(index: Int, file: File, fallbackDuration: Double): Track {
+        val duration = file.audioDurationSeconds() ?: error("Local audio track ${index + 1} is not playable.")
+        val seconds = duration.takeIf { it > 0 } ?: fallbackDuration
+        check(seconds > 0) { "Could not determine the length of local audio track ${index + 1}." }
+        return Track(index, file, seconds)
     }
 
     private suspend fun downloadAudio(book: Book, onProgress: suspend (Float) -> Unit) {
@@ -311,22 +395,19 @@ class StoryAlignGenerator @Inject constructor(
 
     private fun manifestTracks(manifest: com.enve.app.data.offline.OfflineAudioManifest): List<Track> =
         manifest.tracks.sortedBy { it.index }.map { t ->
-            Track(t.index, storageFile(t.relativePath), t.durationMs / 1000.0)
+            Track(t.index, audioStorage.absolutePath(t.relativePath), t.durationMs / 1000.0)
         }
 
-    private fun storageFile(relativePath: String): File =
-        File(File(locations.filesDirectory, "offline-audio"), relativePath)
-
-    private fun File.hasAudioTrack(): Boolean {
-        if (!exists() || length() <= 0L) return false
+    private fun File.audioDurationSeconds(): Double? {
+        if (!isFile || length() <= 0L) return null
         val extractor = MediaExtractor()
         return try {
             extractor.setDataSource(absolutePath)
-            (0 until extractor.trackCount).any {
-                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            }
+            val format = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+                .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return null
+            if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0 else 0.0
         } catch (_: Exception) {
-            false
+            null
         } finally {
             extractor.release()
         }
@@ -466,6 +547,8 @@ class StoryAlignGenerator @Inject constructor(
     }
 
     companion object {
+        private val AUDIO_EXTENSION = Regex("[a-z0-9]{1,8}")
+        private const val LOCAL_AUDIO_MISSING = "Local audiobook unavailable. Reconnect its folder or import the audio again and retry."
         private const val DEFAULT_THREADS = 6
         private const val WINDOW_SECONDS = 300.0
         private const val WINDOW_SAMPLES = (WINDOW_SECONDS * AudioDecoder.TARGET_SAMPLE_RATE).toInt()
