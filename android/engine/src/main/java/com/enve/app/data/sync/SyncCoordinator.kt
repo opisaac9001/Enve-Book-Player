@@ -155,7 +155,9 @@ class SyncCoordinator @Inject constructor(
                     )
                 }
                 annotationRepo.acknowledgePushed(dirty, pushResult.accepted)
-                if (pushResult.conflicts.isNotEmpty()) {
+                if (book.source == BookSource.WEBDAV && pushResult.conflicts.isNotEmpty()) {
+                    annotationRepo.applyRemote(target, pushResult.conflicts)
+                } else if (pushResult.conflicts.isNotEmpty()) {
                     Log.w(
                         TAG,
                         "Annotation push kept ${pushResult.conflicts.size} conflicting local edit(s) for ${book.id}",

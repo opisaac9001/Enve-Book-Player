@@ -112,7 +112,8 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         )
     }()
 
-    lazy var journey = ReaderJourneyStore(bookID: book.stableId, defaults: profileSession.defaults)
+    var isPeeking: Bool { progress.isPeeking }
+    lazy var journey = ReaderJourneyStore(bookID: book.stableId, defaults: profileSession.defaults, readOnly: isPeeking)
     lazy var recentPlaces = ReaderRecentPlaces(bookID: book.stableId, defaults: profileSession.defaults)
     lazy var studioLibrary = ReaderStudioLibrary(defaults: profileSession.defaults)
     lazy var presetStore = ReaderPresetStore(defaults: profileSession.defaults)
@@ -737,6 +738,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         await companion.stop()
         endServerPageStreamingSession()
         for task in tasks { await task?.value }
+        guard !isPeeking else { return }
         await profileSession.readingStats.endSession(bookId: book.stableId, uploadToServer: false)
         await profileSession.readingStats.flush()
         await profileSession.listeningStats.flush()
@@ -992,7 +994,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         tocIndex.loadPageMarkers(markers)
         tocIndex.loadAnchorFractions(anchors)
         totalPages = tocIndex.pageCount
-        await profileSession.readingStats.updateBookTotalPages(bookId: book.id, totalPages: totalPages)
+        if !isPeeking { await profileSession.readingStats.updateBookTotalPages(bookId: book.id, totalPages: totalPages) }
         guard !Task.isCancelled, !isRetired else { return }
         buildTOCProgressionTable(readingOrderPositions: positions)
         updateEPUBPageState(using: lastKnownLocator)
@@ -1159,9 +1161,9 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
             }
         }
 
-        if hasMediaOverlay {
+        if hasMediaOverlay && !isPeeking {
             readAloud.beginPreparation(publication: publication, navigator: navigator)
-        } else {
+        } else if !isPeeking {
             Task { await linkedReadAlong.prepare() }
         }
 
@@ -1217,7 +1219,17 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         }
     }
 
-    private func restartEpubBridgeSession() {
+    func trackFromHere() {
+        guard isPeeking, !isRetired, state.isReady else { return }
+        objectWillChange.send()
+        restartEpubBridgeSession(readOnly: false)
+        epubBridgeSession?.setRestoreTarget(locatorJSON: nil, fallbackProgression: nil)
+        epubBridgeSession?.confirmRestore(observedLocatorJSON: nil, fallbackProgression: nil)
+        progress.trackFromHere()
+        journey = ReaderJourneyStore(bookID: book.stableId, defaults: profileSession.defaults)
+    }
+
+    private func restartEpubBridgeSession(readOnly: Bool? = nil) {
         progress.resetBridgeWriteState()
         epubBridgeSession?.close()
         guard let epubBridgeIdentity else {
@@ -1227,7 +1239,8 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         epubBridgeSession = EpubBridgeSession(
             bookKey: epubBridgeIdentity.bookKey,
             publicationFingerprint: epubBridgeIdentity.publicationFingerprint,
-            engine: .readium
+            engine: .readium,
+            readOnly: readOnly ?? isPeeking
         )
     }
 
@@ -1263,7 +1276,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         if journey.back.last?.locator != origin {
             journey.recordDeparture(from: .init(locator: origin, progress: progress ?? 0, chapter: chapter))
         }
-        recentPlaces.record(.init(locator: origin, chapter: chapter, progress: progress, visited: Date()))
+        if !isPeeking { recentPlaces.record(.init(locator: origin, chapter: chapter, progress: progress, visited: Date())) }
         linkReturnLocatorJSON = origin
     }
 
@@ -2376,7 +2389,9 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
         linkedReadAlong.userDidNavigate()
         if let locatorJSON {
             journey.recordDeparture(from: .init(locator: locatorJSON, progress: currentProgress ?? 0, chapter: currentSectionTitle, kind: .link))
-            recentPlaces.record(.init(locator: locatorJSON, chapter: currentSectionTitle, progress: currentProgress, visited: Date()))
+            if !isPeeking {
+                recentPlaces.record(.init(locator: locatorJSON, chapter: currentSectionTitle, progress: currentProgress, visited: Date()))
+            }
             if linkReturnLocatorJSON == nil { linkReturnLocatorJSON = locatorJSON }
         }
     }
@@ -2614,6 +2629,7 @@ final class ClassicReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegat
     }
 
     private func processLocationSideEffects(update: ReaderLocationPipeline.Update) {
+        guard !isPeeking else { return }
         scheduleJourneyExcerpt()
         companion.locationDidChange()
 

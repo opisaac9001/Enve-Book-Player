@@ -2,6 +2,7 @@ package com.enve.app.data.backup
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import com.enve.core.auth.CredentialVault
 import com.enve.core.data.local.ConnectionRegistry
@@ -21,10 +22,18 @@ import com.enve.engine.backup.SettingsCodeOffer
 import com.enve.engine.backup.SettingsTransferFacade
 import com.enve.engine.backup.SettingsTransferOffer
 import com.enve.engine.backup.SettingsTransferReview
+import com.enve.engine.backup.WebDavBackupDestination
+import com.enve.engine.backup.WebDavBackupFile
+import com.enve.engine.backup.WebDavBackupStatus
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -37,6 +46,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import java.io.IOException
 import java.net.URI
+import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
@@ -49,9 +59,119 @@ class SettingsTransferFacadeImpl @Inject constructor(
     private val readwise: ReadwiseExportService,
     private val koReader: KOReaderHubService,
     private val locations: ProfileStorageLocations,
+    private val webDavStore: WebDavSettingsBackupStore,
+    private val webDav: WebDavSettingsBackup,
 ) : SettingsTransferFacade {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val restoreLock = Mutex()
+    private val isOwner = locations.profileId == DEFAULT_ADULT_PROFILE_ID
+
+    private val ProviderConnection.supportsBackup: Boolean
+        get() = source == BookSource.WEBDAV && enabled && !needsReauth
+
+    override val webDavDestinations: Flow<List<WebDavBackupDestination>> =
+        if (!isOwner) flowOf(emptyList()) else registry.connections.map { connections ->
+            connections.filter { it.supportsBackup }.map { WebDavBackupDestination(it.id, it.name) }
+        }
+
+    override val webDavBackupStatus: Flow<WebDavBackupStatus> =
+        if (!isOwner) flowOf(WebDavBackupStatus()) else combine(
+            webDavStore.status { vault.get(WEBDAV_PASSPHRASE)?.isNotEmpty() == true },
+            webDavDestinations,
+        ) { status, destinations ->
+            if (destinations.any { it.connectionId == status.destinationId }) status else status.copy(destinationId = null)
+        }
+
+    override val webDavActivitySync: Flow<Boolean> = if (!isOwner) flowOf(false) else webDavStore.activitySync
+
+    override suspend fun setWebDavActivitySync(enabled: Boolean) {
+        checkOwner()
+        webDavStore.setActivitySync(enabled)
+    }
+
+    override suspend fun configureWebDavBackup(connectionId: String, passphrase: String?, automatic: Boolean) {
+        checkOwner()
+        require(registry.connections.first().any { it.id == connectionId && it.supportsBackup })
+        if (passphrase != null) {
+            require(passphrase.length >= 12 && passphrase.encodeToByteArray().size <= 1024)
+            vault.put(WEBDAV_PASSPHRASE, passphrase)
+        }
+        check(vault.get(WEBDAV_PASSPHRASE)?.isNotEmpty() == true)
+        webDavStore.configure(connectionId, automatic)
+    }
+
+    override suspend fun forgetWebDavBackup() {
+        checkOwner()
+        webDavLock.withLock {
+            vault.remove(WEBDAV_PASSPHRASE)
+            webDavStore.forget()
+        }
+    }
+
+    override suspend fun backUpToWebDavNow() {
+        checkOwner()
+        webDavLock.withLock { backUpToWebDav() }
+    }
+
+    override suspend fun backUpToWebDavIfDue(): Boolean {
+        if (!isOwner) return false
+        return try {
+            webDavLock.withLock {
+                val today = LocalDate.now().toString()
+                if (webDavStore.connectionId() == null ||
+                    !WebDavSettingsBackup.isDue(webDavStore.automatic(), onWifi(), webDavStore.lastAttemptDay(), today)
+                ) return@withLock false
+                webDavStore.recordAttempt(today)
+                backUpToWebDav()
+                true
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override suspend fun webDavBackups(): List<WebDavBackupFile> {
+        val (connection) = webDavDestination()
+        return webDav.list(connection.id, connection.serverUrl)
+    }
+
+    override suspend fun openWebDavBackup(name: String): SettingsTransferReview {
+        val (connection, passphrase) = webDavDestination()
+        val bytes = webDav.download(connection.id, connection.serverUrl, name)
+        return withContext(Dispatchers.IO) { review(SettingsTransferWire.open(bytes, passphrase)) }
+    }
+
+    private suspend fun backUpToWebDav() {
+        val (connection, passphrase) = webDavDestination()
+        try {
+            val now = System.currentTimeMillis()
+            val bytes = withContext(Dispatchers.IO) { SettingsTransferWire.seal(snapshot(true, true, true, false), passphrase) }
+            webDav.upload(connection.id, connection.serverUrl, WebDavSettingsBackup.fileName(webDavStore.deviceId(), now), bytes)
+            webDavStore.recordResult(now)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            webDavStore.recordResult(null)
+            throw error
+        }
+    }
+
+    private suspend fun webDavDestination(): Pair<ProviderConnection, String> {
+        checkOwner()
+        val id = webDavStore.connectionId() ?: throw IOException("Choose a WebDAV source for backups.")
+        val connection = registry.connections.first().firstOrNull { it.id == id && it.supportsBackup }
+            ?: throw IOException("The WebDAV source for backups is no longer available.")
+        val passphrase = vault.get(WEBDAV_PASSPHRASE)?.takeIf { it.length >= 12 }
+            ?: throw IOException("Set a backup passphrase.")
+        return connection to passphrase
+    }
+
+    private fun onWifi(): Boolean {
+        val network = context.getSystemService(ConnectivityManager::class.java)
+        return network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    }
 
     override suspend fun send(includeSettings: Boolean, includeSources: Boolean, includeIntegrations: Boolean, includeSignIns: Boolean): SettingsTransferOffer =
         withContext(Dispatchers.IO) {
@@ -388,5 +508,7 @@ class SettingsTransferFacadeImpl @Inject constructor(
         val sharedSettingsKeys = setOf("themeMode", "defaultSpeed", "skipForwardSeconds", "skipBackwardSeconds", "readingEnabled", "accentHex")
         val basicSources = setOf(BookSource.OPDS, BookSource.WEBDAV)
         val headerName = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+        const val WEBDAV_PASSPHRASE = "enve.webdav.backup.passphrase.v1"
+        val webDavLock = Mutex()
     }
 }

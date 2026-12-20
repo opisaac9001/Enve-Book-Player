@@ -17,7 +17,6 @@
 		1DTV0001000000000000B001 /* Pulse in Frameworks */ = {isa = PBXBuildFile; productRef = 1DTV0001000000000000A001 /* Pulse */; };
 		1DTV0001000000000000B003 /* PulseLogHandler in Frameworks */ = {isa = PBXBuildFile; productRef = 1DTV0001000000000000A003 /* PulseLogHandler */; };
 		1DTV0001000000000000B004 /* AMSMB2 in Frameworks */ = {isa = PBXBuildFile; productRef = 1DTV0001000000000000A004 /* AMSMB2 */; };
-		1DTV0001000000000000B005 /* Zip in Frameworks */ = {isa = PBXBuildFile; productRef = 1DTV0001000000000000A005 /* Zip */; };
 		1DTV0001000000000000B006 /* ReadiumZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 1DTV0001000000000000A006 /* ReadiumZIPFoundation */; };
 		1DTV0001000000000000B007 /* UnrarKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1DTV0001000000000000A007 /* UnrarKit */; };
 		1DTV0001000000000000E004 /* AMSMB2 in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 1DTV0001000000000000A004 /* AMSMB2 */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
@@ -583,7 +582,6 @@
 				1DTV0001000000000000B001 /* Pulse in Frameworks */,
 				1DTV0001000000000000B003 /* PulseLogHandler in Frameworks */,
 				1DTV0001000000000000B004 /* AMSMB2 in Frameworks */,
-				1DTV0001000000000000B005 /* Zip in Frameworks */,
 				1DTV0001000000000000B006 /* ReadiumZIPFoundation in Frameworks */,
 				1DTV0001000000000000B007 /* UnrarKit in Frameworks */,
 			);
@@ -790,7 +788,6 @@
 				1DTV0001000000000000A001 /* Pulse */,
 				1DTV0001000000000000A003 /* PulseLogHandler */,
 				1DTV0001000000000000A004 /* AMSMB2 */,
-				1DTV0001000000000000A005 /* Zip */,
 				1DTV0001000000000000A006 /* ReadiumZIPFoundation */,
 				1DTV0001000000000000A007 /* UnrarKit */,
 			);
@@ -881,8 +878,7 @@
 				B1A2C3D4E5F60001293A0021 /* XCRemoteSwiftPackageReference "Pulse" */,
 				B1A2C3D4E5F60001293A0022 /* XCRemoteSwiftPackageReference "PulseLogHandler" */,
 				1D0BB04B2F3EE268001B353E /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
-				1DTV0001000000000000C0Z1 /* XCRemoteSwiftPackageReference "Zip" */,
-				E3544992322D09BC6BB8E392 /* XCRemoteSwiftPackageReference "swift-toolkit" */,
+				E3544992322D09BC6BB8E392 /* XCLocalSwiftPackageReference "LocalPackages/Readium" */,
 				A90408000000000000000001 /* XCRemoteSwiftPackageReference "SwiftSoup" */,
 				AACC1100EEFF22BB33DD4400 /* XCLocalSwiftPackageReference "LocalPackages/UnrarKit" */,
 				E17E00010000000000000003 /* LocalPackages/SettingsPairing */,
@@ -1685,6 +1681,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		E3544992322D09BC6BB8E392 /* XCLocalSwiftPackageReference "LocalPackages/Readium" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = LocalPackages/Readium;
+		};
 		1D925AD82F2FE769004B6146 /* XCLocalSwiftPackageReference "LocalPackages/AMSMB2" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = LocalPackages/AMSMB2;
@@ -1713,14 +1713,6 @@
 				minimumVersion = 3.0.2;
 			};
 		};
-		1DTV0001000000000000C0Z1 /* XCRemoteSwiftPackageReference "Zip" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/marmelroy/Zip.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.1.2;
-			};
-		};
 		A90408000000000000000001 /* XCRemoteSwiftPackageReference "SwiftSoup" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/scinfu/SwiftSoup.git";
@@ -1743,14 +1735,6 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 5.0.0;
-			};
-		};
-		E3544992322D09BC6BB8E392 /* XCRemoteSwiftPackageReference "swift-toolkit" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/readium/swift-toolkit.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 3.11.0;
 			};
 		};
 		FA3A00010000000000000002 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
@@ -1787,11 +1771,6 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = AMSMB2;
 		};
-		1DTV0001000000000000A005 /* Zip */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 1DTV0001000000000000C0Z1 /* XCRemoteSwiftPackageReference "Zip" */;
-			productName = Zip;
-		};
 		1DTV0001000000000000A006 /* ReadiumZIPFoundation */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 1D0BB04B2F3EE268001B353E /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
@@ -1803,17 +1782,17 @@
 		};
 		4F91CD44C845610BAA3FE35E /* ReadiumStreamer */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = E3544992322D09BC6BB8E392 /* XCRemoteSwiftPackageReference "swift-toolkit" */;
+			package = E3544992322D09BC6BB8E392 /* XCLocalSwiftPackageReference "LocalPackages/Readium" */;
 			productName = ReadiumStreamer;
 		};
 		5363E61448711BE6804ADDCE /* ReadiumNavigator */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = E3544992322D09BC6BB8E392 /* XCRemoteSwiftPackageReference "swift-toolkit" */;
+			package = E3544992322D09BC6BB8E392 /* XCLocalSwiftPackageReference "LocalPackages/Readium" */;
 			productName = ReadiumNavigator;
 		};
 		593DA7D1FA5A837B5AA85853 /* ReadiumAdapterGCDWebServer */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = E3544992322D09BC6BB8E392 /* XCRemoteSwiftPackageReference "swift-toolkit" */;
+			package = E3544992322D09BC6BB8E392 /* XCLocalSwiftPackageReference "LocalPackages/Readium" */;
 			productName = ReadiumAdapterGCDWebServer;
 		};
 		AACC1100EEFF22BB33DD4401 /* UnrarKit */ = {
@@ -1832,7 +1811,7 @@
 		};
 		B751E1392A580D4FA5D946BB /* ReadiumShared */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = E3544992322D09BC6BB8E392 /* XCRemoteSwiftPackageReference "swift-toolkit" */;
+			package = E3544992322D09BC6BB8E392 /* XCLocalSwiftPackageReference "LocalPackages/Readium" */;
 			productName = ReadiumShared;
 		};
 		BBDD2200FFAA33CC44EE5501 /* StoryAlignCore */ = {

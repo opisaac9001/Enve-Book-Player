@@ -18,15 +18,14 @@ This inventory describes the repository state audited on 2026-08-08. Versions ar
 | Pulse | 5.2.3 | MIT | [kean/Pulse](https://github.com/kean/Pulse) |
 | PulseLogHandler | 5.1.0 | MIT | [kean/PulseLogHandler](https://github.com/kean/PulseLogHandler) |
 | Readium Swift Toolkit | 3.11.0 | BSD-3-Clause | [readium/swift-toolkit](https://github.com/readium/swift-toolkit) |
-| SQLite.swift | 0.16.0 | MIT | [stephencelis/SQLite.swift](https://github.com/stephencelis/SQLite.swift). Resolved by Readium; it is not linked into the currently selected Enve products. |
 | SwiftLog | 1.13.2 | Apache-2.0 | [apple/swift-log](https://github.com/apple/swift-log). Its `NOTICE.txt`, including the SwiftNIO-derived lock acknowledgement, must be retained. |
 | SwiftSoup | revision `83336847e47b2f499330c15426ad2fb180e72d9b` | MIT | [scinfu/SwiftSoup](https://github.com/scinfu/SwiftSoup) |
-| Zip | 2.1.2 | MIT, with zlib-licensed minizip files | [marmelroy/Zip](https://github.com/marmelroy/Zip). Minizip carries copyrights for Gilles Vollant, Even Rouault, Mathias Svensson, Nathan Moinvaziri, Terry Thorsen, and Info-ZIP in its source headers. |
-| ZIPFoundation, Readium fork | 3.0.1 | MIT | [readium/ZIPFoundation](https://github.com/readium/ZIPFoundation) |
+| Minizip reader | C sources from Zip 2.1.2 | zlib, MIT | [Sources and license details](LocalPackages/Readium/PROVENANCE.md). The Swift Zip library is excluded. |
+| ZIPFoundation, Readium fork | 3.0.2 | MIT | [readium/ZIPFoundation](https://github.com/readium/ZIPFoundation) |
 
 The local StoryAlign ONNX Runtime package contains the Objective-C inference bindings from upstream revision b7fb7f7dea8a2469e6335d95a61b8f36d0dc83b2. The package includes the original 1.24.2 binary archive (SHA-256 `f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54`), the MIT license and the runtime’s third-party notices.
 
-AMSMB2 declares Swift Atomics 1.2 or newer for its test target, and Readium declares the Swift-DocC plugin for package documentation. Neither is linked into the shipping Enve products or pinned in the application `Package.resolved` file.
+AMSMB2 uses Swift Atomics 1.2 or newer only for tests.
 
 ## Local and vendored source
 

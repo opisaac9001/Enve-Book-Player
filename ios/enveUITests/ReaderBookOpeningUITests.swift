@@ -2,6 +2,47 @@ import XCTest
 
 final class ReaderBookOpeningUITests: XCTestCase {
     @MainActor
+    func testPeekCanBeDiscardedOrTrackedFromTheReader() throws {
+        continueAfterFailure = false
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-visual-interactions", withExtension: "epub"))
+        let app = XCUIApplication()
+        app.launchEnvironment["ENVE_READER_FIXTURE_BASE64"] = try Data(contentsOf: fixture).base64EncodedString()
+        app.launchArguments = ["-imagineScreen", "epubdetailfixture", "-imagineFixture", "peek-\(UUID().uuidString.prefix(6)).epub"]
+        app.launch()
+        let picker = app.segmentedControls.firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 35))
+        picker.buttons["Peek"].tap()
+        for action in ["Discard and close", "Track from here"] {
+            let read = app.buttons["detail-primary-read"].firstMatch
+            XCTAssertTrue(read.waitForExistence(timeout: 8))
+            read.tap()
+            let contents = app.buttons["Contents"].firstMatch
+            XCTAssertTrue(contents.waitForExistence(timeout: 25))
+            if !contents.isHittable {
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+            }
+            let menu = app.buttons["Peek"].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            menu.tap()
+            let choice = app.buttons[action].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            choice.tap()
+            if action == "Discard and close" {
+                XCTAssertTrue(picker.waitForExistence(timeout: 8))
+                XCTAssertTrue(picker.buttons["Peek"].isSelected)
+                XCTAssertTrue(app.buttons["Mark finished"].exists)
+            } else {
+                XCTAssertTrue(contents.exists)
+                let close = app.buttons["Close"].firstMatch
+                XCTAssertTrue(close.waitForExistence(timeout: 5))
+                close.tap()
+                XCTAssertTrue(picker.waitForExistence(timeout: 8))
+                XCTAssertTrue(picker.buttons["Track"].isSelected)
+            }
+        }
+    }
+
+    @MainActor
     func testBooksOpenAndReaderControlsRemainUsable() throws {
         continueAfterFailure = false
         let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-interaction", withExtension: "epub"))

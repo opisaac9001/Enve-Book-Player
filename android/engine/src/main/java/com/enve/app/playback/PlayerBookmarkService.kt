@@ -1,6 +1,7 @@
 package com.enve.app.playback
 
 import android.content.Context
+import com.enve.app.data.sync.WebDavActivity
 import android.util.AtomicFile
 import com.enve.core.data.local.DEFAULT_ADULT_PROFILE_ID
 import com.enve.core.data.local.ProfileStorageLocations
@@ -42,7 +43,44 @@ class PlayerBookmarkService(locations: ProfileStorageLocations) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Serializable
-    private data class BookmarkPayload(val bookmarks: List<AudiobookBookmark> = emptyList())
+    private data class BookmarkPayload(
+        val bookmarks: List<AudiobookBookmark> = emptyList(),
+        val removed: Map<String, Long> = emptyMap(),
+    )
+
+    internal suspend fun webDavMarks(book: Book): List<WebDavActivity.Mark> = mutex.withLock {
+        val payload = readPayload(storageKey(book))
+        payload.bookmarks.map {
+            WebDavActivity.Mark(it.id, "bookmark", it.timestamp, it.timestamp, it.position.toDouble(),
+                it.title, it.note, it.locator, it.chapterTitle)
+        } + payload.removed.map { (id, time) -> WebDavActivity.Mark(id, "bookmark", time, time, 0.0, "", deleted = true) }
+    }
+
+    internal suspend fun reconcileWebDav(
+        book: Book, expected: List<WebDavActivity.Mark>, merged: List<WebDavActivity.Mark>,
+    ) {
+        if (expected == merged) return
+        mutex.withLock {
+            val key = storageKey(book)
+            val payload = readPayload(key)
+            val entries = payload.bookmarks.associateByTo(mutableMapOf()) { it.id }
+            val removed = payload.removed.toMutableMap()
+            for (mark in merged) {
+                val localTime = entries[mark.id]?.timestamp ?: removed[mark.id] ?: 0L
+                if (localTime >= mark.updated) continue
+                if (mark.deleted) {
+                    entries.remove(mark.id)
+                    removed[mark.id] = mark.updated
+                } else {
+                    removed.remove(mark.id)
+                    entries[mark.id] = AudiobookBookmark(id = mark.id, bookId = book.id,
+                        title = mark.text, position = mark.position.toLong(), note = mark.note,
+                        chapterTitle = mark.chapter, timestamp = mark.updated, locator = mark.locator)
+                }
+            }
+            writeBookmarks(key, entries.values.toList(), removed)
+        }
+    }
 
     suspend fun loadBookmarks(book: Book): List<AudiobookBookmark> = mutex.withLock { readBookmarks(storageKey(book)) }
 
@@ -73,6 +111,7 @@ class PlayerBookmarkService(locations: ProfileStorageLocations) {
     suspend fun updateBookmark(book: Book, bookmark: AudiobookBookmark, title: String, note: String?): AudiobookBookmark {
         val updated = bookmark.copy(
             title = title.ifBlank { bookmark.title },
+            timestamp = if (book.source == BookSource.WEBDAV) System.currentTimeMillis() else bookmark.timestamp,
             note = note?.takeIf { it.isNotBlank() },
         )
         upsertLocal(storageKey(book), updated)
@@ -80,8 +119,10 @@ class PlayerBookmarkService(locations: ProfileStorageLocations) {
     }
 
     suspend fun deleteBookmark(book: Book, bookmark: AudiobookBookmark) = mutex.withLock {
-        val remaining = readBookmarks(storageKey(book)).filterNot { it.id == bookmark.id }
-        writeBookmarks(storageKey(book), remaining)
+        val key = storageKey(book)
+        val payload = readPayload(key)
+        val removed = if (book.source == BookSource.WEBDAV) payload.removed + (bookmark.id to System.currentTimeMillis()) else payload.removed
+        writeBookmarks(key, payload.bookmarks.filterNot { it.id == bookmark.id }, removed)
     }
 
     fun buildTitle(
@@ -99,30 +140,33 @@ class PlayerBookmarkService(locations: ProfileStorageLocations) {
     }
 
     private suspend fun upsertLocal(bookId: String, bookmark: AudiobookBookmark) = mutex.withLock {
-        val updated = readBookmarks(bookId).toMutableList()
+        val payload = readPayload(bookId)
+        val updated = payload.bookmarks.toMutableList()
         val index = updated.indexOfFirst { it.id == bookmark.id }
         if (index >= 0) updated[index] = bookmark else updated.add(bookmark)
-        writeBookmarks(bookId, updated)
+        writeBookmarks(bookId, updated, payload.removed - bookmark.id)
     }
 
-    private suspend fun readBookmarks(bookId: String): List<AudiobookBookmark> = withContext(Dispatchers.IO) {
+    private suspend fun readBookmarks(bookId: String) = readPayload(bookId).bookmarks
+
+    private suspend fun readPayload(bookId: String): BookmarkPayload = withContext(Dispatchers.IO) {
         try {
             val file = bookmarkFile(bookId)
-            if (!file.exists() && !File("${file.path}.bak").exists()) return@withContext emptyList()
+            if (!file.exists() && !File("${file.path}.bak").exists()) return@withContext BookmarkPayload()
             val stored = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
-            json.decodeFromString<BookmarkPayload>(stored).bookmarks
+            json.decodeFromString<BookmarkPayload>(stored)
         } catch (error: Exception) {
             if (error is CancellationException || profileId != DEFAULT_ADULT_PROFILE_ID) throw error
-            emptyList()
+            BookmarkPayload()
         }
     }
 
-    private suspend fun writeBookmarks(bookId: String, bookmarks: List<AudiobookBookmark>) = withContext(Dispatchers.IO) {
+    private suspend fun writeBookmarks(bookId: String, bookmarks: List<AudiobookBookmark>, removed: Map<String, Long>) = withContext(Dispatchers.IO) {
         val ordered = bookmarks.sortedBy { it.timestamp }
         val target = bookmarkFile(bookId)
         val directory = checkNotNull(target.parentFile)
         check(directory.isDirectory || directory.mkdirs())
-        val bytes = json.encodeToString(BookmarkPayload(ordered)).toByteArray(Charsets.UTF_8)
+        val bytes = json.encodeToString(BookmarkPayload(ordered, removed)).toByteArray(Charsets.UTF_8)
         val file = AtomicFile(target)
         val output = file.startWrite()
         try {

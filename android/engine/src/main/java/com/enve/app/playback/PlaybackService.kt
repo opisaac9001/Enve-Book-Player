@@ -22,6 +22,8 @@ import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.enve.app.playback.upnp.Speaker
+import com.enve.app.playback.upnp.SpeakerClient
 import com.enve.app.profiles.ProfileLifecycleRegistry
 import com.enve.app.profiles.ProfileSwitchCoordinator
 import com.enve.app.profiles.ActiveProfileRuntime
@@ -135,6 +137,8 @@ class PlaybackService : MediaLibraryService() {
     private var audioEffectsManager: AudioEffectsManager? = null
     private var localPlayer: ExoPlayer? = null
     private var castPlayer: RemoteCastPlayer? = null
+    private var speakers: SpeakerController? = null
+    private var speakerOutput: SpeakerOutput? = null
     private var castContext: CastContext? = null
     private var pendingCastHandoff: PendingCastHandoff? = null
     private var castHandoffJob: Job? = null
@@ -356,6 +360,15 @@ class PlaybackService : MediaLibraryService() {
 
         val initialPlayer: Player = if (cast != null && cast.isCastSessionAvailable) cast else exoPlayer
         checkNotNull(mediaSession).setPlayer(NoSkipTrackPlayer(initialPlayer))
+        speakers = SpeakerController(
+            applicationContext,
+            checkNotNull(serviceScope),
+            ::startSpeakerPlayback,
+            ::restorePhonePlayback,
+        ).also {
+            SpeakerCasting.controller = it
+            it.googleSession(initialPlayer === cast)
+        }
         bootstrapPlayer?.release()
         bootstrapPlayer = null
         refreshMediaButtons()
@@ -369,6 +382,7 @@ class PlaybackService : MediaLibraryService() {
 
         cast?.setSessionAvailabilityListener(object : SessionAvailabilityListener {
             override fun onCastSessionAvailable() {
+                speakers?.googleSession(true)
                 serviceScope?.launch {
                     if (isReadAloudQueue()) return@launch
                     if (!beginCastHandoff(cast)) {
@@ -378,6 +392,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onCastSessionUnavailable() {
+                speakers?.googleSession(false)
                 returnPlaybackToLocal()
                 localCastServer?.stop()
             }
@@ -475,6 +490,7 @@ class PlaybackService : MediaLibraryService() {
 
     private suspend fun checkpointForProfileSwitch() = withContext(Dispatchers.Main.immediate) {
         if (closedForProfileSwitch) return@withContext
+        speakers?.disconnect(resume = false)
         serviceScope?.coroutineContext?.get(Job)?.cancelAndJoin()
         val player = mediaSession?.player
         if (player != null) {
@@ -565,6 +581,10 @@ class PlaybackService : MediaLibraryService() {
         readAloudCheckpoints = null
         artworkDataSourceFactory = null
         releaseMediaSession()
+        speakers?.release()
+        speakers = null
+        speakerOutput?.close()
+        speakerOutput = null
         bootstrapPlayer?.release()
         bootstrapPlayer = null
         localPlayer?.release()
@@ -602,6 +622,45 @@ class PlaybackService : MediaLibraryService() {
             pendingCastHandoff = pending
             Log.e(TAG, "Unable to preserve pending Cast progress during shutdown", it)
         }
+    }
+
+    private fun startSpeakerPlayback(
+        client: SpeakerClient,
+        speaker: Speaker,
+        failed: () -> Unit,
+    ): LanSpeakerPlayer? {
+        val local = localPlayer ?: return null
+        val session = mediaSession ?: return null
+        val scope = serviceScope ?: return null
+        val factory = artworkDataSourceFactory ?: return null
+        if (!ownsActiveProfile() || activePlaybackTarget() !== local || castPlayer?.isCastSessionAvailable == true ||
+            local.mediaItemCount == 0 || isReadAloudQueue() || local.playbackState == Player.STATE_ENDED
+        ) return null
+        val handoff = PlaybackHandoff.capture(local)
+        val output = SpeakerOutput(applicationContext, client, speaker, factory)
+        val remote = LanSpeakerPlayer(scope, handoff, local.duration, output, failed)
+        speakerOutput = output
+        remote.addListener(progressCheckpointListener(remote))
+        remote.addListener(smartRewindListener(remote))
+        local.pause()
+        session.setPlayer(NoSkipTrackPlayer(remote))
+        local.stop()
+        return remote
+    }
+
+    private fun restorePhonePlayback(remote: LanSpeakerPlayer, resume: Boolean) {
+        val handoff = remote.snapshot()
+        speakerOutput?.close()
+        speakerOutput = null
+        val local = localPlayer
+        val session = mediaSession
+        if (local != null && session != null && activePlaybackTarget() === remote) {
+            handoff.copy(playWhenReady = false).applyTo(local)
+            session.setPlayer(NoSkipTrackPlayer(local))
+            checkpointPlayback(local)
+            if (resume && handoff.playWhenReady && ownsActiveProfile()) local.play()
+        }
+        remote.release()
     }
 
     private suspend fun beginCastHandoff(target: RemoteCastPlayer): Boolean {
@@ -738,6 +797,7 @@ class PlaybackService : MediaLibraryService() {
         if (mediaItems.isEmpty()) {
             withContext(Dispatchers.Main.immediate) {
                 playbackRequests.ensureCurrent(request)
+                speakers?.disconnect(resume = false)
                 cancelPendingCastHandoff()
                 clearCastPlayback()
             }
@@ -762,6 +822,14 @@ class PlaybackService : MediaLibraryService() {
         }
         return withContext(Dispatchers.Main.immediate) {
             playbackRequests.ensureCurrent(request)
+            val speaker = activePlaybackTarget() as? LanSpeakerPlayer
+            if (speaker != null) {
+                if (cast == null && mediaItems.none(::isReadAloudItem)) {
+                    persistedSpeed?.let { speaker.setPlaybackSpeed(it) }
+                    return@withContext mediaItems
+                }
+                speakers?.disconnect(resume = false)
+            }
             if (cast != null &&
                 cast === castPlayer &&
                 cast.isCastSessionAvailable &&
@@ -1511,7 +1579,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun applyChapterMetadata(snapshot: PlaybackChapterStore.Snapshot) {
 
-        if (activePlaybackTarget() === castPlayer) return
+        if (activePlaybackTarget() === castPlayer || activePlaybackTarget() is LanSpeakerPlayer) return
         val session = mediaSession ?: return
         val player = session.player
         val current = player.currentMediaItem ?: return
@@ -1556,10 +1624,14 @@ class PlaybackService : MediaLibraryService() {
         return (offsetMs + player.currentPosition).coerceAtLeast(0L)
     }
 
-    private fun checkpointPositionMs(player: Player): Long? = knownAbsolutePositionMs(
-        previousItemDurationsMs = (0 until player.currentMediaItemIndex).map { index -> mediaItemDurationMs(player, index) },
-        currentPositionMs = player.currentPosition,
-    )
+    private fun checkpointPositionMs(player: Player): Long? {
+        val remote = ((player as? NoSkipTrackPlayer)?.underlying ?: player) as? LanSpeakerPlayer
+        val position = if (remote == null) player.currentPosition else remote.checkpointMs ?: return null
+        return knownAbsolutePositionMs(
+            previousItemDurationsMs = (0 until player.currentMediaItemIndex).map { mediaItemDurationMs(player, it) },
+            currentPositionMs = position,
+        )
+    }
 
     private fun absoluteDurationMs(player: Player): Long {
         val itemDurations = (0 until player.mediaItemCount).sumOf { index ->

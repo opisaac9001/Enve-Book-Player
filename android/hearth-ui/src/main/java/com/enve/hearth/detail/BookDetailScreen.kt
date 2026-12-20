@@ -52,6 +52,7 @@ import com.enve.hearth.design.LocalMantelInset
 import com.enve.hearth.design.hearthDismissGesture
 import com.enve.hearth.design.rememberHearthDismissState
 import com.enve.hearth.includesLibraryBook
+import com.enve.hearth.library.BookFilter
 import com.enve.hearth.opensInPlayer
 import com.enve.engine.library.SavedBookList
 import kotlin.math.roundToInt
@@ -70,6 +71,8 @@ fun BookDetailScreen(
     onStartClub: ((Book) -> Unit)? = null,
     clubs: ClubsFacade? = null,
     onOpenClubThread: (ClubThreadTarget) -> Unit = {},
+    onOpenFilter: (BookFilter) -> Unit = {},
+    onReadAlong: (Book) -> Unit = onListen,
 ) {
     val vm: HearthDetailViewModel = profileViewModel()
     LaunchedEffect(initial.uniqueKey) { vm.load(initial) }
@@ -99,6 +102,7 @@ fun BookDetailScreen(
     val historyCandidatesLoading by vm.historyCandidatesLoading.collectAsStateWithLifecycle()
     val downloadState by vm.downloadState.collectAsStateWithLifecycle()
     val counterpartDownloadState by vm.counterpartDownloadState.collectAsStateWithLifecycle()
+    val editionDownloadStates by vm.editionDownloadStates.collectAsStateWithLifecycle()
     val annotations by vm.annotations.collectAsStateWithLifecycle()
     val knownTags by vm.knownTags.collectAsStateWithLifecycle()
     val bookOrbitCollections by vm.bookOrbitCollections.collectAsStateWithLifecycle()
@@ -108,7 +112,7 @@ fun BookDetailScreen(
     val relatedBooks by vm.relatedBooks.collectAsStateWithLifecycle()
     val readingEnabled by vm.readingEnabled.collectAsStateWithLifecycle()
     val offlineReadiness by vm.offlineReadiness.collectAsStateWithLifecycle()
-    val seriesShelf = remember(inSeries, readingEnabled) { inSeries.filter { includesLibraryBook(it, readingEnabled) } }
+    val seriesShelf = remember(inSeries, readingEnabled) { inSeries.books.filter { includesLibraryBook(it, readingEnabled) } }
     val relatedShelf = remember(relatedBooks, readingEnabled) { relatedBooks.filter { includesLibraryBook(it, readingEnabled) } }
     val canJumpTo: (ReaderAnnotation) -> Boolean = { readingEnabled || it.opensInPlayer }
     val palette = Hearth.palette
@@ -166,15 +170,29 @@ fun BookDetailScreen(
                     label = "detailHeader",
                 ) { shown ->
                     CoverFlightTarget(bookCoverFlightKey(shown.uniqueKey), shown.coverUrl, shown.title) {
-                        DetailHeader(shown, ambientColor, onBack)
+                        DetailHeader(shown, ambientColor, onBack, onOpenFilter)
                     }
                 }
             }
             item {
                 DetailActions(
                     b, chapters, linkedAudiobook, linkedEbook, readingEnabled, offlineReadiness,
-                    onListen, onRead, vm::mediumUnavailable,
+                    onListen, onRead, onReadAlong, vm::mediumUnavailable,
+                    downloadStates = editionDownloadStates,
+                    onToggleDownload = vm::toggleDownload,
+                    onRemoveDownload = vm::removeDownload,
                 )
+            }
+            if (readingEnabled && b.mediaType == AppMediaType.EBOOK &&
+                b.primaryFileType?.lowercase()?.removePrefix(".") in setOf(null, "epub") &&
+                !b.readAlongAvailable && b.source != BookSource.STORYTELLER
+            ) {
+                item { PeekModePicker(b, vm.playback) }
+            }
+            if (b.mediaType == AppMediaType.AUDIOBOOK &&
+                (b.isDownloaded || downloadState.status == com.enve.engine.library.LibraryDownloadStatus.COMPLETED)
+            ) {
+                item { AudioPeekButton(b, vm.playback, onListenAt) }
             }
             if (readingEnabled && insights != null &&
                 (analysisBook.mediaType == AppMediaType.EBOOK || analysisBook.hasEbook) &&
@@ -278,7 +296,7 @@ fun BookDetailScreen(
                 }
             }
             b.description?.let { stripHtml(it) }?.takeIf { it.isNotBlank() }?.let { item { DetailDescription(it) } }
-            item { AboutGrid(b) }
+            item { AboutGrid(b, onOpenFilter) }
             if (b.mediaType == AppMediaType.AUDIOBOOK || b.hasAudio) {
                 item {
                     ChaptersSection(
@@ -316,8 +334,18 @@ fun BookDetailScreen(
                     onEdit = { editingAnnotation = it },
                 )
             }
-            if (seriesShelf.isNotEmpty()) {
-                item { BookShelfRow("In this series", seriesShelf, onOpenBook) }
+            if (inSeries.filter != null && (seriesShelf.isNotEmpty() || inSeries.loading || inSeries.failed)) {
+                item {
+                    DetailSeriesShelf(
+                        current = b,
+                        books = seriesShelf,
+                        unavailableKeys = inSeries.unavailableKeys,
+                        loading = inSeries.loading,
+                        failed = inSeries.failed,
+                        onRetry = vm::retrySeries,
+                        onOpen = onOpenBook,
+                    )
+                }
             }
             if (relatedShelf.isNotEmpty()) {
                 item { BookShelfRow(relatedShelfTitle(b.source), relatedShelf, onOpenBook) }

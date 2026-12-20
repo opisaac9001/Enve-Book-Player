@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import Zip
+import ReadiumZIPFoundation
 
 @testable import enve
 
@@ -43,12 +43,14 @@ struct StorytellerReadaloudCacheTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let smil = root.appendingPathComponent("chapter.smil")
-        let audio = root.appendingPathComponent("chapter.mp3")
+        let input = root.appendingPathComponent("input", isDirectory: true)
+        try FileManager.default.createDirectory(at: input, withIntermediateDirectories: true)
+        let smil = input.appendingPathComponent("chapter.smil")
+        let audio = input.appendingPathComponent("chapter.mp3")
         try Data("<smil/>".utf8).write(to: smil)
-        try Data([0xFF, 0xFB]).write(to: audio)
+        if includeAudio { try Data([0xFF, 0xFB]).write(to: audio) }
         let epub = root.appendingPathComponent("book.epub")
-        try Zip.zipFiles(paths: includeAudio ? [smil, audio] : [smil], zipFilePath: epub, password: nil, progress: nil)
+        try await FileManager.default.zipItem(at: input, to: epub, shouldKeepParent: false)
 
         if includeAudio {
             try await StorytellerReadaloudOfflinePrep.validate(epubURL: epub)

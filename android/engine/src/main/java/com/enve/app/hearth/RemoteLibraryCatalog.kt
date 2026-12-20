@@ -97,7 +97,12 @@ class RemoteLibraryCatalog @Inject constructor(
                     val page = interactive(lane.connection) {
                         lane.provider.fetchRemoteCatalogPage(lane.library.id.substringAfter("::"), request.catalog, cursors?.get(lane.library.id), 50)
                     }
-                    if (!isCurrent(lane.connection)) throw CancellationException("Library connection changed")
+                    if (!isCurrent(lane.connection)) {
+                        return@async RemoteLibraryPage(
+                            failedLibraryIds = setOf(lane.library.id),
+                            error = "Couldn't load some server results. Retry or check your connection settings.",
+                        )
+                    }
                     val scoped = page.books.map { it.copy(connectionId = lane.connection.id, libraryId = lane.library.id, libraryName = lane.library.name) }
                     val existing = books.getByCacheKeys(scoped.map(Book::uniqueKey)).associateBy { it.cacheKey }
                     books.insertIfAbsent(scoped.filter { it.uniqueKey !in existing }.map { it.toCachedBook() })

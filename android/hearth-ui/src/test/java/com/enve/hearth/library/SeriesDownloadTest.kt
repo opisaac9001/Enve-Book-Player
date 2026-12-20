@@ -137,6 +137,27 @@ class SeriesDownloadTest {
     }
 
     @Test
+    fun detailsIncludeUnopenedBooksAcrossThreePages() = runBlocking {
+        val filter = BookFilter(BookFilterKind.SERIES, "Saga")
+        val request = RemoteLibraryRequest(catalog = filter.catalogRequest())
+        val all = (1..127).map { book(it.toString(), source = BookSource.SILO) }
+        val result = collectRemoteSeries(request) { query, cursor ->
+            assertEquals(setOf("Saga"), query.catalog.seriesNames)
+            val start = cursor?.get("lib")?.toInt() ?: 0
+            val end = minOf(all.size, start + 50)
+            RemoteLibraryPage(
+                books = all.subList(start, end),
+                nextCursors = if (end == all.size) emptyMap() else mapOf("lib" to end.toString()),
+            )
+        }
+        val opened = all[55].copy(epubLocator = "chapter-8", epubProgress = 0.43f)
+        val groups = filterTitleGroups(filter, listOf(opened) + result.books, emptyList())
+        assertEquals(all.map(Book::id), groups.map { it.primary.id })
+        assertEquals(opened, groups[55].primary)
+        assertEquals(setOf("Ada North"), BookFilter(BookFilterKind.AUTHOR, "Ada North").catalogRequest().authors)
+    }
+
+    @Test
     fun remoteSeriesFollowsEveryLibraryCursorPastTheFirstPage() = runBlocking {
         val calls = mutableListOf<Map<String, String>?>()
         val pages = mapOf<Map<String, String>?, RemoteLibraryPage>(

@@ -5,8 +5,13 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.AudioTrack
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
+import com.enve.app.data.sync.WebDavActivitySync
+import com.enve.core.data.model.ReaderAnnotation
+import com.enve.core.data.sync.SyncCapability
+import com.enve.core.data.util.runSuspendCatching
 import com.enve.core.data.model.Library
 import com.enve.core.data.provider.ProviderAdapter
+import com.enve.core.data.provider.ProviderEbookResource
 import com.enve.core.data.provider.ProviderPlaybackSession
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -14,6 +19,7 @@ import javax.inject.Singleton
 @Singleton
 class WebDavProviderAdapter @Inject constructor(
     private val repository: GrimmoryRepository,
+    private val activity: WebDavActivitySync,
 ) : ProviderAdapter {
     override val source: BookSource = BookSource.WEBDAV
 
@@ -61,6 +67,32 @@ class WebDavProviderAdapter @Inject constructor(
     }
 
     override suspend fun getEbookDownloadUrl(bookId: String): String? = bookId
+
+    override suspend fun getEbookResource(bookId: String): ProviderEbookResource =
+        ProviderEbookResource(bookId, format = bookId.substringBefore('?').substringAfterLast('.', "").uppercase())
+
+    override val syncCapability = SyncCapability.FULL
+
+    override suspend fun fetchEbookProgress(book: Book) = runSuspendCatching { activity.fetch(book) }
+
+    override suspend fun fetchAudiobookProgress(book: Book) = runSuspendCatching { activity.fetch(book) }
+
+    override suspend fun syncAudiobookProgress(book: Book, currentTimeSec: Long, progressFraction: Float) =
+        runSuspendCatching { activity.saveAudio(book, currentTimeSec, progressFraction) }
+
+    override suspend fun syncEbookProgress(
+        bookId: String, percentage: Float, locator: String?, page: Int?, pageCount: Int?,
+    ) = syncEbookProgressAt(bookId, percentage, locator, page, pageCount, System.currentTimeMillis())
+
+    override suspend fun syncEbookProgressAt(
+        bookId: String, percentage: Float, locator: String?, page: Int?, pageCount: Int?, observedAt: Long,
+    ) = runSuspendCatching { activity.saveReading(bookId, percentage, locator, observedAt) }
+
+    override suspend fun fetchAnnotations(book: Book, sinceUpdatedAt: Long?) =
+        runSuspendCatching { activity.fetchAnnotations(book) }
+
+    override suspend fun pushAnnotations(book: Book, annotations: List<ReaderAnnotation>) =
+        runSuspendCatching { activity.push(book, annotations) }
 
     override fun invalidateCaches() {
         repository.invalidateListCaches()

@@ -16,4 +16,8 @@
     <string name="android_auto_library">Library</string>
     <string name="android_auto_downloads">Downloads</string>
     <string name="android_auto_recently_added">Recently Added</string>
+    <string name="speaker_scan_failed">Couldn’t find speakers. Check your Wi-Fi connection and try again.</string>
+    <string name="speaker_unavailable">Start an audiobook on this device before choosing a speaker.</string>
+    <string name="speaker_volume_failed">Couldn’t change the speaker volume.</string>
+    <string name="speaker_interrupted">Speaker playback stopped. Resume on this device or reconnect.</string>
 </resources>

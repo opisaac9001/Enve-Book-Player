@@ -199,8 +199,15 @@ interface GrimmoryApi {
         @Query("ids") ids: String,
     ): Response<List<LegacyBookloreBookDto>>
 
+    @POST("UserItems/{itemId}/UserData")
+    suspend fun jellyfinUpdateUserData(
+        @Path("itemId") itemId: String,
+        @Query("userId") userId: String,
+        @Body body: MediaBrowserUserDataUpdate,
+    ): Response<Unit>
+
     @POST("Users/{userId}/Items/{itemId}/UserData")
-    suspend fun mediaBrowserUpdateUserData(
+    suspend fun embyUpdateUserData(
         @Path("userId") userId: String,
         @Path("itemId") itemId: String,
         @Body body: MediaBrowserUserDataUpdate,
@@ -277,6 +284,16 @@ interface GrimmoryApi {
         @Path("bookId") bookId: String,
         @Query("withDescription") withDescription: Boolean = true,
     ): Response<LegacyBookloreBookDto>
+
+    @GET("api/v1/epub/{bookId}/info")
+    suspend fun epubDetails(@Path("bookId") bookId: String): JsonObject
+
+    @Streaming
+    @GET("api/v1/epub/{bookId}/file/{path}")
+    suspend fun epubPackage(
+        @Path("bookId") bookId: String,
+        @Path("path", encoded = true) path: String,
+    ): ResponseBody
 
     @POST("api/v1/books/status")
     suspend fun updateReadStatus(

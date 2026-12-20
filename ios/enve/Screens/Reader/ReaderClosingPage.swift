@@ -5,16 +5,19 @@ struct ReaderClosingPage: View {
     let book: Book
     let defaults: UserDefaults
     var celebratesFinish = false
+    var continuation: SeriesContinuation?
+    var onDismissContinuation: (() -> Void)?
+    var onOpen: ((Book) -> Void)?
+    @Environment(\.profileSession) private var session
+    @Environment(EnveEngine.self) private var engine
+    @State private var journalNext: Book?
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var quiet
-    @Environment(\.profileSession) private var session
-    @Environment(EnveEngine.self) private var engine
     @State private var stars = 0
     @State private var note = ""
     @State private var settled = false
     @State private var hasSavedEntry = false
-    @State private var nextInSeries: Book?
 
     private var key: String { "reader.reflection.\(book.stableId)" }
 
@@ -53,8 +56,16 @@ struct ReaderClosingPage: View {
                             note = ""
                         }
                     }
-                    if let nextInSeries {
-                        nextRow(nextInSeries)
+                    if let continuation, let onDismissContinuation, let onOpen {
+                        ReaderSeriesContinuationCard(
+                            plan: continuation, isComic: false, tint: hearth.ember,
+                            onDismiss: onDismissContinuation
+                        ) { next in
+                            save()
+                            onOpen(next)
+                        }
+                    } else if let journalNext {
+                        nextRow(journalNext)
                     }
                 }
                 .padding(24)
@@ -81,9 +92,12 @@ struct ReaderClosingPage: View {
             }
         }
         .task(id: book.stableId) {
-            guard let series = book.series?.trimmingCharacters(in: .whitespacesAndNewlines), !series.isEmpty else { return }
-            let siblings = await (session ?? .owner).appState.bookStore.books(inSeries: series)
-            nextInSeries = ReaderCompletionNext.next(after: book, in: siblings)
+            guard onOpen == nil, let series = book.series?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !series.isEmpty else { return }
+            let stored = await (session ?? .owner).appState.bookStore.books(inSeries: series)
+            let remote = await engine.library.relatedCatalogBooks(.series, named: series)
+            guard !Task.isCancelled else { return }
+            journalNext = ReaderCompletionNext.next(after: book, in: LibraryEngine.mergingRelatedBooks(stored, remote: remote))
         }
     }
 

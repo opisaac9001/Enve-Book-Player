@@ -44,6 +44,21 @@ class BookDetailFormatsTest {
     }
 
     @Test
+    fun ebookDetailsFillSparseCatalogRowsWithoutMovingTheReader() {
+        for (source in listOf(BookSource.SILO, BookSource.GRIMMORY)) {
+            val card = Book(
+                id = "12", title = "Book", source = source, mediaType = AppMediaType.EBOOK,
+                author = "Unknown Author", description = " ", epubProgress = 0.72f, epubLocator = "chapter-8",
+            )
+            val detail = card.copy(author = "Ada", description = "A story.", epubProgress = 0f, epubLocator = null)
+            val merged = mergeBookDetail(card, detail)
+            assertEquals(card.copy(author = "Ada", description = "A story."), merged)
+            val edited = card.copy(author = "Local author", description = "Local summary")
+            assertEquals(edited, mergeBookDetail(edited, detail))
+        }
+    }
+
+    @Test
     fun missingDetailsPreserveCatalog() {
         val book = Book(id = "42", title = "Book", source = BookSource.GRIMMORY)
         assertSame(book, mergeBookDetail(book, null))

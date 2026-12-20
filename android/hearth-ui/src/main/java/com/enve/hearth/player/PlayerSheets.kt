@@ -71,6 +71,7 @@ import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.HearthToggleRow
 import com.enve.hearth.design.Overline
 import com.enve.hearth.design.hearthDisplay
+import com.enve.hearth.player.history.PlayerSessionHistorySheet
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -92,6 +93,7 @@ fun PlayerSheets(sheet: PlayerSheet?, vm: HearthPlayerViewModel, practice: Playe
                 PlayerSheet.SLEEP -> SleepSheet(vm, onDismiss)
                 PlayerSheet.CHAPTERS -> ChaptersSheet(vm, onDismiss)
                 PlayerSheet.BOOKMARKS -> BookmarksSheet(vm)
+                PlayerSheet.HISTORY -> PlayerSessionHistorySheet(onDismiss)
                 PlayerSheet.QUEUE -> QueueSheet(vm, onDismiss)
                 PlayerSheet.AMBIENT -> AmbientSheet(vm)
                 PlayerSheet.PRACTICE -> PlayerPracticeSheet(vm, practice)

@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix="enve-tv-playback-") as temporary:
     # Compile the actual player without the download/ZIP loader in the same source file.
     marker = "nonisolated struct TVStorytellerBook: Sendable {"
     assert source.count(marker) == 1
-    (directory / "Player.swift").write_text(source.split(marker)[0].replace("import Zip\n", ""))
+    (directory / "Player.swift").write_text(source.split(marker)[0])
     for name in ("one.wav", "two.wav"):
         with wave.open(str(app / name), "wb") as audio:
             audio.setnchannels(1)

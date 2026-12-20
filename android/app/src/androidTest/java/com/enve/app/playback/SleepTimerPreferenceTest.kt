@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -86,6 +87,27 @@ class SleepTimerPreferenceTest {
         withContext(Dispatchers.Main) { assertTrue(browser.isPlaying) }
     }
 
+    @Test
+    fun sessionHistoryReturnsToThePreSeekPositionWhilePaused() = fixture { component, browser ->
+        val manager = component.audioPlayback()
+        val history = component.sessionHistory()
+        withContext(Dispatchers.Main) { manager.seekTo(45_000L) }
+        await { withContext(Dispatchers.Main) { browser.currentPosition >= 45_000L } }
+        withContext(Dispatchers.Main) { browser.pause() }
+        val entries = withTimeout(10_000) {
+            history.history.first { it.entries.size >= 2 }.entries
+        }
+        val original = entries.last()
+        assertTrue(original.positionMs in 0L..10_000L)
+        assertTrue(entries.first().positionMs >= 45_000L)
+        withContext(Dispatchers.Main) {
+            assertFalse(history.jumpTo(original.copy(bookKey = "different:sleep-test")))
+            assertTrue(history.jumpTo(original))
+        }
+        await { withContext(Dispatchers.Main) { kotlin.math.abs(browser.currentPosition - original.positionMs) < 500L } }
+        withContext(Dispatchers.Main) { assertFalse(browser.playWhenReady) }
+    }
+
     private fun fixture(action: suspend (ProfileRuntimeComponent, MediaBrowser) -> Unit) = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val resources = ProfileResources.open(context, UUID.randomUUID().toString())
@@ -112,7 +134,10 @@ class SleepTimerPreferenceTest {
                 browser.stop()
                 browser.clearMediaItems()
                 browser.volume = 1f
-                manager.play(Uri.fromFile(audio).toString(), "sleep-test", "Sleep timer test", null, null)
+                manager.play(
+                    Uri.fromFile(audio).toString(), "sleep-test", "Sleep timer test", null, null,
+                    mediaId = AutoMediaBrowserHelper.mediaIdForCacheKey("local:sleep-test"),
+                )
             }
             await { manager.state.value.isPlaying && manager.state.value.currentPositionMs > 100L }
             withTimeout(60_000) { action(component, browser) }

@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,8 +52,13 @@ import com.enve.engine.prefs.ReadNextPosition
 import com.enve.engine.theme.HearthPaletteStyle
 import com.enve.core.data.local.LastOpenedBookStore
 import com.enve.core.data.local.ReaderPageTurnStyle
+import com.enve.hearth.design.LocalHearth
+import com.enve.hearth.design.LocalHearthEink
 import com.enve.hearth.design.LocalHearthReducedMotion
 import com.enve.app.ui.screens.reader.ReaderPageCurlPolicy
+import com.enve.app.ui.screens.reader.SeriesContinuationPrompt
+import com.enve.app.ui.screens.reader.comicChromePalette
+import com.enve.app.ui.screens.reader.hearthEinkFor
 import com.enve.app.ui.theme.EnveTheme
 import com.enve.app.viewmodel.ComicBackgroundTheme
 import com.enve.app.viewmodel.ComicProgressionMode
@@ -233,6 +240,8 @@ class ComicReaderActivity : ComponentActivity() {
                                 startActivity(readerIntentForBook(next))
                                 finish()
                             },
+                            onRequestSeriesFinish = vm::requestSeriesFinish,
+                            onDismissSeriesPrompt = vm::dismissSeriesPrompt,
                         )
                     }
                 }
@@ -273,6 +282,8 @@ class ComicReaderActivity : ComponentActivity() {
                 val entryIndex = pageEntries.indexOfFirst { state.currentPage in it }
                 if (entryIndex < 0) {
                     vm.showPage(state.currentPage + step)
+                } else if (entryIndex + step == pageEntries.size) {
+                    vm.requestSeriesFinish()
                 } else {
                     pageEntries.getOrNull(entryIndex + step)?.let { vm.showPage(it.first()) }
                 }
@@ -304,7 +315,9 @@ private fun ComicReaderScreen(
     onToggleBookmark: (Int) -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
-    onOpenNextInSeries: (com.enve.core.data.model.Book) -> Unit = {},
+    onOpenNextInSeries: (Book) -> Unit,
+    onRequestSeriesFinish: () -> Unit,
+    onDismissSeriesPrompt: () -> Unit,
 ) {
     val baseSettings = state.settings
 
@@ -405,6 +418,7 @@ private fun ComicReaderScreen(
                     onToggleChrome = { showChrome = !showChrome },
                     tapZoneWidth = state.tapZoneWidth,
                     onPagesNeeded = onPagesNeeded,
+                    onTurnPastEnd = onRequestSeriesFinish,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -466,12 +480,34 @@ private fun ComicReaderScreen(
             ),
         )
 
-        val nextBook = state.nextInSeries
+        val continuation = state.seriesContinuation
+        val nextBook = continuation?.next
         val onLastPage = state.pages.isNotEmpty() && currentEntry.max() >= state.pages.lastIndex
-        if (readNextEnabled && nextBook != null && onLastPage) {
+        val promptShown = readNextEnabled && onLastPage && state.seriesPromptVisible
+        BackHandler(enabled = promptShown, onBack = onDismissSeriesPrompt)
+        if (promptShown && continuation != null) {
+            val palette = comicChromePalette(settings.backgroundTheme, einkActive, paletteStyle)
+            CompositionLocalProvider(
+                LocalHearth provides palette,
+                LocalHearthEink provides hearthEinkFor(palette, einkActive),
+            ) {
+                SeriesContinuationPrompt(
+                    continuation = continuation,
+                    onContinue = onOpenNextInSeries,
+                    onDismiss = onDismissSeriesPrompt,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 24.dp, start = 20.dp, end = 20.dp),
+                )
+            }
+        } else if (readNextEnabled && nextBook != null && onLastPage) {
             NextInSeriesButton(
                 book = nextBook,
-                onClick = { onOpenNextInSeries(nextBook) },
+                onClick = {
+                    val confirm = continuation.needsConfirmation || continuation.hasIssues
+                    if (confirm) onRequestSeriesFinish() else onOpenNextInSeries(nextBook)
+                },
                 modifier = Modifier
                     .align(
                         if (readNextPosition == ReadNextPosition.TOP) {

@@ -35,7 +35,7 @@ enum LibrarianReadingRequest: Equatable {
 }
 
 struct LibrarianReadingContext: Identifiable {
-    struct Passage {
+    nonisolated struct Passage: Sendable {
         let text: String
         let locator: Locator
     }
@@ -65,32 +65,7 @@ struct LibrarianReadingContext: Identifiable {
         var result: [Passage] = []
         for index in indices {
             try Task.checkCancellation()
-            let link = order[index]
-            guard let href = AnyURL(string: link.href),
-                let mediaType = link.mediaType, mediaType.isHTML,
-                let resource = publication.get(link)
-            else { continue }
-
-            let iterator = HTMLResourceContentIterator(
-                resource: resource,
-                totalProgressionRange: { nil },
-                locator: Locator(href: href, mediaType: mediaType)
-            )
-            var section: [Passage] = []
-            do {
-                while let element = try await iterator.next() {
-                    try Task.checkCancellation()
-                    guard let element = element as? TextContentElement, let text = element.text else { continue }
-                    if case .footnote = element.role { continue }
-                    let clean = Self.compact(text)
-                    if !clean.isEmpty { section.append(Passage(text: clean, locator: element.locator)) }
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                continue
-            }
-
+            var section = try await passages(in: order[index])
             if index == current {
                 section = Self.bounded(section, at: locator, includesSelection: selectedName != nil)
             }
@@ -99,7 +74,35 @@ struct LibrarianReadingContext: Identifiable {
         return result
     }
 
-    static func bounded(_ passages: [Passage], at locator: Locator, includesSelection: Bool) -> [Passage] {
+    func passages(in link: ReadiumShared.Link) async throws -> [Passage] {
+        guard let href = AnyURL(string: link.href),
+            let mediaType = link.mediaType, mediaType.isHTML,
+            let resource = publication.get(link)
+        else { return [] }
+
+        let iterator = HTMLResourceContentIterator(
+            resource: resource,
+            totalProgressionRange: { nil },
+            locator: Locator(href: href, mediaType: mediaType)
+        )
+        var section: [Passage] = []
+        do {
+            while let element = try await iterator.next() {
+                try Task.checkCancellation()
+                guard let element = element as? TextContentElement, let text = element.text else { continue }
+                if case .footnote = element.role { continue }
+                let clean = Self.compact(text)
+                if !clean.isEmpty { section.append(Passage(text: clean, locator: element.locator)) }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return []
+        }
+        return section
+    }
+
+    nonisolated static func bounded(_ passages: [Passage], at locator: Locator, includesSelection: Bool) -> [Passage] {
         let anchor = compact(locator.text.highlight ?? "")
         guard !anchor.isEmpty else { return [] }
         if let selector = locator.locations.cssSelector,
@@ -126,12 +129,12 @@ struct LibrarianReadingContext: Identifiable {
         return prefix(passages, through: index, match: match, includesSelection: includesSelection)
     }
 
-    private static func uniqueRange(of anchor: String, in text: String, before: String, after: String) -> Range<String.Index>? {
+    private nonisolated static func uniqueRange(of anchor: String, in text: String, before: String, after: String) -> Range<String.Index>? {
         let matches = matchingRanges(of: anchor, in: text, before: before, after: after)
         return matches.count == 1 ? matches.first : nil
     }
 
-    private static func matchingRanges(of anchor: String, in text: String, before: String, after: String) -> [Range<String.Index>] {
+    private nonisolated static func matchingRanges(of anchor: String, in text: String, before: String, after: String) -> [Range<String.Index>] {
         var matches: [Range<String.Index>] = []
         var start = text.startIndex
         while let match = text.range(of: anchor, range: start..<text.endIndex) {
@@ -147,7 +150,7 @@ struct LibrarianReadingContext: Identifiable {
         return matches
     }
 
-    private static func prefix(
+    private nonisolated static func prefix(
         _ passages: [Passage], through index: Int, match: Range<String.Index>, includesSelection: Bool
     ) -> [Passage] {
         var result = Array(passages[..<index])
@@ -158,7 +161,7 @@ struct LibrarianReadingContext: Identifiable {
         return result
     }
 
-    private static func compact(_ text: String) -> String {
+    private nonisolated static func compact(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ").precomposedStringWithCanonicalMapping
     }
 }

@@ -1,7 +1,6 @@
 import SwiftUI
 import CoreText
 import UIKit
-import Zip
 
 struct EbookReaderView_tvOS: View {
     @Environment(\.hearth) private var hearth
@@ -260,16 +259,15 @@ enum TVEpubLoader {
                 throw LoadError(message: "Couldn't fetch this book from your server: \(error.localizedDescription)")
             }
         }
-        Zip.addCustomFileExtension(epubURL.pathExtension)
         let bookId = book.stableId
 
         return try await Task.detached(priority: .userInitiated) {
-            let (root, sourceChanged) = try unzipIfNeeded(epubURL: epubURL, bookId: bookId)
+            let (root, sourceChanged) = try await unzipIfNeeded(epubURL: epubURL, bookId: bookId)
             return (try parseChapters(in: root, pageCharSize: pageCharSize), sourceChanged)
         }.value
     }
 
-    nonisolated private static func unzipIfNeeded(epubURL: URL, bookId: String) throws -> (root: URL, sourceChanged: Bool) {
+    nonisolated private static func unzipIfNeeded(epubURL: URL, bookId: String) async throws -> (root: URL, sourceChanged: Bool) {
         let cacheRoot = URL.cachesDirectory.appendingPathComponent("EnveTV/epub", isDirectory: true)
         let bookDir = cacheRoot.appendingPathComponent(bookId, isDirectory: true)
         let values = try epubURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
@@ -281,7 +279,7 @@ enum TVEpubLoader {
         let staging = cacheRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: staging) }
-        try Zip.unzipFile(epubURL, destination: staging, overwrite: true, password: nil)
+        try await ImportLimits.extractArchive(epubURL, to: staging)
         try fingerprint.write(to: staging.appendingPathComponent(".source-fingerprint"), atomically: true, encoding: .utf8)
         if FileManager.default.fileExists(atPath: bookDir.path) { try FileManager.default.removeItem(at: bookDir) }
         try FileManager.default.moveItem(at: staging, to: bookDir)

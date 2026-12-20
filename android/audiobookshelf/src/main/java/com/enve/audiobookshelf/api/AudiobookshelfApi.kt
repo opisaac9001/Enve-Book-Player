@@ -164,6 +164,19 @@ interface AudiobookshelfApi {
     @GET("api/me/listening-stats")
     suspend fun getListeningStats(): Response<com.enve.audiobookshelf.dto.AbsListeningStatsDto>
 
+    @GET("api/me/item/listening-sessions/{libraryItemId}")
+    suspend fun getItemListeningSessions(
+        @Path("libraryItemId") libraryItemId: String,
+        @Query("itemsPerPage") itemsPerPage: Int,
+    ): Response<com.enve.audiobookshelf.dto.AbsItemListeningSessionsResponse>
+
+    @GET("api/me/item/listening-sessions/{libraryItemId}/{episodeId}")
+    suspend fun getEpisodeListeningSessions(
+        @Path("libraryItemId") libraryItemId: String,
+        @Path("episodeId") episodeId: String,
+        @Query("itemsPerPage") itemsPerPage: Int,
+    ): Response<com.enve.audiobookshelf.dto.AbsItemListeningSessionsResponse>
+
     @POST("api/me/item/{itemId}/bookmark")
     suspend fun createBookmark(
         @Path("itemId") itemId: String,

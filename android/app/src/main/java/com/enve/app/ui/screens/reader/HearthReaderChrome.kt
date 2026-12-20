@@ -1,5 +1,6 @@
 package com.enve.app.ui.screens.reader
 
+import com.enve.app.data.reader.SeriesContinuation
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -168,12 +169,13 @@ internal fun HearthReaderChrome(
     accentColor: Color,
     paletteStyle: HearthPaletteStyle,
     onBack: () -> Unit,
+    onTrack: () -> Unit,
     onAskLibrarian: () -> Unit,
     onLookupSelection: ((Locator) -> Unit)?,
     onMarkFinished: suspend () -> Boolean,
     onVerticalMarginsChanged: (Float) -> Unit,
     einkActive: Boolean,
-    readNextEnabled: Boolean = true,
+    continuation: SeriesContinuation?,
     readNextPosition: ReadNextPosition = ReadNextPosition.BOTTOM,
     onReadNext: (Book) -> Unit = {},
     restReminder: ReaderRestReminderSpec,
@@ -186,6 +188,7 @@ internal fun HearthReaderChrome(
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val places by vm.places.collectAsStateWithLifecycle()
+    val peeking by vm.peeking.collectAsStateWithLifecycle()
     val knownTags by vm.knownTags.collectAsStateWithLifecycle()
     val palette = readerChromePalette(state.prefs, einkActive, accentColor, paletteStyle)
     val chromeSettings = state.prefs.studio.chrome
@@ -193,6 +196,7 @@ internal fun HearthReaderChrome(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val readingScope = rememberCoroutineScope()
+    var guideSelection by remember { mutableStateOf<Locator?>(null) }
     var bilingualPage by remember { mutableStateOf<BilingualPage?>(null) }
     var fromSelection by remember { mutableStateOf(false) }
     var sourceLanguage by remember { mutableStateOf<String?>(null) }
@@ -444,7 +448,8 @@ internal fun HearthReaderChrome(
                     val chromeFade = Hearth.reduceMotion
                     val topVeil: @Composable () -> Unit = {
                         TopVeil(
-                            title = bookTitle,
+                            title = if (peeking) "Peek" else bookTitle,
+                            onTrack = onTrack.takeIf { peeking },
                             menuExpanded = state.showMoreMenu,
                             onMenuExpandedChange = vm::showMoreMenu,
                             onBack = onBack,
@@ -686,6 +691,9 @@ internal fun HearthReaderChrome(
                     if (state.showSelectionPopup && state.pendingSelection != null) {
                         val translation = ReaderLookup.translationText(state.selectionText)
                         val wikipediaQuery = ReaderLookup.wikipediaQuery(state.selectionText)
+                        val lookup = state.pendingSelection?.takeIf {
+                            onLookupSelection != null && it.text.highlight.orEmpty().trim().length in 1..120
+                        }
                         SelectionPalette(
                             ink = vm.lastHighlightInk,
                             notebook = notebook,
@@ -711,9 +719,13 @@ internal fun HearthReaderChrome(
                                 vm.showAnnotationDialog(true)
                             },
                             onDictionary = vm::define,
-                            onLookup = onLookupSelection?.let { lookup ->
-                                state.pendingSelection?.takeIf { it.text.highlight.orEmpty().trim().length in 1..120 }
-                                    ?.let { locator -> { lookup(locator) } }
+                            onLookup = lookup?.let { locator -> { onLookupSelection?.invoke(locator) } },
+                            onStoryGuide = lookup?.let { locator ->
+                                {
+                                    guideSelection = locator
+                                    vm.hideSelectionPopup()
+                                    vm.clearSelection()
+                                }
                             },
                             onShare = {
                                 val quote = state.selectionText
@@ -767,6 +779,14 @@ internal fun HearthReaderChrome(
                                 .padding(horizontal = Hearth.Spacing.L, vertical = Hearth.Spacing.L),
                         )
                     }
+                    guideSelection?.let { selection ->
+                        StoryGuideSheet(
+                            selection = selection,
+                            lookup = vm::storyGuide,
+                            open = vm::seekToPassage,
+                            dismiss = { guideSelection = null },
+                        )
+                    }
                     bilingualPage?.let { page ->
                         BilingualReader(
                             initial = page,
@@ -789,44 +809,30 @@ internal fun HearthReaderChrome(
                         )
                     }
 
-                    val nextBook = state.nextInSeries
-                    val atEnd = state.totalPages > 0 && state.currentPage >= state.totalPages ||
-                        state.progressPct >= 98
+                    val atEnd = !peeking && (state.totalPages > 0 && state.currentPage >= state.totalPages ||
+                        state.progressPct >= 98)
                     var finishedDismissed by remember { mutableStateOf(false) }
                     val deliberateFinish = rememberDeliberateFinish(atEnd, state.currentPage, state.totalPages, state.progressPct)
-                    if (atEnd && deliberateFinish && !finishedDismissed && !state.showChrome) {
-                        FinishedBookCard(
-                            reflection = finishedReflection,
-                            onSaveReflection = onSaveFinishedReflection,
-                            nextInSeriesTitle = nextBook?.title.takeIf { readNextEnabled },
-                            onOpenNextInSeries = nextBook?.let { next -> { onReadNext(next) } },
-                            title = bookTitle,
-                            onMarkFinished = onMarkFinished,
-                            onDismiss = { finishedDismissed = true },
-                            onLeave = onBack,
-                            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                                .padding(bottom = Hearth.Spacing.XXL, start = Hearth.Spacing.XL, end = Hearth.Spacing.XL),
-                        )
-                    }
-                    if (readNextEnabled && nextBook != null && atEnd && (!deliberateFinish || finishedDismissed)) {
-                        HearthReadNextButton(
-                            book = nextBook,
-                            onClick = { onReadNext(nextBook) },
-                            modifier = Modifier
-                                .align(
-                                    if (readNextPosition == ReadNextPosition.TOP) {
-                                        Alignment.TopCenter
-                                    } else {
-                                        Alignment.BottomCenter
+                    if (atEnd) {
+                        SeriesEndActions(continuation, readNextPosition, onReadNext, deliberateFinish && !finishedDismissed) { openNext ->
+                            if (!state.showChrome) {
+                                FinishedBookCard(
+                                    reflection = finishedReflection,
+                                    onSaveReflection = onSaveFinishedReflection,
+                                    nextInSeriesTitle = continuation?.next?.title,
+                                    onOpenNextInSeries = {
+                                        finishedDismissed = true
+                                        openNext()
                                     },
+                                    title = bookTitle,
+                                    onMarkFinished = onMarkFinished,
+                                    onDismiss = { finishedDismissed = true },
+                                    onLeave = onBack,
+                                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                                        .padding(bottom = Hearth.Spacing.XXL, start = Hearth.Spacing.XL, end = Hearth.Spacing.XL),
                                 )
-                                .padding(
-                                    top = if (readNextPosition == ReadNextPosition.TOP) 108.dp else 0.dp,
-                                    bottom = if (readNextPosition == ReadNextPosition.BOTTOM) 108.dp else 0.dp,
-                                    start = Hearth.Spacing.XL,
-                                    end = Hearth.Spacing.XL,
-                                ),
-                        )
+                            }
+                        }
                     }
 
                     ReaderRestReminder(
@@ -1008,6 +1014,7 @@ internal fun HearthReaderChrome(
 @Composable
 private fun TopVeil(
     title: String,
+    onTrack: (() -> Unit)?,
     menuExpanded: Boolean,
     onMenuExpandedChange: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -1077,6 +1084,10 @@ private fun TopVeil(
                                 leadingIconColor = palette.textSecondary,
                             ),
                         )
+                    }
+                    if (onTrack != null) {
+                        item("Track from here", Icons.Outlined.Bookmark, onTrack)
+                        item("Discard and close", Icons.AutoMirrored.Outlined.ArrowBack, onBack)
                     }
                     if (showContents) item("Contents", Icons.AutoMirrored.Outlined.List, onContents)
                     if (!readerLibrarian) item("Ask the Librarian", Icons.Outlined.AutoStories, onLibrarian)
@@ -1369,6 +1380,7 @@ private fun SelectionPalette(
     onNote: () -> Unit,
     onDictionary: () -> Unit,
     onLookup: (() -> Unit)?,
+    onStoryGuide: (() -> Unit)?,
     onShare: () -> Unit,
     onSpeak: () -> Unit,
     onListen: (() -> Unit)?,
@@ -1418,6 +1430,7 @@ private fun SelectionPalette(
                     )
                 }
                 item("Copy", Icons.Outlined.ContentCopy, onCopy)
+                if (onStoryGuide != null) item("Story Guide", Icons.Outlined.AutoStories, onStoryGuide)
                 if (onLookup != null) item("Who is this?", Icons.Outlined.AutoStories, onLookup)
                 item("Underline", Icons.Outlined.FormatUnderlined) { haptics.confirm(); onApply(AnnotationStyle.UNDERLINE, ink) }
                 item("Strikethrough", Icons.Outlined.FormatStrikethrough) { haptics.confirm(); onApply(AnnotationStyle.STRIKETHROUGH, ink) }

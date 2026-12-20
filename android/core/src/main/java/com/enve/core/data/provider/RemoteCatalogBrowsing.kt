@@ -24,6 +24,7 @@ data class RemoteCatalogRequest(
     val narrators: Set<String> = emptySet(),
     val seriesNames: Set<String> = emptySet(),
     val status: RemoteCatalogStatus = RemoteCatalogStatus.ALL,
+    val groupBySeries: Boolean = false,
 )
 
 data class RemoteCatalogPage(val books: List<Book>, val nextCursor: String?, val startsOver: Boolean = false)

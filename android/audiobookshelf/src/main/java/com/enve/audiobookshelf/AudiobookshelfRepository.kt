@@ -589,7 +589,9 @@ class AudiobookshelfRepository @Inject constructor(
             id = id,
             title = title,
             author = author,
-            narrator = media?.metadata?.narratorName,
+            narrator = media?.metadata?.narratorName ?: media?.metadata?.narrators?.joinToString(", "),
+            categories = (media?.metadata?.genres.orEmpty() + media?.tags.orEmpty())
+                .map(String::trim).filter(String::isNotEmpty).distinctBy { it.lowercase() },
             description = media?.metadata?.description,
             coverUrl = "${serverUrl.trimEnd('/')}/api/items/$id/cover",
             duration = durationSec,

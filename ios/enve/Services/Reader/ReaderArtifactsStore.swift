@@ -12,6 +12,7 @@ final class ReaderArtifactsStore {
     private static let migrationFlagKey = "enve.readerArtifactsMigratedToBookStoreV1"
 
     private let userDefaults: UserDefaults
+    var activityChanged: ((String, [String], [String]) -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         userDefaults = defaults
@@ -63,6 +64,12 @@ final class ReaderArtifactsStore {
 
     func saveBookmarks(bookId: String, bookmarks: [Bookmark]) {
         if let encoded = try? JSONEncoder().encode(bookmarks) {
+            if bookId.hasPrefix("webdav:") {
+                let old = loadBookmarks(bookId: bookId)
+                let ids = Set(bookmarks.map(\.id))
+                let edits = bookmarks.filter { mark in old.contains { $0.id == mark.id && $0 != mark } }
+                activityChanged?(bookId, edits.map(\.id), old.map(\.id).filter { !ids.contains($0) })
+            }
             userDefaults.set(encoded, forKey: Self.bookmarksPrefix + bookId)
         }
     }
@@ -128,6 +135,10 @@ final class ReaderArtifactsStore {
     func saveAnnotations(bookId: String, annotations: [ReaderAnnotation]) {
         do {
             let encoded = try JSONEncoder().encode(annotations)
+            if bookId.hasPrefix("webdav:") {
+                let ids = Set(annotations.map(\.id))
+                activityChanged?(bookId, [], loadAnnotations(bookId: bookId).map(\.id).filter { !ids.contains($0) })
+            }
             userDefaults.set(encoded, forKey: Self.annotationsPrefix + bookId)
         } catch {
             AppLogger.general.error(

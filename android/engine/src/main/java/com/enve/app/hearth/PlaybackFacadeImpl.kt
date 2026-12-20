@@ -3,12 +3,15 @@ package com.enve.app.hearth
 import com.enve.core.di.ApplicationScope
 import kotlinx.coroutines.Job
 import android.util.Log
+import com.enve.app.data.offline.OfflineDownloadManager
+import com.enve.app.data.offline.offlineDownloadKey
 import com.enve.app.playback.AudioPlaybackManager
 import com.enve.app.playback.AutoMediaBrowserHelper
 import com.enve.app.playback.PlaybackQueueCoordinator
 import com.enve.app.playback.PlaybackQueuePolicy
 import com.enve.app.playback.PlaybackStartException
 import com.enve.core.data.local.BookCacheDao
+import com.enve.core.data.local.PeekModeStore
 import com.enve.core.data.local.PreferencesManager
 import com.enve.core.data.model.Book
 import com.enve.core.data.sync.AudiobookCheckpointOrder
@@ -46,6 +49,8 @@ import kotlin.math.abs
 @Singleton
 class PlaybackFacadeImpl @Inject constructor(
     private val audioManager: AudioPlaybackManager,
+    private val offline: OfflineDownloadManager,
+    private val peekMode: PeekModeStore,
     private val bookCache: BookCacheDao,
     private val queueCoordinator: PlaybackQueueCoordinator,
     private val preferences: PreferencesManager,
@@ -113,6 +118,17 @@ class PlaybackFacadeImpl @Inject constructor(
 
     override val queue: StateFlow<List<PlaybackQueueItem>> = queueCoordinator.queue
     override val starting: StateFlow<Book?> = queueCoordinator.starting
+
+    override fun observePeekMode(book: Book) = peekMode.observe(book)
+
+    override suspend fun setPeekMode(book: Book, peeking: Boolean) = peekMode.choose(book, peeking)
+
+    override suspend fun audioPeek(book: Book): com.enve.engine.playback.AudioPeek? {
+        val uri = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            offline.localTracks(book.offlineDownloadKey)?.firstOrNull()?.uri
+        } ?: return null
+        return LocalAudioPeek.open(uri) { audioManager.state.value.isPlaying }
+    }
 
     override fun open(book: Book) {
         openInternal(book, positionMs = null)

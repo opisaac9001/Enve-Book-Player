@@ -1,5 +1,5 @@
 import Foundation
-import Zip
+import os
 
 enum DownloadArchiveFileSystem {
     nonisolated struct StagedArchive: Sendable {
@@ -51,18 +51,32 @@ enum DownloadArchiveFileSystem {
         return bytes.count >= 8 && bytes[6] == 0x01 && bytes[7] == 0x00
     }
 
-    @discardableResult
-    nonisolated static func extractZip(at archiveURL: URL, to destinationDirectory: URL) throws -> [URL] {
-        let fileManager = FileManager.default
-        let stagingDirectory = destinationDirectory.appendingPathComponent("archive-staging", isDirectory: true)
-        try? fileManager.removeItem(at: stagingDirectory)
-        try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
-        defer {
-            try? fileManager.removeItem(at: stagingDirectory)
-            try? fileManager.removeItem(at: archiveURL)
+    // URLSession deletes its temporary file when the synchronous download delegate returns.
+    @available(*, noasync, message: "Use extractZip from async code")
+    nonisolated static func extractSessionZip(at archiveURL: URL, to destinationDirectory: URL) throws -> [URL] {
+        let result = OSAllocatedUnfairLock<Result<[URL], Error>?>(initialState: nil)
+        let finished = DispatchSemaphore(value: 0)
+        Task.detached(priority: .utility) {
+            defer { finished.signal() }
+            do {
+                let files = try await extractZip(at: archiveURL, to: destinationDirectory)
+                result.withLock { $0 = .success(files) }
+            } catch {
+                result.withLock { $0 = .failure(error) }
+            }
         }
+        finished.wait()
+        return try result.withLock { try $0!.get() }
+    }
 
-        try Zip.unzipFile(archiveURL, destination: stagingDirectory, overwrite: true, password: nil)
+    @discardableResult
+    nonisolated static func extractZip(at archiveURL: URL, to destinationDirectory: URL) async throws -> [URL] {
+        let fileManager = FileManager.default
+        let stagingDirectory = destinationDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: stagingDirectory) }
+
+        try await ImportLimits.extractArchive(archiveURL, to: stagingDirectory)
         let enumerator = fileManager.enumerator(at: stagingDirectory, includingPropertiesForKeys: [.isDirectoryKey])
         var audioFiles: [URL] = []
         while let item = enumerator?.nextObject() as? URL {
@@ -90,6 +104,9 @@ enum DownloadArchiveFileSystem {
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "ZIP archive contains no supported audio files"]
             )
+        }
+        if !extracted.contains(archiveURL) {
+            try? fileManager.removeItem(at: archiveURL)
         }
         return extracted
     }

@@ -106,6 +106,7 @@ data class ReaderPreferences(
     val edgeBrightnessSwipe: Boolean = true,
 
     val bionicReading:    Boolean = false,
+    val popupFootnotes:   Boolean = true,
     val studio:           ReaderStudioSettings = ReaderStudioSettings(),
 ) {
 

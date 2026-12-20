@@ -26,7 +26,7 @@ enum SiloReaderAnnotationError: Error, Equatable {
     case notFound
 }
 
-final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvider, PlaybackSessionProvider,
+final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider, RemoteCatalogBrowsingProvider, PlaybackSessionProvider,
     AudiobookProgressProvider, EbookProgressProvider, EngineAwareEbookProgressProvider, EbookDownloadProvider,
     @unchecked Sendable
 {
@@ -377,7 +377,8 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
                         libraryID: libraryId,
                         type: type,
                         q: request.search,
-                        sort: request.sort == .recentlyAdded ? "added_at" : "title",
+                        // Silo includes the series name in sort_metrics only for a series sort.
+                        sort: request.groupBySeries ? "series" : (request.sort == .recentlyAdded ? "added_at" : "title"),
                         order: request.sort == .recentlyAdded ? "desc" : "asc",
                         limit: min(boundedLimit, 100),
                         cursor: cursor,
@@ -395,8 +396,18 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
                     || (!page.hasMore && !(page.nextCursor?.isEmpty ?? true)) {
                 throw SiloCursorError.invalid
             }
+            // The detail preview carries volume numbers, but only the paged query has the full membership.
+            let series: SiloSeriesGroup?
+            if request.seriesNames.count == 1, let name = request.seriesNames.first {
+                let latest = detailCache.values.filter {
+                    $0.detail.type.lowercased() == type && $0.detail.seriesGroup?.name == name
+                }.max { $0.lastAccess < $1.lastAccess }
+                series = latest?.detail.seriesGroup
+            } else {
+                series = nil
+            }
             return RemoteCatalogPage(
-                books: response.items.compactMap { summaryBook(from: $0, libraryId: libraryId) },
+                books: response.items.compactMap { summaryBook(from: $0, libraryId: libraryId, series: series) },
                 nextCursor: try SiloPageInfo.continuation(of: response.page)
             )
         } catch SiloCursorError.invalid {
@@ -917,7 +928,7 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         }
     }
 
-    func downloadEbook(for book: Book, onProgress: (@Sendable (Double) -> Void)?) async throws -> URL {
+    private func ebookRequest(for book: Book) async throws -> (URLRequest, SiloFileVersion) {
         try await ensureAuthenticated()
         _ = try await ensureProfile()
         let detail = try await itemDetail(book.id)
@@ -926,10 +937,21 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         }
         let fileID = version.fileID
 
-        onProgress?(0)
         let request = try makeRequest(
             path: "/ebooks/\(Self.pathSegment(book.id))/files/\(Self.pathSegment(fileID))/read"
         )
+        return (request, version)
+    }
+
+    func metadataRequest(for book: Book) async throws -> (request: URLRequest, format: String) {
+        let (request, version) = try await ebookRequest(for: book)
+        return (request, ebookFormat(from: version) ?? "epub")
+    }
+
+    func downloadEbook(for book: Book, onProgress: (@Sendable (Double) -> Void)?) async throws -> URL {
+        let (request, version) = try await ebookRequest(for: book)
+        let fileID = version.fileID
+        onProgress?(0)
         let tempURL = try await downloadFile(request)
 
         let ext = ebookFormat(from: version) ?? "epub"
@@ -1967,7 +1989,7 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         }
     }
 
-    private func summaryBook(from item: SiloCatalogCard, libraryId: String) -> Book? {
+    private func summaryBook(from item: SiloCatalogCard, libraryId: String, series: SiloSeriesGroup?) -> Book? {
         let type = item.type.lowercased()
         guard type == "audiobook" || type == "ebook" else { return nil }
         let duration = item.durationSeconds ?? item.runtimeMinutes.map { Double($0) * 60 }
@@ -1975,9 +1997,12 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         return Book(
             id: item.contentID,
             title: item.title,
-            author: item.sortMetrics?.author,
+            author: item.authors?.first(where: { !$0.isEmpty }) ?? item.sortMetrics?.author,
+            authors: item.authors,
             narrator: item.sortMetrics?.narrator,
-            seriesInfo: item.sortMetrics?.seriesName.map { SeriesInfo(name: $0, sequence: nil) },
+            seriesInfo: (item.sortMetrics?.seriesName ?? series?.name).map {
+                SeriesInfo(name: $0, sequence: $0 == series?.name ? series?.sequence(for: item.contentID) : nil)
+            },
             duration: duration.flatMap { $0 > 0 ? $0 : nil },
             coverURL: coverURL(from: item.posterURL),
             mediaType: type == "audiobook" ? .audiobook : .ebook,
@@ -2003,9 +2028,9 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
         let version = primaryVersion(for: detail)
         let isAudiobook = type == "audiobook"
         let partVersions = audiobookPartVersions(for: detail)
-        let authors = detail.audiobook?.authors.map(\.name) ?? detail.ebook?.authors.map(\.name) ?? []
+        let authors = (isAudiobook ? detail.audiobook?.authors : detail.ebook?.authors)?.map(\.name) ?? []
         let narrators = detail.audiobook?.narrators.map(\.name) ?? []
-        let series = detail.audiobook?.series?.name ?? detail.ebook?.series?.name ?? detail.seriesTitle
+        let series = detail.seriesGroup?.name ?? detail.seriesTitle
         let duration: Double
         if let partVersions {
             duration = Double(partVersions.reduce(0) { $0 + ($1.duration ?? 0) })
@@ -2063,7 +2088,7 @@ final class SiloProvider: IncrementalCatalogProvider, RemoteCatalogBrowsingProvi
             author: authors.first,
             authors: authors.isEmpty ? nil : authors,
             narrator: narrators.isEmpty ? nil : narrators.joined(separator: ", "),
-            seriesInfo: series.map { SeriesInfo(name: $0, sequence: nil) },
+            seriesInfo: series.map { SeriesInfo(name: $0, sequence: detail.seriesGroup?.sequence(for: detail.contentID)) },
             duration: duration > 0 ? duration : nil,
             coverURL: coverURL(from: detail.posterURL),
             partKey: version?.fileID,
@@ -2999,9 +3024,10 @@ private struct SiloCatalogCard: Decodable {
     let addedAt: Date?
     let userState: SiloProgressState?
     let sortMetrics: SiloCatalogSortMetrics?
+    let authors: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case type, title, overview, genres
+        case type, title, overview, genres, authors
         case contentID = "content_id"
         case posterURL = "poster_url"
         case runtimeMinutes = "runtime"
@@ -3134,6 +3160,7 @@ private struct SiloItemDetail: Decodable {
     let audiobook: SiloAudiobookExtension?
     let ebook: SiloEbookExtension?
 
+    var seriesGroup: SiloSeriesGroup? { audiobook?.series ?? ebook?.series }
     var runtimeSeconds: Int? { runtimeMinutes.map { $0 * 60 } }
 
     enum CodingKeys: String, CodingKey {
@@ -3253,7 +3280,22 @@ private struct SiloPerson: Decodable {
 }
 
 private struct SiloSeriesGroup: Decodable {
+    struct Entry: Decodable {
+        let contentID: String
+        let index: Decimal?
+
+        enum CodingKeys: String, CodingKey {
+            case contentID = "content_id"
+            case index = "series_index"
+        }
+    }
+
     let name: String?
+    let entries: LossyDecodableArray<Entry>?
+
+    func sequence(for id: String) -> String? {
+        entries?.values.first { $0.contentID == id }?.index?.description
+    }
 }
 
 private struct SiloFileVersion: Decodable {

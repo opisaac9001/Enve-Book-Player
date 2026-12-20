@@ -36,7 +36,7 @@ Readium opens EPUBs. For MOBI and AZW3, Enve first tries to convert the book to 
 
 Older positions can still identify Foliate as their source. The location bridge uses that information when restoring a saved place.
 
-- SPM dependency `https://github.com/readium/swift-toolkit.git`, minimum `upToNextMajorVersion 3.11.0`, **resolved 3.11.0** (`enve.xcodeproj/.../swiftpm/Package.resolved`). Products linked: `ReadiumShared`, `ReadiumStreamer`, `ReadiumNavigator`, `ReadiumOPDS`, `ReadiumAdapterGCDWebServer`, plus Readium's `ReadiumZIPFoundation` fork.
+- [Local Readium package](../../LocalPackages/Readium/PROVENANCE.md) with Swift Toolkit 3.11.0 pinned by the Toolkit submodule. Enve links ReadiumShared, ReadiumStreamer, ReadiumNavigator, ReadiumAdapterGCDWebServer and ReadiumZIPFoundation.
 **Reader view hierarchy today:**
 
 ```

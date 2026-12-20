@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Open an ebook to see its author, description and series, even when the book hasn’t been opened before. Browse the full series from an author’s shelf and queue its available audiobooks in order.
+- Preview a book with Peek, look up characters in Story Guide, and return to a previous listening position from the player.
+- Sync reading activity and back up settings over WebDAV. Use Calibre reading positions with compatible OPDS libraries.
+- Save audiobook progress through Jellyfin’s user data endpoint. Emby keeps its existing sync method.
+- Readium now uses a pinned toolkit and a smaller archive reader. The iOS and Apple TV apps share the same EPUB extraction limits.
+
 - Build a shareable cover collage from Journal recaps. In the EPUB reader, preview a Librarian citation in place or jump to its source.
 - Upload downloaded EPUBs to Grimmory, queue series downloads, and check library health in Settings.
 - Connect multiple Book Clubs servers and open clubs from Settings. The companion server adds community and browser reading features.

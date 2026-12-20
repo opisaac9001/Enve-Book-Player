@@ -18,6 +18,8 @@ import com.enve.app.data.metadata.MetadataCandidateSource
 import com.enve.app.data.metadata.MetadataMatchCandidate
 import com.enve.app.data.metadata.MetadataSearchRepository
 import com.enve.app.data.metadata.ProviderMetadataRepository
+import com.enve.app.data.metadata.BookDetailMetadata
+import com.enve.app.data.metadata.RemoteBookMetadata
 import com.enve.app.data.repository.AggregatorRepository
 import com.enve.app.data.repository.GrimmoryAppRepository
 import com.enve.app.data.repository.LibraryCacheRepository
@@ -43,6 +45,7 @@ import com.enve.core.data.local.decodeChapters
 import com.enve.core.data.local.encodeChaptersJson
 import com.enve.core.data.local.toBook
 import com.enve.core.data.model.AppMediaType
+import com.enve.core.data.util.runSuspendCatching
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.isVisibleLibraryBook
@@ -51,6 +54,8 @@ import com.enve.core.data.model.BrowseGroup
 import com.enve.core.data.model.Chapter
 import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.model.toShallowBook
+import com.enve.engine.library.RemoteLibraryPage
+import com.enve.engine.library.RemoteLibraryRequest
 import com.enve.core.data.provider.ProviderMetadataUpdate
 import com.enve.core.data.remote.ConnectionScope
 import com.enve.core.di.ApplicationScope
@@ -82,8 +87,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private const val RELATED_PAGE_INCOMPLETE = "Couldn't load some server results. Previously loaded books are still shown."
 
 @Singleton
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -100,6 +109,8 @@ class LibraryFacadeImpl @Inject constructor(
     private val offlineDownloads: OfflineDownloadManager,
     private val comicOffline: ComicOfflineService,
     private val providerMetadata: ProviderMetadataRepository,
+    private val remoteBookMetadata: RemoteBookMetadata,
+    private val detailMetadata: BookDetailMetadata,
     private val metadataSearch: MetadataSearchRepository,
     private val matchedMetadata: MatchedBookMetadataStore,
     private val duplicateGroups: DuplicateGroupStore,
@@ -131,6 +142,43 @@ class LibraryFacadeImpl @Inject constructor(
     override val catalogLocalBooks: Flow<List<Book>> = visibleBooks(cache::catalogLocalBooks)
     override suspend fun remoteCatalogPage(request: com.enve.engine.library.RemoteLibraryRequest, cursors: Map<String, String>?) =
         remoteCatalog.page(request, cursors)
+    override suspend fun relatedCatalogPage(request: RemoteLibraryRequest, cursors: Map<String, String>?): RemoteLibraryPage {
+        val catalog = request.catalog
+        val (field, name) = when {
+            catalog.seriesNames.isNotEmpty() -> "series" to catalog.seriesNames.single()
+            catalog.authors.isNotEmpty() -> "author" to catalog.authors.single()
+            catalog.narrators.isNotEmpty() -> "narrator" to catalog.narrators.single()
+            catalog.genres.isNotEmpty() -> "genre" to catalog.genres.single()
+            else -> return RemoteLibraryPage()
+        }
+        val remote = remoteCatalog.page(request, cursors)
+        val books = remote.books.filterNot { it.libraryId in remote.failedLibraryIds }.toMutableList()
+        val next = remote.nextCursors.toMutableMap()
+        val failed = remote.failedLibraryIds.toMutableSet()
+        for (connection in connectionRegistry.connections.first()) {
+            if (!connection.enabled || connection.source != BookSource.GRIMMORY) continue
+            val key = "grimmory:" + connection.id
+            val page = if (cursors == null) 0 else cursors[key]?.toIntOrNull() ?: continue
+            val fetched = grimmory.getFacetBooks(connection.id, field, name, page, 100)
+            currentCoroutineContext().ensureActive()
+            val result = fetched.getOrNull()
+            if (result == null) {
+                failed += key
+                continue
+            }
+            books += result.items.map { it.toShallowBook(grimmory.isDownloaded(offlineDownloadKey(it.source, it.connectionId, it.id))) }
+            if (result.hasNext) next[key] = (result.page + 1).toString()
+        }
+        val incomplete = remote.offline || failed.size > remote.failedLibraryIds.size
+        return remote.copy(
+            books = visibleBooks(books),
+            nextCursors = next,
+            failedLibraryIds = failed,
+            offline = false,
+            error = remote.error ?: RELATED_PAGE_INCOMPLETE.takeIf { incomplete },
+        )
+    }
+
     override suspend fun remoteCatalogFacetValues(
         request: com.enve.engine.library.RemoteLibraryRequest,
         facet: com.enve.core.data.provider.RemoteCatalogFacet,
@@ -419,14 +467,28 @@ class LibraryFacadeImpl @Inject constructor(
             comicDownloadedIds = comicOffline.downloadedKeys.value,
         )?.takeIfVisible()?.let { matchedMetadata.applyStoredMetadata(it) }
 
-    override suspend fun bookDetail(book: Book): Book? {
+    override fun displayBookDetails(book: Book): Flow<Book> = flow {
+        detailMetadata.cached(book)?.let { emit(it.applyTo(book, detailMetadata.enabled)) }
+        val server = fetchDetail(book)
+        emit(server)
+        val filled = detailMetadata.resolve(book, server)
+        if (filled != server) emit(filled)
+    }
+
+    override suspend fun bookDetail(book: Book): Book = remoteBookMetadata.enrich(fetchDetail(book))
+
+    private suspend fun fetchDetail(book: Book): Book {
         val local = comicOffline.detectReadAloud(book)
-        val detail = remoteCatalog.detail(book) ?: aggregator.getBookDetail(book).getOrNull() ?: return local
-        return detail.copy(
+        val detail = runSuspendCatching { remoteCatalog.detail(book) }.getOrNull()
+            ?: aggregator.getBookDetail(book).getOrNull() ?: local
+        val merged = detail.copy(
+            author = detail.author?.takeIf { it.isNotBlank() } ?: local.author,
+            description = detail.description?.takeIf { it.isNotBlank() } ?: local.description,
             readAlongAvailable = detail.readAlongAvailable || local.readAlongAvailable,
             hasAudio = detail.hasAudio || local.hasAudio,
             hasEbook = detail.hasEbook || local.hasEbook,
         )
+        return merged
     }
 
     override fun bookFlow(bookId: String): Flow<Book?> = flow {

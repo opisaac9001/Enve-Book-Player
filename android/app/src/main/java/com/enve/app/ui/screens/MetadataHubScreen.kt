@@ -31,6 +31,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -122,6 +123,27 @@ fun MetadataHubScreen(
             )
 
             MetadataSummaryCard(state)
+
+            if (viewModel.canEnableLookups) {
+                val automatic by viewModel.automaticDetails.collectAsState()
+                SettingsCard(modifier = Modifier.padding(horizontal = DS.Spacing.LG.scaled(metrics))) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(DS.Spacing.LG.scaled(metrics)),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Fill missing book details", color = colors.primaryText, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "When you open a book, Enve can send its ISBN or title and author to Google Books and Open Library. Your edits stay in place.",
+                                color = colors.secondaryText,
+                                fontSize = DS.FontSize.Caption.scaled(metrics),
+                            )
+                        }
+                        Spacer(Modifier.width(DS.Spacing.SM.scaled(metrics)))
+                        Switch(checked = automatic, onCheckedChange = viewModel::setAutomaticDetails)
+                    }
+                }
+            }
 
             SettingsCard(modifier = Modifier.padding(horizontal = DS.Spacing.LG.scaled(metrics))) {
                 SettingsSectionHeader(title = "Actions")

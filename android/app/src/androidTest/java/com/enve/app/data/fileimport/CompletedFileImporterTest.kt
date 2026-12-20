@@ -76,32 +76,9 @@ class CompletedFileImporterTest {
             ByteArrayInputStream(bytes)
         }
 
-    private fun epubBytes(): ByteArray {
-        val output = ByteArrayOutputStream()
-        ZipOutputStream(output).use { zip ->
-            fun put(name: String, bytes: ByteArray) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(bytes)
-                zip.closeEntry()
-            }
-            put("mimetype", "application/epub+zip".toByteArray())
-            put(
-                "META-INF/container.xml",
-                """<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-            )
-            put(
-                "content.opf",
-                """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Imported Serial</dc:title><dc:creator>Writer</dc:creator></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="art" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/></manifest></package>""".toByteArray(),
-            )
-            put("c.xhtml", "<html/>".toByteArray())
-            put("cover.jpg", byteArrayOf(1, 2, 3))
-        }
-        return output.toByteArray()
-    }
-
     @Test
     fun epubBecomesAnOfflineLocalBookInThisProfile() = runBlocking {
-        val bytes = epubBytes()
+        val bytes = sampleEpubBytes()
 
         val book = importer().import(ImportItem.Document(source("serial.epub", bytes)))
 
@@ -110,6 +87,7 @@ class CompletedFileImporterTest {
         assertEquals(AppMediaType.EBOOK, book.mediaType)
         assertEquals("Imported Serial", book.title)
         assertEquals("Writer", book.author)
+        assertEquals("A sample story.", book.description)
         assertEquals("EPUB", book.primaryFileType)
         assertTrue(book.isDownloaded)
         assertTrue(ebooks.isDownloaded(book.id))
@@ -226,7 +204,7 @@ class CompletedFileImporterTest {
 
     @Test
     fun webStoryFilesImportWithoutReusingTheirTemporaryPath() = runBlocking {
-        val file = File(root, "story.epub").apply { writeBytes(epubBytes()) }
+        val file = File(root, "story.epub").apply { writeBytes(sampleEpubBytes()) }
 
         val first = importer().importFile(file)
         val second = importer().importFile(file)
@@ -287,4 +265,27 @@ class CompletedFileImporterTest {
             assertTrue(expected.message.orEmpty().contains("story.html"))
         }
     }
+}
+
+internal fun sampleEpubBytes(): ByteArray {
+    val output = ByteArrayOutputStream()
+    ZipOutputStream(output).use { zip ->
+        fun put(name: String, bytes: ByteArray) {
+            zip.putNextEntry(ZipEntry(name))
+            zip.write(bytes)
+            zip.closeEntry()
+        }
+        put("mimetype", "application/epub+zip".toByteArray())
+        put(
+            "META-INF/container.xml",
+            """<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
+        )
+        put(
+            "content.opf",
+            """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Imported Serial</dc:title><dc:creator>Writer</dc:creator><dc:description>A sample story.</dc:description></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="art" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/></manifest></package>""".toByteArray(),
+        )
+        put("c.xhtml", "<html/>".toByteArray())
+        put("cover.jpg", byteArrayOf(1, 2, 3))
+    }
+    return output.toByteArray()
 }

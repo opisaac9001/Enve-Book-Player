@@ -49,6 +49,7 @@ struct RemoteCatalogRequest: Equatable, Sendable {
     var narrators: Set<String> = []
     var seriesNames: Set<String> = []
     var status: RemoteCatalogStatus = .all
+    var groupBySeries = false
 
     func matchesAdvancedFilters(_ book: Book) -> Bool {
         for (facet, selected) in [(RemoteCatalogFacet.author, authors), (.narrator, narrators), (.series, seriesNames)] {

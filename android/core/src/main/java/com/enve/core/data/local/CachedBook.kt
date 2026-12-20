@@ -708,7 +708,10 @@ interface BookCacheDao {
         SELECT * FROM book_cache
         WHERE inProgress = 1 AND isFinished = 0 AND hideFromContinue = 0
           AND source = :source AND connectionId = :connectionId
-          AND opdsProgressionUrl IS NOT NULL AND TRIM(opdsProgressionUrl) != ''
+          AND (
+              (opdsProgressionUrl IS NOT NULL AND TRIM(opdsProgressionUrl) != '')
+              OR (:includeCalibre AND UPPER(primaryFileType) = 'EPUB' AND opdsAcquisitionUrl LIKE '%/get/epub/%')
+          )
         ORDER BY lastReadTime DESC, addedOn DESC
         LIMIT :limit
     """)
@@ -716,6 +719,7 @@ interface BookCacheDao {
         source: String,
         connectionId: String,
         limit: Int,
+        includeCalibre: Boolean = false,
     ): List<CachedBook>
 
     @Query("""

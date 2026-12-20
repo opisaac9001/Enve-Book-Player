@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="speaker_cast_button_cd">Cast audio</string>
+    <string name="speaker_cast_open_chooser_action">Choose playback speaker</string>
+    <string name="speaker_cast_state_this_device">Playing on this device</string>
+    <string name="speaker_cast_state_connected">Connected to %1$s</string>
+    <string name="speaker_cast_state_connecting">Connecting to %1$s</string>
+    <string name="speaker_cast_state_google_connected">Connected to Google Cast</string>
+    <string name="speaker_cast_sheet_title">Play audio on</string>
+    <string name="speaker_cast_refresh_cd">Scan for speakers</string>
+    <string name="speaker_cast_scanning">Scanning for speakers</string>
+    <string name="speaker_cast_dismiss_error_cd">Dismiss error</string>
+    <string name="speaker_cast_this_device">This device</string>
+    <string name="speaker_cast_playing_here">Playing here</string>
+    <string name="speaker_cast_disconnect_and_play_here">Disconnect speaker and play here</string>
+    <string name="speaker_cast_cancel_and_play_here">Stop connecting and play here</string>
+    <string name="speaker_cast_disconnect_google_first">Disconnect Google Cast first</string>
+    <string name="speaker_cast_google_title">Google Cast</string>
+    <string name="speaker_cast_google_subtitle">Chromecast and Google Cast devices</string>
+    <string name="speaker_cast_google_connected_subtitle">Connected · Manage or disconnect</string>
+    <string name="speaker_cast_require_this_device">Switch to This device first</string>
+    <string name="speaker_cast_google_blocks_speakers">Disconnect Google Cast in the Google Cast menu before connecting a Sonos or DLNA speaker.</string>
+    <string name="speaker_cast_busy_notice">Switch to This device before using Google Cast or switching speakers.</string>
+    <string name="speaker_cast_section_sonos">Sonos rooms</string>
+    <string name="speaker_cast_section_dlna">DLNA speakers</string>
+    <string name="speaker_cast_section_speakers">Sonos &amp; DLNA speakers</string>
+    <string name="speaker_cast_type_sonos">Sonos</string>
+    <string name="speaker_cast_type_dlna">DLNA</string>
+    <string name="speaker_cast_connected_sonos">Connected · Sonos</string>
+    <string name="speaker_cast_connected_dlna">Connected · DLNA</string>
+    <string name="speaker_cast_connecting_to">Connecting to %1$s…</string>
+    <string name="speaker_cast_disconnect">Disconnect</string>
+    <string name="speaker_cast_cancel">Cancel</string>
+    <string name="speaker_cast_volume_label">Volume</string>
+    <string name="speaker_cast_volume_percent">%1$d%%</string>
+    <string name="speaker_cast_volume_slider_cd">%1$s volume</string>
+    <string name="speaker_cast_volume_decrease_cd">Decrease speaker volume</string>
+    <string name="speaker_cast_volume_increase_cd">Increase speaker volume</string>
+    <string name="speaker_cast_scanning_network">Searching your network for speakers…</string>
+    <string name="speaker_cast_empty_title">No Sonos or DLNA speakers found</string>
+    <string name="speaker_cast_empty_hint">Make sure your speakers are on and connected to the same Wi-Fi network.</string>
+    <string name="speaker_cast_scan_again">Scan again</string>
+</resources>

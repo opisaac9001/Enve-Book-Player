@@ -44,6 +44,7 @@ import com.enve.silo.dto.SiloPlaybackStopRequest
 import com.enve.silo.dto.SiloProgressStateDto
 import com.enve.silo.dto.SiloProgressSyncItem
 import com.enve.silo.dto.SiloProgressSyncRequest
+import com.enve.silo.dto.SiloSeriesGroupDto
 import kotlinx.coroutines.CancellationException
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import retrofit2.Response
@@ -130,6 +131,39 @@ internal fun Response<SiloPlaybackMutationDto>.sampleOutcome(sequence: Long, las
 
 data class SiloAudioDownload(val tracks: List<AudioTrack>, val headers: Map<String, String>)
 
+internal fun SiloItemDetailDto.seriesGroups(): List<SiloSeriesGroupDto> = listOfNotNull(audiobook?.series, ebook?.series)
+
+internal class SiloSeriesNumbers(private val maxSeries: Int = 256) {
+    private val series = object : LinkedHashMap<Pair<String, String>, MutableMap<String, String>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, MutableMap<String, String>>) =
+            size > maxSeries
+    }
+
+    @Synchronized
+    fun record(connectionKey: String, detail: SiloItemDetailDto) {
+        if (connectionKey.isBlank()) return
+        detail.seriesGroups().forEach { group ->
+            val name = group.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+            if (group.entries.isEmpty()) return@forEach
+            val numbers = series.getOrPut(connectionKey to name) { HashMap() }
+            for (entry in group.entries) {
+                if (entry.contentId.isBlank()) continue
+                val number = entry.seriesNumber
+                if (number == null) numbers.remove(entry.contentId) else numbers[entry.contentId] = number
+            }
+        }
+    }
+
+    @Synchronized
+    fun number(connectionKey: String, seriesName: String?, contentId: String): String? {
+        val name = seriesName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return series[connectionKey to name]?.get(contentId)
+    }
+
+    @Synchronized
+    fun clear() = series.clear()
+}
+
 @Singleton
 class SiloRepository @Inject constructor(
     private val api: SiloApi,
@@ -139,6 +173,7 @@ class SiloRepository @Inject constructor(
     private val catalogCursors: SiloCatalogCursors,
 ) {
     private val detailCache = ConcurrentHashMap<String, SiloItemDetailDto>()
+    private val seriesNumbers = SiloSeriesNumbers()
     private val playbackSessions = ConcurrentHashMap<String, List<SiloPartSession>>()
     private val pausedBooks = ConcurrentHashMap.newKeySet<String>()
 
@@ -599,6 +634,7 @@ class SiloRepository @Inject constructor(
 
     fun invalidateCaches() {
         detailCache.clear()
+        seriesNumbers.clear()
         playbackSessions.clear()
         catalogCursors.clear()
         installations.clear()
@@ -608,7 +644,9 @@ class SiloRepository @Inject constructor(
 
     suspend fun fetchRemoteCatalogPage(libraryId: String, request: RemoteCatalogRequest, cursor: String?, limit: Int): RemoteCatalogPage {
         val page = api.remoteCatalogPage(ensureProfile(), libraryId, request, cursor, limit)
-        return RemoteCatalogPage(page.items.mapNotNull { bookFromCatalogItem(it, libraryId) }, page.page?.nextCursor, page.startsOver)
+        val series = request.seriesNames.singleOrNull()
+        val books = page.items.mapNotNull { bookFromCatalogItem(it, libraryId, series) }
+        return RemoteCatalogPage(books, page.page?.nextCursor, page.startsOver)
     }
 
     suspend fun fetchRemoteCatalogFacetValues(
@@ -622,16 +660,17 @@ class SiloRepository @Inject constructor(
     suspend fun fetchRemoteCatalogFilterOptions(libraryId: String, mediaType: AppMediaType?, search: String): RemoteCatalogFilterOptions =
         api.remoteCatalogFilterOptions(ensureProfile(), libraryId, mediaType, search)
 
-    private fun bookFromCatalogItem(item: SiloCatalogItemDto, libraryId: String): Book? {
+    private fun bookFromCatalogItem(item: SiloCatalogItemDto, libraryId: String, requestedSeries: String? = null): Book? {
         val audio = item.type.equals("audiobook", true)
         if (!audio && !item.type.equals("ebook", true)) return null
         require(item.title.isNotBlank()) { "Silo returned an incomplete catalog card" }
         val duration = (item.durationSeconds ?: item.runtime?.times(60.0) ?: 0.0).roundToLong().coerceAtLeast(0)
         val progress = item.sortMetrics?.progressRatio?.coerceIn(0f, 1f) ?: 0f
+        val seriesName = item.sortMetrics?.seriesName?.takeIf { it.isNotBlank() } ?: requestedSeries
         return Book(
             id = item.contentId,
             title = item.title,
-            author = item.sortMetrics?.author,
+            author = item.authors.orEmpty().filter { it.isNotBlank() }.joinToString(", ").ifBlank { item.sortMetrics?.author },
             narrator = item.sortMetrics?.narrator,
             description = item.overview,
             coverUrl = coverUrl(item.posterUrl),
@@ -641,7 +680,8 @@ class SiloRepository @Inject constructor(
             source = BookSource.SILO,
             mediaType = if (audio) AppMediaType.AUDIOBOOK else AppMediaType.EBOOK,
             readStatus = if (item.userState?.played == true) ReadStatus.COMPLETED else ReadStatus.UNREAD,
-            seriesName = item.sortMetrics?.seriesName,
+            seriesName = seriesName,
+            seriesNumber = seriesNumbers.number(connectionKey(), seriesName, item.contentId),
             language = item.originalLanguage,
             categories = item.genres,
             libraryId = libraryId,
@@ -655,12 +695,14 @@ class SiloRepository @Inject constructor(
     }
 
     private suspend fun itemDetail(id: String, forceRefresh: Boolean = false): SiloItemDetailDto {
-        val cacheKey = "${connectionKey()}:$id"
+        val connection = connectionKey()
+        val cacheKey = "$connection:$id"
         if (!forceRefresh) {
             detailCache[cacheKey]?.let { return it }
         }
         val detail = api.itemDetail(ensureProfile(), id).siloBody("Silo item detail failed")
         detailCache[cacheKey] = detail
+        seriesNumbers.record(connection, detail)
         return detail
     }
 
@@ -691,9 +733,14 @@ class SiloRepository @Inject constructor(
         if (!isAudiobook && !type.equals("ebook", ignoreCase = true)) return null
         val version = primaryVersion(this)
         val partVersions = audiobookPartVersions(this)
-        val authors = audiobook?.authors?.map { it.name } ?: ebook?.authors?.map { it.name } ?: emptyList()
+        val authors = (if (isAudiobook) audiobook?.authors else ebook?.authors).orEmpty().map { it.name }
         val narrators = audiobook?.narrators?.map { it.name }.orEmpty()
-        val series = audiobook?.series?.name ?: ebook?.series?.name ?: seriesTitle
+        val series = (if (isAudiobook) audiobook?.series else ebook?.series)?.name ?: seriesTitle
+        val seriesNumber = seriesGroups()
+            .firstOrNull { it.name == series }
+            ?.entries
+            ?.firstOrNull { it.contentId == contentId }
+            ?.seriesNumber
         val durationSec = if (partVersions != null) {
             partVersions.sumOf { (it.duration ?: 0).toLong() }.coerceAtLeast(0L)
         } else {
@@ -752,6 +799,7 @@ class SiloRepository @Inject constructor(
             mediaType = if (isAudiobook) AppMediaType.AUDIOBOOK else AppMediaType.EBOOK,
             readStatus = if (userProgress?.played == true) ReadStatus.COMPLETED else ReadStatus.UNREAD,
             seriesName = series,
+            seriesNumber = seriesNumber,
             publisher = audiobook?.publisher ?: ebook?.publisher,
             publishedDate = year?.toString(),
             categories = genres.orEmpty(),

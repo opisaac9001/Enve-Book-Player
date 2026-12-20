@@ -189,6 +189,7 @@ final class ReaderProgressController {
 
     private var isRetired = false
     private let profileSession: ProfileSession
+    private(set) var isPeeking: Bool
 
     init(
         book: Book,
@@ -200,6 +201,7 @@ final class ReaderProgressController {
         profileSession: ProfileSession = .owner
     ) {
         self.profileSession = profileSession
+        isPeeking = PeekModeStore(defaults: profileSession.defaults).isPeeking(book)
         self.book = book
         self.providerResolver = providerResolver
         self.libraryCache = libraryCache
@@ -231,13 +233,28 @@ final class ReaderProgressController {
         set { host?.progressCurrentProgress = newValue }
     }
 
+    func trackFromHere() {
+        guard isPeeking, !isRetired else { return }
+        PeekModeStore(defaults: profileSession.defaults).track(book)
+        isPeeking = false
+        hasResolvedInitialHydration = true
+        noteUserNavigation(afterRenderedMove: true)
+        armBridgeWriteIfUserInteractionPending()
+        saveProgress()
+    }
+
     func beginHydration() {
+        guard !isPeeking else { return }
         hasResolvedInitialHydration = false
         hydratedResetAt = nil
         hydrateTask = Task { await hydrateServerPositionIfNeeded() }
     }
 
     func beginRestorationWhenReady() {
+        if isPeeking {
+            completeInitialHydration()
+            return
+        }
         if !book.isStorytellerReadAloud, !book.hasEPUB3MediaOverlay,
             let fileURL = host?.progressPublicationFileURL,
             fileURL.isFileURL, FileManager.default.fileExists(atPath: fileURL.path) {
@@ -708,6 +725,7 @@ final class ReaderProgressController {
     }
 
     func startAutoSaveTimer() {
+        guard !isPeeking else { return }
         stopAutoSaveTimer()
         autoSaveTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -784,6 +802,7 @@ final class ReaderProgressController {
     }
 
     func saveProgress() {
+        guard !isPeeking else { return }
         guard hasResolvedInitialHydration else { return }
         if readAloud.isActive {
             readAloud.syncPositionNow()
@@ -891,6 +910,7 @@ final class ReaderProgressController {
 
         guard !isRetired else { return }
         serverSyncTask?.cancel()
+        if book.source == .webdav { profileSession.webDAVActivity.changed(book.stableId) }
         let capturedProgression = progression
         let capturedLocator = locatorJSON
         let capturedBook = book
@@ -959,6 +979,7 @@ final class ReaderProgressController {
     }
 
     func flushProgressToServer(reason: String = "close") {
+        guard !isPeeking else { return }
         guard !isRetired else { return }
         guard hasResolvedInitialHydration else { return }
 
@@ -1095,6 +1116,7 @@ final class ReaderProgressController {
     }
 
     func commitReadAloudPosition(_ commit: ReaderReadAloudPositionCommit) {
+        guard !isPeeking else { return }
         includeRenderedPositionIfUnmoved()
         hasReaderActivitySinceOpen = true
         lastReadAloudPosition = commit
@@ -1221,7 +1243,7 @@ final class ReaderProgressController {
         isRetired = true
         stopAutoSaveTimer()
         saveProgress()
-        if let current = libraryCache.bookInMemory(uniqueId: book.uniqueId) {
+        if !isPeeking, let current = libraryCache.bookInMemory(uniqueId: book.uniqueId) {
             await bookStore.upsertBooks([current])
         }
         let jobs = [locatorEnrichmentTask, progressSaveTask, hydrationApplyTask, readiumBridgeRestoreTask, serverSyncTask]

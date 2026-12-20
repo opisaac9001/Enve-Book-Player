@@ -56,6 +56,13 @@ final class PlaybackEngine {
         profileSession.playback.player.currentChapter
     }
 
+    func audioPeek(for book: Book) -> AudioPeek? {
+        guard !profileSession.isRetired, book.mediaType == .audiobook, !book.hasEPUB3MediaOverlay,
+              let track = profileSession.playback.manager.localPlaybackLayout(for: book)?.first,
+              let url = URL(string: track.contentUrl), url.isFileURL else { return nil }
+        return AudioPeek(url: url, playback: playbackController)
+    }
+
     func play(_ book: Book, from startPosition: TimeInterval? = nil, presentPlayer: Bool = true) {
         if let startPosition {
             guard book.mediaType != .ebook, !book.hasEPUB3MediaOverlay else { return }

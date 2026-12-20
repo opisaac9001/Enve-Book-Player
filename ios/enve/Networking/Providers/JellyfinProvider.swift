@@ -426,7 +426,7 @@ class JellyfinProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Aud
     func reportPlayback(_ event: ServerPlaybackEvent, book: Book, sessionId: String, position: TimeInterval) async {
         await sendPlaystate(event, itemId: book.id, sessionId: sessionId, position: position)
         if event != .started {
-            await savePosition(itemId: book.id, position: position)
+            try? await savePosition(itemId: book.id, position: position, retryCount: 0)
         }
     }
 
@@ -450,23 +450,29 @@ class JellyfinProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Aud
         guard let spans = childSpans[bookId], spans.count > 1,
             let span = spans.last(where: { position >= $0.start }) ?? spans.first
         else { return }
-        await savePosition(itemId: span.id, position: min(max(0, position - span.start), span.duration))
+        try? await savePosition(itemId: span.id, position: min(max(0, position - span.start), span.duration), retryCount: 0)
     }
 
-    // Playstate reports apply the server's resume rules (e.g. positions in an audiobook's first minutes reset to 0), so restore Enve's position.
-    private func savePosition(itemId: String, position: TimeInterval) async {
-        guard let userId = connection.userId,
-            let url = URL(string: "\(normalizeServerURL(connection.url))/Users/\(userId)/Items/\(itemId)/UserData")
-        else { return }
+    // Session reports can round early positions down to zero. Save the exact offset afterward.
+    private func savePosition(itemId: String, position: TimeInterval, played: Bool? = nil, retryCount: Int = 3) async throws {
+        guard let userId = connection.userId, connection.token != nil else { throw ProviderError.unauthorized }
+        let base = normalizeServerURL(connection.url)
+        guard var url = URL(string: "\(base)/UserItems/\(itemId)/UserData") else { throw ProviderError.invalidURL }
+        url.append(queryItems: [URLQueryItem(name: "userId", value: userId)])
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         addAuthHeaders(&request)
-        request.httpBody = try? JSONSerialization.data(withJSONObject: [
+        var body: [String: Any] = [
             "PlaybackPositionTicks": Int64(max(0, position) * 10_000_000),
             "LastPlayedDate": ISO8601DateFormatter().string(from: Date()),
-        ])
-        _ = try? await session.data(for: request)
+        ]
+        if let played { body["Played"] = played }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (_, response) = try await performDataTask(for: request, retryCount: retryCount)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw ProviderError.invalidResponse
+        }
     }
 
     private func sendPlaystate(_ event: ServerPlaybackEvent?, itemId: String, sessionId: String, position: TimeInterval) async {
@@ -480,7 +486,7 @@ class JellyfinProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Aud
             )
         else { return }
         addAuthHeaders(&request)
-        _ = try? await session.data(for: request)
+        _ = try? await performDataTask(for: request, retryCount: 0)
     }
 
     func updatePlaybackProgress(
@@ -493,26 +499,8 @@ class JellyfinProvider: IncrementalCatalogProvider, PlaybackSessionProvider, Aud
         if let sessionId {
             await sendPlaystate(nil, itemId: book.id, sessionId: sessionId, position: currentTime)
         }
-        guard let userId = connection.userId, connection.token != nil else { throw ProviderError.unauthorized }
-        let base = normalizeServerURL(connection.url)
-        guard let url = URL(string: "\(base)/Users/\(userId)/Items/\(book.id)/UserData") else {
-            throw ProviderError.invalidURL
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        addAuthHeaders(&request)
-        var body: [String: Any] = [
-            "PlaybackPositionTicks": Int64(max(0, currentTime) * 10_000_000),
-            "LastPlayedDate": ISO8601DateFormatter().string(from: Date()),
-        ]
-        // Only finishing or resetting changes the played flag, so a played mark set elsewhere isn't cleared mid-listen.
-        if isFinished || currentTime <= 1 { body["Played"] = isFinished }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (_, response) = try await performDataTask(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw ProviderError.invalidResponse
-        }
+        let played = isFinished || currentTime <= 1 ? isFinished : nil
+        try await savePosition(itemId: book.id, position: currentTime, played: played)
         await saveChildPosition(bookId: book.id, position: currentTime)
     }
 

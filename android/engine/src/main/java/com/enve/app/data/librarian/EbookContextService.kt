@@ -240,17 +240,6 @@ class EbookContextService @Inject constructor(
         }
     }
 
-    private suspend fun readPlainText(publication: Publication, link: Link): String {
-        val resource = publication.get(link) ?: return ""
-        return try {
-            val bytes = resource.read().getOrElse { return "" }
-            val html = bytes.decodeString().getOrElse { return "" }
-            readableBodyText(html)
-        } finally {
-            resource.close()
-        }
-    }
-
     private fun titleFor(link: Link, tocLinks: List<Link>, fallbackIndex: Int): String {
         val href = normalizedHref(link.url().toString())
         val tocTitle = tocLinks.firstOrNull { toc ->
@@ -267,9 +256,6 @@ class EbookContextService @Inject constructor(
             .ifBlank { "Section ${fallbackIndex + 1}" }
     }
 
-    private fun flattenLinks(links: List<Link>): List<Link> =
-        links.flatMap { listOf(it) + flattenLinks(it.children) }
-
     private fun normalizedHref(value: String): String =
         value.substringBefore("#")
 
@@ -281,6 +267,20 @@ class EbookContextService @Inject constructor(
             .joinToString("") { "%02x".format(it) }
     }
 }
+
+internal suspend fun readPlainText(publication: Publication, link: Link): String {
+    val resource = publication.get(link) ?: return ""
+    return try {
+        val bytes = resource.read().getOrElse { return "" }
+        val html = bytes.decodeString().getOrElse { return "" }
+        readableBodyText(html)
+    } finally {
+        resource.close()
+    }
+}
+
+internal fun flattenLinks(links: List<Link>): List<Link> =
+    links.flatMap { listOf(it) + flattenLinks(it.children) }
 
 internal fun readableBodyText(html: String): String {
     val body = Jsoup.parse(html).body()

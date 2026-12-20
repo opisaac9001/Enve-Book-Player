@@ -120,6 +120,8 @@ data class LibrarySyncOutcome(
 interface LibraryFacade {
     val catalogLocalBooks: Flow<List<Book>> get() = allBooks
     suspend fun remoteCatalogPage(request: RemoteLibraryRequest, cursors: Map<String, String>? = null): RemoteLibraryPage = RemoteLibraryPage()
+    suspend fun relatedCatalogPage(request: RemoteLibraryRequest, cursors: Map<String, String>?): RemoteLibraryPage =
+        remoteCatalogPage(request, cursors)
     suspend fun remoteCatalogFacetValues(
         request: RemoteLibraryRequest,
         facet: com.enve.core.data.provider.RemoteCatalogFacet,
@@ -178,6 +180,9 @@ interface LibraryFacade {
     suspend fun book(bookId: String): Book?
 
     suspend fun bookDetail(book: Book): Book?
+    fun displayBookDetails(book: Book): Flow<Book> = kotlinx.coroutines.flow.flow {
+        bookDetail(book)?.let { emit(it) }
+    }
 
     fun bookFlow(bookId: String): Flow<Book?>
 

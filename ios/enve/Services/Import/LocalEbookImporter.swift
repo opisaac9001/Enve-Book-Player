@@ -499,16 +499,7 @@ final class LocalEbookImporter: @unchecked Sendable {
         return collapsed.isEmpty || collapsed == "." || collapsed == ".." ? "ebook.epub" : collapsed
     }
 
-    func extractChapters(from fileURL: URL) async throws -> [LocalChapter] {
-        try ImportLimits.validateImportedMediaFile(fileURL)
-        try Task.checkCancellation()
-        let chapterSourceURL: URL
-        if EbookFormat.mobiExtensions.contains(fileURL.pathExtension.lowercased()) {
-            chapterSourceURL = try await convertMobiToEpub(fileURL)
-        } else {
-            chapterSourceURL = fileURL
-        }
-
+    private static func openPublication(at fileURL: URL) async throws -> Publication {
         let httpClient = DefaultHTTPClient()
         let assetRetriever = AssetRetriever(httpClient: httpClient)
         let publicationOpener = PublicationOpener(
@@ -519,7 +510,7 @@ final class LocalEbookImporter: @unchecked Sendable {
             )
         )
 
-        guard let readiumURL = FileURL(url: chapterSourceURL) else {
+        guard let readiumURL = FileURL(url: fileURL) else {
             throw EbookImportError.assetRetrievalFailed
         }
 
@@ -532,7 +523,26 @@ final class LocalEbookImporter: @unchecked Sendable {
         guard let publication = try? openResult.get() else {
             throw EbookImportError.publicationOpenFailed
         }
+        return publication
+    }
 
+    static func embeddedDetails(at url: URL) async throws -> (authors: [String], description: String?) {
+        try ImportLimits.validateImportedMediaFile(url)
+        let publication = try await openPublication(at: url)
+        return (publication.metadata.authors.map(\.name), publication.metadata.description)
+    }
+
+    func extractChapters(from fileURL: URL) async throws -> [LocalChapter] {
+        try ImportLimits.validateImportedMediaFile(fileURL)
+        try Task.checkCancellation()
+        let chapterSourceURL: URL
+        if EbookFormat.mobiExtensions.contains(fileURL.pathExtension.lowercased()) {
+            chapterSourceURL = try await convertMobiToEpub(fileURL)
+        } else {
+            chapterSourceURL = fileURL
+        }
+
+        let publication = try await Self.openPublication(at: chapterSourceURL)
         let tocLinks = (try? await publication.tableOfContents().get()) ?? []
         let flattenedTOC = flattenLinks(tocLinks)
         let sourceLinks = flattenedTOC.isEmpty ? publication.readingOrder : flattenedTOC
@@ -582,30 +592,7 @@ final class LocalEbookImporter: @unchecked Sendable {
             throw EbookImportError.unsupportedFormat
         }
 
-        let httpClient = DefaultHTTPClient()
-        let assetRetriever = AssetRetriever(httpClient: httpClient)
-        let publicationOpener = PublicationOpener(
-            parser: DefaultPublicationParser(
-                httpClient: httpClient,
-                assetRetriever: assetRetriever,
-                pdfFactory: DefaultPDFDocumentFactory()
-            )
-        )
-
-        guard let readiumURL = FileURL(url: fileURL) else {
-            throw EbookImportError.assetRetrievalFailed
-        }
-
-        let assetResult = await assetRetriever.retrieve(url: readiumURL)
-        guard let asset = try? assetResult.get() else {
-            throw EbookImportError.assetRetrievalFailed
-        }
-
-        let openResult = await publicationOpener.open(asset: asset, allowUserInteraction: false)
-        guard let publication = try? openResult.get() else {
-            throw EbookImportError.publicationOpenFailed
-        }
-
+        let publication = try await Self.openPublication(at: fileURL)
         let smilResources = publication.resources.filterByMediaType(.smil)
         let archiveFeatures = format == .epub
             ? await EPUB3SMILParser.detectFeatures(epubFileURL: fileURL)

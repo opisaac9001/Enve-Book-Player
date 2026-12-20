@@ -27,6 +27,7 @@ final class UserProgressStore {
     private let playbackState: @MainActor () -> any PlaybackControlling
     private var operations: [UUID: Task<Void, Never>] = [:]
     private var isRetiring = false
+    private let onWebDAVChange: (String) -> Void
 
     private var legacyPendingSyncProgress: [String: UserMediaProgress] = [:]
     private var userProgressSaveTask: Task<Void, Never>?
@@ -49,7 +50,8 @@ final class UserProgressStore {
         smartCollections: SmartCollectionStore = .shared,
         annotationSync: AnnotationSyncService = .shared,
         syncCoordinator: @escaping @MainActor () -> SyncCoordinator = { .shared },
-        playbackState: @escaping @MainActor () -> any PlaybackControlling = { ActivePlayback.controller }
+        playbackState: @escaping @MainActor () -> any PlaybackControlling = { ActivePlayback.controller },
+        onWebDAVChange: @escaping (String) -> Void = { _ in }
     ) {
         self.library = library
         self.session = session
@@ -62,6 +64,7 @@ final class UserProgressStore {
         self.annotationSync = annotationSync
         self.syncCoordinator = syncCoordinator
         self.playbackState = playbackState
+        self.onWebDAVChange = onWebDAVChange
         self.progressFileURL = progressFileURL ?? Self.defaultProgressFileURL()
 
         if defaults.object(forKey: Self.syncEnabledKey) == nil {
@@ -234,6 +237,9 @@ final class UserProgressStore {
 
         persist()
 
+        if let book = updatedSnapshot ?? session.currentBook, book.uniqueId == progress.uniqueId, book.source == .webdav {
+            onWebDAVChange(book.stableId)
+        }
         let capturedProgress = progress
         let capturedPreserveEbookPosition = preserveEbookPosition
         let store = bookStore

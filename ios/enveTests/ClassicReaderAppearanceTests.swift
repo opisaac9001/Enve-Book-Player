@@ -6,6 +6,19 @@ import Testing
 @testable import enve
 
 struct ClassicReaderAppearanceTests {
+    @Test func pagedColumnsSurviveScrollingAndRelaunch() throws {
+        var appearance = try JSONDecoder().decode(ClassicReaderAppearance.self, from: Data("{}".utf8))
+        #expect(appearance.columnMode == .auto)
+        for mode in ReaderColumnOption.allCases {
+            appearance.columnMode = mode
+            appearance.scrollEnabled = true
+            #expect(appearance.readiumPreferences.columnCount == nil)
+            var restored = try JSONDecoder().decode(ClassicReaderAppearance.self, from: JSONEncoder().encode(appearance))
+            restored.scrollEnabled = false
+            #expect(restored.readiumPreferences.columnCount == mode.readiumValue)
+        }
+    }
+
     @Test func hyphenationDefaultsAndRoundTrips() throws {
         let legacy = try JSONDecoder().decode(ClassicReaderAppearance.self, from: Data("{}".utf8))
         #expect(legacy.hyphenation)

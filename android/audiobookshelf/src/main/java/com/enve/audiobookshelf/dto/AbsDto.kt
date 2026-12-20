@@ -55,6 +55,7 @@ data class AbsMediaDto(
 
     val chapters: List<AbsChapter>? = null,
     val episodes: List<AbsPodcastEpisodeDto>? = null,
+    val tags: List<String>? = null,
 )
 
 @Serializable
@@ -111,6 +112,7 @@ data class AbsMetadataDto(
     val genres: List<String>? = null,
     val feedUrl: String? = null,
     val narratorName: String? = null,
+    val narrators: List<String>? = null,
     val seriesName: String? = null,
     val description: String? = null,
 )
@@ -339,6 +341,29 @@ data class AbsMeResponse(
     val id: String? = null,
     val bookmarks: List<AbsBookmarkDto> = emptyList(),
     val mediaProgress: List<AbsMediaProgressDto> = emptyList(),
+)
+
+@Serializable
+data class AbsItemListeningSessionsResponse(
+    val sessions: List<AbsListeningSessionDto> = emptyList(),
+)
+
+@Serializable
+data class AbsListeningSessionDto(
+    val id: String? = null,
+    val libraryItemId: String? = null,
+    val episodeId: String? = null,
+    val startTime: Double = 0.0,
+    val currentTime: Double = 0.0,
+    val startedAt: Long? = null,
+    val updatedAt: Long? = null,
+    val deviceInfo: AbsListeningSessionDeviceDto? = null,
+)
+
+@Serializable
+data class AbsListeningSessionDeviceDto(
+    val deviceName: String? = null,
+    val clientName: String? = null,
 )
 
 @Serializable

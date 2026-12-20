@@ -6,6 +6,7 @@ import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.toCachedBook
 import com.enve.core.data.util.runSuspendCatching
 import com.enve.core.reader.MediaOverlayTimeline
+import com.enve.app.data.fileimport.EpubPackageReader
 import com.enve.app.data.repository.AggregatorRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.enve.core.di.ApplicationScope
@@ -79,7 +80,15 @@ class ComicOfflineService @Inject constructor(
                 }
             }
         }
-        detected
+        if (file.extension.equals("epub", true) || file.extension.equals("kepub", true)) {
+            val author = detected.author?.takeIf { it.isNotBlank() } ?: manifest.author
+            val description = detected.description?.takeIf { it.isNotBlank() } ?: manifest.description
+            val embedded = if (author.isNullOrBlank() || description.isNullOrBlank()) EpubPackageReader.read(file) else null
+            detected.copy(
+                author = author?.takeIf { it.isNotBlank() } ?: embedded?.author,
+                description = description?.takeIf { it.isNotBlank() } ?: embedded?.description,
+            )
+        } else detected
     }
 
     private suspend fun registerRecoveredDownloads() {

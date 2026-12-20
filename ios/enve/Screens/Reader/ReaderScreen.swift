@@ -68,6 +68,7 @@ struct ReaderScreen: View {
     @State private var wikipediaRequest: ReaderWikipediaRequest?
     @State private var progressConflict: EbookSyncConflict?
     @State private var linkedAudiobook: Book?
+    @State private var storyGuide: LibrarianReadingContext?
     @State private var librarianConversation: LibrarianChatModel?
     @State private var pendingLibrarianPassage: ReaderLibrarianPassage?
     @State private var librarianPassage: ReaderLibrarianPassage?
@@ -110,8 +111,9 @@ struct ReaderScreen: View {
         }
     }
     private let controlSettings = ReaderControlsPreferenceStore.shared
-    @State private var nextSeriesIssue: Book?
-    @State private var dismissedNextSeriesPrompt = false
+    @State private var seriesContinuation: SeriesContinuation?
+    private enum SeriesPromptMode { case automatic, requested, dismissed }
+    @State private var seriesPromptMode = SeriesPromptMode.automatic
     @State private var restReminder = ReaderRestReminder()
     @State private var restPromptShowsSettingsHint = false
     @State private var showingRestReminderSettings = false
@@ -439,12 +441,11 @@ struct ReaderScreen: View {
             }
         }
         .overlay(alignment: nextSeriesPromptAlignment) {
-            if let nextSeriesIssue, showsNextSeriesPrompt {
-                ReaderNextSeriesPrompt(book: nextSeriesIssue, title: nextSeriesPromptTitle, tint: ambient) {
-                    dismissNextSeriesPrompt()
-                } onReadNext: {
-                    openNextIssue(nextSeriesIssue)
-                }
+            if let seriesContinuation, showsNextSeriesPrompt {
+                ReaderSeriesContinuationCard(
+                    plan: seriesContinuation, isComic: isComicBook(book), tint: ambient,
+                    onDismiss: dismissNextSeriesPrompt, onOpen: openNextIssue
+                )
                 .padding(.horizontal, 18)
                 .padding(nextSeriesPromptPaddingEdge, 30)
                 .transition(.move(edge: nextSeriesPromptTransitionEdge).combined(with: .opacity))
@@ -540,6 +541,16 @@ struct ReaderScreen: View {
             .preferredColorScheme(model.preferredColorScheme)
             .enveEnvironment()
         }
+        .sheet(item: $storyGuide) { context in
+            StoryGuideSheet(context: context, chapters: model.tocEntries) { locator in
+                model.navigateTo(locator: locator)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(model.preferredColorScheme)
+            .hearthPresentationBackground()
+            .enveEnvironment()
+        }
         .fullScreenCover(item: $librarianConversation, onDismiss: showPendingLibrarianPassage) { conversation in
             LibrarianChatScreen(book: book, readerConversation: conversation) { citation in
                 pendingLibrarianPassage = ReaderLibrarianPassage(citation: citation, conversation: conversation)
@@ -630,8 +641,15 @@ struct ReaderScreen: View {
             ReaderPracticeBook(appearance: model.effectiveAppearance)
                 .enveEnvironment(session: profileSession)
         }
-        .sheet(isPresented: $showingClosingPage, onDismiss: { celebratesFinish = false }) {
-            ReaderClosingPage(book: book, defaults: profileSession.defaults, celebratesFinish: celebratesFinish)
+        .sheet(isPresented: $showingClosingPage, onDismiss: {
+            if showsClosingContinuation, seriesContinuation != nil { seriesPromptMode = .dismissed }
+            celebratesFinish = false
+        }) {
+            ReaderClosingPage(
+                book: book, defaults: profileSession.defaults, celebratesFinish: celebratesFinish,
+                continuation: showsClosingContinuation ? seriesContinuation : nil,
+                onDismissContinuation: dismissNextSeriesPrompt, onOpen: openNextIssue
+            )
                 .enveEnvironment(session: profileSession)
         }
         .sheet(isPresented: $showingPDFReflow) {
@@ -757,7 +775,7 @@ struct ReaderScreen: View {
     }
 
     private func handleReadingProgress(_ previous: Double?, _ current: Double?) {
-        guard let current else { return }
+        guard !model.isPeeking, let current else { return }
         let distance = current - (previous ?? current)
         let turned = lastReadingJump == model.readingJump && distance > 0 &&
             distance <= max(0.02, 2.1 / Double(max(10, model.totalPages))) &&
@@ -775,7 +793,6 @@ struct ReaderScreen: View {
         guard !showingClosingPage, !reachedGoal, !book.isComic, isReaderAtEnd,
               moments.shouldPresent(for: book, deliberateFinish: finished) else { return }
         chapterGoal = nil
-        dismissedNextSeriesPrompt = true
         celebratesFinish = true
         showingClosingPage = true
     }
@@ -794,6 +811,12 @@ struct ReaderScreen: View {
             guard let goal = chapterGoal, let prior, let next, prior == goal, next > goal else { return }
             chapterGoal = nil
             if next == goal + 1 { reachedGoal = true }
+        }
+        .task(id: shouldResolveSeries) {
+            guard shouldResolveSeries, seriesContinuation == nil else { return }
+            let plan = await SeriesContinuationSource.plan(for: book, engine: engine, session: profileSession)
+            guard !Task.isCancelled, !profileSession.isRetired else { return }
+            seriesContinuation = plan
         }
         .onChange(of: isReaderAtEnd) { _, atEnd in
             if atEnd && chapterGoal != nil {
@@ -1224,11 +1247,29 @@ struct ReaderScreen: View {
 
     private var topVeil: some View {
         ZStack(alignment: .top) {
-            Overline(book.title)
+            Group {
+                if model.isPeeking {
+                    ReaderCloseControl { dismiss in
+                        Menu {
+                            Button("Track from here") {
+                                model.trackFromHere()
+                                startTrackingSession()
+                            }
+                            Button("Discard and close") { dismiss() }
+                        } label: {
+                            Label("Peek", systemImage: "eye")
+                                .font(.hearthUI(15))
+                                .foregroundStyle(hearth.text)
+                        }
+                    }
+                } else {
+                    Overline(book.title)
+                }
+            }
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(book.title)
+                .accessibilityLabel(model.isPeeking ? "Peek" : book.title)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 13)
                 .background {
@@ -1408,9 +1449,13 @@ struct ReaderScreen: View {
             } else {
                 readerPositionControls
             }
-            if let nextSeriesIssue, isComicAtEnd {
-                QuietButton(title: "Open next issue", systemImage: "arrow.forward.circle") {
-                    openNextIssue(nextSeriesIssue)
+            if let plan = seriesContinuation, isComicAtEnd, !model.isPeeking, !showsNextSeriesPrompt {
+                QuietButton(title: "Next issue", systemImage: "arrow.forward.circle") {
+                    if let next = plan.next, !plan.requiresConfirmation, plan.missing.isEmpty, plan.unavailable.isEmpty {
+                        openNextIssue(next.book)
+                    } else {
+                        seriesPromptMode = .requested
+                    }
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -1959,11 +2004,22 @@ struct ReaderScreen: View {
         comicPageTotal > 0 && max(comicCurrentPageIndex, model.lastVisibleComicPageIndex) >= comicPageTotal - 1
     }
 
+    private var shouldResolveSeries: Bool {
+        guard !model.isPeeking, model.appearance.showNextSeriesPrompt || isComicBook(book) else { return false }
+        return isReaderAtEnd || (model.currentProgress ?? book.canonicalEbookProgress) >= ReaderCompletionTracker.finalStretch
+    }
+
+    private var showsClosingContinuation: Bool {
+        guard !model.isPeeking, isReaderAtEnd else { return false }
+        switch seriesPromptMode {
+        case .automatic: return model.appearance.showNextSeriesPrompt && completionTracker.reachedEndDeliberately
+        case .requested: return true
+        case .dismissed: return false
+        }
+    }
+
     private var showsNextSeriesPrompt: Bool {
-        model.appearance.showNextSeriesPrompt
-            && isReaderAtEnd
-            && nextSeriesIssue != nil
-            && !dismissedNextSeriesPrompt && !showingClosingPage
+        showsClosingContinuation && seriesContinuation != nil && !showingClosingPage && !reachedGoal
     }
 
     private var nextSeriesPromptAlignment: Alignment {
@@ -2013,10 +2069,6 @@ struct ReaderScreen: View {
                 await model.pageForward()
             }
         }
-    }
-
-    private var nextSeriesPromptTitle: String {
-        isComicBook(book) ? "Read the next issue?" : "Read the next book?"
     }
 
     private static func minutesText(_ minutes: Int) -> String {
@@ -2207,6 +2259,19 @@ struct ReaderScreen: View {
                     }
                 },
                 onWikipedia: { withLiveSelection { handleWikipedia(currentEPUBSelection(fallback: selection)) } },
+                onStoryGuide: showsLibrarian && selection.librarianName != nil ? {
+                    withLiveSelection {
+                        let current = currentEPUBSelection(fallback: selection)
+                        guard current.librarianName != nil else { return }
+                        Task {
+                            storyGuide = await model.librarianReadingContext(selection: current)
+                            dismissPendingSelection()
+                            if storyGuide == nil {
+                                librarianMessage = "Select a name or term on the current page and try again."
+                            }
+                        }
+                    }
+                } : nil,
                 onLibrarian: showsLibrarian && selection.librarianName != nil ? {
                     withLiveSelection {
                         let current = currentEPUBSelection(fallback: selection)
@@ -2604,7 +2669,6 @@ struct ReaderScreen: View {
 
     private func beginSession() {
         model.updateSystemColorScheme(colorScheme)
-        profileSession.lastOpened.record(book)
         model.tapHandler = { handleTap($0, viewSize: $1) }
         model.doubleTapHandler = { [weak model] point in
             model?.handleReaderDoubleTap(at: point)
@@ -2616,6 +2680,21 @@ struct ReaderScreen: View {
         NotificationCenter.default.post(name: .ebookReaderPresented, object: nil)
         BookStoreChangeNotifier.beginQuietPeriod()
         model.startIfNeeded()
+        restReminder.start(minutes: restReminderInterval)
+        guard !model.isPeeking else { return }
+        startTrackingSession()
+        Task {
+            await profileSession.sync.pullOnOpen(
+                book: book,
+                domain: .ebook,
+                excludingProvider: book.source == .storyteller
+            )
+            progressConflict = profileSession.ebookConflicts.find(stableId: book.stableId)
+        }
+    }
+
+    private func startTrackingSession() {
+        profileSession.lastOpened.record(book)
         model.sessionStartProgress = model.currentProgress ?? book.canonicalEbookProgress
         Task {
             await profileSession.readingStats.startSession(
@@ -2625,21 +2704,10 @@ struct ReaderScreen: View {
             )
         }
         Task { if profileSession.isOwner { await HardcoverSyncService.shared.syncBookStarted(book: book) } }
-        Task {
-
-            await profileSession.sync.pullOnOpen(
-                book: book,
-                domain: .ebook,
-                excludingProvider: book.source == .storyteller
-            )
-            progressConflict = profileSession.ebookConflicts.find(stableId: book.stableId)
-        }
         model.startAutoSaveTimer()
         Task {
             linkedAudiobook = await profileSession.ebookLinker.linkedAudiobookAsync(for: book)
         }
-        Task { nextSeriesIssue = await findNextSeriesIssue() }
-        restReminder.start(minutes: restReminderInterval)
     }
 
     private func endSession() {
@@ -2656,7 +2724,7 @@ struct ReaderScreen: View {
         listenFromHereTask?.cancel()
         let preservesListeningPosition = model.endLinkedReadAlong()
         NotificationCenter.default.post(name: .ebookReaderDismissed, object: nil)
-        if !preservesListeningPosition { readerSyncAudiobookOnDismissIfNeeded() }
+        if !model.isPeeking && !preservesListeningPosition { readerSyncAudiobookOnDismissIfNeeded() }
         let wasReadAloud = model.isReadAloudMode && model.overlayPlayer != nil
         if wasReadAloud {
             model.flushProgressToServer(reason: "close")
@@ -2669,6 +2737,7 @@ struct ReaderScreen: View {
         model.flushPendingAppearanceUpdate()
         model.stopAutoSaveTimer()
         model.endServerPageStreamingSession()
+        guard !model.isPeeking else { return }
         model.saveReadingSpeedRecord()
 
         let progress = model.currentProgress ?? 0
@@ -2754,46 +2823,15 @@ struct ReaderScreen: View {
         playback.seek(to: seekTime)
     }
 
-    private func findNextSeriesIssue() async -> Book? {
-        if let sequence = engine.readerOpen.readingSequence,
-            let index = sequence.firstIndex(of: book.uniqueId) {
-            for id in sequence.dropFirst(index + 1) {
-                if let next = await engine.library.book(uniqueId: id) { return next }
-            }
-            return nil
-        }
-        guard book.mediaType == .ebook, let series = book.series else { return nil }
-        if book.isComic, let aggregate = await engine.library.seriesAggregate(for: book) {
-            var offset = 0
-            var foundCurrent = false
-            while !Task.isCancelled {
-                let page = await engine.library.seriesBooksPage(for: aggregate, mediaScope: ["ebook"], offset: offset, limit: 200)
-                for issue in page {
-                    if foundCurrent { return issue }
-                    if issue.uniqueId == book.uniqueId { foundCurrent = true }
-                }
-                if page.count < 200 { return nil }
-                offset += page.count
-            }
-            return nil
-        }
-        let siblings = DetailSeriesOrder.sorted(await profileSession.appState.bookStore.books(inSeries: series))
-            .filter { $0.mediaType == .ebook && (!isComicBook(book) || isComicBook($0)) }
-        guard let currentIndex = siblings.firstIndex(where: { $0.stableId == book.stableId }) else {
-            return nil
-        }
-        return siblings.dropFirst(currentIndex + 1).first
-    }
-
     private func openNextIssue(_ issue: Book) {
         model.saveProgress()
-        dismissedNextSeriesPrompt = true
+        seriesPromptMode = .dismissed
         PlatformHaptics.selection()
         engine.playback.openEbook(issue, readingSequence: engine.readerOpen.readingSequence)
     }
 
     private func dismissNextSeriesPrompt() {
-        dismissedNextSeriesPrompt = true
+        seriesPromptMode = .dismissed
         PlatformHaptics.impact(.light)
     }
 
@@ -2912,62 +2950,6 @@ private struct ReaderToast: View {
                 fill: hearth.bgElevated,
                 stroke: hearth.hairline,
                 tint: hearth.bgElevated,
-                shadow: true
-            )
-        }
-    }
-}
-
-private struct ReaderNextSeriesPrompt: View {
-    let book: Book
-    let title: String
-    let tint: SwiftUI.Color
-    let onDismiss: () -> Void
-    let onReadNext: () -> Void
-
-    @Environment(\.hearth) private var hearth
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.hearthUI(18, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 28, height: 28)
-                VStack(alignment: .leading, spacing: 4) {
-                    Overline("Finished")
-                    Text(title)
-                        .font(.hearthDisplay(20, weight: .semibold))
-                        .foregroundStyle(hearth.text)
-                    Text(book.title)
-                        .font(.hearthUI(13, weight: .medium))
-                        .foregroundStyle(hearth.textSecondary)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 8)
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.hearthUI(12, weight: .semibold))
-                        .foregroundStyle(hearth.textSecondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableStyle())
-                .accessibilityLabel("Dismiss next issue")
-            }
-
-            HStack(spacing: 10) {
-                EmberButton(title: "Read next", systemImage: "arrow.forward.circle.fill", tint: tint, action: onReadNext)
-                QuietButton(title: "Not now", systemImage: "clock", action: onDismiss)
-            }
-        }
-        .padding(18)
-        .background {
-            HearthChromeBackground(
-                shape: .rounded(Hearth.radiusCard),
-                fill: hearth.bgElevated.opacity(hearth.isInk ? 0.94 : 0.98),
-                stroke: hearth.hairline,
-                tint: tint,
                 shadow: true
             )
         }

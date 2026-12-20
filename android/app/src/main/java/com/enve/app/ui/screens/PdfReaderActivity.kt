@@ -37,7 +37,7 @@ import com.enve.core.reader.PdfReadingLayout
 import com.enve.core.reader.PdfSpread
 import com.enve.engine.prefs.ReadNextPosition
 import com.enve.engine.theme.HearthPaletteStyle
-import com.enve.app.data.reader.nextBookInSeries
+import com.enve.app.ui.screens.reader.rememberSeriesContinuation
 import com.enve.app.data.offline.offlineDownloadKey
 import com.enve.app.ui.screens.reader.HearthPdfChrome
 import com.enve.app.ui.screens.reader.PdfBookNotes
@@ -110,7 +110,6 @@ internal data class PdfReaderUiState(
     val nextBitmap: Bitmap? = null,
     val meanLuminance: Float = 1f,
     val tool: PdfTool? = null,
-    val nextInSeries: Book? = null,
     val reflow: PdfReflowUiState = PdfReflowUiState(),
     val notes: PdfBookNotes = PdfBookNotes(),
     val documentRightToLeft: Boolean = false,
@@ -301,10 +300,6 @@ class PdfReaderActivity : ComponentActivity() {
             flat = savedInstanceState?.getBoolean(STATE_FLAT) == true,
             returnPage = savedInstanceState?.takeIf { it.containsKey(STATE_RETURN_PAGE) }?.getInt(STATE_RETURN_PAGE),
         )
-        lifecycleScope.launch {
-            val nextInSeries = bookCacheDao.nextBookInSeries(bookId, bookConnectionId)
-            uiState = uiState.copy(nextInSeries = nextInSeries)
-        }
         lifecycleScope.launch { pageTurnStore.style.collect { pageTurnStyle = it } }
         lifecycleScope.launch { hearthPreferences.reduceMotion.collect { reduceMotion = it } }
 
@@ -338,7 +333,10 @@ class PdfReaderActivity : ComponentActivity() {
                     pageTurnStyle = pageTurnStyle,
                     onPageTurnStyleChange = ::savePageTurnStyle,
                     onPageViewportChanged = { pageViewport = it.toAndroidRect() },
-                    readNextEnabled = readNextEnabled,
+                    continuation = rememberSeriesContinuation(
+                        profileBinding.runtime.component, bookId, bookConnectionId,
+                        readNextEnabled && uiState.pageCount > 0 && uiState.currentPage >= uiState.pageCount - 2,
+                    ),
                     readNextPosition = readNextPosition,
                     onReadNext = openNext,
                     restReminder = restReminder,

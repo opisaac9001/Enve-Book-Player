@@ -87,11 +87,11 @@ class ComicSeriesNavigationTest {
         assertNext("a-vol1", "conn-a", from = "a-2", connectionId = "conn-a")
         assertNext("a-vol2", "conn-a", from = "a-vol1", connectionId = "conn-a")
         assertNext("a-special", "conn-a", from = "a-vol2", connectionId = "conn-a")
-        assertNull(dao.nextBookInSeries("a-special", "conn-a"))
+        assertNull(dao.seriesContinuation("a-special", "conn-a"))
         assertNext("b-2", "conn-a", from = "b-1", connectionId = "conn-a")
-        assertNull(dao.nextBookInSeries("b-2", "conn-a"))
+        assertNull(dao.seriesContinuation("b-2", "conn-a"))
         assertNext("b-conn-9", "conn-b", from = "a-2", connectionId = "conn-b")
-        assertNull(dao.nextBookInSeries("a-1", "conn-c"))
+        assertNull(dao.seriesContinuation("a-1", "conn-c"))
     }
 
     @Test
@@ -112,7 +112,7 @@ class ComicSeriesNavigationTest {
     }
 
     private suspend fun assertNext(expectedId: String, expectedConnection: String, from: String, connectionId: String) {
-        val next = dao.nextBookInSeries(from, connectionId)
+        val next = dao.seriesContinuation(from, connectionId)?.next
         assertEquals(expectedId, next?.id)
         assertEquals(expectedConnection, next?.connectionId)
     }

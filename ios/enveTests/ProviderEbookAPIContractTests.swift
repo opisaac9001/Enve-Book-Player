@@ -8,7 +8,6 @@ struct ProviderEbookAPIContractTests {
         let opds: any ProviderConnectionHandling = OPDSProvider(connection: connection(type: .opds))
         #expect(opds is any EbookDownloadProvider)
         #expect(opds is any PlaybackSessionProvider)
-        // Only publications advertising an OPDS Progression service support progress sync.
         #expect(opds is any EbookProgressProvider)
         #expect(opds is any AudiobookProgressProvider)
         #expect(opds.capabilities.contains(.ebookProgressPush))
@@ -40,7 +39,9 @@ struct ProviderEbookAPIContractTests {
         let webDAV: any ProviderConnectionHandling = WebDAVProvider(connection: connection(type: .webdav))
         #expect(webDAV is any PlaybackSessionProvider)
         #expect(webDAV is any EbookDownloadProvider)
-        #expect(!(webDAV is any AudiobookProgressPulling))
+        #expect(webDAV is any AudiobookProgressPulling)
+        #expect(!webDAV.capabilities.contains(.audiobookProgressPull))
+        #expect(!webDAV.capabilities.contains(.audiobookProgressRefreshOnResume))
         #expect(!(webDAV is any AudiobookProgressPushing))
         #expect(!(webDAV is any EbookProgressPulling))
         #expect(!(webDAV is any EbookProgressPushing))
@@ -51,6 +52,31 @@ struct ProviderEbookAPIContractTests {
         #expect(booklore is any EbookProgressProvider)
         #expect(booklore is any EbookDownloadProvider)
         #expect(booklore is any PersonalRatingProvider)
+    }
+
+    @Test @MainActor func webDAVAudioResumeRequiresAnActiveOptedInProfile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "WebDAVResume.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let storage = ProfileStorageLocations(
+            profileID: FamilyProfile.ownerID, documentsDirectory: root.appendingPathComponent("Documents"),
+            applicationSupportDirectory: root.appendingPathComponent("Support"), cachesDirectory: root.appendingPathComponent("Caches")
+        )
+        let session = try ProfileSession(
+            profile: FamilyProfile(id: FamilyProfile.ownerID, name: "Test Owner", role: .adult),
+            storage: storage, defaults: defaults
+        )
+        let provider = WebDAVProvider(connection: connection(type: .webdav), profileSession: session)
+        #expect(!provider.capabilities.contains(.audiobookProgressRefreshOnResume))
+        defaults.set(true, forKey: "enve.webdav.activity.v1")
+        #expect(provider.capabilities.contains(.audiobookProgressPull))
+        #expect(provider.capabilities.contains(.audiobookProgressRefreshOnResume))
+        defaults.set(false, forKey: "enve.webdav.activity.v1")
+        #expect(!provider.capabilities.contains(.audiobookProgressPull))
     }
 
     @Test func audiobookshelfClassifiesEbookOnlyBookLibraryItemsAsEbooks() {

@@ -248,6 +248,7 @@ class CompletedFileImporter(
             id = id,
             title = epub?.title ?: ImportableFormats.stem(file.name),
             author = epub?.author,
+            description = epub?.description,
             coverUrl = cover.takeIf { epub?.coverWritten == true }?.let { Uri.fromFile(it).toString() },
             readAlongAvailable = epub?.readAlongAvailable == true,
             source = BookSource.LOCAL,

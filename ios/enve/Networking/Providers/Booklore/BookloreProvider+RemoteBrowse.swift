@@ -74,6 +74,20 @@ extension BookloreProvider {
         )
     }
 
+    func relatedBooksPage(libraryId: String, facet: RemoteCatalogFacet, name: String, cursor: String?) async throws -> RemoteCatalogPage {
+        let page = cursor.flatMap(Int.init) ?? 0
+        let data = try await fetchBrowsePageData(
+            facets: ["library:\(libraryId)", "\(facet.rawValue):\(name)"],
+            sort: facet == .series ? "seriesNumber" : "title", page: page, size: catalogPageSize
+        )
+        let response = try decodeLibraryPage(data, libraryId: libraryId)
+        let context = catalogMapperContext(libraryId: libraryId)
+        return RemoteCatalogPage(
+            books: response.content.map { BookloreCatalogMapper.book(from: $0, context: context) },
+            nextCursor: response.hasNext ? String(response.page + 1) : nil
+        )
+    }
+
     func remoteSearchBooks(libraryId: String, query: String, limit: Int) async throws -> [Book] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, limit > 0 else { return [] }

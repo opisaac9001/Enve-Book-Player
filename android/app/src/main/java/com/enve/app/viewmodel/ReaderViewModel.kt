@@ -11,6 +11,7 @@ import com.enve.core.reader.highlightColorHex
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.enve.app.data.librarian.StoryGuide
 import com.enve.app.playback.AutoMediaBrowserHelper
 import com.enve.app.playback.PlaybackState
 import com.enve.app.readium.MediaOverlayEngine
@@ -72,7 +73,6 @@ import com.enve.app.data.reader.ReaderTheme
 import com.enve.app.data.history.HistorySessionStore
 import com.enve.app.data.reader.EpubBridgeCheckpointStore
 import com.enve.app.data.reader.ReaderCheckpointLease
-import com.enve.app.data.reader.nextBookInSeries
 import com.enve.app.data.sync.RemoteProgressWriteKey
 import com.enve.app.data.sync.RemoteRewindTracker
 import com.enve.core.data.model.Book
@@ -371,6 +371,8 @@ class ReaderViewModel @Inject constructor(
     private val readiumLayoutInProgress get() = readiumLayouts.isNotEmpty()
     private var textSelectionActive = false
     private var publication: Publication? = null
+    private val _peeking = MutableStateFlow(false)
+    val peeking = _peeking.asStateFlow()
     private var bookId: String = ""
     private var bookTitle: String = ""
     private var bookAuthor: String? = null
@@ -566,6 +568,11 @@ class ReaderViewModel @Inject constructor(
         seekToPassage(result.locator)
     }
 
+    suspend fun storyGuide(selection: Locator): StoryGuide? {
+        val book = publication ?: return null
+        return StoryGuide.lookup(book, selection)
+    }
+
     fun seekToPassage(locator: Locator) {
         readingSpeedTracker.pause()
         rememberPlace(locator.locations.totalProgression)
@@ -613,11 +620,13 @@ class ReaderViewModel @Inject constructor(
         connectionId: String? = null,
         title: String = "",
         author: String? = null,
+        peek: Boolean = false,
     ) {
         bookTitle = title
         bookAuthor = author
         if (this.bookId == bookId) return
         this.bookId = bookId
+        _peeking.value = peek
         this.bookSource = source
         this.bookConnectionId = connectionId
         recentPlaces.attach(bookKey)
@@ -648,21 +657,17 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch {
             ttsPlayback.state.map { it.spoken }.distinctUntilChanged().collect(::applySpeechHighlight)
         }
-        val startedAt = readingSession.start()
+        val startedAt = if (peek) null else readingSession.start()
         viewModelScope.launch {
-            val initialProgress = cachedReaderProgress()?.progress ?: currentReadingProgress().toFloat()
-            readingSession.recordStartProgress(startedAt, initialProgress)
+            if (startedAt != null) {
+                val initialProgress = cachedReaderProgress()?.progress ?: currentReadingProgress().toFloat()
+                readingSession.recordStartProgress(startedAt, initialProgress)
+            }
             loadPreferences()
             loadAnnotations()
             loadLayoutPresets()
-            resolveNextInSeries()
             _state.update { it.copy(isReady = true) }
         }
-    }
-
-    private suspend fun resolveNextInSeries() {
-        val next = db?.bookCacheDao()?.nextBookInSeries(bookId, bookConnectionId)
-        _state.update { it.copy(nextInSeries = next) }
     }
 
     suspend fun getEbookDownloadUrl(readaloud: Boolean = false): String {
@@ -701,6 +706,7 @@ class ReaderViewModel @Inject constructor(
             publicationSha256 = publicationSha256,
         )
         val lease = epubBridgeCheckpoints.beginSession(
+            readOnly = peeking.value,
             bookKey = bookKey,
             publicationSha256 = publicationSha256,
             providerFileId = resource.providerFileId,
@@ -1003,11 +1009,11 @@ class ReaderViewModel @Inject constructor(
         readAloudTimelinePrepared = false
         val engine = buildMediaOverlayEngine(pub, epubFile, checkpointToken)
         mediaOverlayEngine = engine
-        val supportsReadAlong = engine.detectsSmil()
+        val supportsReadAlong = !peeking.value && engine.detectsSmil()
         stopLiveReadAlong()
         liveReadAlongBooks = null
         _state.update { it.copy(liveReadAlongAvailable = false) }
-        if (!supportsReadAlong && epubFile != null) {
+        if (!peeking.value && !supportsReadAlong && epubFile != null) {
             viewModelScope.launch {
                 val key = Book(id = bookId, title = bookTitle, source = bookSource,
                     mediaType = com.enve.core.data.model.AppMediaType.EBOOK, connectionId = bookConnectionId).uniqueKey
@@ -3044,7 +3050,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     private fun submitReadAloudCheckpoint(token: ReadAloudCheckpointToken, locator: Locator) {
-        if (token != readAloudCheckpointToken) return
+        if (peeking.value || token != readAloudCheckpointToken) return
         val engine = mediaOverlayEngine ?: return
         val progress = (locator.locations.totalProgression ?: currentReadingProgress()).toFloat().coerceIn(0f, 1f)
         latestReadAloudLocator = locator
@@ -3498,7 +3504,7 @@ class ReaderViewModel @Inject constructor(
         leaving: Locator? = navigator?.currentLocator?.value,
         offerUndo: Boolean = true,
     ) {
-        if (!openRestoreSettled) return
+        if (peeking.value || !openRestoreSettled) return
         recentPlaces.remember(
             leaving = leaving,
             progression = leaving?.locations?.totalProgression ?: currentReadingProgress(),
@@ -4166,6 +4172,7 @@ class ReaderViewModel @Inject constructor(
     private val progressPushWindow = ProgressPushWindow(PROGRESS_PUSH_DEBOUNCE_MS, PROGRESS_PUSH_MAX_WAIT_MS)
 
     private fun scheduleProgressPush(push: suspend () -> Unit) {
+        if (peeking.value) return
         val waitMs = progressPushWindow.delayMs(android.os.SystemClock.elapsedRealtime())
         syncJob?.cancel()
         syncJob = viewModelScope.launch {
@@ -4185,6 +4192,42 @@ class ReaderViewModel @Inject constructor(
     private fun scheduleReadiumCheckpointSync(nav: EpubNavigatorFragment) =
         scheduleProgressPush { persistCurrentReadiumCheckpoint(nav) }
 
+    fun trackFromHere(onTrack: suspend () -> Unit) {
+        if (!peeking.value) return
+        val nav = navigator ?: return
+        viewModelScope.launch {
+            progressPushMutex.withLock {
+                if (!peeking.value || progressPushesHeld || nav !== navigator) return@withLock
+                val lease = epubCheckpointLease
+                val locator = nav.currentLocator.value
+                val capture = if (lease == null) null else captureReadiumCheckpoint(nav, locator)
+                if (lease != null && capture == null) {
+                    postTransientMessage("Wait for this page to load before tracking.")
+                    return@withLock
+                }
+                onTrack()
+                if (lease != null) {
+                    epubCheckpointLease = epubBridgeCheckpoints.beginSession(
+                        lease.bookKey, lease.publicationSha256, lease.providerFileId, ReaderEngineKind.READIUM,
+                        grimmoryBookPrefix = if (bookSource == BookSource.GRIMMORY) {
+                            ReaderCheckpointIdentity.bookPrefix(bookSource, bookConnectionId, bookId)
+                        } else null,
+                    )
+                    latestEpubCheckpoint = epubCheckpointLease?.checkpoint
+                }
+                _peeking.value = false
+                val started = readingSession.start()
+                readingSession.recordStartProgress(started, currentReadingProgress().toFloat())
+                if (capture == null) {
+                    pushProgress(locator, fromPeek = true)
+                } else {
+                    readiumRestoreConfirmed = true
+                    persistReadiumCheckpoint(capture.locator, capture.checkpoint, heldReadingPosition.generation, fromPeek = true)
+                }
+            }
+        }
+    }
+
     suspend fun checkpointForProfileSwitch() {
         progressPushesHeld = true
         cancelScheduledProgressPush()
@@ -4196,6 +4239,7 @@ class ReaderViewModel @Inject constructor(
         stopTts()
         pauseReadingSession()
         if (preferencesLoaded) persistPreferences(_state.value.prefs)
+        if (peeking.value || bookId.isBlank()) return
         if (_state.value.readAlongActive) {
             submitCurrentReadAloudCheckpoint()
             readAloudCheckpoints.flush(bookId, bookSource, bookConnectionId)
@@ -4227,6 +4271,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun flushProgress() {
+        if (peeking.value || bookId.isBlank()) return
         setReadiumScrollActive(false)
         val finalCapture = readiumScrollEndCaptureJob?.takeIf {
             !_state.value.readAlongActive
@@ -4275,7 +4320,9 @@ class ReaderViewModel @Inject constructor(
         locator: Locator,
         checkpoint: EpubBridgeCheckpoint,
         generation: Long,
+        fromPeek: Boolean = false,
     ) {
+        if (peeking.value) return
         val lease = epubCheckpointLease ?: return
         var candidate = checkpoint.copy(revision = latestEpubCheckpoint?.revision ?: checkpoint.revision)
         val file = publicationFile
@@ -4295,6 +4342,7 @@ class ReaderViewModel @Inject constructor(
         pushProgress(
             locator = locator,
             locatorJsonOverride = EpubBridgeCheckpointCodec.encode(committed),
+            fromPeek = fromPeek,
         )
     }
 
@@ -4327,7 +4375,7 @@ class ReaderViewModel @Inject constructor(
     private suspend fun pushCanonicalProgress(checkpoint: EpubBridgeCheckpoint): Result<Unit> {
         val pct = checkpoint.totalProgression?.toFloat()?.coerceIn(0f, 1f)
             ?: return Result.failure(IllegalArgumentException("Missing reading progress"))
-        if (progressPushesHeld) return Result.success(Unit)
+        if (peeking.value || progressPushesHeld) return Result.success(Unit)
         val encoded = EpubBridgeCheckpointCodec.encode(checkpoint)
         val book = Book(
             id = bookId,
@@ -4396,7 +4444,9 @@ class ReaderViewModel @Inject constructor(
         locator: Locator,
         locatorJsonOverride: String? = null,
         readAlongActive: Boolean = _state.value.readAlongActive,
+        fromPeek: Boolean = false,
     ) {
+        if (peeking.value) return
         val effectiveLocator = if (readAlongActive) latestReadAloudLocator ?: return else locator
         val pct = if (readAlongActive) {
             effectiveLocator.locations.totalProgression?.toFloat() ?: return
@@ -4406,9 +4456,9 @@ class ReaderViewModel @Inject constructor(
         val json = locatorJsonOverride ?: if (readAlongActive) latestReadAloudLocatorJson
             else effectiveLocator.toJSONOrNull()?.let(::readerLocatorJson)
         val tracksUnleasedPosition = !readAlongActive && epubCheckpointLease == null
-        if (tracksUnleasedPosition && unleasedReadiumPosition.isUnchanged(json)) return
+        if (!fromPeek && tracksUnleasedPosition && unleasedReadiumPosition.isUnchanged(json)) return
 
-        val isLikelyInitialEmit = pct < 0.005f && lastPushedPct < 0f &&
+        val isLikelyInitialEmit = !fromPeek && pct < 0.005f && lastPushedPct < 0f &&
             epubCheckpointLease == null && !readiumUserInteractionPending
         if (readAlongActive) {
             readAloudCheckpoints.flush(bookId, bookSource, bookConnectionId)
@@ -4434,7 +4484,7 @@ class ReaderViewModel @Inject constructor(
                 EpubBridgeCheckpointCodec.foliateCfi(json) != null ||
                 (bookSource == BookSource.ENVE_LIBRARY && readiumAnchor(json) != null)
             )
-        if (progressPushesHeld || (pct < 0.005f && !hasBookOrbitPosition)) return
+        if (progressPushesHeld || (!fromPeek && pct < 0.005f && !hasBookOrbitPosition)) return
         val previousLocator = EpubBridgeCheckpointCodec.decode(lastPushedLocatorJson)?.nativeReadiumLocatorJson ?: lastPushedLocatorJson
         val exactPositionMoved = if (bookSource.usesLibraryApi) {
             EpubBridgeCheckpointCodec.narration(json) != EpubBridgeCheckpointCodec.narration(lastPushedLocatorJson) ||
@@ -4499,6 +4549,7 @@ class ReaderViewModel @Inject constructor(
         if (ttsPubToClose != null && ttsPubToClose !== pubToClose) {
             applicationScope.launch(Dispatchers.IO) { ttsPubToClose.close() }
         }
+        if (peeking.value) return
         readingSession.close(
             book = readingSessionBook().copy(
                 epubLocator = latestReadAloudLocatorJson ?: latestEpubCheckpoint?.let(EpubBridgeCheckpointCodec::encode),

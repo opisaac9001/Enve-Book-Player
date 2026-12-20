@@ -17,6 +17,7 @@ import com.enve.core.data.provider.RemoteCatalogFacet
 import com.enve.core.data.util.FINISHED_PROGRESS_THRESHOLD
 import com.enve.hearth.hasPlayableAudio
 import com.enve.hearth.includesLibraryBook
+import com.enve.engine.library.LibraryEditionLink
 import com.enve.engine.library.LibraryFacade
 import com.enve.engine.library.RemoteLibraryFilterOptions
 import com.enve.engine.library.RemoteLibraryRequest
@@ -222,6 +223,9 @@ class HearthLibraryViewModel @Inject constructor(
 
     private val catalogBooks: StateFlow<List<Book>> =
         library.catalogLocalBooks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val editionLinks: StateFlow<List<LibraryEditionLink>> =
+        library.editionLinks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val savedBooks: StateFlow<Map<SavedBookList, List<Book>>> =
@@ -1497,10 +1501,6 @@ internal fun seriesPlaybackOrder(books: List<Book>): List<Book> = books.sortedWi
         .thenBy { seriesOrdinal(it.seriesNumber) ?: Double.MAX_VALUE }
         .thenBy { it.title.lowercase() },
 )
-
-private fun seriesOrdinal(raw: String?): Double? =
-    raw?.trim()?.toDoubleOrNull()
-        ?: raw?.let { Regex("""\d+(?:\.\d+)?""").find(it)?.value?.toDoubleOrNull() }
 
 internal fun List<Book>.excludingLibraries(excludedLibraryIds: Set<String>): List<Book> =
     if (excludedLibraryIds.isEmpty()) this else filter { book ->

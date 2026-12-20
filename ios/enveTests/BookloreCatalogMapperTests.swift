@@ -440,6 +440,43 @@ struct BookloreCatalogMapperTests {
         #expect(fractional.addedAt == isoDate("2026-03-21T03:13:41.500Z"))
     }
 
+    @Test func epubInfoFillsOnlyMissingDetailsAndKeepsTheReadingPosition() throws {
+        let json = """
+        {"containerPath":"OPS/book.opf","manifest":[{"href":"1.smil"}],
+         "metadata":{"creator":"Ada North","description":"A seaside mystery.","publisher":"File press","language":"en"}}
+        """
+        let info = try JSONDecoder().decode(BookloreProvider.GrimmoryEpubStreamInfo.self, from: Data(json.utf8))
+        var book = Book(id: "42", title: "The Coast", author: "Unknown Author", source: .booklore,
+                        mediaType: .ebook, epubLocator: "chapter-7", ebookProgress: 0.55, description: "<p></p>",
+                        providerId: providerId, libraryId: "3")
+        book.publisher = "Library press"
+        info.apply(to: &book)
+        #expect(info.packagePath == "OPS/book.opf")
+        #expect(book.author == "Ada North")
+        #expect(book.description == "A seaside mystery.")
+        #expect(book.publisher == "Library press")
+        #expect(book.language == "en")
+        #expect(book.epub3Features?.hasMediaOverlay == true)
+        #expect(book.epubLocator == "chapter-7" && book.ebookProgress == 0.55)
+    }
+
+    @Test func packageMetadataSupplementsAnEmptyGrimmoryDescription() async throws {
+        let data = Data("""
+        <package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata>
+        <dc:description><![CDATA[On a cliff.]]></dc:description><dc:creator>Another name</dc:creator>
+        </metadata></package>
+        """.utf8)
+        let file = try await RemoteBookMetadata.packageDetails(data)
+        var book = Book(id: "42", title: "The Coast", author: "Library author", source: .booklore,
+                        mediaType: .ebook, providerId: providerId, libraryId: "3")
+        book.fillMissingBookDetails(from: file)
+        #expect(book.author == "Library author")
+        #expect(book.description == "On a cliff.")
+        let json = #"{"containerPath":"../book.opf"}"#
+        let info = try JSONDecoder().decode(BookloreProvider.GrimmoryEpubStreamInfo.self, from: Data(json.utf8))
+        #expect(info.packagePath == nil)
+    }
+
     @Test func ebookMapsMetadataAndAlternativeFormats() throws {
         let record = try decodeBook(
             """

@@ -430,6 +430,18 @@ struct ReaderAppearanceTray: View {
                 }
             }
             if !scrollEnabled {
+                if !isPDF && !model.isFixedLayoutBook {
+                    Overline("Columns")
+                    HStack(spacing: 8) {
+                        ForEach(ReaderColumnOption.allCases) { option in
+                            HearthChip(title: option.label, isSelected: model.appearance.columnMode == option) {
+                                PlatformHaptics.selection()
+                                model.appearance.columnMode = option
+                            }
+                            .accessibilityLabel(option == .auto ? "Automatic columns" : option == .one ? "One column" : "Two columns")
+                        }
+                    }
+                }
                 pageTurnControls
             }
         }

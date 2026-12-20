@@ -1,6 +1,7 @@
 package com.enve.engine.playback
 
 import com.enve.core.data.model.Book
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -41,7 +42,20 @@ data class PlaybackQueueItem(
 
 data class PlaybackStop(val bookKey: String, val positionMs: Long)
 
+interface AudioPeek : AutoCloseable {
+    val durationMs: Long
+    val positionMs: Long
+    val isPlaying: Boolean
+    fun play(): Boolean
+    fun pause()
+    fun seek(positionMs: Long)
+}
+
 interface PlaybackFacade {
+    fun observePeekMode(book: Book): Flow<Boolean>
+    suspend fun setPeekMode(book: Book, peeking: Boolean)
+    suspend fun audioPeek(book: Book): AudioPeek?
+
     val transport: StateFlow<PlaybackTransport>
     val nowPlaying: StateFlow<NowPlaying?>
     val starting: StateFlow<Book?>

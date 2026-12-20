@@ -121,6 +121,7 @@ final class ProfileSession {
         didCreateNetworkSession = true
         return transport.makeSession(configuration: isOwner ? .default : .ephemeral)
     }()
+    lazy var webDAVActivity = WebDAVActivitySync(session: self)
     lazy var bookOrbitArtifacts = BookOrbitReaderArtifactSync(
         defaults: defaults, artifacts: readerArtifacts, bookStore: bookStore
     )
@@ -259,7 +260,8 @@ final class ProfileSession {
         progressCache: bookProgress, defaults: defaults, pendingSync: pendingSync,
         smartCollections: smartCollections, annotationSync: annotationSync,
         syncCoordinator: { [unowned self] in sync },
-        playbackState: { [unowned self] in playback.composition.controller }
+        playbackState: { [unowned self] in playback.composition.controller },
+        onWebDAVChange: { [weak self] in self?.webDAVActivity.changed($0) }
     )
     }()
     private var didCreateCatalog = false
@@ -480,6 +482,11 @@ final class ProfileSession {
         precondition(!isRetired)
         guard !hasStarted else { return }
         hasStarted = true
+        if isOwner {
+            readerArtifacts.activityChanged = { [weak self] id, edits, removals in
+                self?.webDAVActivity.changed(id, edited: edits, removed: removals)
+            }
+        }
         playback.autoSleep.start()
         downloads.start()
         if seriesDownloadQueue.hasPendingBatches { engine.downloads.restoreSeriesDownloads() }
@@ -487,6 +494,7 @@ final class ProfileSession {
         #if os(iOS)
         _ = clubs
         engine.grimmoryUploads.resumeLinking()
+        SettingsWebDAVBackup(session: self).backUpIfDue()
         #endif
         appState.start()
         sessionManager.start()

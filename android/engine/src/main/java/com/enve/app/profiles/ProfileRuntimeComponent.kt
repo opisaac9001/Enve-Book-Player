@@ -39,6 +39,7 @@ interface ProfileRuntimeComponent {
     fun downloadActivity(): com.enve.engine.downloads.DownloadActivityFacade
     fun playback(): com.enve.engine.playback.PlaybackFacade
     fun playerSession(): com.enve.engine.playback.PlayerSessionFacade
+    fun sessionHistory(): com.enve.engine.sessionhistory.SessionHistoryFacade
     fun playerExtras(): com.enve.engine.playback.PlayerExtrasFacade
     fun preferencesFacade(): com.enve.engine.prefs.PreferencesFacade
     fun settingsBackup(): com.enve.engine.backup.SettingsBackupFacade
@@ -85,6 +86,7 @@ interface ProfileRuntimeComponent {
     fun httpClient(): okhttp3.OkHttpClient
     fun imageLoader(): coil.ImageLoader
     fun aggregator(): com.enve.app.data.repository.AggregatorRepository
+    fun bookDetailMetadata(): com.enve.app.data.metadata.BookDetailMetadata
     fun libraryCache(): com.enve.app.data.repository.LibraryCacheRepository
     fun syncCoordinator(): com.enve.app.data.sync.SyncCoordinator
     fun syncManager(): com.enve.app.data.repository.SyncManager

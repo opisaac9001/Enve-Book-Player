@@ -134,6 +134,7 @@ fun HearthLibraryScreen(
     val advancedFilters by vm.advancedFilters.collectAsStateWithLifecycle()
     val mediaFilter by vm.effectiveMedia.collectAsStateWithLifecycle()
     val readingEnabled by vm.readingEnabled.collectAsStateWithLifecycle()
+    val editionLinks by vm.editionLinks.collectAsStateWithLifecycle()
     val comicBrowse by vm.comicBrowse.collectAsStateWithLifecycle()
     val comicSeries by vm.comicSeries.collectAsStateWithLifecycle()
     val comicView by vm.comicSeriesView.collectAsStateWithLifecycle()
@@ -534,8 +535,12 @@ fun HearthLibraryScreen(
                         Modifier.padding(horizontal = Hearth.Spacing.XL),
                     )
                 }
+                val drillGroups = remember(drillNow.kind, drillNow.books, editionLinks) {
+                    if (drillNow.kind == DrillKind.SHELF) null
+                    else groupEditions(drillNow.books, editionLinks)
+                }
                 BookGrid(
-                    drillNow.books,
+                    drillGroups?.map(TitleGroup::primary) ?: drillNow.books,
                     columns,
                     vm,
                     selectionMode,
@@ -546,6 +551,7 @@ fun HearthLibraryScreen(
                     cardStyle = cardStyle,
                     onRemove = if (drillNow.shelf?.isEditable == true) ({ pendingBookRemoval = it }) else null,
                     openBookKey = openBookKey,
+                    formats = drillGroups?.associate { it.key to it.formats }.orEmpty(),
                 )
                 if (drillNow.hasMore) {
                     TextButton(

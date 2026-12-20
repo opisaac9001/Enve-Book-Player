@@ -174,13 +174,21 @@ class OPDSProvider: WholeSnapshotCatalogProvider, EbookDownloadProvider, Playbac
         progressionEndpointStore.endpoint(forBookStableId: book.stableId)
     }
 
-    /// Allows sync to skip connections with no progression endpoints before querying their books.
-    var hasProgressionEndpoints: Bool {
-        progressionEndpointStore.hasEndpoints(forConnectionId: connection.id)
+    /// Allows sync to skip connections with no progress service before querying their books.
+    var hasProgressServices: Bool {
+        progressionEndpointStore.hasEndpoints(forConnectionId: connection.id) || calibreReadingPositionsEnabled
+    }
+
+    /// The service a book's progress is exchanged with: its OPDS progression endpoint, else its Calibre position.
+    func progressServiceURL(for book: Book) -> URL? {
+        progressionEndpoint(for: book)?.url ?? calibreReadingPositionReference(for: book)?.fetchURL
     }
 
     func fetchProgression(for book: Book) async throws -> OPDSProgressionDocument? {
-        guard let endpoint = progressionEndpoint(for: book) else { return nil }
+        guard let endpoint = progressionEndpoint(for: book) else {
+            guard let reference = calibreReadingPositionReference(for: book) else { return nil }
+            return try await fetchCalibreReadingPosition(reference)
+        }
         let (data, response) = try await send(progressionRequest("GET", endpoint: endpoint))
         switch try OPDSProgressionTransport.readFetch(
             status: response.statusCode,
@@ -478,7 +486,11 @@ class OPDSProvider: WholeSnapshotCatalogProvider, EbookDownloadProvider, Playbac
     }
 
     func updateEbookProgress(for book: Book, progress: Double, epubLocator: String?) async throws {
-        guard progressionEndpoint(for: book) != nil else { return }
+        guard progressionEndpoint(for: book) != nil else {
+            guard let reference = calibreReadingPositionReference(for: book) else { return }
+            try await submitCalibreReadingPosition(reference, progress: progress, locator: epubLocator)
+            return
+        }
         try await submitProgression(
             progressionDocument(
                 for: book,
@@ -493,6 +505,78 @@ class OPDSProvider: WholeSnapshotCatalogProvider, EbookDownloadProvider, Playbac
     /// The draft has no read state: only a progression that has run out says a publication is finished.
     private static func readState(for document: OPDSProgressionDocument) -> ProviderReadState {
         document.progression >= Book.finishedProgressThreshold ? .finished : .reading
+    }
+
+    var calibreReadingPositionsEnabled: Bool {
+        guard let accountKey = calibreAccountKey else { return false }
+        return progressionEndpointStore.calibreReadingPositionsEnabled(
+            forConnectionId: connection.id,
+            accountKey: accountKey
+        )
+    }
+
+    @discardableResult
+    func setCalibreReadingPositionsEnabled(_ enabled: Bool) -> Bool {
+        guard let accountKey = calibreAccountKey else { return false }
+        progressionEndpointStore.setCalibreReadingPositionsEnabled(
+            enabled,
+            forConnectionId: connection.id,
+            accountKey: accountKey
+        )
+        return true
+    }
+
+    private var calibreAccountKey: String? {
+        CalibreReadingPosition.accountKey(feedURL: feedURL(), username: connection.username)
+    }
+
+    func calibreReadingPositionReference(for book: Book) -> CalibreReadingPosition.Reference? {
+        guard book.mediaType == .ebook, book.source == .opds, book.providerId == connection.id,
+            progressionEndpoint(for: book) == nil,
+            calibreReadingPositionsEnabled,
+            let acquisition = book.partKey.flatMap({ URL(string: $0) }),
+            let reference = CalibreReadingPosition.reference(forAcquisition: acquisition, feedURL: feedURL()),
+            CalibreReadingPosition.isSynchronizable(reference, ebookFormat: book.ebookFormat)
+        else { return nil }
+        return reference
+    }
+
+    private func fetchCalibreReadingPosition(
+        _ reference: CalibreReadingPosition.Reference
+    ) async throws -> OPDSProgressionDocument? {
+        var request = CalibreReadingPosition.fetchRequest(for: reference)
+        applyCredentials(to: &request)
+        let (data, response) = try await send(request)
+        guard let position = try CalibreReadingPosition.readFetch(
+            status: response.statusCode,
+            data: data,
+            reference: reference
+        ) else { return nil }
+        return OPDSProgressionDocument(
+            modified: position.recordedAt,
+            device: OPDSProgressionDevice(
+                id: "urn:calibre:viewer",
+                name: position.device.isEmpty ? "Calibre" : position.device
+            ),
+            progression: position.fraction,
+            references: OPDSProgressionPoint(epubCFI: position.epubCFI).references
+        )
+    }
+
+    private func submitCalibreReadingPosition(
+        _ reference: CalibreReadingPosition.Reference,
+        progress: Double,
+        locator: String?
+    ) async throws {
+        guard var request = try CalibreReadingPosition.submitRequest(
+            for: reference,
+            device: OPDSProgressionDeviceIdentity.current.id,
+            fraction: progress,
+            locator: locator
+        ) else { return }
+        applyCredentials(to: &request)
+        let (_, response) = try await send(request)
+        try CalibreReadingPosition.readSubmit(status: response.statusCode)
     }
 
     func fetchCoverImage(url: URL) async throws -> Data {

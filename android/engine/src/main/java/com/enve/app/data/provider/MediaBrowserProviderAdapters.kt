@@ -170,15 +170,16 @@ abstract class MediaBrowserProviderAdapter(
 
     private suspend fun saveUserData(itemId: String, positionSec: Long, played: Boolean?) {
         val userId = cachedUserId() ?: error("$source user unavailable")
-        val response = api.mediaBrowserUpdateUserData(
-            userId = userId,
-            itemId = itemId,
-            body = MediaBrowserUserDataUpdate(
-                PlaybackPositionTicks = positionSec.coerceAtLeast(0L) * TICKS_PER_SECOND,
-                LastPlayedDate = Instant.now().toString(),
-                Played = played,
-            ),
+        val body = MediaBrowserUserDataUpdate(
+            PlaybackPositionTicks = positionSec.coerceAtLeast(0L) * TICKS_PER_SECOND,
+            LastPlayedDate = Instant.now().toString(),
+            Played = played,
         )
+        val response = if (source == BookSource.JELLYFIN) {
+            api.jellyfinUpdateUserData(itemId = itemId, userId = userId, body = body)
+        } else {
+            api.embyUpdateUserData(userId, itemId, body)
+        }
         if (!response.isSuccessful) error("$source progress update failed: HTTP ${response.code()}")
     }
 

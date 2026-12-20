@@ -385,7 +385,7 @@ private fun OfferDialog(
 }
 
 @Composable
-private fun ReviewDialog(
+internal fun ReviewDialog(
     review: SettingsTransferReview,
     applying: Boolean,
     onDismiss: () -> Unit,

@@ -1,7 +1,7 @@
 import Foundation
 import Logging
 
-extension BookloreProvider {
+extension BookloreProvider: RemoteBookMetadataProvider {
     func fetchFullBookDetails(bookId: String, libraryId: String) async throws -> Book {
 
         let isCompanionAudiobook = bookId.hasPrefix(Self.companionAudiobookIDPrefix)
@@ -18,10 +18,16 @@ extension BookloreProvider {
             }
             if resolved.mediaType == .ebook,
                 resolved.ebookFormat == EbookFormat.epub.rawValue,
-                resolved.epub3Features == nil,
-                let features = await fetchEPUB3Features(bookId: bookId)
+                resolved.epub3Features == nil || resolved.needsEbookDetails,
+                let info = await fetchEpubInfo(bookId: bookId)
             {
-                resolved.epub3Features = features
+                info.apply(to: &resolved)
+                if resolved.needsEbookDetails, !Task.isCancelled, let id = Int(bookId),
+                   let path = info.packagePath,
+                   let data = try? await fetchEpubStreamResource(bookId: id, path: path, queryItems: []),
+                   let file = try? await RemoteBookMetadata.packageDetails(data) {
+                    resolved.fillMissingBookDetails(from: file)
+                }
             }
             return await enrichAudiobookIfNeeded(resolved)
         }
@@ -85,47 +91,86 @@ extension BookloreProvider {
     }
 
     func fetchEPUB3Features(bookId: String) async -> EPUB3Features? {
+        await fetchEpubInfo(bookId: bookId)?.features
+    }
+
+    private func fetchEpubInfo(bookId: String) async -> GrimmoryEpubStreamInfo? {
         guard !useKomgaFallback else { return nil }
-        let bookId =
-            bookId.hasPrefix(Self.companionAudiobookIDPrefix)
+        let id = bookId.hasPrefix(Self.companionAudiobookIDPrefix)
             ? String(bookId.dropFirst(Self.companionAudiobookIDPrefix.count))
             : bookId
-
-        struct EpubInfo: Decodable {
-            struct Item: Decodable {
-                let href: String?
-                let mediaType: String?
-            }
-            let manifest: [Item]?
-            let metadata: [String: String]?
-        }
-
         do {
-            let request = try makeRequest(path: "/api/v1/epub/\(bookId)/info")
+            let request = try makeRequest(path: "/api/v1/epub/\(id)/info")
             let (data, response) = try await performAuthorizedRequest(request)
             guard response.statusCode == 200 else { return nil }
-            let info = try JSONDecoder().decode(EpubInfo.self, from: data)
-
-            let smilCount = (info.manifest ?? []).filter { item in
-                item.mediaType?.localizedCaseInsensitiveContains("smil") == true
-                    || item.href?.lowercased().hasSuffix(".smil") == true
-            }.count
-            guard smilCount > 0 || info.metadata?["media:duration"] != nil else { return nil }
-
-            return EPUB3Features(hasMediaOverlay: true, hasFixedLayout: false, smilFileCount: smilCount)
+            return try JSONDecoder().decode(GrimmoryEpubStreamInfo.self, from: data)
         } catch {
             return nil
         }
     }
 
-    private struct GrimmoryEpubStreamInfo: Decodable {
+    struct GrimmoryEpubStreamInfo: Decodable {
         struct ManifestItem: Decodable {
             let href: String?
             let mediaType: String?
             let size: Int64?
         }
+
+        struct Metadata: Decodable {
+            let creator: String?
+            let description: String?
+            let publisher: String?
+            let language: String?
+            let duration: String?
+
+            enum CodingKeys: String, CodingKey {
+                case creator, description, publisher, language
+                case duration = "media:duration"
+            }
+        }
+
         let containerPath: String?
         let manifest: [ManifestItem]?
+        let metadata: Metadata?
+
+        private enum CodingKeys: String, CodingKey {
+            case containerPath, manifest, metadata
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            containerPath = try values.decodeIfPresent(String.self, forKey: .containerPath)
+            manifest = try values.decodeIfPresent([ManifestItem].self, forKey: .manifest)
+            // Older servers can return non-text metadata alongside a usable streaming manifest.
+            metadata = try? values.decode(Metadata.self, forKey: .metadata)
+        }
+
+        var features: EPUB3Features? {
+            let count = (manifest ?? []).filter {
+                $0.mediaType?.localizedCaseInsensitiveContains("smil") == true
+                    || $0.href?.lowercased().hasSuffix(".smil") == true
+            }.count
+            guard count > 0 || metadata?.duration != nil else { return nil }
+            return EPUB3Features(hasMediaOverlay: true, hasFixedLayout: false, smilFileCount: count)
+        }
+
+        var packagePath: String? {
+            guard let path = containerPath, path.lowercased().hasSuffix(".opf"),
+                  !path.hasPrefix("/"), !path.contains("\\"),
+                  !path.split(separator: "/").contains("..") else { return nil }
+            return path
+        }
+
+        func apply(to book: inout Book) {
+            book.epub3Features = book.epub3Features ?? features
+            guard let metadata else { return }
+            var file = FileMetadataLayer()
+            file.author = metadata.creator
+            file.description = metadata.description
+            file.publisher = metadata.publisher
+            file.language = metadata.language
+            book.fillMissingBookDetails(from: file)
+        }
     }
 
     func makeEpubStreamingSession(for book: Book) async throws -> GrimmoryEpubStreamingSession {
@@ -219,7 +264,7 @@ extension BookloreProvider {
             let decoded = try JSONDecoder().decode(FilePathResponse.self, from: data)
             return decoded.primaryFile?.filePath
         } catch {
-            AppLogger.network.error("[Booklore] fetchFilePath failed for book \(bookId): \(error.localizedDescription)")
+            AppLogger.network.error("Grimmory file lookup failed: \(type(of: error))")
             return nil
         }
     }
@@ -358,6 +403,26 @@ extension BookloreProvider {
         "grimmory-\(connection.id.uuidString)-\(book.id)-file-\(resource.fileId)"
     }
 
+    private func ebookRequest(for book: Book, resource: GrimmoryEbookResource?) throws -> URLRequest {
+        let downloadPath: String
+        if let resource {
+            downloadPath =
+                resource.isPrimary
+                ? "/api/v1/books/\(resource.bookId)/download"
+                : "/api/v1/books/\(resource.bookId)/files/\(resource.fileId)/download"
+        } else {
+            downloadPath = "/api/v1/books/\(book.id)/download"
+        }
+        return try makeRequest(path: downloadPath)
+    }
+
+    func metadataRequest(for book: Book) async throws -> (request: URLRequest, format: String) {
+        guard !useKomgaFallback else { throw ProviderError.invalidResponse }
+        let resource = try await resolveGrimmoryEbookResource(for: book)
+        let format = resource?.format ?? BookloreBookMapper.normalizedEbookFormat(book.ebookFormat) ?? "epub"
+        return (try ebookRequest(for: book, resource: resource), format)
+    }
+
     func downloadEbook(for book: Book, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
         let resource = try await resolveGrimmoryEbookResource(for: book)
         let cacheIdentifier =
@@ -377,16 +442,7 @@ extension BookloreProvider {
         }
 
         AppLogger.network.info("Downloading ebook")
-        let downloadPath: String
-        if let resource {
-            downloadPath =
-                resource.isPrimary
-                ? "/api/v1/books/\(resource.bookId)/download"
-                : "/api/v1/books/\(resource.bookId)/files/\(resource.fileId)/download"
-        } else {
-            downloadPath = "/api/v1/books/\(book.id)/download"
-        }
-        let request = try makeRequest(path: downloadPath)
+        let request = try ebookRequest(for: book, resource: resource)
         let (localURL, httpResponse) = try await performAuthorizedDownload(request, onProgress: onProgress)
         guard httpResponse.statusCode == 200 else {
             throw ProviderError.serverError("Failed to download ebook (HTTP \(httpResponse.statusCode))")

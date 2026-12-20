@@ -402,7 +402,7 @@ final class EpubBridgeSession {
     }
 
     private let store: EpubBridgeCheckpointStore
-    private let lease: EpubBridgeWriteLease
+    private let lease: EpubBridgeWriteLease?
     private var phase: Phase = .restoring
     private var expectedRevision: UInt64
     private var restoreTarget: EpubBridgePosition?
@@ -413,6 +413,7 @@ final class EpubBridgeSession {
         bookKey: String,
         publicationFingerprint: String,
         engine: ReaderEngineKind,
+        readOnly: Bool = false,
         store: EpubBridgeCheckpointStore = .shared
     ) {
         self.store = store
@@ -422,7 +423,7 @@ final class EpubBridgeSession {
         )
         expectedRevision = checkpoint?.revision ?? 0
         restoreTarget = checkpoint?.position
-        lease = store.beginWriteSession(
+        lease = readOnly ? nil : store.beginWriteSession(
             bookKey: bookKey,
             publicationFingerprint: publicationFingerprint,
             engine: engine
@@ -523,7 +524,7 @@ final class EpubBridgeSession {
         fallbackProgression: Double,
         observedAt: Date
     ) throws -> EpubBridgeCheckpoint {
-        guard phase == .active else {
+        guard phase == .active, let lease else {
             throw EpubBridgeCheckpointError.restoreNotConfirmed
         }
         guard
@@ -553,7 +554,7 @@ final class EpubBridgeSession {
     func close() {
         guard phase != .closed else { return }
         phase = .closed
-        store.revoke(lease)
+        if let lease { store.revoke(lease) }
     }
 }
 

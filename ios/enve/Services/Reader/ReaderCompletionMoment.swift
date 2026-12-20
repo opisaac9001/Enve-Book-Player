@@ -14,8 +14,20 @@ nonisolated struct ReaderCompletionTracker: Sendable {
     private var enteredAfterJump = false
     private var pageTurnsInStretch = 0
 
+    private(set) var reachedEndDeliberately = false
+
     /// True when this movement is a page turn onto the final page that follows deliberate reading.
     mutating func record(progress: Double, movement: Movement, at date: Date) -> Bool {
+        let finished = evaluate(progress: progress, movement: movement, at: date)
+        if finished {
+            reachedEndDeliberately = true
+        } else if !progress.isFinite || progress < Self.finalStretch {
+            reachedEndDeliberately = false
+        }
+        return finished
+    }
+
+    private mutating func evaluate(progress: Double, movement: Movement, at date: Date) -> Bool {
         if movement == .jump { lastJumpAt = date }
         guard progress.isFinite, progress >= Self.finalStretch else {
             stretchEnteredAt = nil

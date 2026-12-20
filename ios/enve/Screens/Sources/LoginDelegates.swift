@@ -565,10 +565,10 @@ final class BookOrbitLoginDelegate: UnifiedLoginDelegate {
         let codeChallenge = pkceChallenge(from: codeVerifier)
         let nonce = randomPKCEVerifier(length: 32)
         let redirectURI = AppAuthRedirectURI.bookOrbit
-        let authURL = try buildOIDCAuthURL(
+        let authURL = try Self.buildOIDCAuthURL(
             authorizationEndpoint: stateResponse.authorizationEndpoint,
-            provider: provider,
-            redirectURI: redirectURI,
+            clientID: provider.clientId,
+            scopes: provider.scopes,
             codeChallenge: codeChallenge,
             state: stateResponse.state,
             nonce: nonce
@@ -702,10 +702,10 @@ final class BookOrbitLoginDelegate: UnifiedLoginDelegate {
         return try JSONDecoder().decode(BookOrbitOIDCStateResponse.self, from: data)
     }
 
-    private func buildOIDCAuthURL(
+    static func buildOIDCAuthURL(
         authorizationEndpoint: String,
-        provider: BookOrbitOIDCProvider,
-        redirectURI: String,
+        clientID: String,
+        scopes: String,
         codeChallenge: String,
         state: String,
         nonce: String
@@ -714,16 +714,19 @@ final class BookOrbitLoginDelegate: UnifiedLoginDelegate {
             throw OAuthError.invalidConfiguration
         }
 
-        components.queryItems = (components.queryItems ?? []) + [
+        let nativeParameters = [
             URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "client_id", value: provider.clientId),
-            URLQueryItem(name: "redirect_uri", value: redirectURI),
-            URLQueryItem(name: "scope", value: provider.scopes),
+            URLQueryItem(name: "client_id", value: clientID),
+            URLQueryItem(name: "redirect_uri", value: AppAuthRedirectURI.bookOrbit),
+            URLQueryItem(name: "scope", value: scopes),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "nonce", value: nonce),
         ]
+
+        let names = Set(nativeParameters.map(\.name))
+        components.queryItems = (components.queryItems ?? []).filter { !names.contains($0.name) } + nativeParameters
 
         guard let authURL = components.url else {
             throw OAuthError.invalidConfiguration

@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,8 +46,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +74,9 @@ import com.enve.hearth.design.HearthFormat
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.Ribbon
 import com.enve.hearth.design.hearthDisplay
+import com.enve.hearth.library.BookFilter
+import com.enve.hearth.library.BookFilterKind
+import com.enve.hearth.library.contributorNames
 import kotlinx.coroutines.launch
 
 @Composable
@@ -352,7 +359,7 @@ internal fun BookOrbitMembershipDialog(
 }
 
 @Composable
-internal fun DetailHeader(b: Book, ambientColor: Color, onBack: () -> Unit) {
+internal fun DetailHeader(b: Book, ambientColor: Color, onBack: () -> Unit, onOpenFilter: (BookFilter) -> Unit) {
     val palette = Hearth.palette
     Box(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().statusBarsPadding()) {
@@ -384,24 +391,63 @@ internal fun DetailHeader(b: Book, ambientColor: Color, onBack: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
-                b.author?.let {
+                val authors = contributorNames(b.author)
+                if (authors.isNotEmpty()) {
+                    FilterLinkRow(authors, BookFilterKind.AUTHOR, HearthText.Body, palette.textSecondary, onOpenFilter)
+                }
+                val narrators = contributorNames(b.narrator)
+                if (narrators.isNotEmpty() && b.mediaType != AppMediaType.EBOOK) {
+                    FilterLinkRow(narrators, BookFilterKind.NARRATOR, HearthText.Caption, palette.textTertiary, onOpenFilter, prefix = "Read by ")
+                }
+                b.seriesName?.takeIf { it.isNotBlank() }?.let {
+                    val seq = b.seriesNumber?.let { n -> " · #$n" } ?: ""
                     Text(
-                        it,
-                        style = HearthText.Body,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        "$it$seq",
+                        style = HearthText.Caption,
+                        color = palette.ember,
                         textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(role = Role.Button, onClickLabel = "Show series $it") {
+                                onOpenFilter(BookFilter(BookFilterKind.SERIES, it))
+                            }
+                            .padding(horizontal = Hearth.Spacing.S, vertical = Hearth.Spacing.XS),
                     )
                 }
-                if (!b.narrator.isNullOrBlank() && b.mediaType != AppMediaType.EBOOK) {
-                    Text("Read by ${b.narrator}", style = HearthText.Caption, color = palette.textTertiary, textAlign = TextAlign.Center)
-                }
-                b.seriesName?.let {
-                    val seq = b.seriesNumber?.let { n -> " · #$n" } ?: ""
-                    Text("$it$seq", style = HearthText.Caption, color = palette.ember, textAlign = TextAlign.Center)
-                }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FilterLinkRow(
+    names: List<String>,
+    kind: BookFilterKind,
+    style: TextStyle,
+    color: Color,
+    onOpenFilter: (BookFilter) -> Unit,
+    prefix: String = "",
+) {
+    FlowRow(horizontalArrangement = Arrangement.Center, verticalArrangement = Arrangement.Center) {
+        if (prefix.isNotEmpty()) {
+            Text(prefix, style = style, color = color, modifier = Modifier.padding(vertical = Hearth.Spacing.XS))
+        }
+        names.forEachIndexed { index, name ->
+            Text(
+                if (index < names.lastIndex) "$name," else name,
+                style = style,
+                color = color,
+                textDecoration = TextDecoration.Underline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(role = Role.Button, onClickLabel = "Show ${kind.label.lowercase()} $name") {
+                        onOpenFilter(BookFilter(kind, name))
+                    }
+                    .padding(horizontal = 4.dp, vertical = Hearth.Spacing.XS),
+            )
         }
     }
 }
@@ -416,7 +462,11 @@ internal fun DetailActions(
     readiness: Map<String, LibraryOfflineReadiness>,
     onListen: (Book) -> Unit,
     onRead: (Book) -> Unit,
+    onReadAlong: (Book) -> Unit,
     onUnavailable: (Book, Boolean) -> Unit,
+    downloadStates: Map<String, LibraryDownloadState>,
+    onToggleDownload: (Book) -> Unit,
+    onRemoveDownload: (Book) -> Unit,
 ) {
     val palette = Hearth.palette
     val progress = HearthFormat.progress(b)
@@ -485,8 +535,20 @@ internal fun DetailActions(
                 modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
-        editionCounterpart(b, linkedAudiobook, linkedEbook, readingEnabled)?.let { counterpart ->
-            EditionFan(b, counterpart, listen, read)
+        val formatRows = detailFormatRows(b, linkedAudiobook, linkedEbook, readingEnabled)
+        if (formatRows.size >= 2) {
+            DetailFormatRows(
+                formatRows, downloadStates, readiness, listen, read,
+                onReadAlong = { target ->
+                    if (readiness[target.uniqueKey]?.canListen == false) onUnavailable(target, true) else onReadAlong(target)
+                },
+                onToggleDownload = onToggleDownload,
+                onRemoveDownload = onRemoveDownload,
+            )
+        } else {
+            editionCounterpart(b, linkedAudiobook, linkedEbook, readingEnabled)?.let { counterpart ->
+                EditionFan(b, counterpart, listen, read)
+            }
         }
     }
 }

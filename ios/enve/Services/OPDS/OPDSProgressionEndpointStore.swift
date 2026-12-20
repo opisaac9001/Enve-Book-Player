@@ -1,6 +1,6 @@
 import Foundation
 
-/// Persist per-book endpoints and unresolved references beyond the catalog import that discovers them.
+/// Persist per-book endpoints, unresolved references, and Calibre position opt-ins beyond the catalog import.
 @MainActor
 final class OPDSProgressionEndpointStore {
     static let shared = OPDSProgressionEndpointStore()
@@ -12,16 +12,33 @@ final class OPDSProgressionEndpointStore {
 
     private static let storageKey = "opds.progression.endpoints.v1"
     private static let retainedReferencesKey = "opds.progression.retained-references.v1"
+    private static let calibreAccountsKey = "opds.progression.calibre-accounts.v1"
 
     private let defaults: UserDefaults
     private var entries: [String: Entry]
     /// Retain unresolved references for the next push only while the book has a progression service.
     private var retained: [String: [String]]
+    /// Connection id → the hashed Calibre account that opted in to reading-position sync.
+    private var calibreAccounts: [String: String]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         entries = Self.load([String: Entry].self, from: defaults, key: Self.storageKey) ?? [:]
         retained = Self.load([String: [String]].self, from: defaults, key: Self.retainedReferencesKey) ?? [:]
+        calibreAccounts = Self.load([String: String].self, from: defaults, key: Self.calibreAccountsKey) ?? [:]
+    }
+
+    /// The opt-in lapses when the connection signs in as another user or moves to another server.
+    func calibreReadingPositionsEnabled(forConnectionId connectionId: UUID, accountKey: String) -> Bool {
+        calibreAccounts[connectionId.uuidString] == accountKey
+    }
+
+    func setCalibreReadingPositionsEnabled(_ enabled: Bool, forConnectionId connectionId: UUID, accountKey: String) {
+        let key = connectionId.uuidString
+        let updated = enabled ? accountKey : nil
+        guard calibreAccounts[key] != updated else { return }
+        calibreAccounts[key] = updated
+        persist(calibreAccounts, forKey: Self.calibreAccountsKey)
     }
 
     func endpoint(forBookStableId stableId: String) -> OPDSProgressionEndpoint? {
@@ -64,6 +81,14 @@ final class OPDSProgressionEndpointStore {
     }
 
     func retainConnections(_ connectionIds: Set<UUID>) {
+        let keptAccounts = calibreAccounts.filter { key, _ in
+            UUID(uuidString: key).map(connectionIds.contains) ?? false
+        }
+        if keptAccounts.count != calibreAccounts.count {
+            calibreAccounts = keptAccounts
+            persist(calibreAccounts, forKey: Self.calibreAccountsKey)
+        }
+
         let retainedEntries = entries.filter { connectionIds.contains($0.value.connectionId) }
         guard retainedEntries.count != entries.count else { return }
         entries = retainedEntries
@@ -74,8 +99,10 @@ final class OPDSProgressionEndpointStore {
     func clearAll() {
         entries.removeAll()
         retained.removeAll()
+        calibreAccounts.removeAll()
         defaults.removeObject(forKey: Self.storageKey)
         defaults.removeObject(forKey: Self.retainedReferencesKey)
+        defaults.removeObject(forKey: Self.calibreAccountsKey)
     }
 
     /// A reference that outlived its service would be pushed to a publication Enve no longer syncs.

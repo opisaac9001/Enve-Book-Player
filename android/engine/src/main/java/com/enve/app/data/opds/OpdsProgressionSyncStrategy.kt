@@ -41,6 +41,7 @@ internal fun opdsProgressionDecision(
 @Singleton
 class OpdsProgressionSyncStrategy @Inject constructor(
     private val service: OpdsProgressionService,
+    private val calibre: CalibreProgressService,
     private val bookCacheDao: BookCacheDao,
     private val connectionRegistry: ConnectionRegistry,
     private val audioPlaybackManager: AudioPlaybackManager,
@@ -66,7 +67,6 @@ class OpdsProgressionSyncStrategy @Inject constructor(
         if (connections.isEmpty()) return ProviderSyncResult.ZERO
 
         val perConnectionLimit = if (launchOptimized) LAUNCH_LIMIT else FULL_LIMIT
-
         var pulled = 0
         var pushed = 0
         for (connection in connections) {
@@ -75,6 +75,7 @@ class OpdsProgressionSyncStrategy @Inject constructor(
                     source = BookSource.OPDS.name,
                     connectionId = connection.id,
                     limit = perConnectionLimit,
+                    includeCalibre = connection.calibreProgressEnabled,
                 )
             }.getOrDefault(emptyList())
             if (books.isEmpty()) continue
@@ -102,9 +103,12 @@ class OpdsProgressionSyncStrategy @Inject constructor(
         val book = cached.toBook()
         val localPercentage = localPercentage(book)
         val localUpdatedAt = cached.lastReadTime.takeIf { it > 0L }
-        val remote = service.fetch(book) ?: return when {
-            localPercentage > 0.001f -> push(book, localPercentage)
-            else -> OpdsProgressionDecision.NONE
+        val target = calibre.target(book)
+        val remote = if (target != null) {
+            calibre.fetch(target) ?: return OpdsProgressionDecision.NONE
+        } else {
+            if (book.opdsProgressionUrl.isNullOrBlank()) return OpdsProgressionDecision.NONE
+            service.fetch(book) ?: return if (localPercentage > 0.001f) push(book, localPercentage) else OpdsProgressionDecision.NONE
         }
 
         return when (opdsProgressionDecision(localPercentage, localUpdatedAt, remote, playbackSessionActive(book))) {
@@ -113,7 +117,7 @@ class OpdsProgressionSyncStrategy @Inject constructor(
                 OpdsProgressionDecision.PULL
             }
 
-            OpdsProgressionDecision.PUSH -> push(book, localPercentage)
+            OpdsProgressionDecision.PUSH -> if (target == null) push(book, localPercentage) else OpdsProgressionDecision.NONE
             OpdsProgressionDecision.NONE -> OpdsProgressionDecision.NONE
         }
     }
