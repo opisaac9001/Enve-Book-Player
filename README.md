@@ -201,6 +201,10 @@ Thank you to every developer and contributor behind these projects for making yo
 
 ### Community contributors
 
+#### Still Reader imports
+
+Thank you to [@ZedOud](https://github.com/ZedOud), co-author of Enve’s [Still Reader](https://github.com/ZedOud/11reader-PWA) import support on iOS and Android.
+
 #### First Movers
 
 A special thank-you to Enve's First Movers—the original members who joined the Discord early and supported the project from the beginning:

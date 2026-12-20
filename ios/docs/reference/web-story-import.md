@@ -32,7 +32,7 @@ Enve keeps the same local book and chapter paths, even when chapters move. It us
 
 **Follow a feed** accepts an RSS or Atom address or a page that advertises one. Filter posts by title and review pending items in Updates. Append selected posts to one book, save a post separately, or dismiss it.
 
-Choose **Paste text or open a file** for plain text, Markdown, HTML or a single Still Reader story JSON file. Review chapter boundaries, edit text and titles, split at paragraph breaks, merge, add, remove or reorder chapters. Save a new EPUB or append to a compatible Enve text book or followed story. Locally added chapters stay in the book during later source checks.
+Choose **Paste text or open a file** for plain text, Markdown, HTML or a single [Still Reader](https://github.com/ZedOud/11reader-PWA) story JSON file. Review chapter boundaries, edit text and titles, split at paragraph breaks, merge, add, remove or reorder chapters. Save a new EPUB or append to a compatible Enve text book or followed story. Locally added chapters stay in the book during later source checks.
 
 For PDFs, Enve uses the outline and selectable text where available. It uses on-device recognition on pages with little or no selectable text. Check the chapter preview for recognition errors, headings and columns before saving.
 
