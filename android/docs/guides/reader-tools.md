@@ -30,7 +30,7 @@ Enve keeps the same local book and chapter paths, even when chapters move. It us
 
 For RSS or Atom, preview a feed address or a page advertising a feed. A direct feed starts with a linked article. Enable **Follow this site's feed** when saving it. Review later posts in Updates, append to the existing book, save separately or dismiss. You can filter posts by title.
 
-Use **Text** to paste plain text, Markdown or HTML, open a file or import a single Still Reader story JSON export. Review chapter boundaries, edit text and titles, split at paragraph breaks, merge, add, remove or reorder chapters. Save a new EPUB or append to a compatible Enve text book or followed story. Locally added chapters stay in the book during later source checks.
+Use **Text** to paste plain text, Markdown or HTML, open a file or import a single [Still Reader](https://github.com/ZedOud/11reader-PWA) story JSON export. Review chapter boundaries, edit text and titles, split at paragraph breaks, merge, add, remove or reorder chapters. Save a new EPUB or append to a compatible Enve text book or followed story. Locally added chapters stay in the book during later source checks.
 
 Android 15 and later can extract an existing PDF text layer. Enve can also read scanned pages on device using Latin-script recognition. On older Android versions it uses recognition for the entire PDF. Check the chapter preview for recognition errors, headings and columns before saving.
 
