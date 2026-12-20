@@ -1,5 +1,5 @@
 {
-  "originHash" : "afced8ce9679f93330e223ff3b625b55742ad477267f021453d5173921ddee1a",
+  "originHash" : "00f2912daab910e9f929b9a5ce014356505d0fc493e69282c7912dc4ea1b5b1f",
   "pins" : [
     {
       "identity" : "cryptoswift",
@@ -64,15 +64,6 @@
       }
     },
     {
-      "identity" : "sqlite.swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/stephencelis/SQLite.swift.git",
-      "state" : {
-        "revision" : "964c300fb0736699ce945c9edb56ecd62eba27a3",
-        "version" : "0.16.0"
-      }
-    },
-    {
       "identity" : "swift-log",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-log.git",
@@ -82,29 +73,11 @@
       }
     },
     {
-      "identity" : "swift-toolkit",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/readium/swift-toolkit.git",
-      "state" : {
-        "revision" : "d82f44f4f05d87add9e22a8b75abbd61dce745dd",
-        "version" : "3.11.0"
-      }
-    },
-    {
       "identity" : "swiftsoup",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/scinfu/SwiftSoup.git",
       "state" : {
         "revision" : "83336847e47b2f499330c15426ad2fb180e72d9b"
-      }
-    },
-    {
-      "identity" : "zip",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/marmelroy/Zip.git",
-      "state" : {
-        "revision" : "67fa55813b9e7b3b9acee9c0ae501def28746d76",
-        "version" : "2.1.2"
       }
     },
     {

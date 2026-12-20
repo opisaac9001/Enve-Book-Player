@@ -4,6 +4,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,8 +30,11 @@ import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.Chapter
 import com.enve.hearth.design.CoverTile
 import com.enve.hearth.design.Hearth
+import com.enve.hearth.design.HearthChip
 import com.enve.hearth.design.HearthFormat
 import com.enve.hearth.design.HearthText
+import com.enve.hearth.library.BookFilter
+import com.enve.hearth.library.BookFilterKind
 import com.enve.hearth.design.Overline
 import com.enve.engine.bookorbit.BookOrbitRelatedBook
 import com.enve.hearth.design.ShelfHeader
@@ -62,8 +67,9 @@ internal fun DetailDescription(text: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AboutGrid(b: Book) {
+internal fun AboutGrid(b: Book, onOpenFilter: (BookFilter) -> Unit) {
     val palette = Hearth.palette
     val entries = buildList {
         if (b.mediaType != AppMediaType.EBOOK && b.duration > 0) add("Length" to durationHm(b.duration))
@@ -82,8 +88,16 @@ internal fun AboutGrid(b: Book) {
                 Text(value, style = HearthText.Caption, color = palette.text)
             }
         }
-        if (b.categories.isNotEmpty()) {
-            Text(b.categories.joinToString(" · "), style = HearthText.Caption, color = palette.textSecondary)
+        val genres = b.categories.map(String::trim).filter(String::isNotEmpty).distinctBy(String::lowercase)
+        if (genres.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+                verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+            ) {
+                genres.forEach { genre ->
+                    HearthChip(genre, selected = false, onClick = { onOpenFilter(BookFilter(BookFilterKind.GENRE, genre)) })
+                }
+            }
         }
     }
 }
@@ -99,6 +113,9 @@ internal fun BookShelfRow(title: String, books: List<Book>, onOpen: (Book) -> Un
             items(books, key = { it.id + (it.connectionId ?: "") }) { book ->
                 CoverTile(
                     model = book.coverUrl,
+                    contentDescription = book.title,
+                    title = book.title,
+                    author = book.author,
                     mediaType = book.mediaType,
                     modifier = Modifier.width(108.dp).clickable { onOpen(book) },
                 )

@@ -9,6 +9,7 @@ struct MetadataKeysScreen: View {
     @State private var googleBooksKey = ""
     @State private var comicVineKey = ""
     @State private var saved = false
+    @State private var automaticDetails = false
 
     private var isAuthorized: Bool {
         (try? profiles.authorizeChanges(in: profileSession ?? .owner)) != nil
@@ -18,6 +19,19 @@ struct MetadataKeysScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 header
+
+                if isAuthorized, (profileSession ?? .owner).profile.role == .adult {
+                    SourcesCard {
+                        Toggle("Fill missing book details", isOn: $automaticDetails)
+                            .foregroundStyle(hearth.text)
+                            .onChange(of: automaticDetails) { _, enabled in
+                                (profileSession ?? .owner).automaticBookDetails = enabled
+                            }
+                        Text("When you open a book, Enve can send its ISBN or title and author to Google Books and Open Library. Your edits stay in place.")
+                            .font(.hearthUI(13))
+                            .foregroundStyle(hearth.textSecondary)
+                    }
+                }
 
                 SourcesCard {
                     SourcesField(
@@ -68,6 +82,7 @@ struct MetadataKeysScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .hearthInteractiveBack()
         .onAppear {
+            automaticDetails = (profileSession ?? .owner).automaticBookDetails
             googleBooksKey = SettingsManager.shared.googleBooksApiKey ?? ""
             comicVineKey = SettingsManager.shared.comicVineApiKey ?? ""
         }
@@ -78,7 +93,7 @@ struct MetadataKeysScreen: View {
             GlyphButton(systemImage: "chevron.left", size: 40, glyphSize: 15, label: "Back") { dismiss() }
             VStack(alignment: .leading, spacing: 6) {
                 Overline("Metadata")
-                Text("API keys")
+                Text("Book details & API keys")
                     .font(.hearthScreenTitle)
                     .foregroundStyle(hearth.text)
             }

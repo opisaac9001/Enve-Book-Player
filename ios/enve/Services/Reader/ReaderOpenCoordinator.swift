@@ -50,14 +50,19 @@ final class ReaderOpenCoordinator {
         self.linkedProgress = linkedProgress
         self.localProgressWait = localProgressWait
         self.pullRemoteProgress = pullRemoteProgress ?? { [unowned profileSession] book in
+            if book.source == .webdav {
+                await profileSession.webDAVActivity.refresh(book)
+            }
             guard profileSession.isOwner, profileSession.serverSyncEnabled, !profileSession.isRetired,
                 KOReaderSyncService.shared.config.autoSyncEnabled
             else { return }
             await KOReaderSyncService.shared.pullAndMerge(book: book)
         }
         self.present =
-            present ?? { [lastOpened = profileSession.lastOpened] book in
-                lastOpened.record(book)
+            present ?? { [lastOpened = profileSession.lastOpened, defaults = profileSession.defaults] book in
+                if !PeekModeStore(defaults: defaults).isPeeking(book) {
+                    lastOpened.record(book)
+                }
                 appState.presentation.selectedEbookForDetail = book
             }
     }
@@ -75,7 +80,7 @@ final class ReaderOpenCoordinator {
         cancelCurrentRequest(removeActivity: true, preservingPreparedBookID: book.uniqueId)
         self.readingSequence = readingSequence?.contains(book.uniqueId) == true ? readingSequence : nil
 
-        let hasLocalFile = downloads.existingReaderAsset(for: book)?.isFileURL == true
+        let hasLocalFile = hasLocalReaderFile(book)
         guard requiresPreparation(book, hasLocalFile: hasLocalFile) else {
             requestedBookID = book.uniqueId
             requestTask = Task { @MainActor [weak self] in
@@ -160,16 +165,13 @@ final class ReaderOpenCoordinator {
             activity?.phase = .preparing
             var prepared = await appState.bookStore.book(uniqueId: book.uniqueId) ?? book
             prepared.ebookFileURL = fileURL
-            if let requestedLocator {
-                prepared.epubLocator = requestedLocator
-            }
             let resolved = await resolveLinkedProgress(
                 for: prepared,
                 requestedLocator: requestedLocator
             )
             try Task.checkCancellation()
             guard activity?.id == requestID else { return }
-            appState.hotCache.insert(resolved)
+            appState.hotCache.insert(PeekModeStore(defaults: profileSession.defaults).isPeeking(prepared) ? prepared : resolved)
             preparedAsset = (book.uniqueId, owner)
             cache.retainPreparation(owner: owner, for: book.uniqueId)
             handedToReader = true
@@ -189,7 +191,11 @@ final class ReaderOpenCoordinator {
         }
     }
 
-    private func requiresPreparation(_ book: Book, hasLocalFile: Bool) -> Bool {
+    func hasLocalReaderFile(_ book: Book) -> Bool {
+        downloads.existingReaderAsset(for: book)?.isFileURL == true
+    }
+
+    func requiresPreparation(_ book: Book, hasLocalFile: Bool) -> Bool {
         if book.source == .local || book.isComic || book.isReadAloudBook {
             return false
         }
@@ -213,6 +219,11 @@ final class ReaderOpenCoordinator {
         requestedLocator: String?,
         hasLocalFile: Bool = false
     ) async -> Book {
+        if PeekModeStore(defaults: profileSession.defaults).isPeeking(book) {
+            var preview = book
+            if let requestedLocator { preview.epubLocator = requestedLocator }
+            return preview
+        }
         if let requestedLocator {
             var requested = book
             requested.epubLocator = requestedLocator

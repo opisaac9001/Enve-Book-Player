@@ -1850,6 +1850,68 @@ class AudiobookshelfProvider: IncrementalCatalogProvider, PlaybackSessionProvide
         return sessions
     }
 
+    /// Read-only: the account's own sessions for one item, across every device that reported them to this server.
+    func fetchItemListeningSessions(for book: Book) async throws -> [ServerListeningSession] {
+        let libraryItemId = Self.libraryItemId(for: book)
+        let episodeId = book.isPodcastEpisode ? book.episodeId : nil
+        var path = "api/me/item/listening-sessions/\(libraryItemId)"
+        if let episodeId { path += "/\(episodeId)" }
+        let data = try await meData(
+            path,
+            queryItems: [
+                URLQueryItem(name: "itemsPerPage", value: "50"),
+                URLQueryItem(name: "page", value: "0"),
+            ]
+        )
+        return try Self.itemListeningSessions(from: data, libraryItemId: libraryItemId, episodeId: episodeId)
+    }
+
+    static func itemListeningSessions(
+        from data: Data, libraryItemId: String, episodeId: String?
+    ) throws -> [ServerListeningSession] {
+        struct Response: Decodable {
+            struct Session: Decodable {
+                struct DeviceInfo: Decodable {
+                    let deviceName: String?
+                    let model: String?
+                    let clientName: String?
+                }
+                let id: String
+                let libraryItemId: String?
+                let episodeId: String?
+                let startTime: TimeInterval?
+                let currentTime: TimeInterval?
+                let startedAt: TimeInterval?
+                let updatedAt: TimeInterval?
+                let deviceInfo: DeviceInfo?
+            }
+            let sessions: [Session]
+        }
+        func valid(_ seconds: TimeInterval?) -> TimeInterval? {
+            guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
+            return seconds
+        }
+        return try JSONDecoder().decode(Response.self, from: data).sessions.compactMap { session in
+            guard !session.id.isEmpty,
+                session.libraryItemId == nil || session.libraryItemId == libraryItemId,
+                session.episodeId == episodeId,
+                let end = valid(session.currentTime),
+                let updatedAt = valid(session.updatedAt)
+            else { return nil }
+            let device = [session.deviceInfo?.deviceName, session.deviceInfo?.model, session.deviceInfo?.clientName]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            return ServerListeningSession(
+                id: session.id,
+                startPosition: valid(session.startTime) ?? end,
+                endPosition: end,
+                startedAt: Date(timeIntervalSince1970: (valid(session.startedAt) ?? updatedAt) / 1000),
+                updatedAt: Date(timeIntervalSince1970: updatedAt / 1000),
+                deviceName: device.map { String($0.prefix(80)) }
+            )
+        }
+    }
+
     private func meData(_ path: String, queryItems: [URLQueryItem] = []) async throws -> Data {
         guard let baseURL = URL(string: connection.url),
             var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
@@ -2178,7 +2240,7 @@ class AudiobookshelfProvider: IncrementalCatalogProvider, PlaybackSessionProvide
             audioTracks: audioTracks,
             dateAdded: item.addedAt,
             description: item.media.metadata.description,
-            genres: item.media.metadata.genres ?? [],
+            genres: (item.media.metadata.genres ?? []) + (item.media.tags ?? []),
             chapters: chapters,
             progress: 0,
             currentTime: 0,

@@ -115,6 +115,7 @@ internal fun ComicHorizontalPager(
     onToggleChrome: () -> Unit,
     tapZoneWidth: Float,
     onPagesNeeded: (List<Int>) -> Unit,
+    onTurnPastEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val entryIndex = remember(currentPage, entries) {
@@ -174,6 +175,7 @@ internal fun ComicHorizontalPager(
             val latestCurl by rememberUpdatedState(curlEnabled)
             val latestScale by rememberUpdatedState(singleScale)
             val latestPageChange by rememberUpdatedState(onPageChange)
+            val latestPastEnd by rememberUpdatedState(onTurnPastEnd)
             val latestDensity by rememberUpdatedState(density)
 
             LaunchedEffect(viewport) { turn.cancel() }
@@ -228,7 +230,9 @@ internal fun ComicHorizontalPager(
                     turn.cancel()
                     val targetIndex = latestEntry + if (forward) 1 else -1
                     val target = entries.getOrNull(targetIndex)
-                    if (target != null) {
+                    if (target == null && forward && !interrupted) {
+                        latestPastEnd()
+                    } else if (target != null) {
                         val frame = if (curl && !interrupted) frameFor(forward, null) else null
                         if (interrupted) {
                             scope.launch {

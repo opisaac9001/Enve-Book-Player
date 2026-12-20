@@ -1462,7 +1462,7 @@ final class UnifiedDownloadService: NSObject, ObservableObject {
         AppLogger.network.debug("HTTP download completed diagnosticID=\(diagnosticID(bookId)) bytes=\(bytesWritten)")
 
         if ext == "zip" || DownloadArchiveFileSystem.isZipFile(at: finalURL) {
-            try DownloadArchiveFileSystem.extractZip(at: finalURL, to: destinationDir)
+            try await DownloadArchiveFileSystem.extractZip(at: finalURL, to: destinationDir)
         } else if ext == "rar" || DownloadArchiveFileSystem.isRarFile(at: finalURL) {
             AppLogger.network.debug("RAR archive detected diagnosticID=\(diagnosticID(bookId)); extracting")
             if let realDebridArchiveBooks, !realDebridArchiveBooks.isEmpty {
@@ -2502,7 +2502,7 @@ extension UnifiedDownloadService: URLSessionDownloadDelegate {
 
             if destinationExt == "zip" || DownloadArchiveFileSystem.isZipFile(at: location) {
                 AppLogger.network.debug("ZIP archive detected diagnosticID=\(diagnosticID(bookId)); extracting")
-                let extractedAudioURLs = try DownloadArchiveFileSystem.extractZip(at: location, to: destinationDir)
+                let extractedAudioURLs = try DownloadArchiveFileSystem.extractSessionZip(at: location, to: destinationDir)
                 AppLogger.network.debug("Extracted ZIP audio files diagnosticID=\(diagnosticID(bookId)) count=\(extractedAudioURLs.count)")
             } else {
                 try DownloadDestinationFileSystem.replaceItem(at: destinationURL, with: location)

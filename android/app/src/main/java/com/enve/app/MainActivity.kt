@@ -214,6 +214,12 @@ class MainActivity : ComponentActivity() {
                         if (runtimeHost === host) runtimeHost = null
                     }
                 }
+                LaunchedEffect(runtime) {
+                    val component = runtime.component
+                    this@MainActivity.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        component.resources().scope.launch { component.settingsTransfer().backUpToWebDavIfDue() }
+                    }
+                }
                 LaunchedEffect(host) {
                     delay(5_000)
                     if (runtime.component.preferences().autoSyncOnLaunch.first()) runtime.component.recentlyPlayedSyncService().syncOnLaunch()

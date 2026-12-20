@@ -1,7 +1,10 @@
 package com.enve.app.playback
 
+import com.enve.app.playback.history.SessionHistoryStore
+import com.enve.app.playback.history.playingBookKey
 import com.enve.app.playback.smartrewind.SmartRewindStore
 import com.enve.core.di.ApplicationScope
+import com.enve.engine.sessionhistory.SessionHistoryKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
@@ -158,6 +161,7 @@ class AudioPlaybackManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val autoArtworkCache: AutoArtworkCache,
     val smartRewind: SmartRewindStore,
+    private val sessionHistory: SessionHistoryStore,
     @ApplicationScope parentScope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
@@ -502,10 +506,22 @@ class AudioPlaybackManager @Inject constructor(
         }
     }
 
+    fun restorePosition(bookKey: String, positionMs: Long): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false
+        val player = controller ?: return false
+        val activeKey = player.currentMediaItem?.mediaId?.let(AutoMediaBrowserHelper::cacheKeyFrom)
+        if (playingBookKey(currentBookId, activeKey) != bookKey) return false
+        refreshTrackOffsetsFromQueue(player)
+        if (player.mediaItemCount > 1 && !hasReliableMultiTrackTimeline(player.mediaItemCount, activeTrackDurationsMs)) return false
+        seekTo(positionMs)
+        return true
+    }
+
     fun seekTo(positionMs: Long) {
         runOnMain {
             val player = controller ?: return@runOnMain
             refreshTrackOffsetsFromQueue(player)
+            recordHistory(player, SessionHistoryKind.SEEK)
             seekToAbsolute(player, positionMs.coerceAtLeast(0L))
         }
     }
@@ -514,6 +530,8 @@ class AudioPlaybackManager @Inject constructor(
         runOnMain {
             val player = controller ?: return@runOnMain
             if (index !in 0 until player.mediaItemCount) return@runOnMain
+            refreshTrackOffsetsFromQueue(player)
+            recordHistory(player, SessionHistoryKind.SEEK)
             player.seekTo(index, positionMs.coerceAtLeast(0L))
         }
     }
@@ -522,6 +540,7 @@ class AudioPlaybackManager @Inject constructor(
         runOnMain {
             val player = controller ?: return@runOnMain
             refreshTrackOffsetsFromQueue(player)
+            recordHistory(player, SessionHistoryKind.SKIP)
             if (!hasReliableMultiTrackTimeline(player.mediaItemCount, activeTrackDurationsMs)) {
                 seekRelativeInQueue(player, ms.coerceAtLeast(0L))
                 return@runOnMain
@@ -536,6 +555,7 @@ class AudioPlaybackManager @Inject constructor(
         runOnMain {
             val player = controller ?: return@runOnMain
             refreshTrackOffsetsFromQueue(player)
+            recordHistory(player, SessionHistoryKind.SKIP)
             if (!hasReliableMultiTrackTimeline(player.mediaItemCount, activeTrackDurationsMs)) {
                 seekRelativeInQueue(player, -ms.coerceAtLeast(0L))
                 return@runOnMain
@@ -601,6 +621,13 @@ class AudioPlaybackManager @Inject constructor(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 syncPlaybackSnapshot(player)
                 if (isPlaying) startPositionTracking() else positionJob?.cancel()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && reason in HISTORY_PAUSE_REASONS) {
+                    refreshTrackOffsetsFromQueue(player)
+                    recordHistory(player, SessionHistoryKind.PAUSE)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -752,6 +779,21 @@ class AudioPlaybackManager @Inject constructor(
         player.seekTo(target.mediaItemIndex, target.positionMs)
     }
 
+    private fun recordHistory(player: MediaController, kind: SessionHistoryKind) {
+        val bookId = currentBookId ?: return
+        val bookKey = playingBookKey(
+            bookId,
+            player.currentMediaItem?.mediaId?.let(AutoMediaBrowserHelper::cacheKeyFrom),
+        ) ?: return
+        val positionMs = resolveCheckpointPositionMs(
+            localPositionMs = player.currentPosition,
+            currentIndex = player.currentMediaItemIndex,
+            itemCount = player.mediaItemCount,
+            trackDurationsMs = activeTrackDurationsMs,
+        ) ?: return
+        sessionHistory.record(bookKey, bookId, kind, positionMs, System.currentTimeMillis())
+    }
+
     private fun queueKeyFor(mediaId: String, itemCount: Int): String {
         val baseId = AutoMediaBrowserHelper.cacheKeyFrom(mediaId) ?: mediaId
         return "$baseId:$itemCount"
@@ -860,6 +902,10 @@ class AudioPlaybackManager @Inject constructor(
 
     companion object {
         private const val CONTROLLER_DISCONNECTED = "Playback service disconnected"
+        private val HISTORY_PAUSE_REASONS = setOf(
+            Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
+        )
 
         internal fun withAuthToken(url: String, token: String?): String {
             val trimmed = token?.trim().orEmpty()

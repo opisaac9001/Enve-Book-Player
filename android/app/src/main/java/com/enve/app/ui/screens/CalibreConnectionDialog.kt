@@ -52,7 +52,7 @@ internal fun CalibreConnectionDialog(onDismiss: () -> Unit, onConnect: (String) 
                     isError = address.isNotBlank() && catalog == null,
                     supportingText = { Text("Use an http:// or https:// address. Enter credentials on the next screen.") },
                 )
-                Text("Enve uses the OPDS catalog to browse and download books. Calibre reading progress and library edits are not synced.")
+                Text("After signing in, open this source’s settings to sync EPUB reading positions with the Calibre content server. Calibre-Web only supports browsing and downloads here.")
             }
         },
         confirmButton = {

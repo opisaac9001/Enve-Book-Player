@@ -8,6 +8,7 @@ struct ReaderAnnotateBar: View {
     let onTranslate: () -> Void
     let onBilingual: () -> Void
     let onWikipedia: () -> Void
+    let onStoryGuide: (() -> Void)?
     let onLibrarian: (() -> Void)?
     let onMarkupSettings: () -> Void
     var shareText: String?
@@ -207,6 +208,11 @@ struct ReaderAnnotateBar: View {
                 }
             }
             Section("Look Up") {
+                if let onStoryGuide {
+                    Button(action: onStoryGuide) {
+                        Label("Story Guide", systemImage: "book.pages")
+                    }
+                }
                 if let onLibrarian {
                     Button(action: onLibrarian) {
                         Label("Who is this?", systemImage: "books.vertical")

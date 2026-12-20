@@ -75,6 +75,9 @@ abstract class FacadeModule {
     abstract fun bindPlayerSessionFacade(impl: PlayerSessionFacadeImpl): PlayerSessionFacade
 
     @Binds @Singleton
+    abstract fun bindSessionHistoryFacade(impl: SessionHistoryFacadeImpl): com.enve.engine.sessionhistory.SessionHistoryFacade
+
+    @Binds @Singleton
     abstract fun bindSourcesFacade(impl: SourcesFacadeImpl): SourcesFacade
 
     @Binds @Singleton

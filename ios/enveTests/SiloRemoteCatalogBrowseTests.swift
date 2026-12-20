@@ -497,7 +497,7 @@ struct SiloRemoteCatalogBrowseTests {
             default:
                 guard request.query("type") == [type] else { return catalog(request, items: []) }
                 return catalog(request, items: (0..<75).map {
-                    card("\(type):\($0)", type).merging(["sort_metrics": ["series_name": "Target Series"]]) { $1 }
+                    card("\(type):\($0)", type).merging(["authors": ["Ada North"], "sort_metrics": ["series_name": "Target Series"]]) { $1 }
                 })
             }
         }
@@ -513,6 +513,7 @@ struct SiloRemoteCatalogBrowseTests {
         let cursor = try #require(first.nextCursor)
         let second = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: request, cursor: cursor, limit: 50)
         #expect(first.books.count + second.books.count == 75)
+        #expect((first.books + second.books).allSatisfy { $0.author == "Ada North" })
         #expect(second.nextCursor == nil)
         #expect(SiloBrowseFixture.catalogRequests().allSatisfy { $0.query("type") == [type] })
         let directories = SiloBrowseFixture.groupRequests()

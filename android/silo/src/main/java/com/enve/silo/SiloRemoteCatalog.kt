@@ -81,7 +81,12 @@ internal suspend fun SiloApi.remoteCatalogPage(
     } else {
         catalogQuery(profileId, SiloCatalogQueryRequest(
             libraryId = libraryId, type = type, q = search,
-            sort = if (recent) "added_at" else "title", order = if (recent) "desc" else "asc",
+            sort = when {
+                request.groupBySeries -> "series"
+                recent -> "added_at"
+                else -> "title"
+            },
+            order = if (recent) "desc" else "asc",
             limit = limit.coerceIn(1, 100), cursor = cursor, groups = groups,
         ))
     }

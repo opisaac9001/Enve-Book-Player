@@ -1,5 +1,6 @@
 package com.enve.app.ui.screens.reader
 
+import com.enve.app.data.reader.SeriesContinuation
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -90,7 +91,7 @@ internal fun HearthPdfChrome(
     pageTurnStyle: ReaderPageTurnStyle,
     onPageTurnStyleChange: (ReaderPageTurnStyle) -> Unit,
     onPageViewportChanged: (Rect) -> Unit,
-    readNextEnabled: Boolean,
+    continuation: SeriesContinuation?,
     readNextPosition: ReadNextPosition,
     onReadNext: (Book) -> Unit,
     restReminder: ReaderRestReminderSpec,
@@ -147,20 +148,8 @@ internal fun HearthPdfChrome(
                         )
                         PdfBottomVeil(state, rightToLeft, onPrevious, onNext, onSeekPage, actions)
                     }
-                    val nextBook = state.nextInSeries
-                    if (readNextEnabled && nextBook != null && state.pageCount > 0 && state.currentPage >= state.pageCount - 1) {
-                        HearthReadNextButton(
-                            book = nextBook,
-                            onClick = { onReadNext(nextBook) },
-                            modifier = Modifier
-                                .align(if (readNextPosition == ReadNextPosition.TOP) Alignment.TopCenter else Alignment.BottomCenter)
-                                .padding(
-                                    top = if (readNextPosition == ReadNextPosition.TOP) 96.dp else 0.dp,
-                                    bottom = if (readNextPosition == ReadNextPosition.BOTTOM) 96.dp else 0.dp,
-                                    start = Hearth.Spacing.XL,
-                                    end = Hearth.Spacing.XL,
-                                ),
-                        )
+                    if (state.pageCount > 0 && state.currentPage >= state.pageCount - 1) {
+                        SeriesEndActions(continuation, readNextPosition, onReadNext)
                     }
                     ReaderRestReminder(
                         spec = restReminder,

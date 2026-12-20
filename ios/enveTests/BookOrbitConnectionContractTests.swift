@@ -101,6 +101,19 @@ nonisolated private final class BookOrbitConnectionProtocol: URLProtocol, @unche
 
 @MainActor
 struct BookOrbitConnectionContractTests {
+    @Test func nativeSignInReplacesWebCallbackAndKeepsProviderOptions() throws {
+        let url = try BookOrbitLoginDelegate.buildOIDCAuthURL(
+            authorizationEndpoint: "https://identity.invalid/authorize?prompt=login&redirect_uri=https://reader.invalid/oauth2-callback&state=old",
+            clientID: "reader", scopes: "openid profile", codeChallenge: "test-challenge", state: "current", nonce: "nonce"
+        )
+        let parameters = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(parameters.filter { $0.name == "redirect_uri" }.map(\.value) == ["bookorbit://oauth2-callback"])
+        #expect(parameters.filter { $0.name == "state" }.map(\.value) == ["current"])
+        #expect(parameters.contains(URLQueryItem(name: "prompt", value: "login")))
+        #expect(parameters.contains(URLQueryItem(name: "code_challenge_method", value: "S256")))
+        #expect(parameters.contains(URLQueryItem(name: "code_challenge", value: "test-challenge")))
+    }
+
     private func provider() -> (BookOrbitProvider, URLSession) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [BookOrbitConnectionProtocol.self]

@@ -10,6 +10,13 @@ extension Notification.Name {
     static let enveCatalystShowSettings = Notification.Name("enve.catalyst.showSettings")
 }
 
+// Build large view trees in separate passes to avoid overflowing the main stack on device.
+struct DeferredContent<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
 struct AppRootView: View {
     @EnvironmentObject private var theme: ThemeManager
     @Environment(AppState.self) private var appState
@@ -84,7 +91,7 @@ struct AppRootView: View {
 
         ZStack {
             if appState.isBootstrapComplete {
-                shell
+                DeferredContent { shell }
                     .transition(.opacity)
             } else {
                 SplashGlow()
@@ -108,7 +115,7 @@ struct AppRootView: View {
                 .mantelPlayerDestination(in: playerNamespace)
                 #endif
         }
-        .fullScreenCover(item: $presentation.selectedEbookForDetail) { book in
+        .fullScreenCover(item: debugDetailBook == nil ? $presentation.selectedEbookForDetail : .constant(nil)) { book in
             ReaderScreen(book: book, providerResolver: appState.providerConnections, profileSession: profileSession)
                 .id(book.stableId)
                 .enveEnvironment(session: profileSession)
@@ -116,6 +123,11 @@ struct AppRootView: View {
         .fullScreenCover(item: $debugDetailBook) { book in
             NavigationStack { BookDetailScreen(book: book) }
                 .enveEnvironment(session: profileSession)
+                .fullScreenCover(item: $presentation.selectedEbookForDetail) { selected in
+                    ReaderScreen(book: selected, providerResolver: appState.providerConnections, profileSession: profileSession)
+                        .id(selected.stableId)
+                        .enveEnvironment(session: profileSession)
+                }
         }
         .fullScreenCover(item: $debugComicSeries) { aggregate in
             NavigationStack {
@@ -231,6 +243,9 @@ struct AppRootView: View {
         .task { await observePreferenceChanges() }
         #if os(iOS)
         .modifier(StorySyncForegroundHook(session: profileSession))
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            SettingsWebDAVBackup(session: profileSession).backUpIfDue()
+        }
         #endif
         .task(id: appState.isBootstrapComplete && incomingBook == nil && queuedIncomingBooks.isEmpty ? profileSession.ebookSystem.pendingRequest?.id : nil) {
             await openSystemEbook()

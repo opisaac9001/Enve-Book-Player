@@ -67,12 +67,13 @@ class SiloRemoteCatalogTest {
         }
     }
 
-    private val cards = """{"items":[{"content_id":"one","type":"ebook","title":"Alice","original_language":"en","genres":["Fiction"]}],"page":{"has_more":true,"next_cursor":"page-two"}}"""
+    private val cards = """{"items":[{"content_id":"one","type":"ebook","title":"Alice","authors":["Ada North"],"original_language":"en","genres":["Fiction"]}],"page":{"has_more":true,"next_cursor":"page-two"}}"""
 
     @Test fun plainSearchUsesOneCatalogRequestWithNoDetailCalls() = runBlocking {
         val transport = SiloFakeTransport { SiloReply(200, cards) }
         val result = transport.api.remoteCatalogPage("profile", "library", RemoteCatalogRequest(search = " Alice ", mediaType = AppMediaType.EBOOK), null, 50)
         assertEquals("en", result.items.single().originalLanguage)
+        assertEquals(listOf("Ada North"), result.items.single().authors)
         assertEquals("page-two", result.page?.nextCursor)
         val call = transport.calls.single()
         assertEquals("GET", call.method)
@@ -82,6 +83,13 @@ class SiloRemoteCatalogTest {
         assertEquals("50", call.query("limit"))
         assertEquals("true", call.query("skip_total"))
         assertEquals("profile", call.headers["X-Profile-Id"])
+    }
+
+    @Test fun authorShelfRequestsSeriesSortMetrics() = runBlocking {
+        val transport = SiloFakeTransport { SiloReply(200, cards) }
+        val request = RemoteCatalogRequest(authors = setOf("Ada North"), groupBySeries = true)
+        transport.api.remoteCatalogPage("profile", "library", request, null, 50)
+        assertEquals("series", transport.calls.single().json()["sort"]?.jsonPrimitive?.content)
     }
 
     @Test fun filtersAreOrWithinCategoriesAndAcrossCategoriesBeforePaging() = runBlocking {

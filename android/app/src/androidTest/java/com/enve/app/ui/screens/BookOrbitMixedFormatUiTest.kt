@@ -62,8 +62,8 @@ class BookOrbitMixedFormatUiTest {
                 if (compose.onAllNodesWithText("Maybe later").fetchSemanticsNodes().isNotEmpty()) {
                     compose.onNodeWithText("Maybe later").performClick()
                 }
-                compose.waitUntil(15_000) { compose.onAllNodesWithText("Add a source").fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithText("Add a source").performClick()
+                compose.waitUntil(15_000) { compose.onAllNodesWithText("Connect a server").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Connect a server").performClick()
                 stage = "manual setup"
                 compose.waitUntil(10_000) { compose.onAllNodesWithText("Set up manually").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Set up manually").performClick()
@@ -140,10 +140,10 @@ class BookOrbitMixedFormatUiTest {
                 compose.onAllNodes(hasSetTextAction())[0].performTextReplacement(narrated.title)
                 compose.waitUntil(60_000) { compose.onAllNodesWithText(narrated.title).fetchSemanticsNodes().isNotEmpty() }
                 androidx.test.espresso.Espresso.closeSoftKeyboard()
-                compose.onAllNodesWithText(narrated.title)[0].performClick()
+                compose.onNode(hasText(narrated.title) and hasClickAction() and !hasSetTextAction()).performClick()
                 compose.waitUntil(20_000) { compose.onAllNodesWithText("Read").fetchSemanticsNodes().isNotEmpty() }
                 stage = "original audiobook playback"
-                compose.onNodeWithText("Listen").performClick()
+                compose.onNode(hasText("Listen") and hasText("BookOrbit", substring = true)).performScrollTo().performClick()
                 compose.waitUntil(30_000) { component.playback().transport.value.isPlaying }
                 compose.waitUntil(15_000) { component.playback().transport.value.positionMs > 500L }
                 assertEquals("41", component.playback().transport.value.bookId)
@@ -155,7 +155,8 @@ class BookOrbitMixedFormatUiTest {
                         compose.waitForIdle()
                     }
                 }
-                compose.onNodeWithText("Read").performClick()
+                stage = "read BookOrbit format"
+                compose.onNode(hasText("Read") and hasText("BookOrbit", substring = true)).performScrollTo().performClick()
                 stage = "narrated reader"
                 compose.waitUntil(60_000) { compose.onAllNodesWithContentDescription("Read Aloud").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithContentDescription("Read Aloud").performClick()

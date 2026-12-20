@@ -2,7 +2,6 @@ import AVFoundation
 import Combine
 import Foundation
 import UIKit
-import Zip
 
 @MainActor
 final class TVStorytellerAudioPlayer: NSObject, ObservableObject {
@@ -361,10 +360,9 @@ enum TVStorytellerLoader {
 
     static func load(book: Book) async throws -> TVStorytellerBook {
         let epubURL = try await UnifiedDownloadService.shared.prepareReaderAsset(for: book)
-        Zip.addCustomFileExtension(epubURL.pathExtension)
         let bookID = book.stableId
         let task = Task.detached(priority: .userInitiated) {
-            let root = try unzipIfNeeded(epubURL: epubURL, bookID: bookID)
+            let root = try await unzipIfNeeded(epubURL: epubURL, bookID: bookID)
             try Task.checkCancellation()
             let container = TVStorytellerPackageParser()
             guard container.parse(try Data(contentsOf: root.appendingPathComponent("META-INF/container.xml"))),
@@ -442,7 +440,7 @@ enum TVStorytellerLoader {
         }
     }
 
-    nonisolated private static func unzipIfNeeded(epubURL: URL, bookID: String) throws -> URL {
+    nonisolated private static func unzipIfNeeded(epubURL: URL, bookID: String) async throws -> URL {
         let cacheRoot = URL.cachesDirectory.appendingPathComponent("EnveTV/storyteller", isDirectory: true)
         let bookDir = cacheRoot.appendingPathComponent(bookID, isDirectory: true)
         let values = try epubURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
@@ -454,7 +452,7 @@ enum TVStorytellerLoader {
         let staging = cacheRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: staging) }
-        try Zip.unzipFile(epubURL, destination: staging, overwrite: true, password: nil)
+        try await ImportLimits.extractArchive(epubURL, to: staging)
         try Task.checkCancellation()
         try fingerprint.write(to: staging.appendingPathComponent(".source-fingerprint"), atomically: true, encoding: .utf8)
         if FileManager.default.fileExists(atPath: bookDir.path) { try FileManager.default.removeItem(at: bookDir) }

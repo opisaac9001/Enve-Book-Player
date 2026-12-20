@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.AudiobookBookmark
+import com.enve.core.data.model.Book
 import com.enve.core.data.model.Chapter
+import com.enve.engine.library.LibraryDownloadState
 import com.enve.engine.library.LibraryFacade
 import com.enve.engine.playback.AmbientAudioState
 import com.enve.engine.playback.AudiobookClip
@@ -23,7 +25,16 @@ import com.enve.engine.playback.PlayerSessionFacade
 import com.enve.engine.playback.ReadAloudLyricLine
 import com.enve.engine.prefs.PreferencesFacade
 import com.enve.engine.sleep.SleepDataFacade
+import com.enve.hearth.library.matches
+import com.enve.hearth.library.relatedBooks
+import com.enve.hearth.library.seriesFilter
+import com.enve.hearth.library.NextSeriesAudio
+import com.enve.hearth.library.filterTitleGroups
+import com.enve.hearth.library.nextSeriesAudio
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -38,6 +49,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.IOException
@@ -70,6 +85,48 @@ class HearthPlayerViewModel @Inject constructor(
     val skipBackwardSeconds: StateFlow<Int> =
         prefs.skipBackwardSeconds.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 30)
     val practice = PlayerPracticeState()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val nowBook: StateFlow<Book?> = playback.nowPlaying
+        .map { it?.bookKey }
+        .distinctUntilChanged()
+        .flatMapLatest { key -> key?.let(library::bookByKeyFlow) ?: flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    internal val nextInSeries: StateFlow<NextSeriesAudio?> = combine(
+        nowBook,
+        library.relatedBooks(nowBook.seriesFilter(), prefs, includeLinkedEditions = true),
+        library.editionLinks,
+    ) { current, (filter, books), links ->
+        if (current == null || filter == null || !filter.matches(current)) return@combine null
+        val groups = filterTitleGroups(filter, books, links)
+        nextSeriesAudio(current, groups, library::supportsDownload)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val nextDownloadState: StateFlow<LibraryDownloadState> = nextInSeries
+        .map { it?.book }
+        .distinctUntilChanged { old, new -> old?.uniqueKey == new?.uniqueKey }
+        .flatMapLatest { book -> book?.let(library::downloadState) ?: flowOf(LibraryDownloadState()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryDownloadState())
+
+    private val mutableNextDownloadFailedKey = MutableStateFlow<String?>(null)
+    val nextDownloadFailedKey: StateFlow<String?> = mutableNextDownloadFailedKey.asStateFlow()
+
+    fun downloadNextInSeries() {
+        val next = nextInSeries.value?.book ?: return
+        if (nextDownloadState.value.isActive) return
+        mutableNextDownloadFailedKey.value = null
+        viewModelScope.launch {
+            try {
+                library.download(next)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mutableNextDownloadFailedKey.value = next.uniqueKey
+            }
+        }
+    }
 
     init {
         viewModelScope.launch {

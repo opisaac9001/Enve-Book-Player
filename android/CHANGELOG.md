@@ -2,6 +2,14 @@
 
 Release notes for the Android app. Versions are `<name> build <code>`, matching `versionName` and `versionCode` in `app/build.gradle.kts`.
 
+## Unreleased
+
+- Open an ebook to see its author, description and series, even when the book hasn’t been opened before. Browse the full series from an author’s shelf and queue its available audiobooks in order.
+- Preview a book with Peek, look up characters in Story Guide, and return to a previous listening position from the player.
+- Sync reading activity and back up settings over WebDAV. Use Calibre reading positions with compatible OPDS libraries.
+- Save audiobook progress through Jellyfin’s user data endpoint. Emby keeps its existing sync method.
+- Choose a Sonos room or a DLNA speaker from the Cast menu alongside Google Cast devices.
+
 ## 1.2 build 70
 
 - StoryAlign now reads audiobooks from Local Files in playback order. If a job failed with an offline download error, tap Retry to use the original pair.

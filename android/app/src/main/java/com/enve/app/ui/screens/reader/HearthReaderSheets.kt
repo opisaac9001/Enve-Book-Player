@@ -999,6 +999,7 @@ private fun AppearanceSheet(
         HearthToggleRow("Justified text", prefs.justified) { update(prefs.copy(justified = it)) }
         HearthToggleRow("Hyphenation", prefs.hyphenate) { update(prefs.copy(hyphenate = it)) }
         HearthToggleRow("Respect publisher styles", prefs.publisherStyles) { update(prefs.copy(publisherStyles = it)) }
+        HearthToggleRow("Pop-up footnotes", prefs.popupFootnotes) { update(prefs.copy(popupFootnotes = it)) }
         HearthToggleRow("Bionic reading", prefs.bionicReading) { update(prefs.copy(bionicReading = it)) }
         Text("Bolds the first letters of each word to anchor the eye.", style = HearthText.Caption, color = palette.textSecondary)
 

@@ -58,8 +58,8 @@ class BookOrbitNarrationResumeUiTest {
                 if (compose.onAllNodesWithText("Maybe later").fetchSemanticsNodes().isNotEmpty()) {
                     compose.onNodeWithText("Maybe later").performClick()
                 }
-                compose.waitUntil(15_000) { compose.onAllNodesWithText("Add a source").fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithText("Add a source").performClick()
+                compose.waitUntil(15_000) { compose.onAllNodesWithText("Connect a server").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Connect a server").performClick()
                 stage = "manual setup"
                 compose.waitUntil(10_000) { compose.onAllNodesWithText("Set up manually").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Set up manually").performClick()
@@ -126,7 +126,8 @@ class BookOrbitNarrationResumeUiTest {
                 cards[0].performClick()
                 compose.waitUntil(20_000) { compose.onAllNodesWithText("Read").fetchSemanticsNodes().isNotEmpty() }
 
-                compose.onNode(hasText("Read") and !hasTestTag("detail-read-status-READ")).performClick()
+                stage = "read BookOrbit format"
+                compose.onNode(hasText("Read") and hasText("BookOrbit", substring = true)).performScrollTo().performClick()
                 stage = "narrated reader"
                 compose.waitUntil(60_000) { compose.onAllNodesWithContentDescription("Read Aloud").fetchSemanticsNodes().isNotEmpty() }
 

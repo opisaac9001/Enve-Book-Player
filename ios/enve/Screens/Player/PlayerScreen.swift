@@ -34,6 +34,7 @@ struct PlayerScreen: View {
     @State private var activeSheet: PlayerSheet?
     @State private var sleepChapterLabel: String?
     @State private var linkedEbook: Book?
+    @State private var nextInSeries: Book?
     @AppStorage("player.showPercentRemaining") private var showPercentRemaining = false
     @AppStorage("player.scrubScope") private var scrubScopeRaw = PlayerScrubScope.book.rawValue
 
@@ -55,11 +56,19 @@ struct PlayerScreen: View {
             }
             .padding(.top, topInset)
         }
-        .task(id: engine.playback.currentBook?.stableId) {
+        .task(id: engine.playback.currentBook?.uniqueId) {
+            nextInSeries = nil
             guard let book = engine.playback.currentBook else { return }
             refreshReadAloudAvailability()
             ambient = await AmbientColorStore.shared.resolve(for: book)
             linkedEbook = book.mediaType == .audiobook ? await EbookAudiobookLinker.shared.linkedEbookAsync(for: book) : nil
+            if let series = book.seriesInfo?.name, !book.isPodcastEpisode {
+                let stored = await engine.library.detailBooks(series: series)
+                let remote = await engine.library.relatedCatalogBooks(.series, named: series)
+                let seriesBooks = LibraryEngine.mergingRelatedBooks(stored, remote: remote)
+                guard !Task.isCancelled else { return }
+                nextInSeries = SeriesNextDownloadPolicy.nextBook(after: book, in: seriesBooks) { engine.library.canDownload($0) }
+            }
         }
         .onAppear {
             backgroundStyle = profileSession.preferences.loadPreferences().playerBackgroundStyle
@@ -164,10 +173,30 @@ struct PlayerScreen: View {
                 case .practice:
                     PlayerPracticeSheet(tint: ambient, chapters: sortedChapters)
                         .presentationDetents([.medium, .large])
+                case .positions:
+                    if let book = engine.playback.currentBook {
+                        PlayerPositionHistorySheet(book: book)
+                            .id(book.uniqueId)
+                            .presentationDetents([.medium, .large])
+                    }
                 case .history:
                     if let book = engine.playback.currentBook {
                         PlaybackHistoryScreen(profileSession: profileSession, bookStableId: book.stableId, bookTitle: book.title)
                             .presentationDetents([.medium, .large])
+                    }
+                case .author:
+                    if let author = engine.playback.currentBook?.author {
+                        NavigationStack {
+                            LibraryDetailListScreen(scope: .author(author))
+                        }
+                        .presentationDetents([.large])
+                    }
+                case .series:
+                    if let series = engine.playback.currentBook?.seriesInfo?.name {
+                        NavigationStack {
+                            LibraryDetailListScreen(scope: .series(series))
+                        }
+                        .presentationDetents([.large])
                     }
                 }
             }
@@ -395,10 +424,7 @@ struct PlayerScreen: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
             if let author = book.author {
-                Text(author)
-                    .font(.hearthUI(16))
-                    .foregroundStyle(hearth.text)
-                    .lineLimit(1)
+                authorButton(author, font: .hearthUI(16))
             }
         }
     }
@@ -727,6 +753,23 @@ struct PlayerScreen: View {
         }
     }
 
+    @ViewBuilder
+    private func nextDownloadItem(_ next: Book) -> some View {
+        let label = SeriesNextDownloadPolicy.label(for: next)
+        if engine.downloads.isDownloaded(next) {
+            Button("Next downloaded · \(label)", systemImage: "checkmark.circle") {}
+                .disabled(true)
+        } else if engine.downloads.mostRelevantTask(for: next)?.isActive == true {
+            Button("Downloading next · \(label)", systemImage: "arrow.down.circle.dotted") {}
+                .disabled(true)
+        } else {
+            Button("Download next · \(label)", systemImage: "arrow.down.circle") {
+                PlatformHaptics.impact(.light)
+                Task { await engine.downloads.download(next) }
+            }
+        }
+    }
+
     private func switchToReading() {
         guard let ebook = linkedEbook else { return }
         PlatformHaptics.impact(.light)
@@ -746,13 +789,44 @@ struct PlayerScreen: View {
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
             if let author = book.author {
-                Text(author)
-                    .font(.hearthUI(14))
-                    .foregroundStyle(hearth.text)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                authorButton(author, font: .hearthUI(14))
+            }
+            if let series = book.seriesInfo, !book.isPodcastEpisode {
+                Button {
+                    activeSheet = .series
+                } label: {
+                    Text(series.sequence.map { "\(series.name) · Book \($0)" } ?? series.name)
+                        .font(.hearthUI(12, weight: .semibold))
+                        .foregroundStyle(hearth.textSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background {
+                            HearthChromeBackground(shape: .capsule, fill: hearth.bgElevated, stroke: hearth.hairline, tint: hearth.bgElevated)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("Series, \(series.name)")
+                .accessibilityHint("Shows the series in order")
             }
         }
         .padding(.horizontal, 28)
+    }
+
+    private func authorButton(_ author: String, font: Font) -> some View {
+        Button {
+            activeSheet = .author
+        } label: {
+            Text(author)
+                .font(font)
+                .foregroundStyle(hearth.text)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityHint("Shows this author's books")
     }
 
     private var ribbonSection: some View {
@@ -986,6 +1060,9 @@ struct PlayerScreen: View {
                         }
                     }
                 }
+                if let next = nextInSeries {
+                    nextDownloadItem(next)
+                }
                 Button("Audio", systemImage: "waveform") { activeSheet = .audio }
                 Button {
                     activeSheet = .queue
@@ -1004,9 +1081,14 @@ struct PlayerScreen: View {
                     Label("Ambient sound", systemImage: "water.waves")
                 }
                 Button {
+                    activeSheet = .positions
+                } label: {
+                    Label("Session history", systemImage: "clock.arrow.circlepath")
+                }
+                Button {
                     activeSheet = .history
                 } label: {
-                    Label("Playback & sync history", systemImage: "clock.arrow.circlepath")
+                    Label("Playback & sync history", systemImage: "list.bullet.rectangle")
                 }
                 if profileSession.isOwner && !profileSession.isRetired && BookIntelligenceSettingsStore.shared.showPlayerButton && !book.isPodcastEpisode {
                     Button {
@@ -1236,7 +1318,7 @@ struct PlayerScreen: View {
 }
 
 private enum PlayerSheet: String, Identifiable {
-    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, passage, practice, history
+    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, passage, practice, history, positions, author, series
     var id: String { rawValue }
 }
 

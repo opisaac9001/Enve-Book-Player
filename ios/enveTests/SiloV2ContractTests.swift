@@ -412,6 +412,80 @@ struct SiloV2ContractTests {
         #expect(requests.map(\.path) == ["/api/v2/catalog/search/capabilities"])
     }
 
+    @Test func ebookDetailFillsMissingFieldsWithoutChangingProgress() async throws {
+        SiloV2Fixture.install { request, _ in
+            var response = detail(request.url.lastPathComponent, "ebook", container: "epub")
+            response["ebook"] = ["authors": [["name": "Ada North"]]]
+            response["overview"] = "An island story."
+            return (200, response)
+        }
+        let harness = makeHarness()
+        defer { harness.cleanup() }
+        let full = try await harness.provider.fetchFullBookDetails(bookId: "ebook:1", libraryId: "3")
+        var stored = Book(id: full.id, title: "Island", source: .silo, mediaType: .ebook,
+                          epubLocator: "chapter-7", ebookProgress: 0.55, description: "<p></p>",
+                          providerId: full.providerId, libraryId: "3")
+        #expect(stored.needsEbookDetails)
+        stored.fillMissingBookDetails(from: full)
+        #expect(stored.author == "Ada North")
+        #expect(stored.description == "An island story.")
+        #expect(!stored.needsEbookDetails)
+        #expect(stored.epubLocator == "chapter-7")
+        #expect(stored.ebookProgress == 0.55)
+    }
+
+    @Test func seriesNumbersFollowContentIDsWithoutLimitingCatalogMembership() async throws {
+        SiloV2Fixture.install { request, _ in
+            if request.path == "/api/v2/catalog/query" {
+                return (200, page(["c", "a", "b", "d"].map { card($0, "ebook") }, next: nil))
+            }
+            var response = detail("a", "ebook", container: "epub")
+            let entries: [[String: Any]] = [
+                ["content_id": "b", "series_index": 1.5],
+                ["content_id": "d", "series_index": "unknown"],
+                ["content_id": "a", "series_index": 2],
+            ]
+            response["ebook"] = ["authors": [["name": "Ada North"]], "series": ["name": "Coast", "entries": entries]]
+            return (200, response)
+        }
+        let harness = makeHarness()
+        defer { harness.cleanup() }
+        let book = try await harness.provider.fetchFullBookDetails(bookId: "a", libraryId: "3")
+        #expect(book.seriesNumber == 2)
+        var query = RemoteCatalogRequest(search: nil, mediaType: .ebook, sort: .title, seriesNames: ["Coast"])
+        let results = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: query, cursor: nil, limit: 50)
+        let ordered = DetailSeriesOrder.sorted(results.books)
+        #expect(ordered.map(\.id) == ["b", "a", "c", "d"])
+        #expect(ordered.map(\.seriesSequence) == ["1.5", "2", nil, nil])
+        query.seriesNames = ["Valley"]
+        let unrelated = try await harness.provider.fetchRemoteCatalogPage(libraryId: "3", request: query, cursor: nil, limit: 50)
+        #expect(unrelated.books.allSatisfy { $0.seriesSequence == nil })
+        #expect(SiloV2Fixture.requests().count == 3)
+    }
+
+    @Test func seriesCardFillsCachedAudiobookAuthorWithoutReplacingPlayback() {
+        var cached = Book(id: "1", title: "Island", source: .silo, mediaType: .audiobook, currentTime: 81)
+        var remote = cached
+        remote.author = "Ada North"
+        remote.series = "Coast"
+        remote.currentTime = 0
+        cached.fillMissingBookDetails(from: remote)
+        #expect(cached.author == "Ada North" && cached.series == "Coast" && cached.currentTime == 81)
+    }
+
+    @Test func ebookDetailRespectsConnectionAndLocalMetadata() {
+        var cached = Book(id: "1", title: "Island", source: .booklore, mediaType: .ebook)
+        var card = Book(id: "1", title: "Island", source: .booklore, mediaType: .ebook, description: "A synopsis.")
+        card.authors = ["Ada North"]
+        cached.fillMissingBookDetails(from: card)
+        #expect(cached.author == nil && cached.description == nil)
+        card.providerId = cached.providerId
+        cached.description = "My description."
+        cached.fillMissingBookDetails(from: card)
+        #expect(cached.description == "My description.")
+        #expect(cached.author == "Ada North")
+    }
+
     @Test func detailMapsOriginalLanguageForOfflineFilters() async throws {
         SiloV2Fixture.install { request, _ in
             (200, detail(request.url.lastPathComponent, "ebook", container: "epub").merging(["original_language": "de"]) { $1 })

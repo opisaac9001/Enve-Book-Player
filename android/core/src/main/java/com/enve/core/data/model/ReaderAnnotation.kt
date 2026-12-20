@@ -285,6 +285,13 @@ private suspend fun ReaderAnnotationDao.reconcileRemoteRow(remote: ReaderAnnotat
         local == null && remote.serverId != null -> upsert(remote.copy(id = UUID.randomUUID().toString()))
         local == null || local.syncDirty -> Unit
         deletedAt != null && remote.deletedAt == null && remote.updatedAt <= deletedAt -> Unit
+        remote.providerSource == "webdav" && remote.updatedAt < local.updatedAt -> Unit
+        remote.providerSource == "webdav" -> upsert(local.copy(
+            kind = remote.kind, style = remote.style, colorHex = remote.colorHex,
+            locatorJson = remote.locatorJson, chapterId = remote.chapterId, totalProgression = remote.totalProgression,
+            selectedText = remote.selectedText, note = remote.note, updatedAt = remote.updatedAt,
+            deletedAt = remote.deletedAt, serverId = remote.serverId,
+        ))
         else -> upsert(remote.copy(id = local.id))
     }
 }

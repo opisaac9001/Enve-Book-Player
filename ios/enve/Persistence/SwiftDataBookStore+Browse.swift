@@ -73,14 +73,17 @@ extension SwiftDataBookStore {
 
     func books(inSeries seriesName: String) async -> [Book] {
         await readInBackground("books(inSeries)", fallback: []) { context in
-            let normalizedSeries = NameNormalizer.normalizeSeriesName(seriesName)
+            let normalizedSeries = NameNormalizer.normalizeSeriesName(seriesName, keepingBareNumber: true)
+            guard !normalizedSeries.isEmpty else { return [] }
             let descriptor = FetchDescriptor<BookRecord>(
-                predicate: #Predicate { $0.series != nil && !$0.isDeleted }
+                predicate: #Predicate { record in
+                    !record.isDeleted && !record.isHidden && record.series?.contains(normalizedSeries) == true
+                }
             )
             let books = try context.fetch(descriptor)
                 .filter { record in
                     guard let series = record.series else { return false }
-                    return NameNormalizer.normalizeSeriesName(series) == normalizedSeries
+                    return series == normalizedSeries || NameNormalizer.normalizeSeriesName(series, keepingBareNumber: true) == normalizedSeries
                 }
                 .compactMap { $0.toBook() }
             return DetailSeriesOrder.sorted(books)

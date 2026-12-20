@@ -56,6 +56,7 @@ class EpubPackageReaderTest {
                     <dc:title>Ignored Subtitle</dc:title>
                     <dc:creator>Ada</dc:creator>
                     <dc:creator>Grace</dc:creator>
+                    <dc:description><![CDATA[<p>A book & its history.</p>]]></dc:description>
                 """,
                 manifest = """
                     <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml" media-overlay="o1"/>
@@ -71,6 +72,8 @@ class EpubPackageReaderTest {
 
         assertEquals("The Web Serial", metadata.title)
         assertEquals("Ada, Grace", metadata.author)
+        assertEquals("<p>A book & its history.</p>", metadata.description)
+        assertEquals(metadata.copy(coverWritten = false), EpubPackageReader.read(book))
         assertTrue(metadata.readAlongAvailable)
         assertTrue(metadata.coverWritten)
         assertArrayEquals(coverBytes, cover.readBytes())

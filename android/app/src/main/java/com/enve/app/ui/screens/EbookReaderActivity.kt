@@ -949,9 +949,6 @@ class EbookReaderActivity : FragmentActivity() {
         }
         val connectionId = intent.getStringExtra(EXTRA_CONNECTION_ID)
         bookConnectionId = connectionId
-        if (savedInstanceState == null) {
-            lifecycleScope.launch { lastOpenedBookStore.record(bookId, bookSource, connectionId) }
-        }
         bookTitle  = intent.getStringExtra(EXTRA_TITLE)       ?: ""
         bookAuthor = intent.getStringExtra(EXTRA_AUTHOR)      ?: ""
         findViewById<TextView>(R.id.loading_title).text = bookTitle
@@ -962,7 +959,11 @@ class EbookReaderActivity : FragmentActivity() {
         val lastReadTime = intent.getLongExtra(EXTRA_LAST_READ_TIME, 0L)
         this.bookLastReadTime = lastReadTime
 
-        vm.init(bookId, bookSource, connectionId, bookTitle, bookAuthor)
+        val playback = profileBinding.runtime.component.playback()
+        val readingBook = com.enve.core.data.model.Book(
+            id = bookId, title = bookTitle, source = bookSource, connectionId = connectionId,
+            mediaType = com.enve.core.data.model.AppMediaType.EBOOK,
+        )
         lifecycleScope.launch { pageTurnStore.style.collect { pageTurnStyle = it } }
         lifecycleScope.launch { hearthPreferences.reduceMotion.collect { reduceMotion = it } }
 
@@ -974,6 +975,7 @@ class EbookReaderActivity : FragmentActivity() {
         composeOverlay.setContent {
             val themeState by themeViewModel.themeState.collectAsStateWithLifecycle()
             val readerState by vm.state.collectAsStateWithLifecycle()
+            val peeking by vm.peeking.collectAsStateWithLifecycle()
             val customPage = readerState.prefs.studio.customTheme
             val lightPage = !readerState.prefs.isDarkPage
             val readerBackground = if (customPage != null) {
@@ -1094,12 +1096,21 @@ class EbookReaderActivity : FragmentActivity() {
                         accentColor = com.enve.hearth.design.EmberAccent,
                         paletteStyle = paletteStyle,
                         onBack = { finish() },
+                        onTrack = {
+                            vm.trackFromHere {
+                                playback.setPeekMode(readingBook, false)
+                                lastOpenedBookStore.record(readingBook)
+                            }
+                        },
                         onAskLibrarian = { openLibrarian() },
                         onLookupSelection = if (librarianPublication != null) ::openLibrarian else null,
                         onMarkFinished = ::markBookFinished,
                         onVerticalMarginsChanged = { margin -> applyVerticalReadingPadding(margin) },
                         einkActive = themeState.einkProfile.active,
-                        readNextEnabled = readNextEnabled,
+                        continuation = com.enve.app.ui.screens.reader.rememberSeriesContinuation(
+                            component, bookId, bookConnectionId, readNextEnabled && !peeking &&
+                                (readerState.progressPct >= 95 || readerState.totalPages > 0 && readerState.currentPage >= readerState.totalPages - 1),
+                        ),
                         readNextPosition = readNextPosition,
                         onReadNext = onReadNext,
                         restReminder = restReminder,
@@ -1156,6 +1167,9 @@ class EbookReaderActivity : FragmentActivity() {
         }
 
         lifecycleScope.launch {
+            val peeking = playback.observePeekMode(readingBook).first()
+            vm.init(bookId, bookSource, connectionId, bookTitle, bookAuthor, peeking)
+            if (!peeking && savedInstanceState == null) launch { lastOpenedBookStore.record(readingBook) }
             val load = launch { loadBook(bookId, locatorJson, epubProgress, bookFormat) }
             val completed = awaitWithinActiveBudget(
                 budgetMs = OPEN_WATCHDOG_MS,
@@ -1436,6 +1450,10 @@ class EbookReaderActivity : FragmentActivity() {
                     ): Boolean {
                         val returnLocator = readiumFootnoteReturnLocator
                         readiumLinkActivatedAtMs = android.os.SystemClock.uptimeMillis()
+                        if (!vm.state.value.prefs.popupFootnotes) {
+                            returnLocator?.let(vm::noteInternalLinkJump)
+                            return true
+                        }
                         val footnote = context as? HyperlinkNavigator.FootnoteContext
                         if (footnote != null) {
                             runOnUiThread { showReadiumFootnote(footnote.noteContent, returnLocator) }
@@ -1995,7 +2013,7 @@ class EbookReaderActivity : FragmentActivity() {
             remote = OpenRemoteProgress(snapshot = null, authority = OpenProgressAuthority.AUTOMATIC),
         )
 
-        val plan = if (!networkAvailable) {
+        val plan = if (vm.peeking.value || !networkAvailable) {
             localPlan
         } else {
             val startedAt = android.os.SystemClock.elapsedRealtime()

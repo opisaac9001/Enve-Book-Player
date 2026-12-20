@@ -182,18 +182,20 @@ class NameNormalizer {
         return map.lookup[key] ?? trimmed
     }
 
-    nonisolated static func normalizeSeriesName(_ name: String) -> String {
+    nonisolated static func normalizeSeriesName(_ name: String, keepingBareNumber: Bool = false) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return name }
 
-        let patterns: [String] = [
+        var patterns: [String] = [
             #"[,;:]\s*(?:book|vol\.?|volume|part|tome|episode|ep\.?)\s*#?\d+(?:\.\d+)?\s*$"#,
             #"\s+[-\x{2013}\x{2014}]\s*(?:book|vol\.?|volume|part|tome|episode|ep\.?)\s*#?\d+(?:\.\d+)?\s*$"#,
             #"\s+(?:book|vol\.?|volume|part|tome|episode|ep\.?)\s*#?\d+(?:\.\d+)?\s*$"#,
             #"\s*#\d+(?:\.\d+)?\s*$"#,
             #"\s+[-\x{2013}\x{2014}]\s*\d+(?:\.\d+)?\s*$"#,
-            #"(?<=\p{L})\s+\d+(?:\.\d+)?\s*$"#,
         ]
+        if !keepingBareNumber {
+            patterns.append(#"(?<=\p{L})\s+\d+(?:\.\d+)?\s*$"#)
+        }
 
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }

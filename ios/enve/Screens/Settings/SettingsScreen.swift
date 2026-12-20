@@ -598,7 +598,7 @@ struct SettingsSearchItem: Identifiable {
         item(.achievements, "Achievements", "Levels and milestones", "trophy.fill", "goals awards journal"),
         item(.statsImport, "Import listening history", "Bring stats in from another app", "square.and.arrow.down", "statistics data"),
         item(.advanced, "Server tools", "Administration and recovery", "gearshape.2.fill", "advanced developer diagnostics admin"),
-        item(.metadataKeys, "Metadata API keys", "Google Books and ComicVine", "key.fill", "credentials"),
+        item(.metadataKeys, "Book details & API keys", "Automatic lookups, Google Books and ComicVine", "key.fill", "metadata credentials"),
         item(.orphanedBooks, "Recover progress from removed sources", "Re-home progress from removed sources", "questionmark.folder", "recovery missing orphaned books"),
         item(.news, "News", "Notes from the developer", "newspaper.fill", "updates changelog"),
         item(.tipJar, "Tip jar", "Support Enve", "heart.circle.fill", "donate"),

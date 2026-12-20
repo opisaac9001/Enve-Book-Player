@@ -122,6 +122,11 @@ final class SettingsBackupService {
             guard data.count + chunk.count <= Self.maximumFileSize else { throw SettingsBackupError.unreadable }
             data.append(chunk)
         }
+        return try importFile(from: data)
+    }
+
+    func importFile(from data: Data) throws -> ImportFile {
+        guard data.count <= Self.maximumFileSize else { throw SettingsBackupError.unreadable }
         if let encrypted = try? decoder().decode(EncryptedSettingsBackup.self, from: data),
             encrypted.format == EncryptedSettingsBackup.format
         {

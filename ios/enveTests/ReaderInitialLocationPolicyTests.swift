@@ -332,6 +332,27 @@ struct ReaderInitialLocationPolicyTests {
         #expect(staleLocation == nil)
     }
 
+    @Test func bookOrbitResumesWithoutAnOverlayOrWithAnEmptyTitlePageCheckpoint() async throws {
+        let publication = try sharedPublication()
+        let start = try locator(href: "chapter-1.xhtml", progression: 0)
+        let title = ReaderInitialLocation(locator: start, locatorJSON: nil)
+        for candidate in [ReaderInitialLocation.unresolved, title] {
+            let result = await ReaderInitialLocationResolver.bookOrbitResume(candidate, progress: 0.75, in: publication)
+            #expect(result.locator?.href.string == "chapter-2.xhtml")
+            #expect(result.locator?.locations.progression == 0.5)
+            #expect(result.locatorJSON != nil)
+        }
+        let reset = await ReaderInitialLocationResolver.bookOrbitResume(title, progress: 0, in: publication)
+        #expect(reset == title)
+    }
+
+    @Test func bookOrbitKeepsAnExactPassageWhenItsChapterMoves() async throws {
+        let raw = #"{"href":"chapter-1.xhtml","type":"application/xhtml+xml","locations":{"fragments":["paragraph"]}}"#
+        let target = ReaderInitialLocation(locator: try Locator(jsonString: raw), locatorJSON: raw)
+        let result = await ReaderInitialLocationResolver.bookOrbitResume(target, progress: 0.75, in: try sharedPublication())
+        #expect(result == target)
+    }
+
     private func sharedPublication() throws -> Publication {
         let positions = try [[locator(href: "chapter-1.xhtml", progression: 0), locator(href: "chapter-1.xhtml", progression: 0.25)],
                              [locator(href: "chapter-2.xhtml", progression: 0.5), locator(href: "chapter-2.xhtml", progression: 0.75)]]

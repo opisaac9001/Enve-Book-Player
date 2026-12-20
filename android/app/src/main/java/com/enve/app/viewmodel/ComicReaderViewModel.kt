@@ -7,8 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.ComicReadingDirectionOverrideStore
-import com.enve.app.data.reader.nextBookInSeries
-import com.enve.app.data.reader.isReadForNextInSeries
+import com.enve.app.data.reader.SeriesContinuation
+import com.enve.app.data.reader.planComicContinuation
+import com.enve.app.data.reader.seriesContinuation
 import com.enve.app.data.reader.ServerPageStreamingService
 import com.enve.app.data.reader.StreamedComicSession
 import com.enve.core.data.local.PreferencesManager
@@ -113,7 +114,8 @@ data class ComicReaderUiState(
     val currentPage: Int = 0,
     val bookmarks: Set<Int> = emptySet(),
     val showSettingsSheet: Boolean = false,
-    val nextInSeries: Book? = null,
+    val seriesContinuation: SeriesContinuation? = null,
+    val seriesPromptVisible: Boolean = false,
     val tapZoneWidth: Float = 0.20f,
 )
 
@@ -241,7 +243,7 @@ class ComicReaderViewModel @Inject constructor(
             archiveDirection = null
             pageEntries = emptyList()
             publishSettings()
-            _state.update { it.copy(nextInSeries = null) }
+            _state.update { it.copy(seriesContinuation = null, seriesPromptVisible = false) }
         }
         bookId = args.bookId
         bookSource = args.bookSource
@@ -262,23 +264,31 @@ class ComicReaderViewModel @Inject constructor(
             )
         }
         viewModelScope.launch { openComic(args.locator) }
-        viewModelScope.launch { resolveNextInSeries() }
+        viewModelScope.launch { resolveSeriesContinuation() }
     }
 
-    private suspend fun resolveNextInSeries() {
-        bookCacheDao.nextBookInSeries(bookId, bookConnectionId)?.let { next ->
-            _state.update { it.copy(nextInSeries = next) }
-            return
+    private suspend fun resolveSeriesContinuation() {
+        val bookKey = currentBookKey()
+        val planned = bookCacheDao.seriesContinuation(bookId, bookConnectionId) ?: komgaContinuation() ?: return
+        val next = planned.next
+        val resolved = if (next != null && planned.needsDownload && comicOfflineService.getLocalFile(next.offlineDownloadKey) != null) {
+            planned.copy(needsDownload = false)
+        } else {
+            planned
         }
-        if (bookSource != BookSource.KOMGA) return
-        if (bookCacheDao.getByIdAndConnection(bookId, bookConnectionId)?.comicSeriesId != null) return
+        if (currentBookKey() == bookKey) _state.update { it.copy(seriesContinuation = resolved) }
+    }
+
+    private suspend fun komgaContinuation(): SeriesContinuation? {
+        if (bookSource != BookSource.KOMGA) return null
+        if (bookCacheDao.getByIdAndConnection(bookId, bookConnectionId)?.comicSeriesId != null) return null
         val seriesId = try {
             komgaRepository.getSeriesIdForBook(bookId)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
             null
-        } ?: return
+        } ?: return null
         val books = try {
             komgaRepository.getSeriesBooks(seriesId).getOrNull()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -286,10 +296,15 @@ class ComicReaderViewModel @Inject constructor(
         } catch (_: Exception) {
             null
         }.orEmpty()
-        val idx = books.indexOfFirst { it.id == bookId }.takeIf { it >= 0 } ?: return
-        val next = books.drop(idx + 1).firstOrNull { !it.isReadForNextInSeries() } ?: return
-        _state.update { it.copy(nextInSeries = next) }
+        val current = books.firstOrNull { it.id == bookId } ?: return null
+        return planComicContinuation(current, books)
     }
+
+    fun requestSeriesFinish() {
+        if (_state.value.seriesContinuation != null) _state.update { it.copy(seriesPromptVisible = true) }
+    }
+
+    fun dismissSeriesPrompt() = _state.update { it.copy(seriesPromptVisible = false) }
 
     fun updateSettings(settings: ComicReaderSettings) {
         preferenceSettings = settings
@@ -346,7 +361,7 @@ class ComicReaderViewModel @Inject constructor(
         val clamped = pageIndex.coerceIn(0, current.pages.lastIndex)
         if (clamped == current.currentPage) return
         movedSinceOpen = true
-        _state.update { it.copy(currentPage = clamped) }
+        _state.update { it.copy(currentPage = clamped, seriesPromptVisible = false) }
         if (pageLoadingMode == ComicPageLoadingMode.STREAM) {
             requestPageWindow(clamped)
         } else {

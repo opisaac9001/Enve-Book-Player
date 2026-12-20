@@ -54,7 +54,10 @@ enum OPDSProgressionMapping {
             return ReaderLocatorProgress.makePDFLocator(pageIndex: page - 1)
         }
         #endif
-        guard let path = point.resourcePath, !path.isEmpty else { return nil }
+        guard let path = point.resourcePath, !path.isEmpty else {
+            guard let cfi = EpubLocationBridge.canonicalFullEPUBCFI(point.epubCFI) else { return nil }
+            return EpubLocationBridge.readiumLocator(href: nil, epubCFI: cfi, fraction: progression)
+        }
 
         var locations: [String: Any] = ["totalProgression": min(max(progression, 0), 1)]
         if let cfi = EpubLocationBridge.normalizedEPUBCFI(point.epubCFI) {

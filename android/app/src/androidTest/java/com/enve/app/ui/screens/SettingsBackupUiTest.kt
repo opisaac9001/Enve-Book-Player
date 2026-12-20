@@ -1,6 +1,9 @@
 package com.enve.app.ui.screens
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -51,6 +54,22 @@ class SettingsBackupUiTest {
     }
 
     @Test
+    fun webDavActivityRequiresExplicitOptIn() {
+        val transfer = TransferFixture()
+        val vm = SettingsBackupViewModel(BackupFixture(), transfer)
+        compose.setContent { HearthTheme { SettingsBackupScreen(onBack = {}, vm = vm) } }
+        val label = "Sync WebDAV reading activity"
+        compose.onAllNodes(hasScrollAction())[0].performScrollToNode(hasText(label))
+        compose.onNodeWithText(label).assertIsDisplayed()
+        assertEquals(false, transfer.webDavActivitySync.value)
+        compose.onNodeWithText(label).performClick()
+        compose.waitUntil(5_000) { transfer.webDavActivitySync.value }
+        compose.waitForIdle()
+        compose.onNodeWithText(label).performClick()
+        compose.waitUntil(5_000) { !transfer.webDavActivitySync.value }
+    }
+
+    @Test
     fun qrRequiresExplicitConfirmationBeforeIncludingSignIns() {
         val transfer = TransferFixture()
         val vm = SettingsBackupViewModel(BackupFixture(), transfer)
@@ -96,6 +115,17 @@ class SettingsBackupUiTest {
     }
 
     private class TransferFixture : SettingsTransferFacade {
+        override val webDavDestinations = MutableStateFlow(emptyList<com.enve.engine.backup.WebDavBackupDestination>())
+        override val webDavBackupStatus = MutableStateFlow(com.enve.engine.backup.WebDavBackupStatus())
+        override val webDavActivitySync = MutableStateFlow(false)
+        override suspend fun configureWebDavBackup(connectionId: String, passphrase: String?, automatic: Boolean) = error("Unexpected configuration")
+        override suspend fun forgetWebDavBackup() = error("Unexpected removal")
+        override suspend fun backUpToWebDavNow() = error("Unexpected upload")
+        override suspend fun backUpToWebDavIfDue() = false
+        override suspend fun webDavBackups() = emptyList<com.enve.engine.backup.WebDavBackupFile>()
+        override suspend fun openWebDavBackup(name: String) = error("Unexpected download")
+        override suspend fun setWebDavActivitySync(enabled: Boolean) { webDavActivitySync.value = enabled }
+
         val requests = mutableListOf<Boolean>()
         val awaitingApproval = MutableStateFlow(false)
         var approvals = 0

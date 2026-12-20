@@ -1,7 +1,6 @@
 import Combine
 import Foundation
 import Logging
-import Zip
 
 #if canImport(UIKit)
 import UIKit
@@ -570,70 +569,6 @@ final class BookDownloadManager: NSObject, ObservableObject {
             try? fm.removeItem(at: tempURL)
         }
     }
-
-    private nonisolated func isZipFile(at url: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { try? handle.close() }
-        guard let header = try? handle.read(upToCount: 4), header.count >= 4 else { return false }
-        return header[0] == 0x50 && header[1] == 0x4B && header[2] == 0x03 && header[3] == 0x04
-    }
-
-    private nonisolated func extractAudioFilesFromZip(at zipURL: URL, into destinationDir: URL) throws -> [URL] {
-        let fm = FileManager.default
-        let unzipDir = destinationDir.appendingPathComponent("temp_unzip", isDirectory: true)
-        if fm.fileExists(atPath: unzipDir.path) {
-            try? fm.removeItem(at: unzipDir)
-        }
-        try fm.createDirectory(at: unzipDir, withIntermediateDirectories: true)
-
-        let renamedZip = destinationDir.appendingPathComponent("download.zip")
-        try? fm.removeItem(at: renamedZip)
-        try fm.moveItem(at: zipURL, to: renamedZip)
-
-        defer {
-            try? fm.removeItem(at: unzipDir)
-            try? fm.removeItem(at: renamedZip)
-        }
-
-        try Zip.unzipFile(renamedZip, destination: unzipDir, overwrite: true, password: nil)
-
-        var audioItems: [(url: URL, name: String)] = []
-        let enumerator = fm.enumerator(at: unzipDir, includingPropertiesForKeys: [.isDirectoryKey])
-        while let itemURL = enumerator?.nextObject() as? URL {
-            let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey])
-            if values?.isDirectory == true { continue }
-
-            let ext = itemURL.pathExtension.lowercased()
-            guard AudiobookFormat.from(fileExtension: ext) != nil else { continue }
-            audioItems.append((url: itemURL, name: itemURL.lastPathComponent.lowercased()))
-        }
-
-        audioItems.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-
-        var extracted: [URL] = []
-        for (index, item) in audioItems.enumerated() {
-            let ext = item.url.pathExtension.lowercased()
-            let outputURL = destinationDir.appendingPathComponent("chapter_\(index).\(ext)", isDirectory: false)
-            if fm.fileExists(atPath: outputURL.path) {
-                try? fm.removeItem(at: outputURL)
-            }
-            try fm.moveItem(at: item.url, to: outputURL)
-            extracted.append(outputURL)
-        }
-
-        if extracted.isEmpty {
-            throw NSError(
-                domain: "BookDownloadManager",
-                code: -10,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "ZIP archive contains no supported audio files (found \(audioItems.count) candidates)"
-                ]
-            )
-        }
-
-        AppLogger.network.info("Extracted \(extracted.count) audio file(s) from ZIP")
-        return extracted
-    }
 }
 
 extension BookDownloadManager: URLSessionDownloadDelegate {
@@ -759,8 +694,8 @@ extension BookDownloadManager: URLSessionDownloadDelegate {
                 let ext = UnifiedDownloadService.detectAudioExtension(urlPathExtension: downloadTask.originalRequest?.url?.pathExtension.lowercased(), response: downloadTask.response, fileURL: location)
                 let directory = try transferStore.directory(for: transfer)
                 let files: [URL]
-                if transfer.mode == .single && (ext == "zip" || isZipFile(at: location)) {
-                    files = try extractAudioFilesFromZip(at: location, into: directory.staging)
+                if transfer.mode == .single && (ext == "zip" || DownloadArchiveFileSystem.isZipFile(at: location)) {
+                    files = try DownloadArchiveFileSystem.extractSessionZip(at: location, to: directory.staging)
                 } else {
                     if UnifiedDownloadService.detectExtensionFromMagicBytes(at: location) == nil {
                         let data = try Data(contentsOf: location, options: .mappedIfSafe)

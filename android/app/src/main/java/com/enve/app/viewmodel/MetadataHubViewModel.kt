@@ -2,6 +2,7 @@ package com.enve.app.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.enve.app.data.metadata.BookDetailMetadata
 import com.enve.app.data.repository.LibraryCacheRepository
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.ConnectionRegistry
@@ -32,11 +33,21 @@ data class MetadataHubState(
 
 @HiltViewModel
 class MetadataHubViewModel @Inject constructor(
+    private val details: BookDetailMetadata,
     private val cacheRepository: LibraryCacheRepository,
     private val bookCacheDao: BookCacheDao,
     private val libraryCacheDao: LibraryCacheDao,
     private val connectionRegistry: ConnectionRegistry,
 ) : ViewModel() {
+    val canEnableLookups = details.canEnable
+    private val _automaticDetails = MutableStateFlow(details.enabled)
+    val automaticDetails = _automaticDetails.asStateFlow()
+
+    fun setAutomaticDetails(enabled: Boolean) {
+        details.enabled = enabled
+        _automaticDetails.value = details.enabled
+    }
+
     private val _state = MutableStateFlow(MetadataHubState())
     val state: StateFlow<MetadataHubState> = _state.asStateFlow()
 

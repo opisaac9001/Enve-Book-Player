@@ -19,6 +19,7 @@ import javax.xml.parsers.SAXParserFactory
 internal data class EpubPackageMetadata(
     val title: String?,
     val author: String?,
+    val description: String?,
     val readAlongAvailable: Boolean,
     val coverWritten: Boolean,
 )
@@ -34,7 +35,7 @@ internal object EpubPackageReader {
         "http://apache.org/xml/features/nonvalidating/load-external-dtd",
     )
 
-    fun read(epub: File, coverDestination: File): EpubPackageMetadata? {
+    fun read(epub: File, coverDestination: File? = null): EpubPackageMetadata? {
         try {
             ZipFile(epub).use { zip ->
                 val packagePath = parse(zip, "META-INF/container.xml", ContainerHandler()).packagePath ?: return null
@@ -42,11 +43,12 @@ internal object EpubPackageReader {
                 val pkg = parse(zip, opf, PackageHandler())
                 val baseDirectory = opf.substringBeforeLast('/', "")
                 val overlays = pkg.items.filter { it.mediaType == "application/smil+xml" }.mapTo(mutableSetOf()) { it.id }
-                val coverWritten = pkg.coverHref()
+                val coverWritten = coverDestination != null && pkg.coverHref()
                     ?.let { resolve(baseDirectory, it) }
                     ?.let { writeCover(zip, it, coverDestination) } == true
                 return EpubPackageMetadata(
                     title = pkg.title.normalized(),
+                    description = pkg.description?.trim()?.ifBlank { null },
                     author = pkg.creators.mapNotNull { it.normalized() }.distinct().joinToString(", ").ifEmpty { null },
                     readAlongAvailable = pkg.items.any { item -> item.mediaOverlay?.let(overlays::contains) == true },
                     coverWritten = coverWritten,
@@ -164,12 +166,13 @@ internal object EpubPackageReader {
         val items = mutableListOf<ManifestItem>()
         val creators = mutableListOf<String>()
         var title: String? = null
+        var description: String? = null
         private var coverId: String? = null
         private var text: StringBuilder? = null
 
         override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) {
             when {
-                uri == DUBLIN_CORE && (localName == "title" || localName == "creator") -> text = StringBuilder()
+                uri == DUBLIN_CORE && (localName == "title" || localName == "creator" || localName == "description") -> text = StringBuilder()
                 localName == "item" -> {
                     val href = attributes.getValue("href") ?: return
                     items += ManifestItem(
@@ -186,7 +189,8 @@ internal object EpubPackageReader {
         }
 
         override fun characters(ch: CharArray, start: Int, length: Int) {
-            text?.takeIf { it.length < 2_048 }?.append(ch, start, length)
+            val buffer = text ?: return
+            buffer.append(ch, start, minOf(length, 65_536 - buffer.length))
         }
 
         override fun endElement(uri: String, localName: String, qName: String) {
@@ -196,6 +200,7 @@ internal object EpubPackageReader {
             when (localName) {
                 "title" -> if (title == null) title = value
                 "creator" -> creators += value
+                "description" -> if (description == null && value.isNotBlank()) description = value
             }
         }
 

@@ -54,6 +54,7 @@ struct SourceDetailScreen: View {
     @State private var mtlsCertPassword = ""
     @State private var mtlsCertError: String?
 
+    @State private var calibreProgressEnabled = false
     @State private var koreaderEnabled = false
     @State private var koreaderUsername = ""
     @State private var koreaderPassword = ""
@@ -75,6 +76,24 @@ struct SourceDetailScreen: View {
                         reauthBanner
                     }
                     connectionCard(connection)
+                    if connection.type == .opds, let provider = appState.getProvider(connection.id) as? OPDSProvider,
+                       let account = CalibreReadingPosition.accountKey(feedURL: provider.feedURL(), username: connection.username) {
+                        SourcesCard {
+                            SourcesToggleRow(
+                                title: "Sync Calibre reading position",
+                                subtitle: "Share EPUB positions with the Calibre content server. Saving requires a writable account.",
+                                isOn: Binding(
+                                    get: { calibreProgressEnabled },
+                                    set: { value in
+                                        if provider.setCalibreReadingPositionsEnabled(value) {
+                                            calibreProgressEnabled = value
+                                        }
+                                    }
+                                )
+                            )
+                        }
+                        .task(id: account) { calibreProgressEnabled = provider.calibreReadingPositionsEnabled }
+                    }
                     if supportsInteractiveSSO(connection) {
                         ssoCard(connection)
                     }

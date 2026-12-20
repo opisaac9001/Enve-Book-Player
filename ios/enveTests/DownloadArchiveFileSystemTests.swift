@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import Zip
+import ReadiumZIPFoundation
 
 @testable import enve
 
@@ -18,7 +18,7 @@ struct DownloadArchiveFileSystemTests {
         #expect(!DownloadArchiveFileSystem.isRarFile(at: zip))
     }
 
-    @Test func zipExtractionKeepsOnlyAudioAndUsesStableChapterOrder() throws {
+    @Test func zipExtractionKeepsOnlyAudioAndUsesStableChapterOrder() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let input = directory.appendingPathComponent("input", isDirectory: true)
@@ -32,9 +32,9 @@ struct DownloadArchiveFileSystemTests {
         try Data([1]).write(to: first)
         try Data("private title".utf8).write(to: ignored)
         let archive = directory.appendingPathComponent("book.zip")
-        try Zip.zipFiles(paths: [second, ignored, first], zipFilePath: archive, password: nil, progress: nil)
+        try await FileManager.default.zipItem(at: input, to: archive, shouldKeepParent: false)
 
-        let extracted = try DownloadArchiveFileSystem.extractZip(at: archive, to: output)
+        let extracted = try await DownloadArchiveFileSystem.extractZip(at: archive, to: output)
 
         #expect(extracted.map(\.lastPathComponent) == ["chapter_0.mp3", "chapter_1.m4b"])
         #expect(try Data(contentsOf: extracted[0]) == Data([1]))
@@ -44,6 +44,70 @@ struct DownloadArchiveFileSystemTests {
             try FileManager.default.contentsOfDirectory(atPath: output.path).sorted()
                 == ["chapter_0.mp3", "chapter_1.m4b"]
         )
+    }
+
+    @Test(arguments: ["../outside.mp3", "nested/../../outside.mp3", "..\\outside.mp3", "/outside.mp3", "C:\\outside.mp3"])
+    func rejectsUnsafeArchivePaths(_ path: String) throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(throws: ImportLimitError.self) {
+            try ImportLimits.validateArchiveEntryPath(path, destinationRoot: root)
+        }
+    }
+
+    @Test func symlinkRejectsWholeDownloadBeforePublishingAudio() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("input", isDirectory: true)
+        try FileManager.default.createDirectory(at: input, withIntermediateDirectories: true)
+        let track = input.appendingPathComponent("track.mp3")
+        try Data([1]).write(to: track)
+        try FileManager.default.createSymbolicLink(at: input.appendingPathComponent("link.mp3"), withDestinationURL: track)
+        let archive = root.appendingPathComponent("book.zip")
+        try await FileManager.default.zipItem(at: input, to: archive, shouldKeepParent: false)
+        let output = root.appendingPathComponent("output", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let existing = output.appendingPathComponent("chapter_0.mp3")
+        try Data([2]).write(to: existing)
+
+        await #expect(throws: ImportLimitError.self) {
+            try await DownloadArchiveFileSystem.extractZip(at: archive, to: output)
+        }
+        #expect(try Data(contentsOf: existing) == Data([2]))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: output.path) == ["chapter_0.mp3"])
+    }
+
+    @Test func disguisedZipDoesNotDeleteItsReplacement() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audio = root.appendingPathComponent("track.mp3")
+        try Data([7, 8]).write(to: audio)
+        let archive = root.appendingPathComponent("chapter_0.mp3")
+        try await FileManager.default.zipItem(at: audio, to: archive)
+
+        let tracks = try await DownloadArchiveFileSystem.extractZip(at: archive, to: root)
+        #expect(tracks == [archive])
+        #expect(try Data(contentsOf: archive) == Data([7, 8]))
+    }
+
+    @Test func downloadDelegatePublishesBeforeReturning() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let track = root.appendingPathComponent("track.m4b")
+        try Data([4, 2]).write(to: track)
+        let archive = root.appendingPathComponent("session.tmp")
+        try await FileManager.default.zipItem(at: track, to: archive)
+        let tracks: [URL] = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(with: Result {
+                    try DownloadArchiveFileSystem.extractSessionZip(at: archive, to: root)
+                })
+            }
+        }
+        let output = try #require(tracks.first)
+        #expect(try Data(contentsOf: output) == Data([4, 2]))
+        #expect(!FileManager.default.fileExists(atPath: archive.path))
     }
 
     @Test func stagedArchiveSurvivesDestinationRemovalUntilDiscarded() throws {

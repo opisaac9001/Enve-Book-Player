@@ -1,11 +1,22 @@
 package com.enve.app.data.jellyfin
 
+import com.enve.app.data.provider.EmbyProviderAdapter
+import com.enve.app.data.provider.JellyfinProviderAdapter
+import com.enve.app.data.provider.MediaBrowserProviderAdapter
 import com.enve.app.data.remote.GrimmoryApi
 import com.enve.app.data.remote.dto.JellyfinAuthRequest
 import com.enve.app.data.remote.dto.MediaBrowserItemsDto
+import com.enve.app.data.remote.dto.MediaBrowserUserDataUpdate
+import com.enve.core.data.local.ConnectionRegistry
+import com.enve.core.data.local.PreferencesManager
+import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
+import com.enve.core.data.model.ProviderConnection
+import com.enve.core.data.provider.PlaybackReportEvent
 import com.enve.core.data.remote.AuthHeaderContext
 import com.enve.core.data.remote.XEmbyTokenAuthHeaderStrategy
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -24,6 +35,8 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -127,6 +140,94 @@ class JellyfinTransportTest {
             assertNull(request.getHeader("X-Emby-Token"))
             assertFalse(request.path!!.contains(token))
         }
+    }
+
+    private fun adapter(source: BookSource): MediaBrowserProviderAdapter {
+        val prefs = mock(PreferencesManager::class.java)
+        val connections = mock(ConnectionRegistry::class.java)
+        val connection = ProviderConnection("fixture", source, "Test", server.url("/jellyfin/").toString(), "reader")
+        `when`(prefs.getActiveConnectionIdSync()).thenReturn(connection.id)
+        `when`(connections.getConnectionsSync()).thenReturn(listOf(connection))
+        val api = api(authenticated = true)
+        return if (source == BookSource.JELLYFIN) {
+            JellyfinProviderAdapter(mock(), api, prefs, mock(), connections)
+        } else {
+            EmbyProviderAdapter(mock(), api, prefs, mock(), connections)
+        }
+    }
+
+    @Test
+    fun progressUsesProviderRouteAndPreservesFileOffsets() = runBlocking {
+        val writes = ConcurrentLinkedQueue<RecordedRequest>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = requireNotNull(request.requestUrl)
+                val user = """{"Id":"user","Name":"reader"}"""
+                return when {
+                    url.encodedPath == "/jellyfin/Users/Me" -> MockResponse().setBody(user)
+                    url.encodedPath == "/jellyfin/Users" -> MockResponse().setBody("[$user]")
+                    url.encodedPath.endsWith("/Items/book") -> MockResponse().setBody("""{"IsFolder":true}""")
+                    url.encodedPath.endsWith("/Items") -> MockResponse().setBody(
+                        """{"TotalRecordCount":2,"Items":[{"Id":"one","Type":"Audio","RunTimeTicks":300000000},{"Id":"two","Type":"Audio","RunTimeTicks":300000000}]}""",
+                    )
+                    url.encodedPath.endsWith("/UserData") -> {
+                        writes += request
+                        MockResponse().setBody("{}")
+                    }
+                    url.encodedPath.contains("/Sessions/Playing") -> MockResponse().setResponseCode(204)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        for (source in listOf(BookSource.JELLYFIN, BookSource.EMBY)) {
+            val provider = adapter(source)
+            val book = Book("book", "Fixture", duration = 60, source = source)
+            fun assertWrite(item: String, seconds: Long, played: Boolean? = null) {
+                val request = writes.remove()
+                val path = if (source == BookSource.JELLYFIN) {
+                    "/jellyfin/UserItems/$item/UserData?userId=user"
+                } else {
+                    "/jellyfin/Users/user/Items/$item/UserData"
+                }
+                assertEquals(path, request.path)
+                assertEquals("POST", request.method)
+                val body = json.decodeFromString<MediaBrowserUserDataUpdate>(request.body.readUtf8())
+                assertEquals(seconds * 10_000_000L, body.PlaybackPositionTicks)
+                assertEquals(played, body.Played)
+                assertTrue(body.LastPlayedDate.isNotBlank())
+            }
+            provider.reportPlayback(book, PlaybackReportEvent.STARTED, "session", 0).getOrThrow()
+            assertTrue(writes.isEmpty())
+            provider.reportPlayback(book, PlaybackReportEvent.PAUSED, "session", 2).getOrThrow()
+            assertWrite("book", 2)
+            provider.reportPlayback(book, PlaybackReportEvent.STOPPED, "session", 3).getOrThrow()
+            assertWrite("book", 3)
+            for (seconds in listOf(30L, 37L, 60L, 0L)) {
+                provider.syncAudiobookProgress(book, seconds, seconds / 60f).getOrThrow()
+                val played = when (seconds) {
+                    0L -> false
+                    60L -> true
+                    else -> null
+                }
+                assertWrite("book", seconds, played)
+                assertWrite(if (seconds == 0L) "one" else "two", (seconds - 30L).coerceAtLeast(0L))
+            }
+            assertTrue(writes.isEmpty())
+        }
+    }
+
+    @Test
+    fun jellyfinRejectsFailedWritesWithoutRetryingTheEmbyRoute() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"Id":"user","Name":"reader"}"""))
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(500))
+        val provider = adapter(BookSource.JELLYFIN)
+        val book = Book("book", "Fixture", source = BookSource.JELLYFIN)
+        val result = provider.syncAudiobookProgress(book, 3, 0.05f)
+        assertTrue(result.isFailure)
+        assertEquals(2, server.requestCount)
+        assertEquals("/jellyfin/Users/Me", server.takeRequest().path)
+        assertEquals("/jellyfin/UserItems/book/UserData?userId=user", server.takeRequest().path)
     }
 
     @Test

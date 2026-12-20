@@ -93,6 +93,7 @@ internal fun BookGrid(
     hasLibraryBooks: Boolean = true,
     onAddSource: (() -> Unit)? = null,
     openBookKey: String? = null,
+    formats: Map<String, List<EditionFormat>> = emptyMap(),
 ) {
     val eink = Hearth.eink
     val listLayout = eink.denseListLibrary || columns == 1
@@ -149,6 +150,7 @@ internal fun BookGrid(
                 if (listLayout) {
                     DenseBookRow(
                         book = book,
+                        formats = formats[book.uniqueKey].orEmpty(),
                         vm = vm,
                         selectionMode = selectionMode,
                         selected = book.uniqueKey in selection,
@@ -163,6 +165,7 @@ internal fun BookGrid(
                         book, vm, selectionMode, selected = book.uniqueKey in selection, open, play, onToggleFinished, onRemove, cardStyle,
                         binding = if (columns >= 4) CoverBinding.Flat else CoverBinding.Standard,
                         modifier = itemModifier,
+                        formats = formats[book.uniqueKey].orEmpty(),
                     )
                 }
             }
@@ -213,6 +216,7 @@ private fun GridCoverCell(
     cardStyle: BookCardStyle,
     binding: CoverBinding,
     modifier: Modifier = Modifier,
+    formats: List<EditionFormat> = emptyList(),
 ) {
     val palette = Hearth.palette
     val animate = !Hearth.eink.suppressAnimations && !Hearth.reduceMotion
@@ -293,6 +297,10 @@ private fun GridCoverCell(
                     Text(it, style = HearthText.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
+        if (formats.size > 1) {
+            Spacer(Modifier.size(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { formats.forEach { FormatBadge(it) } }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             val listen = book.hasPlayableAudio
@@ -376,6 +384,7 @@ private enum class BookCardDestructiveAction(val title: String, val confirmLabel
 @Composable
 private fun DenseBookRow(
     book: Book,
+    formats: List<EditionFormat>,
     vm: HearthLibraryViewModel,
     selectionMode: Boolean,
     selected: Boolean,
@@ -411,6 +420,9 @@ private fun DenseBookRow(
         Column(Modifier.weight(1f)) {
             Text(book.title, style = hearthDisplay(15.sp, FontWeight.SemiBold), color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             book.author?.let { Text(it, style = HearthText.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            if (formats.size > 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { formats.forEach { FormatBadge(it) } }
+            }
         }
         if (book.isDownloaded) {
             Icon(

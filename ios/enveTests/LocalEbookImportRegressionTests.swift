@@ -45,6 +45,9 @@ struct LocalEbookImportRegressionTests {
 
         #expect(metadata.title == "Read Aloud Regression")
         #expect(metadata.author == "Enve")
+        let details = try await LocalEbookImporter.embeddedDetails(at: epubURL)
+        #expect(details.authors == ["Enve"])
+        #expect(details.description == "An embedded synopsis.")
         #expect(metadata.epub3Features?.hasMediaOverlay == true)
         #expect(metadata.epub3Features?.smilFileCount == 1)
     }
@@ -101,6 +104,7 @@ struct LocalEbookImportRegressionTests {
                 <dc:identifier id="uid">read-aloud-regression</dc:identifier>
                 <dc:title>Read Aloud Regression</dc:title>
                 <dc:creator>Enve</dc:creator>
+                <dc:description>An embedded synopsis.</dc:description>
                 <dc:language>en</dc:language>
               </metadata>
               <manifest>

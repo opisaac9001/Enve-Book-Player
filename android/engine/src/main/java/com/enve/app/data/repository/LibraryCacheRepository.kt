@@ -263,6 +263,8 @@ class LibraryCacheRepository @Inject constructor(
             val existing = dao.getByCacheKey(book.uniqueKey)
             val row = book.toCachedBook().preservingLocalProgress(existing, allowServerProgress = existing == null)
                 .copy(
+                    author = book.author?.takeIf { it.isNotBlank() } ?: existing?.author,
+                    description = book.description?.takeIf { it.isNotBlank() } ?: existing?.description,
                     language = book.language ?: existing?.language,
                     categoriesJson = if (book.categories.isNotEmpty()) tagJson.encodeToString(book.categories) else existing?.categoriesJson ?: "[]",
                     isDownloaded = book.offlineDownloadKey in offlineDownloads.downloadedKeys.value ||

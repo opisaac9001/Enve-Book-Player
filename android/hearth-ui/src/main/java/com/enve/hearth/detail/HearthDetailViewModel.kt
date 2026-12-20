@@ -17,6 +17,11 @@ import com.enve.engine.library.GrimmoryUploadException
 import com.enve.engine.library.GrimmoryUploadFacade
 import com.enve.engine.library.BookEditOutcome
 import com.enve.engine.library.LibraryFacade
+import com.enve.hearth.library.RelatedBooks
+import com.enve.hearth.library.matches
+import com.enve.hearth.library.relatedBookState
+import com.enve.hearth.library.seriesFilter
+import com.enve.hearth.library.seriesPlaybackOrder
 import com.enve.engine.library.PendingBookMutationsFacade
 import com.enve.engine.library.SavedBookList
 import com.enve.engine.library.SavedBooksFacade
@@ -42,7 +47,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -57,6 +65,7 @@ class HearthDetailViewModel @Inject constructor(
     private val bookEdits: PendingBookMutationsFacade,
     preferences: PreferencesFacade,
     val grimmoryUpload: GrimmoryUploadFacade,
+    internal val playback: com.enve.engine.playback.PlaybackFacade,
 ) : ViewModel() {
     val readingEnabled: StateFlow<Boolean> =
         preferences.readingEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -78,8 +87,44 @@ class HearthDetailViewModel @Inject constructor(
     val linkedEbook: StateFlow<Book?> = _linkedEbook
     private val _counterpartDownloadState = MutableStateFlow(LibraryDownloadState())
     val counterpartDownloadState: StateFlow<LibraryDownloadState> = _counterpartDownloadState
-    private val _inSeries = MutableStateFlow<List<Book>>(emptyList())
-    val inSeries: StateFlow<List<Book>> = _inSeries
+    private val _downloadState = MutableStateFlow(LibraryDownloadState())
+    val downloadState: StateFlow<LibraryDownloadState> = _downloadState
+    val editionDownloadStates: StateFlow<Map<String, LibraryDownloadState>> = combine(
+        _book,
+        _downloadState,
+        _linkedAudiobook,
+        _linkedEbook,
+        _counterpartDownloadState,
+    ) { book, state, audiobook, ebook, counterpartState ->
+        buildMap {
+            (audiobook ?: ebook)?.let { put(it.uniqueKey, counterpartState) }
+            book?.let { put(it.uniqueKey, state) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    private var detailJob: Job? = null
+    private val seriesRetries = MutableStateFlow(0)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val inSeries: StateFlow<RelatedBooks> = combine(
+        _book,
+        library.relatedBookState(_book.seriesFilter(), preferences, includeLinkedEditions = false, retries = seriesRetries),
+    ) { current, related ->
+        val filter = related.filter
+        if (current == null || filter == null || !filter.matches(current)) RelatedBooks(null, emptyList())
+        else related.copy(books = seriesPlaybackOrder(related.books.filter { it.uniqueKey != current.uniqueKey && filter.matches(it) }))
+    }.distinctUntilChanged().flatMapLatest { related ->
+        if (related.books.isEmpty()) return@flatMapLatest flowOf(related)
+        library.offlineReadiness(related.books).map { readiness ->
+            val unavailable = related.books.filter { book ->
+                val state = readiness[book.uniqueKey]
+                state == null || (!state.canRead && !state.canListen)
+            }.mapTo(mutableSetOf(), Book::uniqueKey)
+            related.copy(unavailableKeys = unavailable)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RelatedBooks(null, emptyList()))
+
+    fun retrySeries() {
+        seriesRetries.update { it + 1 }
+    }
     private val _chapters = MutableStateFlow<List<Chapter>>(emptyList())
     val chapters: StateFlow<List<Chapter>> = _chapters
     private val _chaptersLoading = MutableStateFlow(false)
@@ -113,8 +158,6 @@ class HearthDetailViewModel @Inject constructor(
     val linkCandidates: StateFlow<List<LibraryLinkCandidate>> = _linkCandidates
     private val _linkCandidatesLoading = MutableStateFlow(false)
     val linkCandidatesLoading: StateFlow<Boolean> = _linkCandidatesLoading
-    private val _downloadState = MutableStateFlow(LibraryDownloadState())
-    val downloadState: StateFlow<LibraryDownloadState> = _downloadState
     private val _annotations = MutableStateFlow<List<ReaderAnnotation>>(emptyList())
     val annotations: StateFlow<List<ReaderAnnotation>> = _annotations
     private val _knownTags = MutableStateFlow<List<String>>(emptyList())
@@ -168,7 +211,6 @@ class HearthDetailViewModel @Inject constructor(
         _historyQuery.value = ""
         _historyCandidates.value = emptyList()
         _historyCandidatesLoading.value = false
-        _inSeries.value = emptyList()
         chaptersJob?.cancel()
         linkCandidatesJob?.cancel()
         _chapters.value = emptyList()
@@ -192,14 +234,23 @@ class HearthDetailViewModel @Inject constructor(
         watchJob?.cancel()
         watchJob = viewModelScope.launch {
             library.bookByKeyFlow(initial.uniqueKey).filterNotNull().collect { cached ->
-                _book.value = mergeBookDetail(cached, _detail.value)
+                _book.value = mergeBookDetail(cached, _detail.value ?: initial)
             }
         }
 
-        viewModelScope.launch {
-            val detail = runCatching { library.bookDetail(initial) }.getOrNull() ?: return@launch
-            _detail.value = detail
-            _book.value = _book.value?.let { mergeBookDetail(it, detail) }
+        detailJob?.cancel()
+        detailJob = viewModelScope.launch {
+            try {
+                library.displayBookDetails(initial).collect { detail ->
+                    if (loadedKey != initial.uniqueKey) return@collect
+                    _detail.value = detail
+                    _book.value = _book.value?.let { mergeBookDetail(it, detail) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (loadedKey == initial.uniqueKey) _notice.value = "Couldn’t load book details."
+            }
         }
         refreshLinkedEditions(initial)
         downloadJob?.cancel()
@@ -217,12 +268,6 @@ class HearthDetailViewModel @Inject constructor(
         }
         viewModelScope.launch {
             annotationsFacade.refresh(initial)
-        }
-        viewModelScope.launch {
-            val series = initial.seriesName
-            _inSeries.value = if (!series.isNullOrBlank()) {
-                library.booksInSeries(series).filter { it.uniqueKey != initial.uniqueKey }
-            } else emptyList()
         }
         if (initial.mediaType == AppMediaType.AUDIOBOOK || initial.hasAudio) {
             fetchChapters(initial)
@@ -476,6 +521,10 @@ class HearthDetailViewModel @Inject constructor(
         toggleDownload(counterpart, _counterpartDownloadState.value)
     }
 
+    fun toggleDownload(edition: Book) {
+        toggleDownload(edition, editionDownloadStates.value[edition.uniqueKey] ?: LibraryDownloadState())
+    }
+
     private fun toggleDownload(b: Book, state: LibraryDownloadState) {
         if (b.isDownloaded || state.status == LibraryDownloadStatus.COMPLETED) return
         if (!state.isActive && offlineReadiness.value[b.uniqueKey]?.server == false) {
@@ -509,7 +558,7 @@ class HearthDetailViewModel @Inject constructor(
         removeDownload(counterpart)
     }
 
-    private fun removeDownload(b: Book) {
+    fun removeDownload(b: Book) {
         viewModelScope.launch {
             try {
                 library.removeDownload(b)
@@ -808,8 +857,15 @@ class HearthDetailViewModel @Inject constructor(
 
 internal fun mergeBookDetail(base: Book, detail: Book?): Book {
     if (detail == null) return base
+    val fileTitle = base.source == BookSource.WEBDAV && base.uniqueKey == detail.uniqueKey &&
+        base.title == base.id.substringAfterLast('/').substringBeforeLast('.').replace('_', ' ')
     return base.copy(
-        description = base.description?.takeIf { it.isNotBlank() } ?: detail.description,
+        title = if (fileTitle && detail.title.isNotBlank()) detail.title else base.title,
+        coverUrl = base.coverUrl?.takeIf { it.isNotBlank() } ?: detail.coverUrl?.takeIf { base.uniqueKey == detail.uniqueKey },
+        author = base.author?.takeUnless {
+            it.isBlank() || it.trim().equals("Unknown Author", true) || it.trim().equals("Unknown", true)
+        } ?: detail.author?.takeIf { it.isNotBlank() } ?: base.author,
+        description = base.description?.takeIf { stripHtml(it).isNotBlank() } ?: detail.description,
         categories = base.categories.ifEmpty { detail.categories },
         publisher = base.publisher ?: detail.publisher,
         publishedDate = base.publishedDate ?: detail.publishedDate,

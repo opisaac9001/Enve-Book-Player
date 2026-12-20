@@ -110,7 +110,7 @@ private data class ReadingPassage(
     }
 }
 
-private fun LibrarianReadingAnchor.boundaryIn(text: String): Int {
+internal fun LibrarianReadingAnchor.boundaryIn(text: String): Int {
     val exact = compactReadingText(highlight)
     if (exact.isEmpty()) return 0
     val prefix = compactReadingText(before)

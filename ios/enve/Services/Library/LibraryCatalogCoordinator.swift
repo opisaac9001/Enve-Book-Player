@@ -588,7 +588,8 @@ final class LibraryCatalogCoordinator {
                 guard var book = stored[summary.uniqueId] else { return summary }
                 book.title = summary.title
                 book.thumb = summary.thumb ?? book.thumb
-                book.description = summary.description ?? book.description
+                book.fillMissingBookDetails(from: summary)
+                if book.mediaType != .ebook { book.description = summary.description ?? book.description }
                 book.addedAt = summary.addedAt ?? book.addedAt
                 return book
             }
@@ -2483,6 +2484,8 @@ final class LibraryCatalogCoordinator {
             }
             var preservedBook = applyLocalRelationshipOverrides([enrichedBook], existingBooks: [existingBook]).first ?? enrichedBook
             if provider is any RemoteCatalogBrowsingProvider {
+                preservedBook.fillMissingBookDetails(from: existingBook)
+                preservedBook.fillMissingBookDetails(from: book)
                 preservedBook.language = preservedBook.language ?? book.language ?? existingBook.language
                 // Resolving a card supplies metadata; progress synchronization owns reading state.
                 preservedBook.currentTime = existingBook.currentTime

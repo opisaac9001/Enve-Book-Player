@@ -50,6 +50,29 @@ struct SeriesDownloadTests {
         #expect(SeriesDownloadPolicy.status(of: [], state: { _ in .available }, transferProgress: { _ in 0 }).isComplete == false)
     }
 
+    @Test func unopenedSeriesBooksAppearAlongsideLocalProgress() async throws {
+        let books = (1...127).map { index -> Book in
+            var value = book(String(index), source: .silo, mediaType: .ebook, sequence: String(index))
+            value.author = "Ada North"
+            return value
+        }
+        var current = books[55]
+        current.author = nil
+        current.epubLocator = "chapter-8"
+        current.ebookProgress = 0.43
+        let walk = try await RemoteSeriesWalk.books { cursor in
+            let start = cursor.flatMap(Int.init) ?? 0
+            let end = min(books.count, start + 50)
+            return RemoteCatalogPage(books: Array(books[start..<end]), nextCursor: end == books.count ? nil : String(end))
+        }
+        let shelf = LibraryEngine.mergingRelatedBooks([current], remote: walk.books)
+        #expect(shelf.map(\.id) == books.map(\.id))
+        let restored = try #require(shelf.first { $0.uniqueId == current.uniqueId })
+        #expect(restored.author == "Ada North")
+        #expect(restored.epubLocator == "chapter-8")
+        #expect(restored.ebookProgress == 0.43)
+    }
+
     @Test func aRemoteSeriesIsFollowedPastItsFirstPage() async throws {
         let script = SeriesPageScript()
         script.pages = [

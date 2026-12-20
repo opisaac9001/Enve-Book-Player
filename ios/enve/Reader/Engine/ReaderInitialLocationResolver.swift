@@ -46,14 +46,35 @@ final class ReaderInitialLocationResolver {
     }
 
     func resolve(_ request: Request) async -> ReaderInitialLocation {
-        var location = ReaderInitialLocation.unresolved
+        let hrefs = request.publication.readingOrder.map(\.href)
         if let selection = request.pendingSelection {
-            location = await selectedLocation(for: selection, in: request.publication)
+            let selected = await selectedLocation(for: selection, in: request.publication)
+            let target = Self.validating(selected, readingOrderHrefs: hrefs)
+            if target.locator != nil { return target }
         }
-        if location.locator == nil {
-            location = await restoredLocation(request)
+        let restored = await restoredLocation(request)
+        let target = Self.validating(restored, readingOrderHrefs: hrefs)
+        guard book.source == .bookOrbit else { return target }
+        let current = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
+        return await Self.bookOrbitResume(target, progress: current.canonicalEbookProgress, in: request.publication)
+    }
+
+    static func bookOrbitResume(
+        _ target: ReaderInitialLocation, progress: Double, in publication: Publication
+    ) async -> ReaderInitialLocation {
+        guard progress.isFinite, progress > 0, progress <= 1 else { return target }
+        if let saved = target.locator {
+            let isStart = saved.href.string == publication.readingOrder.first?.href
+                && (saved.locations.totalProgression ?? 0) == 0
+                && (saved.locations.progression ?? 0) == 0
+                && saved.locations.fragments.isEmpty
+                && saved.text.highlight?.isEmpty != false
+                && saved.locations.otherLocations["cssSelector"] == nil
+            guard isStart, progress > 0.02 else { return target }
         }
-        return Self.validating(location, readingOrderHrefs: request.publication.readingOrder.map(\.href))
+        guard let locator = await publication.locate(progression: progress) else { return target }
+        return validating(ReaderInitialLocation(locator: locator, locatorJSON: nil),
+                          readingOrderHrefs: publication.readingOrder.map(\.href))
     }
 
     static func selectedLocation(from selection: EbookReaderInitialSelection) -> ReaderInitialLocation? {

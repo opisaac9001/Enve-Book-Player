@@ -5,7 +5,6 @@ import com.enve.app.data.reader.ReaderPreferences
 import com.enve.app.readium.EbookTTSState
 import com.enve.app.readium.narrator.NarratorPack
 import com.enve.app.ui.screens.reader.ReaderSelectionBounds
-import com.enve.core.data.model.Book
 import com.enve.core.data.model.ReaderAnnotation
 import org.readium.r2.shared.publication.Locator
 
@@ -86,7 +85,6 @@ data class ReaderUiState(
     val activeDecorationAnnotation: ReaderAnnotation? = null,
     val undoableDelete: ReaderAnnotation? = null,
     val showAnnotationsSheet: Boolean = false,
-    val nextInSeries: Book? = null,
     val pendingProgressConflict: ProgressConflictPrompt? = null,
 
     val transientMessage: String? = null,

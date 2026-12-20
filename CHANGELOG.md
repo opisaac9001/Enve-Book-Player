@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### iOS and Android
+
+- Browse a complete series from an author’s page, including books you haven’t opened. Play All queues available audiobooks in reading order.
+- Preview a book with Peek, look up a character in Story Guide, or return to a recent listening position.
+- Sync reading activity and back up settings with WebDAV. Use Calibre reading positions and save Jellyfin audiobook progress through the user data endpoint.
+- On Android, cast to Sonos and DLNA speakers from the same menu as Google Cast.
+- On iOS, BookOrbit sign-in now keeps the app’s redirect and sign-in parameters when the server includes its own. iOS and Apple TV use the same EPUB extraction limits.
+
 ### Android 1.2 build 65 and iOS 1.2.9
 
 - Create a cover collage from Journal recaps. Choose the dates, books, layout and statistics, then share one or more PNGs.

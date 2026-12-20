@@ -86,6 +86,8 @@ import com.enve.hearth.journal.HearthInsightsScreen
 import com.enve.hearth.journal.HearthJournalScreen
 import com.enve.hearth.journal.HearthReadingRecapScreen
 import com.enve.hearth.journal.HearthStatsHubScreen
+import com.enve.hearth.library.BookFilter
+import com.enve.hearth.library.BookFilterResultsScreen
 import com.enve.hearth.library.HearthLibraryScreen
 import com.enve.hearth.listeningposition.ListeningPositionScanScreen
 import com.enve.hearth.player.PlayerScreen
@@ -227,9 +229,11 @@ fun HearthRoot(
                 if (opened != null && opened != coverFlightKey) coverFlightKey = null
             }
             var episodeBook by remember { mutableStateOf<Book?>(null) }
+            var bookFilter by remember { mutableStateOf<BookFilter?>(null) }
             var castBlockedTitle by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(showLibraryRequest) {
                 if (showLibraryRequest) {
+                    bookFilter = null
                     showSettings = false
                     showPlayer = false
                     showCompletionCenter = false
@@ -285,6 +289,10 @@ fun HearthRoot(
                     textContentColor = palette.textSecondary,
                 )
             }
+            var readAlongKey by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(showPlayer) {
+                if (!showPlayer) readAlongKey = null
+            }
             var pendingPlayerBookId by remember { mutableStateOf<String?>(null) }
             var positionLink by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(positionLinkRequest) {
@@ -326,10 +334,12 @@ fun HearthRoot(
             }
             val bookOrbitOverlayVisible = bookOrbitTool != null
             val overlayVisible = showClubs || showPlayer || showSettings || showCompletionCenter || showInsights || showRecaps ||
-                showStatsHub || showSleepInsights || bookOrbitOverlayVisible || detailBook != null || episodeBook != null
+                showStatsHub || showSleepInsights || bookOrbitOverlayVisible || detailBook != null || episodeBook != null ||
+                bookFilter != null
             BackHandler(enabled = overlayVisible || tab != HearthTab.HEARTH) {
                 when {
                     showClubs -> closeClubs()
+                    bookFilter != null -> bookFilter = null
                     showPlayer -> {
                         showPlayer = false
                         pendingPlayerBookId = null
@@ -452,6 +462,13 @@ fun HearthRoot(
                             clubBook = null
                             clubThread = target
                             showClubs = true
+                        },
+                        onOpenFilter = { bookFilter = it },
+                        onReadAlong = { book ->
+                            pendingPlayerBookId = book.id
+                            readAlongKey = book.uniqueKey
+                            vm.openAudio(book)
+                            showPlayer = true
                         },
                     )
                 }
@@ -778,14 +795,43 @@ fun HearthRoot(
                     CoverFlightStage(this, playerFlightKey) {
                         CoverFlightTarget(playerFlightKey, playing?.coverUrl, playing?.title) {
                             PlayerScreen(
+                                startReadingKey = readAlongKey,
                                 clubs = clubs?.takeIf { clubsEnabled },
                                 onDismiss = {
                                     showPlayer = false
                                     pendingPlayerBookId = null
                                 },
                                 topAction = playerTopAction,
+                                onOpenFilter = { bookFilter = it },
                             )
                         }
+                    }
+                }
+
+                var shownFilter by remember { mutableStateOf<BookFilter?>(null) }
+                LaunchedEffect(bookFilter) { bookFilter?.let { shownFilter = it } }
+                AnimatedVisibility(
+                    visible = bookFilter != null,
+                    enter = enterT,
+                    exit = exitT,
+                ) {
+                    shownFilter?.let { filter ->
+                        BookFilterResultsScreen(
+                            filter = filter,
+                            onBack = { bookFilter = null },
+                            onPlaybackStarted = {
+                                bookFilter = null
+                                pendingPlayerBookId = null
+                                readAlongKey = null
+                                showPlayer = true
+                            },
+                            onOpenBook = { book ->
+                                bookFilter = null
+                                showPlayer = false
+                                pendingPlayerBookId = null
+                                selectBook(book)
+                            },
+                        )
                     }
                 }
 

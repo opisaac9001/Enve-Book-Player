@@ -4,3 +4,6 @@
 [submodule "android/ThirdParty/foliate-js"]
 	path = android/ThirdParty/foliate-js
 	url = https://github.com/johnfactotum/foliate-js.git
+[submodule "ios/LocalPackages/Readium/Toolkit"]
+	path = ios/LocalPackages/Readium/Toolkit
+	url = https://github.com/readium/swift-toolkit.git

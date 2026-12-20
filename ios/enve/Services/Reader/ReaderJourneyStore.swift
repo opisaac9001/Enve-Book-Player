@@ -49,6 +49,7 @@ final class ReaderJourneyStore {
     private(set) var timeline: [Stop] = []
     var collectsExcerpts: Bool {
         didSet {
+            guard !isReadOnly else { return }
             defaults.set(collectsExcerpts, forKey: passagesKey + ".enabled")
             if !collectsExcerpts {
                 passages.removeAll()
@@ -62,11 +63,13 @@ final class ReaderJourneyStore {
     /// Origin of the most recent scrub that moved the reader; cleared once returned to or dismissed.
     private(set) var scrubRecovery: Stop?
 
+    @ObservationIgnored private let isReadOnly: Bool
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let stateKey: String
     @ObservationIgnored private let passagesKey: String
 
-    init(bookID: String, defaults: UserDefaults) {
+    init(bookID: String, defaults: UserDefaults, readOnly: Bool = false) {
+        isReadOnly = readOnly
         self.defaults = defaults
         stateKey = "reader.journey." + bookID
         passagesKey = "reader.journey.passages." + bookID
@@ -160,6 +163,7 @@ final class ReaderJourneyStore {
 
     /// Call only after the reader has dwelt on a page so flipped-past pages never feed a recap.
     func noteSeen(text: String, chapter: String?, progress: Double) {
+        guard !isReadOnly else { return }
         let trimmed = Self.normalized(text)
         guard trimmed.count >= 24, let chapter, !chapter.isEmpty else { return }
         let clipped = String(trimmed.prefix(Self.passageLength))
@@ -214,6 +218,7 @@ final class ReaderJourneyStore {
     }
 
     private func save() {
+        guard !isReadOnly else { return }
         let state = State(held: held, back: back, forward: forward, timeline: timeline)
         defaults.set(try? JSONEncoder().encode(state), forKey: stateKey)
     }

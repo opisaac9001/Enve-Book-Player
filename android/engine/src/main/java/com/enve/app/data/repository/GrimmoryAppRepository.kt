@@ -317,12 +317,22 @@ class GrimmoryAppRepository @Inject constructor(
         page: Int = 0,
         size: Int = 30,
         libraryId: Long? = null,
+    ): Result<BookSummaryPage> = getFacetBooks(connectionId, "series", seriesName, page, size, libraryId)
+
+    suspend fun getFacetBooks(
+        connectionId: String,
+        field: String,
+        name: String,
+        page: Int,
+        size: Int,
+        libraryId: Long? = null,
     ): Result<BookSummaryPage> = withConnection(connectionId) {
         val facets = listOfNotNull(
-            grimmoryFacet("series", seriesName),
+            grimmoryFacet(field, name),
             libraryId?.let { grimmoryFacet("library", it) },
-        ).let { if (it.size == 1 && ',' in seriesName) it + it else it }
-        val resp = browse(facets, query = null, sort = "seriesNumber", page = page, size = size)
+        ).let { if (it.size == 1 && ',' in name) it + it else it }
+        val sort = if (field == "series") "seriesNumber" else "title"
+        val resp = browse(facets, query = null, sort = sort, page = page, size = size)
         if (!resp.isSuccessful) return@withConnection Result.failure(Exception("HTTP ${resp.code()}"))
         val body = resp.body() ?: return@withConnection Result.failure(Exception("Empty body"))
         Result.success(body.toBookPage(connectionId, serverUrl(connectionId), libraryId?.toString()))

@@ -4,8 +4,11 @@ import SwiftUI
 struct DetailSeriesRun: View {
     let current: Book
     let siblings: [Book]
+    let catalogPhase: RelatedCatalogPhase
+    let retryCatalog: () -> Void
 
     @Environment(\.hearth) private var hearth
+    @Environment(EnveEngine.self) private var engine
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
 
@@ -21,56 +24,86 @@ struct DetailSeriesRun: View {
         }
     }
 
+    private struct Run {
+        let books: [Book]
+        let slots: [Slot]
+        let missing: [Int]
+        let next: Book?
+        let unavailable: Set<String>
+
+        func isAvailable(_ book: Book) -> Bool { !unavailable.contains(book.stableId) }
+    }
+
     private static let spineWidth: CGFloat = 24
     private static let spineHeight: CGFloat = 104
-    private static let maximumGapRun = 12
-
-    private var ordered: [Book] {
-        DetailSeriesOrder.sorted(siblings + [current])
-    }
-
-    private var slots: [Slot] {
-        var result: [Slot] = []
-        var previous: Int?
-        for book in ordered {
-            if let number = Self.wholeNumber(book) {
-                if let previous, number - previous > 1, number - previous <= Self.maximumGapRun {
-                    result += (previous + 1..<number).map { .gap($0) }
-                }
-                previous = number
-            }
-            result.append(.book(book))
-        }
-        return result
-    }
-
-    private var missingNumbers: [Int] {
-        slots.compactMap { slot -> Int? in
-            guard case .gap(let number) = slot else { return nil }
-            return number
-        }
-    }
-
-    private var nextUnread: Book? {
-        let books = ordered
-        let start = books.firstIndex { $0.stableId == current.stableId } ?? 0
-        return books[start...].first { $0.stableId != current.stableId && !$0.isFinished }
-            ?? books.first { $0.stableId != current.stableId && !$0.isFinished }
-    }
 
     var body: some View {
+        let run = makeRun()
         VStack(alignment: .leading, spacing: 14) {
             ShelfHeader(title: "In this series", actionTitle: expanded ? "Show spines" : "Show covers") {
                 toggle()
             }
             if expanded {
-                covers
+                covers(run)
                     .transition(.opacity)
             } else {
-                spines
+                spines(run)
                     .transition(.opacity)
             }
+            if let next = run.next {
+                nextLink(next)
+                    .padding(.horizontal, 24)
+            }
+            if catalogPhase != .idle {
+                RelatedCatalogStatusRow(phase: catalogPhase, retry: retryCatalog)
+                    .padding(.horizontal, 24)
+            }
         }
+    }
+
+    // The same book can arrive from several sources; keep one copy per stable id, preferring the current book and then reachable copies.
+    private func makeRun() -> Run {
+        let ranked = siblings.map { (book: $0, available: engine.isShelfBookAvailable($0)) }
+        var seen: Set<String> = [current.stableId]
+        let kept = (ranked.filter { $0.available } + ranked.filter { !$0.available })
+            .filter { seen.insert($0.book.stableId).inserted }
+        let books = SeriesVolume.sorted([current] + kept.map { $0.book })
+        let unavailable = Set(kept.filter { !$0.available }.map { $0.book.stableId })
+        let missing = catalogPhase == .idle ? SeriesVolume.missingNumbers(in: books) : []
+        return Run(
+            books: books,
+            slots: Self.slots(for: books, missing: missing),
+            missing: missing,
+            next: nextUnread(in: books, unavailable: unavailable),
+            unavailable: unavailable
+        )
+    }
+
+    private func nextUnread(in books: [Book], unavailable: Set<String>) -> Book? {
+        let currentVolume = SeriesVolume.of(current)
+        let finishedVolumes = Set(books.filter(\.isFinished).compactMap(SeriesVolume.of))
+        func isCandidate(_ book: Book) -> Bool {
+            guard book.stableId != current.stableId, !book.isFinished, !unavailable.contains(book.stableId) else { return false }
+            guard let volume = SeriesVolume.of(book) else { return true }
+            return volume != currentVolume && !finishedVolumes.contains(volume)
+        }
+        let start = books.firstIndex { $0.stableId == current.stableId } ?? 0
+        return books[start...].first(where: isCandidate) ?? books.first(where: isCandidate)
+    }
+
+    private static func slots(for books: [Book], missing: [Int]) -> [Slot] {
+        var pending = missing[...]
+        var result: [Slot] = []
+        for book in books {
+            if let volume = SeriesVolume.of(book) {
+                while let number = pending.first, Double(number) < volume {
+                    result.append(.gap(number))
+                    pending.removeFirst()
+                }
+            }
+            result.append(.book(book))
+        }
+        return result
     }
 
     private func toggle() {
@@ -80,13 +113,13 @@ struct DetailSeriesRun: View {
         }
     }
 
-    private var spines: some View {
+    private func spines(_ run: Run) -> some View {
         Button(action: toggle) {
             ScrollView(.horizontal) {
                 HStack(alignment: .bottom, spacing: 3) {
-                    ForEach(slots) { slot in
+                    ForEach(run.slots) { slot in
                         switch slot {
-                        case .book(let book): spine(book)
+                        case .book(let book): spine(book, in: run)
                         case .gap(let number): gap(number)
                         }
                     }
@@ -102,14 +135,15 @@ struct DetailSeriesRun: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(runSummary)
+        .accessibilityLabel(runSummary(run))
         .accessibilityHint("Shows the series covers")
     }
 
-    private func spine(_ book: Book) -> some View {
+    private func spine(_ book: Book, in run: Run) -> some View {
         let palette = DesignedCoverPalette(seed: book.stableId)
         let isCurrent = book.stableId == current.stableId
-        let isNext = book.stableId == nextUnread?.stableId
+        let isNext = book.stableId == run.next?.stableId
+        let available = run.isAvailable(book)
         return VStack(spacing: 4) {
             Text(book.seriesInfo?.sequence ?? "")
                 .font(.hearthUI(10, weight: .bold))
@@ -137,7 +171,16 @@ struct DetailSeriesRun: View {
             RoundedRectangle(cornerRadius: 3, style: .continuous)
                 .strokeBorder(isCurrent ? hearth.ember : hearth.outline.opacity(0.5), lineWidth: isCurrent ? 2 : 0.75)
         }
-        .opacity(book.isFinished && !isCurrent ? 0.55 : 1)
+        .overlay {
+            if !isCurrent && !available {
+                Image(systemName: "icloud.slash")
+                    .font(.hearthUI(10, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .padding(3)
+                    .background(Circle().fill(palette.deep))
+            }
+        }
+        .opacity((book.isFinished || !available) && !isCurrent ? 0.55 : 1)
     }
 
     private func gap(_ number: Int) -> some View {
@@ -158,12 +201,12 @@ struct DetailSeriesRun: View {
         }
     }
 
-    private var covers: some View {
+    private func covers(_ run: Run) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .bottom, spacing: 16) {
-                    ForEach(ordered, id: \.stableId) { book in
-                        cover(book)
+                    ForEach(run.books, id: \.stableId) { book in
+                        cover(book, in: run)
                             .id(book.stableId)
                     }
                 }
@@ -171,7 +214,7 @@ struct DetailSeriesRun: View {
             }
             .scrollIndicators(.hidden)
             .onAppear {
-                if let next = nextUnread {
+                if let next = run.next {
                     proxy.scrollTo(next.stableId, anchor: .center)
                 }
             }
@@ -179,7 +222,7 @@ struct DetailSeriesRun: View {
     }
 
     @ViewBuilder
-    private func cover(_ book: Book) -> some View {
+    private func cover(_ book: Book, in run: Run) -> some View {
         if book.stableId == current.stableId {
             ShelfCoverCell(book: book, width: 104)
                 .overlay(alignment: .bottom) { marker("This book") }
@@ -191,41 +234,92 @@ struct DetailSeriesRun: View {
             } label: {
                 ShelfCoverCell(book: book, width: 104)
                     .overlay(alignment: .bottom) {
-                        if book.stableId == nextUnread?.stableId { marker("Next") }
+                        if book.stableId == run.next?.stableId {
+                            marker("Next")
+                        } else if !run.isAvailable(book) {
+                            marker("Unavailable", muted: true)
+                        }
                     }
             }
             .buttonStyle(CoverLiftStyle())
-            .accessibilityLabel(book.stableId == nextUnread?.stableId ? "\(book.title), next unread" : book.title)
+            .accessibilityLabel(coverLabel(book, in: run))
         }
     }
 
-    private func marker(_ text: String) -> some View {
+    /// Opens details only; the suggestion never starts playback or reading on its own.
+    private func nextLink(_ book: Book) -> some View {
+        NavigationLink {
+            BookDetailScreen(book: book)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Overline("Up next", color: hearth.textTertiary)
+                    Text(volumeTitle(book))
+                        .font(.hearthDisplay(15, weight: .semibold))
+                        .foregroundStyle(hearth.text)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    Text("Details")
+                        .font(.hearthUI(13, weight: .semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.hearthUI(10, weight: .semibold))
+                }
+                .foregroundStyle(hearth.ember)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(minHeight: 48)
+            .background {
+                RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
+                    .fill(hearth.bgElevated)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Up next, \(volumeTitle(book))")
+        .accessibilityHint("Opens book details")
+        .accessibilityAddTraits(.isLink)
+    }
+
+    private func volumeTitle(_ book: Book) -> String {
+        let title = LibraryDisplayFormatter.displayTitle(book.title)
+        guard let sequence = book.seriesInfo?.sequence?.trimmingCharacters(in: .whitespacesAndNewlines), !sequence.isEmpty else {
+            return title
+        }
+        return "Book \(sequence) · \(title)"
+    }
+
+    private func marker(_ text: String, muted: Bool = false) -> some View {
         Text(text)
             .font(.hearthUI(10, weight: .bold))
-            .foregroundStyle(hearth.readableOnEmber)
+            .foregroundStyle(muted ? hearth.text : hearth.readableOnEmber)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Capsule().fill(hearth.ember))
+            .background(Capsule().fill(muted ? hearth.bgElevated : hearth.ember))
             .padding(.bottom, 8)
     }
 
-    private var runSummary: String {
-        var parts = ["Series run, \(ordered.count) books"]
-        let missing = missingNumbers
-        if !missing.isEmpty {
-            parts.append("missing " + missing.map(String.init).joined(separator: ", "))
-        }
-        if let nextUnread {
-            parts.append("next unread \(nextUnread.title)")
-        }
-        return parts.joined(separator: ", ")
+    private func coverLabel(_ book: Book, in run: Run) -> String {
+        if book.stableId == run.next?.stableId { return "\(book.title), next unread" }
+        return run.isAvailable(book) ? book.title : "\(book.title), unavailable"
     }
 
-    private static func wholeNumber(_ book: Book) -> Int? {
-        guard let raw = book.seriesInfo?.sequence?.trimmingCharacters(in: .whitespaces),
-              let value = Double(raw), value == value.rounded(), value >= 0, value < 100_000
-        else { return nil }
-        return Int(value)
+    private func runSummary(_ run: Run) -> String {
+        var parts = ["Series run, \(run.books.count) books"]
+        if !run.missing.isEmpty {
+            parts.append("missing " + run.missing.map(String.init).joined(separator: ", "))
+        }
+        let unavailable = run.books.filter { !run.isAvailable($0) }
+        if !unavailable.isEmpty {
+            parts.append("unavailable " + unavailable.map(\.title).joined(separator: ", "))
+        }
+        if let next = run.next {
+            parts.append("next unread \(next.title)")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 #endif

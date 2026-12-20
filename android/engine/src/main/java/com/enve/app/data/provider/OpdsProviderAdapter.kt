@@ -1,5 +1,6 @@
 package com.enve.app.data.provider
 
+import com.enve.app.data.opds.CalibreProgressService
 import com.enve.app.data.opds.OpdsProgressionPushResult
 import com.enve.app.data.opds.OpdsProgressionService
 import com.enve.app.data.opds.OpdsProgressionSupersededException
@@ -31,6 +32,7 @@ class OpdsProviderAdapter @Inject constructor(
     private val connectionRegistry: ConnectionRegistry,
     private val prefs: PreferencesManager,
     private val progression: OpdsProgressionService,
+    private val calibre: CalibreProgressService,
 ) : ProviderAdapter {
     override val source: BookSource = BookSource.OPDS
 
@@ -85,7 +87,10 @@ class OpdsProviderAdapter @Inject constructor(
         runSuspendCatching { progression.fetch(book) }
 
     override suspend fun fetchEbookProgress(book: Book): Result<SyncSnapshot?> =
-        runSuspendCatching { progression.fetch(book) }
+        runSuspendCatching {
+            val target = calibre.target(book)
+            if (target != null) calibre.fetch(target) else progression.fetch(book)
+        }
 
     override suspend fun syncAudiobookProgress(
         book: Book,
@@ -110,6 +115,10 @@ class OpdsProviderAdapter @Inject constructor(
     ): Result<Unit> = runSuspendCatching {
         val book = bookCache.getByIdAndConnection(bookId, scopedConnectionId())?.toBook()
             ?: return@runSuspendCatching
+        calibre.target(book)?.let { target ->
+            calibre.push(target, percentage, locator).orThrow()
+            return@runSuspendCatching
+        }
         progression.push(
             book = book,
             percentage = percentage,

@@ -160,6 +160,7 @@ final class PlaybackManager {
     private let libraryCache: LibraryBookCache
     private let connectionStore: ProviderConnectionStore
     private let bookRepository: BookStoreRepository
+    let positionHistory: PositionHistoryStore
 
     var isPlaying = false {
         didSet {
@@ -479,6 +480,7 @@ final class PlaybackManager {
         libraryCache = profileSession.appState.libraryCache
         connectionStore = profileSession.providerConnections
         bookRepository = profileSession.appState.bookStore
+        positionHistory = PositionHistoryStore(storage: profileSession.storage)
         setupAudioSession(activate: false)
         setupObservers()
         registerEnvePlaybackHandoff()
@@ -564,6 +566,7 @@ final class PlaybackManager {
         for job in jobs { await job.value }
         operations.removeAll()
         await profileSession.listeningStats.flush()
+        await positionHistory.flush()
         #if os(iOS)
         CFNotificationCenterRemoveEveryObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque()
@@ -1133,10 +1136,10 @@ final class PlaybackManager {
 
         if var localTracks = makeLocalTracks(for: book), !localTracks.isEmpty {
             if localTracks.count == 1, let fileURL = URL(string: localTracks[0].contentUrl), fileURL.isFileURL {
-                if isZipFile(at: fileURL) {
+                if DownloadArchiveFileSystem.isZipFile(at: fileURL) {
                     AppLogger.player.info("Downloaded file is actually a ZIP archive, extracting...")
                     let dir = fileURL.deletingLastPathComponent()
-                    try extractZipAndRebuild(at: fileURL, destinationDir: dir)
+                    try await DownloadArchiveFileSystem.extractZip(at: fileURL, to: dir)
                     if let newTracks = makeLocalTracks(for: book), !newTracks.isEmpty {
                         localTracks = newTracks
                         AppLogger.player.info("Extracted \(localTracks.count) audio file(s) from ZIP")
@@ -2479,6 +2482,7 @@ final class PlaybackManager {
         if isPlaying, !isOverlayPlaybackActive, currentBook?.mediaType == .audiobook {
             rewindPause = (.now, interrupted)
         }
+        if userInitiated, isPlaying { recordPositionMark(.pause) }
         AppLogger.player.info("pause() called")
         let wasRefreshingResumeProgress = isRefreshingResumeProgress
         isRefreshingResumeProgress = false
@@ -2676,8 +2680,23 @@ final class PlaybackManager {
     }
 
     func seek(to time: TimeInterval) {
+        // Background seeks come from sync; lock-screen scrubs are marked in `remoteSeek`.
+        if UIApplication.shared.applicationState != .background { recordPositionMark(.seek, before: time) }
         cancelResumeProgressRefresh()
         seekInCurrentSession(to: time)
+    }
+
+    private func recordPositionMark(_ reason: PositionHistoryReason, before target: TimeInterval? = nil) {
+        guard let book = currentBook, !isOverlayPlaybackActive, player != nil, !isLoading, !isRefreshingResumeProgress
+        else { return }
+        let origin = livePosition ?? currentTime
+        let key = PositionHistoryKey(book: book)
+        guard let target else {
+            positionHistory.recordPause(at: origin, key: key)
+            return
+        }
+        guard abs(target - origin) >= PositionHistoryStore.minimumSeparation else { return }
+        positionHistory.recordJump(from: origin, reason: reason, key: key)
     }
 
     private func cancelResumeProgressRefresh() {
@@ -2885,6 +2904,7 @@ final class PlaybackManager {
 
     func skipForward(seconds: TimeInterval? = nil) {
         let interval = seconds ?? skipForwardInterval
+        recordPositionMark(.skip, before: currentTime + interval)
         if hasReliableTrackTimeline {
             seek(to: currentTime + interval)
         } else {
@@ -2894,6 +2914,7 @@ final class PlaybackManager {
 
     func skipBackward(seconds: TimeInterval? = nil) {
         let interval = seconds ?? skipBackwardInterval
+        recordPositionMark(.skip, before: max(0, currentTime - interval))
         if hasReliableTrackTimeline {
             seek(to: max(0, currentTime - interval))
         } else {
@@ -3115,7 +3136,10 @@ extension PlaybackManager: RemoteCommandTarget {
     func remotePrevious() { skipBackward() }
     func remoteSkipForward(by seconds: TimeInterval?) { skipForward(seconds: seconds) }
     func remoteSkipBackward(by seconds: TimeInterval?) { skipBackward(seconds: seconds) }
-    func remoteSeek(to positionTime: TimeInterval) { seek(to: positionTime) }
+    func remoteSeek(to positionTime: TimeInterval) {
+        recordPositionMark(.seek, before: positionTime)
+        seek(to: positionTime)
+    }
     var remoteSkipForwardInterval: TimeInterval { skipForwardInterval }
     var remoteSkipBackwardInterval: TimeInterval { skipBackwardInterval }
 }

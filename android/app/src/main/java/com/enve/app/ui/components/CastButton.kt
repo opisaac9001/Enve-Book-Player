@@ -1,106 +1,145 @@
 package com.enve.app.ui.components
 
-import android.app.Activity
-import android.annotation.SuppressLint
-import android.content.Context
-import android.content.ContextWrapper
-import android.util.Log
-import android.view.ContextThemeWrapper
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.outlined.Cast
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.mediarouter.app.MediaRouteButton
-import androidx.mediarouter.app.MediaRouteChooserDialog
-import androidx.mediarouter.app.MediaRouteControllerDialog
-import androidx.fragment.app.FragmentActivity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.app.R
-import com.google.android.gms.cast.framework.CastButtonFactory
-import com.google.android.gms.cast.framework.CastContext
+import com.enve.app.playback.SpeakerCastState
+import com.enve.app.playback.SpeakerCasting
+import com.enve.hearth.design.Hearth
 
 @Composable
 fun CastButton(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val activity = remember(context) { unwrapActivity(context) }
-    if (activity == null) return
-
-    val playServicesOk = remember {
-        runCatching {
-            val availability = com.google.android.gms.common.GoogleApiAvailability.getInstance()
-            availability.isGooglePlayServicesAvailable(activity) ==
-                com.google.android.gms.common.ConnectionResult.SUCCESS
-        }.getOrDefault(false)
+    val playServicesOk = remember(activity) {
+        activity != null && isGooglePlayServicesAvailable(activity)
     }
-    if (!playServicesOk) return
+    val googleBridge = remember { GoogleCastBridgeHandle() }
+    val state by SpeakerCasting.state.collectAsStateWithLifecycle()
+    var sheetOpen by rememberSaveable { mutableStateOf(false) }
+    var pendingGoogleCast by remember { mutableStateOf(false) }
 
-    AndroidView(
-        modifier = modifier,
-        factory = {
-            val themedCtx = ContextThemeWrapper(activity, R.style.Theme_EnveCast)
-            val button = SafeMediaRouteButton(themedCtx, activity as? FragmentActivity)
-            runCatching {
-                CastButtonFactory.setUpMediaRouteButton(themedCtx, button)
-            }.onFailure { error ->
-                Log.w("CastButton", "MediaRouteButton setup failed", error)
-            }
-            button
-        },
-    )
-}
-
-private const val TAG = "CastButton"
-
-@SuppressLint("ViewConstructor")
-private class SafeMediaRouteButton(
-    context: Context,
-    private val fragmentActivity: FragmentActivity?,
-) : MediaRouteButton(context) {
-    override fun performClick(): Boolean {
-        val openedNativePicker = if (fragmentActivity != null) {
-            runCatching {
-                super.performClick()
-            }.getOrElse { error ->
-                Log.w(TAG, "MediaRoute built-in chooser failed; using fallback", error)
-                false
-            }
-        } else {
-            false
-        }
-        if (openedNativePicker) {
-            return true
-        }
-
-        return runCatching {
-            showFallbackRouteDialog()
-        }.getOrElse { error ->
-            Log.w(TAG, "Failed to show cast fallback dialog", error)
-            false
+    LaunchedEffect(sheetOpen, pendingGoogleCast) {
+        if (!sheetOpen && pendingGoogleCast) {
+            pendingGoogleCast = false
+            googleBridge.openNativeChooser()
         }
     }
 
-    private fun showFallbackRouteDialog(): Boolean {
-        val themedContext = ContextThemeWrapper(context, R.style.Theme_EnveCastDialog)
-
-        val connected = runCatching {
-            CastContext.getSharedInstance()?.sessionManager?.currentCastSession?.isConnected == true
-        }.getOrDefault(false)
-        val dialog = if (connected) {
-            MediaRouteControllerDialog(themedContext, androidx.appcompat.R.style.Theme_AppCompat_Dialog)
-        } else {
-            MediaRouteChooserDialog(themedContext, androidx.appcompat.R.style.Theme_AppCompat_Dialog)
-                .apply { routeSelector = this@SafeMediaRouteButton.routeSelector }
+    Box(modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
+        if (activity != null && playServicesOk) {
+            GoogleCastBridgeHost(
+                activity = activity,
+                handle = googleBridge,
+            )
         }
-        dialog.show()
-        return true
+        CastTriggerButton(
+            state = state,
+            onClick = { sheetOpen = true },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+
+    if (sheetOpen) {
+        SpeakerCastSheet(
+            state = state,
+            googleCastAvailable = activity != null && playServicesOk,
+            onOpenGoogleCast = {
+                pendingGoogleCast = true
+                sheetOpen = false
+            },
+            onDismiss = { sheetOpen = false },
+        )
     }
 }
 
-private fun unwrapActivity(context: Context): Activity? {
-    var current: Context? = context
-    while (current is ContextWrapper) {
-        if (current is Activity) return current
-        current = current.baseContext
+@Composable
+private fun CastTriggerButton(
+    state: SpeakerCastState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = Hearth.palette
+    val eink = Hearth.eink
+    val suppressMotion = eink.suppressAnimations || Hearth.reduceMotion
+    val connected = state.active != null || state.googleActive
+    val connecting = state.connecting != null
+    val highlighted = connected || connecting
+    val buttonCd = stringResource(R.string.speaker_cast_button_cd)
+    val openActionLabel = stringResource(R.string.speaker_cast_open_chooser_action)
+    val connectingSpeaker = state.connecting
+    val activeSpeaker = state.active
+    val routeStateDescription = when {
+        connectingSpeaker != null -> stringResource(R.string.speaker_cast_state_connecting, connectingSpeaker.name)
+        activeSpeaker != null -> stringResource(R.string.speaker_cast_state_connected, activeSpeaker.name)
+        state.googleActive -> stringResource(R.string.speaker_cast_state_google_connected)
+        else -> stringResource(R.string.speaker_cast_state_this_device)
     }
-    return null
+
+    val containerModifier = modifier
+        .clip(CircleShape)
+        .background(if (highlighted && !eink.monochrome) palette.emberSoft else Color.Transparent)
+        .then(
+            if (highlighted && eink.monochrome) {
+                Modifier.border(BorderStroke(1.5.dp, palette.ember), CircleShape)
+            } else {
+                Modifier
+            },
+        )
+        .clickable(
+            role = Role.Button,
+            onClickLabel = openActionLabel,
+            onClick = onClick,
+        )
+        .semantics {
+            contentDescription = buttonCd
+            stateDescription = routeStateDescription
+        }
+
+    Box(modifier = containerModifier, contentAlignment = Alignment.Center) {
+        if (connecting && !suppressMotion) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(34.dp),
+                strokeWidth = 2.dp,
+                color = palette.ember,
+            )
+        }
+        Icon(
+            imageVector = if (connected) Icons.Filled.CastConnected else Icons.Outlined.Cast,
+            contentDescription = null,
+            tint = if (highlighted) palette.ember else palette.textSecondary,
+            modifier = Modifier.size(if (connecting && !suppressMotion) 20.dp else 24.dp),
+        )
+    }
 }

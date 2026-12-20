@@ -228,6 +228,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.database(),
         )
         com.enve.app.viewmodel.MetadataHubViewModel::class.java -> com.enve.app.viewmodel.MetadataHubViewModel(
+            component.bookDetailMetadata(),
             component.libraryCache(),
             component.bookCacheDao(),
             component.libraryCacheDao(),
@@ -317,6 +318,11 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.downloadActivity(),
             component.pendingBookMutations(),
         )
+        com.enve.hearth.library.BookFilterResultsViewModel::class.java -> com.enve.hearth.library.BookFilterResultsViewModel(
+            component.library(),
+            component.preferencesFacade(),
+            component.playback(),
+        )
         com.enve.hearth.library.HearthLibraryViewModel::class.java -> com.enve.hearth.library.HearthLibraryViewModel(
             component.library(),
             component.savedBooks(),
@@ -347,6 +353,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.pendingBookMutations(),
             component.preferencesFacade(),
             component.grimmoryUpload(),
+            component.playback(),
         )
         com.enve.hearth.bookorbit.BookOrbitHighlightsViewModel::class.java -> com.enve.hearth.bookorbit.BookOrbitHighlightsViewModel(
             component.bookOrbit(),
@@ -380,6 +387,9 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.library(),
             component.playerExtras(),
             com.enve.hearth.player.PlayerRecallStore(component.storageLocations()),
+        )
+        com.enve.hearth.player.history.SessionHistoryViewModel::class.java -> com.enve.hearth.player.history.SessionHistoryViewModel(
+            component.sessionHistory(),
         )
         com.enve.app.ui.auth.AuthViewModel::class.java -> com.enve.app.ui.auth.AuthViewModel(
             component.grimmoryRepository(),

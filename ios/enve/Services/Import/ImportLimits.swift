@@ -1,8 +1,5 @@
 import Foundation
-
-#if !os(tvOS)
 import ReadiumZIPFoundation
-#endif
 
 nonisolated enum ImportLimitError: LocalizedError, Sendable {
     case directoryDepthExceeded(path: String, depth: Int, maxDepth: Int)
@@ -73,6 +70,7 @@ nonisolated enum ImportLimits {
         guard !normalized.isEmpty,
             !normalized.hasPrefix("/"),
             !normalized.hasPrefix("~"),
+            normalized.range(of: "^[A-Za-z]:", options: .regularExpression) == nil,
             !normalized.contains("\0")
         else {
             throw ImportLimitError.archivePathEscapesDestination(path: path)
@@ -102,7 +100,6 @@ nonisolated enum ImportLimits {
         return candidate
     }
 
-    #if !os(tvOS)
     static func extractArchive(
         _ archiveURL: URL,
         to destinationRoot: URL,
@@ -131,13 +128,14 @@ nonisolated enum ImportLimits {
             }
 
             if entry.type == .file {
-                uncompressedBytes += entry.uncompressedSize
-                guard uncompressedBytes <= maxArchiveUncompressedBytes else {
+                let (total, overflow) = uncompressedBytes.addingReportingOverflow(entry.uncompressedSize)
+                guard !overflow, total <= maxArchiveUncompressedBytes else {
                     throw ImportLimitError.archiveUncompressedSizeExceeded(
-                        size: uncompressedBytes,
+                        size: overflow ? .max : total,
                         maxSize: maxArchiveUncompressedBytes
                     )
                 }
+                uncompressedBytes = total
             }
 
             let destinationURL = try validateArchiveEntryPath(
@@ -147,19 +145,21 @@ nonisolated enum ImportLimits {
             extractionPlan.append((entry, destinationURL))
         }
 
+        if fileManager.fileExists(atPath: destinationRoot.path) {
+            let values = try destinationRoot.resourceValues(forKeys: [.isSymbolicLinkKey])
+            guard values.isSymbolicLink != true, try fileManager.contentsOfDirectory(atPath: destinationRoot.path).isEmpty else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
         for item in extractionPlan {
             try Task.checkCancellation()
             if item.entry.type == .directory, fileManager.fileExists(atPath: item.destination.path) {
                 continue
             }
-            if item.entry.type == .file, fileManager.fileExists(atPath: item.destination.path) {
-                try fileManager.removeItem(at: item.destination)
-            }
-            _ = try await archive.extract(item.entry, to: item.destination)
+            let checksum = try await archive.extract(item.entry, to: item.destination)
+            guard checksum == item.entry.checksum else { throw Archive.ArchiveError.invalidCRC32 }
         }
     }
-
-    #endif
 
     static func relativePath(for url: URL, under root: URL) -> String {
         let rootPath = root.standardizedFileURL.path

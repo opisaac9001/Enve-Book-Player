@@ -3,13 +3,18 @@ import CryptoKit
 import Foundation
 import Logging
 
-final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider, EbookDownloadProvider,
+final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider, EbookDownloadProvider, AudiobookProgressPulling,
     @unchecked Sendable
 {
     var connection: ServerConnection
+    private weak var activitySync: WebDAVActivitySync?
 
     var capabilities: ProviderCapabilities {
-        [.fullImport, .downloads, .backgroundOperation]
+        var supported: ProviderCapabilities = [.fullImport, .downloads, .backgroundOperation]
+        if connection.type == .webdav, !connection.isArchived, activitySync?.isEnabled == true {
+            supported.formUnion([.audiobookProgressPull, .audiobookProgressRefreshOnResume])
+        }
+        return supported
     }
 
     private struct WebDAVEbookFile {
@@ -123,6 +128,7 @@ final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvide
         ebooks = profileSession?.ebooks ?? .shared
         metadataStorage = profileSession?.metadataStorage ?? .shared
         metadataManager = profileSession?.metadataManager ?? .shared
+        activitySync = profileSession?.webDAVActivity
         remoteImport = profileSession?.remoteImport ?? .shared
         defaults = profileSession?.defaults ?? .standard
         networkSession = profileSession?.networkSession ?? .shared
@@ -310,6 +316,7 @@ final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvide
             }
         }
 
+        var pendingMetadata: [(Book, String?)] = []
         for ebookFile in ebookFiles {
             let syntheticFolder = WebDAVBookFolder(path: ebookFile.folderPath, audioFiles: [], entries: ebookFile.folderEntries)
             let sidecarMetadata = await loadSidecarMetadataIfPresent(server: server, folder: syntheticFolder)
@@ -389,12 +396,14 @@ final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvide
 
             books.append(ebookBook)
 
-            if sidecarMetadata == nil && !hasMeaningfulStoredData {
-                let capturedBook = ebookBook
-                let capturedServer = server
-                startBackground(priority: .utility) { [weak self] in
-                    guard let self else { return }
-                    await self.extractAndCacheEbookMetadata(for: capturedBook, server: capturedServer)
+            if sidecarMetadata == nil {
+                if Self.isRemoteArchive(remotePath) {
+                    let revision = ebookFile.entry.modifiedDate.map {
+                        "\(ebookFile.entry.size ?? -1):\($0.timeIntervalSince1970)"
+                    }
+                    pendingMetadata.append((ebookBook, revision))
+                } else if !hasMeaningfulStoredData {
+                    pendingMetadata.append((ebookBook, nil))
                 }
             }
 
@@ -421,6 +430,20 @@ final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvide
                 isComplete: true,
                 phase: .indexing
             )
+        }
+
+        if !pendingMetadata.isEmpty {
+            startBackground(priority: .utility) { [weak self, pendingMetadata] in
+                guard let self else { return }
+                for (book, revision) in pendingMetadata {
+                    guard !Task.isCancelled, !self.isRetired else { return }
+                    if let path = book.filePath, Self.isRemoteArchive(path) {
+                        _ = try? await self.archiveDetails(for: book, server: server, listingRevision: revision)
+                    } else {
+                        await self.extractAndCacheEbookMetadata(for: book, server: server)
+                    }
+                }
+            }
         }
 
         let capturedBooks = books
@@ -546,6 +569,12 @@ final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvide
     func fetchFullBookDetails(bookId: String, libraryId: String) async throws -> Book {
         guard let book = await appState.bookStore.book(byBookId: bookId) else {
             throw ProviderError.invalidResponse
+        }
+
+        if book.mediaType == .ebook {
+            guard let path = book.filePath, Self.isRemoteArchive(path) else { return book }
+            let server = try await resolveServerConfig()
+            return try await archiveDetails(for: book, server: server, listingRevision: nil)
         }
 
         var updatedBook = book
@@ -752,9 +781,16 @@ final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvide
         isFinished: Bool,
         timeListened: TimeInterval
     ) async throws {
-        AppLogger.sync.debug(
-            "Progress sync not supported for WebDAV bookId=\(DiagnosticLogSanitizer.identifier(for: book.stableId)); progress is local-only"
-        )
+        guard connection.type == .webdav else { return }
+        activitySync?.changed(book.stableId)
+    }
+
+    func fetchAudiobookProgress(
+        for book: Book
+    ) async throws -> (positionSeconds: TimeInterval, percentage: Double, trackIndex: Int?, updatedAt: Date?, isFinished: Bool)? {
+        guard connection.type == .webdav, book.mediaType == .audiobook,
+              let point = await activitySync?.refresh(book, pullPosition: false) else { return nil }
+        return (point.seconds, point.fraction, nil, Date(timeIntervalSince1970: Double(point.updated) / 1000), point.finished)
     }
 
     private func resolveServerConfig() async throws -> WebDAVServerConfig {
@@ -922,6 +958,64 @@ final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvide
     }
     private func trackTitle(from name: String) -> String {
         (name as NSString).deletingPathExtension
+    }
+
+    private static func isRemoteArchive(_ path: String) -> Bool {
+        ["epub", "kepub", "cbz"].contains((path as NSString).pathExtension.lowercased())
+    }
+
+    private func archiveDetails(for book: Book, server: WebDAVServerConfig, listingRevision: String?) async throws -> Book {
+        guard !isRetired, let path = book.filePath, book.providerId == connection.id else { return book }
+        let url = server.url(for: path)
+        guard url.scheme == server.baseURL.scheme, url.host == server.baseURL.host, url.port == server.baseURL.port,
+              url.user == nil, url.password == nil else { throw ProviderError.invalidURL }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        let session: URLSession
+        if let username = server.username, !username.isEmpty {
+            let delegate = ProviderWebDAVAuthDelegate(username: username, password: server.password ?? "", certificateTransport: certificateTransport)
+            session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        } else {
+            session = certificateTransport.makeSession(configuration: config)
+        }
+        defer { session.invalidateAndCancel() }
+        let file = try await RemoteBookMetadata.read(
+            request: URLRequest(url: url), session: session, format: (path as NSString).pathExtension.lowercased(),
+            key: book.uniqueId, directory: coverCacheDirectory.appendingPathComponent("RemoteBookDetails"),
+            listingRevision: listingRevision, needsCover: book.thumb == nil || book.thumb?.hasPrefix("file:") == true
+        )
+        try Task.checkCancellation()
+        guard !isRetired else { throw CancellationError() }
+        var stored = (try? await metadataStorage.loadMetadata(bookId: book.id)) ?? metadataManager.initializeBookMetadata(from: book)
+        let previous = stored.file
+        stored.file.title = file.title ?? previous.title
+        stored.file.author = file.author ?? previous.author
+        stored.file.description = file.description ?? previous.description
+        stored.file.series = file.series ?? previous.series
+        stored.file.seriesNumber = file.seriesNumber ?? previous.seriesNumber
+        stored.file.publisher = file.publisher ?? previous.publisher
+        stored.file.language = file.language ?? previous.language
+        stored.file.year = file.year ?? previous.year
+        stored.file.coverPath = file.coverPath ?? previous.coverPath
+        if stored.file != previous {
+            try Task.checkCancellation()
+            guard !isRetired else { throw CancellationError() }
+            try await metadataStorage.saveMetadata(stored)
+            NotificationCenter.default.post(name: .metadataUpdated, object: book.id)
+        }
+        var detail = book
+        detail.author = stored.file.author ?? book.author
+        detail.description = stored.file.description ?? book.description
+        detail.publisher = stored.file.publisher ?? book.publisher
+        detail.series = stored.file.series ?? book.series
+        detail.seriesNumber = stored.file.seriesNumber ?? book.seriesNumber
+        detail.language = stored.file.language ?? book.language
+        detail.publishedYear = stored.file.year ?? book.publishedYear
+        if let cover = stored.file.coverPath, book.thumb == nil {
+            detail.thumb = URL(fileURLWithPath: cover).absoluteString
+        }
+        return detail
     }
 
     private func extractAndCacheEbookMetadata(for book: Book, server: WebDAVServerConfig) async {
@@ -1888,6 +1982,7 @@ final class WebDAVProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvide
         reportProgress: Bool = true
     ) async {
         let needsPrefetch = books.filter { book in
+            guard book.mediaType != .ebook else { return false }
             let missingChapters = book.chapters == nil || book.chapters?.isEmpty == true
             let missingDuration = book.duration == nil || book.duration == 0
             return missingChapters || missingDuration

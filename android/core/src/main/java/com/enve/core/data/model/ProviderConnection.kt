@@ -1,6 +1,7 @@
 package com.enve.core.data.model
 
 import kotlinx.serialization.Serializable
+import okio.ByteString.Companion.encodeUtf8
 
 @Serializable
 data class ProviderConnection(
@@ -22,4 +23,14 @@ data class ProviderConnection(
     val cloudRootPaths: List<String> = emptyList(),
 
     val isAdmin: Boolean = false,
-)
+    private val calibreProgressAccount: String? = null,
+) {
+    private val calibreAccount: String
+        get() = "$id\n${serverUrl.trimEnd('/')}\n$username".encodeUtf8().sha256().hex()
+
+    val calibreProgressEnabled: Boolean
+        get() = source == BookSource.OPDS && username.isNotBlank() && calibreProgressAccount == calibreAccount
+
+    fun withCalibreProgress(enabled: Boolean): ProviderConnection =
+        copy(calibreProgressAccount = if (enabled && source == BookSource.OPDS && username.isNotBlank()) calibreAccount else null)
+}

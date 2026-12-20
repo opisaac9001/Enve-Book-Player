@@ -157,7 +157,7 @@ class ComicSessionOptions(
     val onPageTurnStyleChange: (ReaderPageTurnStyle) -> Unit,
 )
 
-private fun comicChromePalette(bg: ComicBackgroundTheme, eink: Boolean, style: HearthPaletteStyle): HearthPalette = readerChromePalette(
+internal fun comicChromePalette(bg: ComicBackgroundTheme, eink: Boolean, style: HearthPaletteStyle): HearthPalette = readerChromePalette(
     theme = when (bg) {
         ComicBackgroundTheme.WHITE -> ReaderTheme.LIGHT
         ComicBackgroundTheme.BLACK -> ReaderTheme.OLED

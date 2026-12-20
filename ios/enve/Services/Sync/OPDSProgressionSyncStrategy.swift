@@ -76,21 +76,25 @@ final class OPDSProgressionSyncStrategy: ProviderSyncStrategy {
 
         for connection in connections {
             guard let provider = providerConnections.provider(for: connection.id) as? OPDSProvider,
-                provider.hasProgressionEndpoints
+                provider.hasProgressServices
             else { continue }
 
             let candidates = await books.books(source: Book.BookSource.opds.rawValue, providerId: connection.id)
-                .filter { provider.progressionEndpoint(for: $0) != nil }
+                .filter { book in
+                    if provider.progressionEndpoint(for: book) != nil { return true }
+                    return !book.isFinished && !book.hideFromContinue && localProgression(of: book) > 0
+                        && provider.calibreReadingPositionReference(for: book) != nil
+                }
                 .sorted { $0.lastUpdate > $1.lastUpdate }
 
             var retiredServices: Set<HTTPOrigin> = []
 
             for book in candidates.prefix(launchOptimized && !force ? 40 : candidates.count) {
                 guard isEligible(book, absorbed: absorbed),
-                    let endpoint = provider.progressionEndpoint(for: book)
+                    let serviceURL = provider.progressServiceURL(for: book)
                 else { continue }
                 // Skip a failed service for this pass without blocking other services on the connection.
-                let service = HTTPOrigin(url: endpoint.url)
+                let service = HTTPOrigin(url: serviceURL)
                 guard !retiredServices.contains(service) else { continue }
 
                 do {
@@ -116,7 +120,7 @@ final class OPDSProgressionSyncStrategy: ProviderSyncStrategy {
                     if error is URLError { retiredServices.insert(service) }
                     if case .unauthorized? = error as? OPDSProgressionError {
                         retiredServices.insert(service)
-                        reportRefusedCredentials(endpoint: endpoint, provider: provider, connection: connection)
+                        reportRefusedCredentials(serviceURL: serviceURL, provider: provider, connection: connection)
                     }
                 }
             }
@@ -139,12 +143,13 @@ final class OPDSProgressionSyncStrategy: ProviderSyncStrategy {
     ) async throws -> Outcome {
         let local = localProgression(of: book)
 
+        let supportsBatchPush = provider.progressionEndpoint(for: book) != nil
         let remote = try await provider.fetchProgression(for: book)
         guard book.stableId != playbackState.currentBook?.stableId,
             pendingSyncs.entries[book.stableId] == nil
         else { return .unchanged }
         guard let document = remote else {
-            guard local > 0.001 else { return .unchanged }
+            guard supportsBatchPush, local > 0.001 else { return .unchanged }
             return try await push(book: book, provider: provider)
         }
 
@@ -157,6 +162,7 @@ final class OPDSProgressionSyncStrategy: ProviderSyncStrategy {
         case .pull:
             return await apply(document, to: book)
         case .push:
+            guard supportsBatchPush else { return .unchanged }
             return try await push(book: book, provider: provider)
         case .conflict:
             return await resolveBackwardMove(document, for: book, connection: connection)
@@ -345,11 +351,11 @@ final class OPDSProgressionSyncStrategy: ProviderSyncStrategy {
 
     /// Only feed-origin 401 responses invalidate the connection; delegated services are accessed anonymously.
     private func reportRefusedCredentials(
-        endpoint: OPDSProgressionEndpoint,
+        serviceURL: URL,
         provider: OPDSProvider,
         connection: ServerConnection
     ) {
-        guard OPDSURL.sameOrigin(endpoint.url, as: provider.feedURL()) else { return }
+        guard OPDSURL.sameOrigin(serviceURL, as: provider.feedURL()) else { return }
         reauthentication?.markNeedsReauthentication(providerId: connection.id, error: ProviderError.unauthorized)
     }
 

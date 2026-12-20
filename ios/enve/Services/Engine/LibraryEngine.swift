@@ -23,6 +23,63 @@ struct BookDetailSnapshot: Sendable {
     let workSummary: LibraryWorkSummary?
 }
 
+extension Book {
+    var needsEbookDetails: Bool {
+        mediaType == .ebook && !isComic && (Self.validAuthor(author) == nil || DescriptionNormalizer.normalize(description) == nil)
+    }
+
+    static func validAuthor(_ value: String?) -> String? {
+        guard let name = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !["", "unknown", "unknown author"].contains(name.lowercased()) else { return nil }
+        return name
+    }
+
+    mutating func fillMissingBookDetails(from metadata: FileMetadataLayer) {
+        var embedded = self
+        embedded.author = metadata.author
+        embedded.authors = nil
+        embedded.description = metadata.description
+        embedded.publisher = metadata.publisher
+        embedded.series = metadata.series
+        embedded.seriesNumber = metadata.seriesNumber
+        embedded.seriesSequence = nil
+        embedded.language = metadata.language
+        embedded.publishedYear = metadata.year
+        fillMissingBookDetails(from: embedded)
+    }
+
+    mutating func fillMissingBookDetails(from other: Book) {
+        guard mediaType == other.mediaType, mediaType == .ebook || mediaType == .audiobook,
+              uniqueId == other.uniqueId, source == other.source else { return }
+        if Self.validAuthor(author) == nil {
+            let current = (authors ?? []).compactMap(Self.validAuthor)
+            let names = current.isEmpty ? (other.authors ?? []).compactMap(Self.validAuthor) : current
+            if !names.isEmpty {
+                authors = names
+                author = names.first
+            } else if let value = Self.validAuthor(other.author) {
+                author = value
+            }
+        }
+        if let text = other.description, text != description, DescriptionNormalizer.normalize(description) == nil,
+           DescriptionNormalizer.normalize(text) != nil {
+            description = other.description
+        }
+        if publisher?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { publisher = other.publisher }
+        if genres?.isEmpty != false { genres = other.genres }
+        if series?.isEmpty != false, let name = other.series {
+            series = name
+        }
+        if series != nil, series == other.series, seriesNumber == nil, seriesSequence == nil {
+            seriesNumber = other.seriesNumber
+            seriesSequence = other.seriesSequence
+        }
+        publishedYear = publishedYear ?? other.publishedYear
+        language = language ?? other.language
+        isbn = isbn ?? other.isbn
+    }
+}
+
 struct LibraryWorkSummary: Sendable {
     let key: String
     let editions: Int
@@ -131,11 +188,17 @@ struct RemoteCatalogResult {
 }
 
 /// Follows one library's exact-series query past its first page.
+struct RelatedCatalogResult: Sendable {
+    let books: [Book]
+    let incomplete: Bool
+}
+
 enum RemoteSeriesWalk {
     static let pageLimit = 200
 
     /// `isComplete` is false when the server repeated a cursor, restarted twice, or outran `pageLimit`.
     static func books(
+        keepingPartialResults: Bool = false,
         fetch: (_ cursor: String?) async throws -> RemoteCatalogPage
     ) async throws -> (books: [Book], isComplete: Bool) {
         var books: [Book] = []
@@ -144,7 +207,13 @@ enum RemoteSeriesWalk {
         var hasRestarted = false
         for _ in 0..<pageLimit {
             try Task.checkCancellation()
-            let page = try await fetch(cursor)
+            let page: RemoteCatalogPage
+            do {
+                page = try await fetch(cursor)
+            } catch {
+                guard keepingPartialResults, !Task.isCancelled else { throw error }
+                return (books, false)
+            }
             if page.startsOver {
                 guard !hasRestarted else { return (books, false) }
                 // The server replaced its snapshot, so rows gathered from the old one are dropped.
@@ -260,6 +329,9 @@ final class LibraryEngine {
     }
 
     func detailSnapshot(for seed: Book, current: Book?) async -> BookDetailSnapshot {
+        if current == nil, seed.source == .webdav {
+            await profileSession?.webDAVActivity.refresh(seed)
+        }
         let shown = current ?? seed
         var fresh =
             await appState.bookStore.book(uniqueId: seed.uniqueId)
@@ -275,6 +347,8 @@ final class LibraryEngine {
             fresh.isFinished = current.isFinished
             fresh.serverReadStatus = current.serverReadStatus
         }
+        fresh.fillMissingBookDetails(from: shown)
+        if current != nil { fresh.fillMissingBookDetails(from: seed) }
         fresh.language = fresh.language ?? shown.language ?? seed.language
 
         let counterpart = await linkedCounterpart(for: fresh)
@@ -1391,7 +1465,8 @@ final class LibraryEngine {
             }
             book.title = summary.title
             book.thumb = summary.thumb ?? book.thumb
-            book.description = summary.description ?? book.description
+            book.fillMissingBookDetails(from: summary)
+            if book.mediaType != .ebook { book.description = summary.description ?? book.description }
             book.duration = book.duration ?? summary.duration
             book.language = book.language ?? summary.language
             return book
@@ -2340,11 +2415,87 @@ final class LibraryEngine {
         await appState.bookStore.titleAuthorPairs()
     }
 
+    func relatedCatalogBooks(_ facet: RemoteCatalogFacet, named name: String) async -> [Book] {
+        await relatedCatalogResult(facet, named: name).books
+    }
+
+    func relatedCatalogResult(_ facet: RemoteCatalogFacet, named name: String) async -> RelatedCatalogResult {
+        let empty = RelatedCatalogResult(books: [], incomplete: false)
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return empty }
+        let remoteIds = remoteCatalogProviderIds
+        let grimmoryIds = grimmorySearchProviderIds
+        guard NetworkPolicyService.shared.isConnected else {
+            return RelatedCatalogResult(books: [], incomplete: !remoteIds.isEmpty || !grimmoryIds.isEmpty)
+        }
+        var incomplete = false
+        var request = RemoteCatalogRequest(search: nil, mediaType: nil, sort: .title)
+        switch facet {
+        case .author:
+            request.authors = [name]
+            request.groupBySeries = true
+        case .narrator: request.narrators = [name]
+        case .series: request.seriesNames = [name]
+        case .genre: request.genres = [name]
+        }
+        var entries: [CatalogEntry] = []
+        for id in remoteIds {
+            guard let provider = remoteCatalogProvider(id),
+                  let libraries = try? await remoteCatalogLibraryIds(.connection(id), provider: provider) else {
+                incomplete = true
+                continue
+            }
+            for library in libraries {
+                guard !Task.isCancelled else { return empty }
+                let page = try? await RemoteSeriesWalk.books(keepingPartialResults: true) { cursor in
+                    try await provider.fetchRemoteCatalogPage(
+                        libraryId: library, request: request, cursor: cursor, limit: Self.remoteCatalogPageSize
+                    )
+                }
+                if page?.isComplete != true { incomplete = true }
+                for var book in page?.books ?? [] {
+                    if facet == .series, book.series == nil { book.series = name }
+                    entries.append(CatalogEntry(book: book, isSummary: true))
+                }
+            }
+        }
+        let browse = profileSession?.remoteLibraryBrowse ?? RemoteLibraryBrowseStore.shared
+        let excluded = (profileSession?.preferences ?? LibraryDisplayPreferencesStore.shared).loadPreferences().excludedLibraryIds
+        for id in grimmoryIds {
+            guard let provider = appState.getProvider(id) as? BookloreProvider else { continue }
+            let selected = provider.connection.selectedLibraryIds ?? []
+            for library in browse.libraryIds(providerId: id) {
+                guard !Task.isCancelled else { return empty }
+                guard (selected.isEmpty || selected.contains(library)), !excluded.contains("\(id.uuidString)_\(library)") else { continue }
+                let page = try? await RemoteSeriesWalk.books(keepingPartialResults: true) { cursor in
+                    try await provider.relatedBooksPage(libraryId: library, facet: facet, name: name, cursor: cursor)
+                }
+                if page?.isComplete != true { incomplete = true }
+                entries += (page?.books ?? []).map { CatalogEntry(book: $0, isSummary: true) }
+            }
+        }
+        guard !Task.isCancelled, profileSession?.isRetired != true else { return empty }
+        return RelatedCatalogResult(books: await presentableBooks(for: entries), incomplete: incomplete)
+    }
+
+    static func mergingRelatedBooks(_ stored: [Book], remote: [Book]) -> [Book] {
+        var index = [String: Int]()
+        var result = [Book]()
+        for book in stored + remote {
+            if let position = index[book.uniqueId] {
+                result[position].fillMissingBookDetails(from: book)
+            } else {
+                index[book.uniqueId] = result.count
+                result.append(book)
+            }
+        }
+        return DetailSeriesOrder.sorted(result)
+    }
+
     func detailBooks(author name: String) async -> [Book] {
         var seen = Set<String>()
         var merged: [Book] = []
         for mediaType in ["audiobook", "ebook", "podcast"] {
-            for book in await appState.bookStore.books(byAuthor: name, mediaType: mediaType, limit: 500)
+            for book in await appState.bookStore.books(byAuthor: name, mediaType: mediaType, limit: Int.max)
             where seen.insert(book.stableId).inserted {
                 merged.append(book)
             }
@@ -2354,6 +2505,43 @@ final class LibraryEngine {
 
     func detailBooks(series name: String) async -> [Book] {
         DetailSeriesOrder.sorted(await appState.bookStore.books(inSeries: name))
+    }
+
+    func detailBooks(narrator name: String) async -> [Book] {
+        var seen = Set<String>()
+        var merged: [Book] = []
+        for mediaType in ["audiobook", "ebook"] {
+            for book in await appState.bookStore.books(byNarrator: name, mediaType: mediaType, limit: Int.max)
+            where seen.insert(book.stableId).inserted {
+                merged.append(book)
+            }
+        }
+        return DetailSeriesOrder.sorted(merged)
+    }
+
+    func detailBooks(genre name: String) async -> [Book] {
+        let target = genreLookupKey(name)
+        func matches(_ genres: [String]?) -> Bool {
+            normalizedGenres(genres).contains { genreLookupKey($0) == target }
+        }
+        var ids = Set<String>()
+        for type in ["audiobook", "ebook", "podcast"] {
+            for slice in await appState.bookStore.browseSlices(mediaType: type) where matches(slice.genres) {
+                ids.insert(slice.id)
+            }
+        }
+        guard !ids.isEmpty else { return [] }
+        let books = await appState.bookStore.books(withIds: Array(ids))
+        return books.filter { matches($0.genres) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    func titleGroups(_ books: [Book]) -> [TitleGroup] {
+        let overrides = profileSession?.workOverrides ?? WorkOverrideStore.shared
+        return TitleGrouping.groups(books) { book in
+            let computed = WorkIdentity.workKey(for: book)
+            let effective = overrides.effectiveWorkKey(stableId: book.stableId, computed: computed)
+            return effective == computed ? nil : effective
+        }
     }
 
     func libraryChanges() -> AsyncStream<Void> {
@@ -2404,6 +2592,48 @@ final class LibraryEngine {
 
     func books(source: String, providerId: UUID) async -> [Book] {
         await appState.bookStore.books(source: source, providerId: providerId)
+    }
+
+    func ebookDetails(for book: Book, requestedRemoteDetail: Bool) async -> Book {
+        var result = book
+        #if os(iOS)
+        if !Task.isCancelled, result.needsEbookDetails,
+           let url = profileSession?.downloads.existingReaderAsset(for: book),
+           ["epub", "kepub"].contains(url.pathExtension.lowercased()),
+           let embedded = try? await LocalEbookImporter.embeddedDetails(at: url) {
+            var file = book
+            file.author = nil
+            file.authors = embedded.authors
+            file.description = embedded.description
+            result.fillMissingBookDetails(from: file)
+        }
+        #endif
+        if !Task.isCancelled, !requestedRemoteDetail, result.needsEbookDetails, book.source != .local,
+           let provider = provider(for: book),
+           let detail = try? await provider.fetchFullBookDetails(bookId: book.id, libraryId: book.libraryId) {
+            result.fillMissingBookDetails(from: detail)
+        }
+        #if os(iOS)
+        if !Task.isCancelled, result.needsEbookDetails, let profileSession,
+           profileSession.downloads.existingReaderAsset(for: book) == nil,
+           let provider = provider(for: book) as? any RemoteBookMetadataProvider,
+           let resource = try? await provider.metadataRequest(for: book) {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 8
+            config.timeoutIntervalForResource = 12
+            let session = profileSession.transport.makeSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+            let key = book.uniqueId + "|" + (resource.request.url?.path ?? "")
+            if let metadata = try? await RemoteBookMetadata.read(
+                request: resource.request, session: session, format: resource.format.lowercased(),
+                key: key, directory: profileSession.storage.cachesDirectory.appendingPathComponent("RemoteBookDetails"),
+                needsCover: false
+            ) {
+                result.fillMissingBookDetails(from: metadata)
+            }
+        }
+        #endif
+        return result
     }
 
     func refreshDetails(for book: Book) async -> Book {

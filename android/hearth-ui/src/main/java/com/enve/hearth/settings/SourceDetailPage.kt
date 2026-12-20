@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ProviderConnection
 import com.enve.engine.sources.SourceProgressEvidence
 import com.enve.hearth.bookorbit.BookOrbitTool
@@ -76,6 +77,10 @@ internal fun SourceDetailPage(
     var address by remember(connection.id) { mutableStateOf(connection.serverUrl) }
     var username by remember(connection.id) { mutableStateOf(connection.username) }
     var enabled by remember(connection.id) { mutableStateOf(connection.enabled) }
+    val sameAccount = address.trim() == connection.serverUrl && username.trim() == connection.username
+    var syncCalibre by remember(connection.id, connection.calibreProgressEnabled, sameAccount) {
+        mutableStateOf(sameAccount && connection.calibreProgressEnabled)
+    }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(palette.bg)) {
@@ -172,8 +177,26 @@ internal fun SourceDetailPage(
                         ),
                     )
                 }
+                if (connection.source == BookSource.OPDS && connection.username.isNotBlank() && sameAccount) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Sync Calibre reading position", style = HearthText.Label, color = palette.text)
+                            Text(
+                                "Share EPUB positions with the Calibre content server. Saving requires a writable account.",
+                                style = HearthText.Caption,
+                                color = palette.textSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = syncCalibre,
+                            onCheckedChange = { syncCalibre = it },
+                            colors = SwitchDefaults.colors(checkedTrackColor = palette.ember, checkedThumbColor = palette.readableOnEmber),
+                        )
+                    }
+                }
                 EmberButton("Save changes", onClick = {
-                    onSave(connection.copy(name = name.trim(), serverUrl = address.trim(), username = username.trim(), enabled = enabled))
+                    val edited = connection.copy(name = name.trim(), serverUrl = address.trim(), username = username.trim(), enabled = enabled)
+                    onSave(edited.withCalibreProgress(syncCalibre && sameAccount))
                 })
             }
 

@@ -107,6 +107,12 @@ struct SettingsBackupScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("settings-backup-import")
             }
+
+            if !importOnly {
+                SettingsWebDAVBackupSection(session: session, authorize: { isAuthorized }) { file in
+                    backupSheet = .restore(file)
+                }
+            }
         }
         .task {
             guard isAuthorized else { return }

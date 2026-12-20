@@ -23,6 +23,15 @@ require_text docs/legal/THIRD_PARTY_AUDIT.md '## Current conclusion'
 require_text LocalPackages/AMSMB2/PROVENANCE.md '1726aaaf7adf63d7d1d2a0c5d1b0e635028215c0'
 require_text LocalPackages/AMSMB2/PROVENANCE.md 'aff9fa6ba9f41cfd3c15d184554601ec3f6d8d03'
 require_text LocalPackages/UnrarKit/PROVENANCE.md 'de75b6136958173fdfc530d38a0145b72342cf0d3842bf7bb120d336602d88ed'
+require_text LocalPackages/Readium/PROVENANCE.md '67fa55813b9e7b3b9acee9c0ae501def28746d76'
+require_text LocalPackages/Readium/Toolkit/LICENSE 'Readium'
+
+if grep -Eiq 'marmelroy/zip([."]|$)' enve.xcodeproj/project.pbxproj \
+    enve.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved LocalPackages/Readium/Package.swift; then
+    echo 'The Swift Zip dependency must remain excluded (GHSA-g454-wj9r-jpg4).' >&2
+    failed=1
+fi
+
 require_text enve/Configuration/Info.plist '<key>EnveSourceProvenance</key>'
 require_text enve/Configuration/Info.plist "$identifier"
 require_text enve/Configuration/Info.plist 'Copyright 2026 Isaac Lamb'

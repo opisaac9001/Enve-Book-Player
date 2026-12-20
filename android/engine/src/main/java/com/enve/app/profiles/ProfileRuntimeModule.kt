@@ -97,6 +97,11 @@ object ProfileRuntimeModule {
 
     @Provides
     @Singleton
+    fun peekModeStore(resources: ProfileResources): com.enve.core.data.local.PeekModeStore =
+        com.enve.core.data.local.PeekModeStore(resources.profilePreferences.enve)
+
+    @Provides
+    @Singleton
     fun lastOpenedBookStore(resources: ProfileResources): com.enve.core.data.local.LastOpenedBookStore =
         com.enve.core.data.local.LastOpenedBookStore(resources.profilePreferences.enve)
 

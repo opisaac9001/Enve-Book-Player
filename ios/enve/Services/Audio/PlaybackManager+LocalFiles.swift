@@ -1,6 +1,5 @@
 import Foundation
 import Logging
-import Zip
 
 extension PlaybackManager {
     static func downloadedTracks(for book: Book, files: [URL]) -> [AudioTrackInfo] {
@@ -127,43 +126,6 @@ extension PlaybackManager {
         if let header = try? handle.read(upToCount: 16) {
             let hex = header.map { String(format: "%02X", $0) }.joined(separator: " ")
             AppLogger.player.info("File header bytes: \(hex)")
-        }
-    }
-
-    func isZipFile(at url: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { handle.closeFile() }
-        let header = handle.readData(ofLength: 4)
-        return header == Data([0x50, 0x4B, 0x03, 0x04])
-    }
-
-    func extractZipAndRebuild(at zipURL: URL, destinationDir: URL) throws {
-        let unzipDir = destinationDir.appendingPathComponent("temp_unzip")
-        try FileManager.default.createDirectory(at: unzipDir, withIntermediateDirectories: true)
-
-        try Zip.unzipFile(zipURL, destination: unzipDir, overwrite: true, password: nil)
-
-        let audioExtensions = Set(["m4b", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus"])
-        var extractedCount = 0
-        let enumerator = FileManager.default.enumerator(at: unzipDir, includingPropertiesForKeys: nil)
-
-        while let itemURL = enumerator?.nextObject() as? URL {
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: itemURL.path, isDirectory: &isDir), !isDir.boolValue {
-                let ext = itemURL.pathExtension.lowercased()
-                if audioExtensions.contains(ext) {
-                    let outputURL = destinationDir.appendingPathComponent("chapter_\(extractedCount).\(ext)")
-                    try? FileManager.default.removeItem(at: outputURL)
-                    try? FileManager.default.moveItem(at: itemURL, to: outputURL)
-                    extractedCount += 1
-                }
-            }
-        }
-
-        try? FileManager.default.removeItem(at: unzipDir)
-        try? FileManager.default.removeItem(at: zipURL)
-        if extractedCount == 0 {
-            throw PlaybackError.downloadedFileEmpty(path: zipURL.path)
         }
     }
 }

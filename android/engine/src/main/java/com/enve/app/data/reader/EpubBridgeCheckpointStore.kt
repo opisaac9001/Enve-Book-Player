@@ -54,6 +54,7 @@ data class ReaderCheckpointLease(
     val providerFileId: String?,
     val writerEpoch: Long,
     val checkpoint: EpubBridgeCheckpoint?,
+    val readOnly: Boolean = false,
 )
 
 internal fun checkpointWriteIsCurrent(
@@ -96,8 +97,9 @@ class EpubBridgeCheckpointStore(
         providerFileId: String?,
         engine: ReaderEngineKind,
         grimmoryBookPrefix: String? = null,
+        readOnly: Boolean = false,
     ): ReaderCheckpointLease = mutex.withLock {
-        if (grimmoryBookPrefix != null) {
+        if (grimmoryBookPrefix != null && !readOnly) {
             val reset = deferredReset(grimmoryBookPrefix)
             val selected = selectedFile(grimmoryBookPrefix)
             val state = preferences.data.first()
@@ -129,13 +131,14 @@ class EpubBridgeCheckpointStore(
                 observedAt = current?.observedAt ?: 0L,
                 sourceEngine = engine,
             )
-            dao.upsert(stored.toEntity(bookKey))
+            if (!readOnly) dao.upsert(stored.toEntity(bookKey))
             ReaderCheckpointLease(
                 bookKey = bookKey,
                 publicationSha256 = publicationSha256,
                 providerFileId = providerFileId,
                 writerEpoch = epoch,
                 checkpoint = checkpoint,
+                readOnly = readOnly,
             )
         }
     }
@@ -144,6 +147,7 @@ class EpubBridgeCheckpointStore(
         lease: ReaderCheckpointLease,
         checkpoint: EpubBridgeCheckpoint,
     ): EpubBridgeCheckpoint? = mutex.withLock {
+        if (lease.readOnly) return@withLock null
         database.withTransaction {
             val dao = database.epubBridgeCheckpointDao()
             val current = dao.get(lease.bookKey) ?: return@withTransaction null

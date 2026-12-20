@@ -41,7 +41,7 @@ FluidAudio does not ship the required x86_64 simulator slice. Use an Apple-silic
 
 ## Initial setup
 
-Clone with submodules and allow Xcode to resolve Swift packages:
+The local Readium package builds the pinned Toolkit submodule. Run `git submodule update --init --recursive` in existing checkouts before resolving packages. For a new checkout, use the following commands.
 
 ```sh
 git clone --recurse-submodules https://github.com/opisaac9001/Enve-Book-Player.git

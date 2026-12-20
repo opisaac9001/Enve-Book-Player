@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FastRewind
@@ -102,13 +104,23 @@ import com.enve.hearth.design.EmberGlow
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthDismissState
 import com.enve.hearth.design.HearthDismissStyle
+import com.enve.hearth.design.HearthChip
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.hearthDisplay
+import com.enve.hearth.detail.FilterLinkRow
+import com.enve.hearth.library.BookFilter
+import com.enve.hearth.library.BookFilterKind
+import com.enve.hearth.library.contributorNames
+import com.enve.hearth.library.seriesLabel
+import com.enve.hearth.library.seriesPosition
+import com.enve.hearth.library.seriesPositionLabel
+import com.enve.engine.library.LibraryDownloadStatus
+import kotlin.math.roundToInt
 import com.enve.hearth.design.hearthDismissExclusion
 import com.enve.hearth.design.hearthDismissGesture
 import com.enve.hearth.design.rememberHearthDismissState
 
-enum class PlayerSheet { SPEED, SLEEP, CHAPTERS, BOOKMARKS, QUEUE, AMBIENT, PRACTICE, RECOVERY, LANDMARKS, STOPS }
+enum class PlayerSheet { SPEED, SLEEP, CHAPTERS, BOOKMARKS, HISTORY, QUEUE, AMBIENT, PRACTICE, RECOVERY, LANDMARKS, STOPS }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -116,10 +128,16 @@ fun PlayerScreen(
     onDismiss: () -> Unit,
     topAction: @Composable () -> Unit = {},
     clubs: ClubsFacade? = null,
+    onOpenFilter: (BookFilter) -> Unit = {},
+    startReadingKey: String? = null,
 ) {
     val vm: HearthPlayerViewModel = profileViewModel()
     val transport by vm.transport.collectAsStateWithLifecycle()
     val now by vm.nowPlaying.collectAsStateWithLifecycle()
+    val nowBook by vm.nowBook.collectAsStateWithLifecycle()
+    val nextInSeries by vm.nextInSeries.collectAsStateWithLifecycle()
+    val nextDownloadState by vm.nextDownloadState.collectAsStateWithLifecycle()
+    val nextDownloadFailedKey by vm.nextDownloadFailedKey.collectAsStateWithLifecycle()
     val chapters by vm.chapters.collectAsStateWithLifecycle()
     val chapterIndex by vm.currentChapterIndex.collectAsStateWithLifecycle()
     val sleepRemaining by vm.sleepRemainingSec.collectAsStateWithLifecycle()
@@ -133,7 +151,7 @@ fun PlayerScreen(
     val palette = Hearth.palette
     var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
     var moreOpen by remember { mutableStateOf(false) }
-    var readMode by remember(now?.bookKey) { mutableStateOf(false) }
+    var readMode by remember(now?.bookKey, startReadingKey) { mutableStateOf(startReadingKey != null && startReadingKey == now?.bookKey) }
     val readAvailable = readAloud.available && readAloud.bookKey == now?.bookKey
     val showReadMode = readMode && readAvailable
     val sentences = remember(readAloud, readAvailable) {
@@ -235,15 +253,24 @@ fun PlayerScreen(
                         customActions = listOf(CustomAccessibilityAction("Close player") { onDismiss(); true })
                     },
                 )
-                now?.author?.let {
+                val authors = contributorNames(nowBook?.author ?: now?.author)
+                if (authors.isNotEmpty()) {
                     Spacer(Modifier.height(Hearth.Spacing.XS))
-                    Text(
-                        it,
+                    FilterLinkRow(
+                        names = authors,
+                        kind = BookFilterKind.AUTHOR,
                         style = HearthText.Body.copy(fontSize = if (compactPanel) 14.sp else 16.sp),
                         color = palette.textSecondary,
-                        maxLines = 1,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
+                        onOpenFilter = onOpenFilter,
+                    )
+                }
+                val seriesBook = nowBook
+                seriesBook?.seriesName?.takeIf { it.isNotBlank() }?.let { series ->
+                    Spacer(Modifier.height(Hearth.Spacing.XS))
+                    HearthChip(
+                        label = seriesLabel(series, seriesPosition(seriesBook)),
+                        selected = false,
+                        onClick = { onOpenFilter(BookFilter(BookFilterKind.SERIES, series)) },
                     )
                 }
             }
@@ -547,6 +574,11 @@ fun PlayerScreen(
                                 onClick = { moreOpen = false; sheet = PlayerSheet.STOPS },
                             )
                             DropdownMenuItem(
+                                text = { Text("Session history", color = palette.text) },
+                                leadingIcon = { Icon(Icons.Outlined.History, null, tint = palette.textSecondary) },
+                                onClick = { moreOpen = false; sheet = PlayerSheet.HISTORY },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Bookmarks", color = palette.text) },
                                 leadingIcon = { Icon(Icons.Outlined.Bookmark, null, tint = palette.textSecondary) },
                                 onClick = { moreOpen = false; sheet = PlayerSheet.BOOKMARKS },
@@ -571,6 +603,35 @@ fun PlayerScreen(
                                 leadingIcon = { Icon(Icons.Outlined.GraphicEq, null, tint = palette.textSecondary) },
                                 onClick = { moreOpen = false; sheet = PlayerSheet.AMBIENT },
                             )
+                            nextInSeries?.let { next ->
+                                val failed = nextDownloadFailedKey == next.book.uniqueKey ||
+                                    nextDownloadState.status == LibraryDownloadStatus.FAILED
+                                val status = when {
+                                    nextDownloadState.status == LibraryDownloadStatus.QUEUED -> "Queued"
+                                    nextDownloadState.isActive -> "Downloading ${(nextDownloadState.progress.coerceIn(0f, 1f) * 100).roundToInt()}%"
+                                    nextDownloadState.status == LibraryDownloadStatus.COMPLETED -> "Downloaded"
+                                    failed -> "Failed, tap to retry"
+                                    else -> null
+                                }
+                                val title = listOfNotNull(next.position?.let { "#" + seriesPositionLabel(it) }, next.book.title).joinToString(" ")
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Download next", color = palette.text)
+                                            Text(
+                                                listOfNotNull(title, status).joinToString(" · "),
+                                                style = HearthText.Caption,
+                                                color = if (failed) palette.statusError else palette.textSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Outlined.Download, null, tint = palette.textSecondary) },
+                                    enabled = !nextDownloadState.isActive && nextDownloadState.status != LibraryDownloadStatus.COMPLETED,
+                                    onClick = { moreOpen = false; vm.downloadNextInSeries() },
+                                )
+                            }
                         }
                     }
                 }

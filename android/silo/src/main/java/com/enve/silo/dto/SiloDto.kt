@@ -7,6 +7,8 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 @Serializable
 data class SiloPageInfo(
@@ -130,6 +132,7 @@ data class SiloCatalogItemDto(
     @SerialName("added_at") val addedAt: String? = null,
     @SerialName("user_state") val userState: SiloProgressStateDto? = null,
     @SerialName("sort_metrics") val sortMetrics: SiloCatalogSortMetrics? = null,
+    val authors: List<String>? = null,
 )
 
 @Serializable
@@ -252,7 +255,18 @@ data class SiloPersonDto(
 @Serializable
 data class SiloSeriesGroupDto(
     val name: String? = null,
+    val entries: List<SiloSeriesEntryDto> = emptyList(),
 )
+
+@Serializable
+data class SiloSeriesEntryDto(
+    @SerialName("content_id") val contentId: String = "",
+    @SerialName("series_index") val seriesIndex: JsonPrimitive? = null,
+) {
+    val seriesNumber: String?
+        get() = seriesIndex?.contentOrNull?.trim()?.takeIf { it.length <= 32 }
+            ?.toBigDecimalOrNull()?.takeIf { it.scale() in -16..16 }?.stripTrailingZeros()?.toPlainString()
+}
 
 @Serializable
 data class SiloFileVersionDto(
