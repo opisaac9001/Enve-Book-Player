@@ -1,6 +1,6 @@
 # Enve Book Player Agent Guide
 
-This file is the repository guide for Claude Code and other coding agents. Treat it as project policy when inspecting, modifying, or validating the app.
+These instructions apply to coding agents inspecting, changing, or testing the iOS app.
 
 Enve Book Player is a native Swift audiobook and ebook player for iOS. The project uses Swift 6, SwiftUI, Readium, and Xcode 26.4 or newer (Xcode 27.1 for Duo APIs). The main scheme is `enve`, and the minimum iOS version is 17.0.
 
@@ -45,7 +45,7 @@ Generated code is a draft until it has been reviewed, built, and exercised. Neve
 
 - Write idiomatic Swift 6 with Apple naming and native concurrency.
 - Prefer direct, readable code over cleverness or generic infrastructure.
-- Use comments for constraints, protocol behavior, workarounds, or reasoning that is not clear from the code. Do not narrate obvious control flow or add generated section banners. Add documentation comments only when they clarify a public contract.
+- Comment on constraints, protocol quirks, and workarounds that the code cannot explain. Omit section banners and comments that repeat the code. Reserve documentation comments for public contracts.
 - Use `async`/`await` for asynchronous work and keep UI state on the main actor.
 - The project uses MainActor-default isolation. Use `@MainActor final class` for app-state services rather than introducing actors that do not compose with the existing model.
 - Use `@Observable` for new observable state unless an existing framework boundary requires another mechanism.
@@ -98,7 +98,12 @@ Do not add provider switches to unrelated views, `AppState`, or sync coordinator
 
 ### Storyteller and read-aloud references
 
-Before any Storyteller or read-aloud investigation, design, implementation, or review, inspect both gold-standard references in the workspace: `Other apps/Book Readers & Players/silveran-reader-main/` (upstream `kyonifer/Silveran-Reader` on GitHub) and `Other apps/Book Servers & Sync/storyteller-main/` (upstream `storyteller-platform/storyteller` on GitLab). Fetch upstream first, fast-forward clean checkouts to `origin/main`, and record the revisions consulted. Preserve dirty reference checkouts and report update blockers. Compare the relevant playback, SMIL, locator, alignment, or progress behavior before making Enve changes; adapt the behavior to Enve's architecture without copying source wholesale.
+Before investigating, designing, implementing, or reviewing Storyteller or read-aloud changes, check both upstream projects.
+
+- [Silveran Reader](https://github.com/kyonifer/Silveran-Reader) for Apple client behavior
+- [Storyteller](https://gitlab.com/storyteller-platform/storyteller) for server behavior
+
+Fetch each upstream and fast-forward clean checkouts to `origin/main`. Preserve local changes, report any update blockers, and record both revisions. Compare the relevant playback, SMIL, locator, alignment, or progress behavior. Implement it within Enve's architecture without copying upstream source wholesale.
 
 ### State ownership
 
@@ -202,7 +207,7 @@ Closures passed to WatchConnectivity, MediaPlayer, and similar off-main callback
 
 1. Review `git status` and the entire diff from the repository root.
 2. Confirm every changed file is required for the requested outcome.
-3. Remove placeholders, generated explanations, debug output, secrets, and unrelated formatting.
+3. Remove placeholders, redundant comments, debug output, secrets, and unrelated formatting.
 4. Confirm zero build errors and zero new warnings for every affected target.
 5. Exercise the changed workflow when behavior or UI changed.
 6. Run `./scripts/verify-provenance` for release-oriented work.

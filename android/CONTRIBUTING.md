@@ -40,7 +40,7 @@ Use invented values in tests. Redact the entire secret rather than leaving a rec
 
 Before opening a pull request:
 
-1. Review the entire diff for scope, generated noise, and private data.
+1. Check the full diff for unrelated changes, temporary files, and private data.
 2. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease`.
 3. Confirm zero errors and zero new warnings.
 4. Install and launch the debug APK on a supported device for runtime changes.

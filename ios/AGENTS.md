@@ -67,7 +67,7 @@ Do not add or remove a protected marker without the user's explicit approval.
 
 ## Verification
 
-Codex or the human maintainer owns final verification. A generated patch is not proof that a task works.
+The maintainer or the agent overseeing the work must verify the change, including generated code.
 
 - Build the `enve` scheme for an Apple-silicon iOS simulator.
 - Run the `AllTests` plan when changing testable application behavior.

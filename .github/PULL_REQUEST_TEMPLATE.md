@@ -13,7 +13,7 @@ Add screenshots or a short recording for UI changes. Write “Not applicable” 
 ## Checklist
 
 - [ ] The change is focused and contains no unrelated cleanup.
-- [ ] I reviewed the complete diff and removed generated noise and private data.
+- [ ] I reviewed the full diff and removed temporary files and private data.
 - [ ] The affected targets build with no new errors or warnings.
 - [ ] I tested the changed behavior on a simulator or device.
 - [ ] I updated relevant documentation.
