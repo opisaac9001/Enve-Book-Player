@@ -133,4 +133,4 @@ Choose verification based on what changed:
 
 `docs/testing/manual-test-plan.md` is the on-device checklist. Run the sections covering what you changed; run all of it before a release.
 
-Before submitting, review the complete diff, remove unrelated generated noise, confirm no private data is present, and update documentation when behavior or architecture changed.
+Before submitting, check the full diff for unrelated changes, temporary files, and private data. Update the documentation if behavior or architecture changed.

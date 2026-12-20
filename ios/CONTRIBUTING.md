@@ -15,7 +15,7 @@ Read `DEVELOPMENT.md` before starting. Security reports belong in the private pr
 
 - Use idiomatic Swift 6 and the project's MainActor-default isolation.
 - Prefer clear names and small focused types. Comment reasoning, compatibility constraints, protocol details, and non-obvious workarounds when the code alone cannot explain them.
-- Do not add comments that narrate obvious code, generated section banners, placeholders, or speculative abstractions.
+- Avoid section banners and comments that repeat the code. Remove placeholders and unused abstractions before submitting.
 - Put backend implementations in `enve/Networking/`, persistence in `enve/Persistence/`, plugin contracts in `enve/Plugins/`, and focused domain services in `enve/Services/`.
 - Do not add unrelated state to `AppState`, `SyncCoordinator`, or `StorageService`.
 - Use the existing Hearth design tokens and presentation conventions for SwiftUI work.
@@ -37,7 +37,7 @@ Use invented values in tests and reports. Redact the entire secret rather than l
 
 Before opening a pull request:
 
-1. Review the entire diff for scope, generated noise, and accidental private data.
+1. Check the full diff for unrelated changes, temporary files, and private data.
 2. Build the `enve` scheme on an Apple-silicon iOS simulator.
 3. Run the `AllTests` plan for changes to testable application behavior.
 4. Confirm zero errors and zero new warnings.

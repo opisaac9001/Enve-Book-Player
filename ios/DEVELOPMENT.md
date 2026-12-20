@@ -168,7 +168,7 @@ Do not grow `AppState`, `SyncCoordinator`, or `StorageService` with unrelated st
 ## Code standards
 
 - Prefer clear platform-native names. Add comments when they preserve reasoning, compatibility constraints, protocol details, or non-obvious workarounds.
-- Do not add comments that narrate the code, generated section banners, placeholder code, or speculative abstractions.
+- Omit section banners, comments that repeat the code, placeholders, and abstractions without a current use.
 - Keep types and files aligned by responsibility. A screen should not become a networking service and a provider should not own UI state.
 - Use Swift concurrency and the project's MainActor-default isolation deliberately.
 - Import modules explicitly. SwiftUI does not stand in for Combine.

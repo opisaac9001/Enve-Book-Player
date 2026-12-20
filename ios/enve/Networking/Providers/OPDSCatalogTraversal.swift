@@ -3,7 +3,7 @@ import Foundation
 struct OPDSCatalogContext {
     let providerId: UUID
     let libraryId: String
-    /// Keys progression discovery to a configured connection; it does not restrict service hosts.
+    /// Progression discovery uses the connection origin as a key. Service URLs may use other hosts.
     var credentialOrigin: URL?
 
     var isConnected: Bool { credentialOrigin != nil }
@@ -15,9 +15,7 @@ struct OPDSFeedDocument {
     let data: Data
 }
 
-// MARK: - Browsable catalog surface
-
-/// An entry of a feed's `navigation` collection, or an OPDS 1 entry whose only link leads to a sub-feed.
+/// An OPDS 2 `navigation` entry or an OPDS 1 entry linking only to a sub-feed.
 struct OPDSNavigationEntry: Identifiable, Hashable {
     let title: String
     let summary: String?
@@ -35,7 +33,6 @@ struct OPDSWebCatalog: Identifiable, Hashable {
     var id: String { url.absoluteString }
 }
 
-/// One alternative view of the collection being browsed — a language, a sort order, an availability.
 struct OPDSFacet: Identifiable, Hashable {
     let title: String
     let url: URL
@@ -52,7 +49,7 @@ struct OPDSFacetGroup: Identifiable {
     var id: String { title + (facets.first?.id ?? "") }
 }
 
-/// A `catalogs` member: another catalog this one points at, which is navigation rather than a publication.
+/// Treat members of `catalogs` as navigation links during import.
 struct OPDSCatalogReference: Identifiable {
     let title: String
     let summary: String?
@@ -61,7 +58,6 @@ struct OPDSCatalogReference: Identifiable {
     var id: String { url.absoluteString }
 }
 
-/// A `groups` member: a preview of a collection, alongside the link to the rest of it.
 struct OPDSCatalogGroup: Identifiable {
     let title: String
     let url: URL?
@@ -72,7 +68,7 @@ struct OPDSCatalogGroup: Identifiable {
     var id: String { url?.absoluteString ?? title }
 }
 
-/// Pagination continues the current collection; navigation descends into another collection.
+/// Pagination stays in the current collection. Navigation opens a child collection.
 struct OPDSPagination: Equatable {
     var first: URL?
     var previous: URL?
@@ -85,7 +81,7 @@ struct OPDSPagination: Equatable {
     var hasPages: Bool { first != nil || previous != nil || next != nil || last != nil }
 }
 
-/// OPDS 2 supplies a URI template; OPDS 1 may require fetching an OpenSearch description.
+/// OPDS 2 supplies a URI template. OPDS 1 may require an OpenSearch lookup.
 struct OPDSSearchDescriptor: Equatable {
     enum Kind: Equatable {
         case template(String)
@@ -104,7 +100,6 @@ struct OPDSSearchDescriptor: Equatable {
             .flatMap { OPDSURL.isRequestable($0) ? $0 : nil }
     }
 
-    /// Accept common search-variable aliases and default pagination variables to the first page.
     static func values(forTerms terms: String, in template: String) -> [String: String] {
         var values: [String: String] = [:]
         for name in OPDSURITemplate.variableNames(in: template) {
@@ -140,21 +135,19 @@ struct OPDSPublicationEntry: Identifiable {
     let modified: Date?
     let coverURL: URL?
     let thumbnailURL: URL?
-    /// The publication's own document, when the feed named one.
     let detailURL: URL?
-    /// Every acquisition the entry offers, most permissive first.
+    /// Most permissive acquisition first.
     let acquisitions: [OPDSAcquisition]
     let progression: OPDSProgressionEndpoint?
-    /// The book Enve imports, and `nil` when nothing here delivers a file it can open.
+    /// Nil when no acquisition supplies a supported file.
     let book: Book?
-    /// Why nothing here can be opened, for the rejected-content surface and for the row in the browser.
     let unavailableReason: String?
 
     var id: String { identity }
 
     var fulfillable: OPDSAcquisition? { acquisitions.first(where: OPDSAcquisitionSelector.isDownloadable) }
 
-    /// An acquisition the reader completes somewhere else: a purchase, a loan, a subscription.
+    /// Purchases, loans, and subscriptions require an external transaction.
     var transactions: [OPDSAcquisition] {
         acquisitions.filter { $0.kind.isTransaction }
     }
@@ -195,21 +188,18 @@ struct OPDSCatalogPage {
     var publications: [OPDSPublicationEntry] = []
     var pagination = OPDSPagination()
     var search: OPDSSearchDescriptor?
-    /// An OPDS Authentication Document the feed named, so a reader can sign in before provoking a `401`.
+    /// An advertised authentication document lets the reader sign in before the first HTTP 401.
     var authenticationDocumentURL: URL?
 
-    /// Include group members in import; some feeds list publications only inside groups.
+    /// Some feeds list publications only inside groups.
     var allPublications: [OPDSPublicationEntry] { publications + groups.flatMap(\.publications) }
 }
 
-/// Retains both the browsable structure and the books used for reconciliation.
 struct OPDSParsedFeed {
     var page: OPDSCatalogPage
-    /// Child collections the import descends into.
     var navigationTargets: [URL] = []
-    /// Items the source sent that could not be decoded at all, which is data loss rather than a refusal.
     var undecodable: [RejectedContentCandidate] = []
-    /// False only when the page itself lost data. A deliberate, repeatable skip leaves this true.
+    /// Decode failures make a page incomplete. Unsupported formats are ordinary rejections.
     var isComplete = true
 
     init(page: OPDSCatalogPage) {
@@ -220,12 +210,10 @@ struct OPDSParsedFeed {
 
     var nextPage: URL? { page.pagination.next }
 
-    /// Entries the source returned that Enve could not turn into a book, for the rejected-content surface.
     var rejected: [RejectedContentCandidate] {
         undecodable + page.allPublications.compactMap(\.rejection)
     }
 
-    /// Progression services the page advertised, keyed by the stable ID of the book that carries them.
     var progressionEndpoints: [String: OPDSProgressionEndpoint] {
         var endpoints: [String: OPDSProgressionEndpoint] = [:]
         for entry in page.allPublications {
@@ -237,7 +225,7 @@ struct OPDSParsedFeed {
 }
 
 struct OPDSCatalogTraversal {
-    /// Traversal limits mark snapshots incomplete rather than silently truncating the library.
+    /// Reaching a traversal limit marks the snapshot incomplete.
     struct Limits {
         var navigationDepth = 10
         var navigationLinksPerFeed = 200
@@ -250,7 +238,7 @@ struct OPDSCatalogTraversal {
         var rejected: [RejectedContentCandidate] = []
         var progressionEndpoints: [String: OPDSProgressionEndpoint] = [:]
         var notices: [String] = []
-        /// Reconciliation deletes books it no longer sees, so an incomplete snapshot must never be trusted.
+        /// Reconciliation must skip deletions for incomplete snapshots.
         var isComplete = true
         var root: OPDSCatalogPage?
 

@@ -11,4 +11,4 @@ Shared repository files at the root cover contribution policy, security reportin
 
 Do not move code between platforms merely to make their trees look identical. Preserve their shared product vocabulary and behavior while using idiomatic platform architecture.
 
-Generated work remains a draft until Codex or a human maintainer reviews the diff and runs the owning platform's authoritative build, tests, and runtime checks.
+Before accepting generated changes, review the diff and run the affected platform's build, tests, and runtime checks.

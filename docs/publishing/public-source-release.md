@@ -35,9 +35,12 @@ If a vendored dependency is represented by a public submodule, export the submod
 
 ## Sanitization review
 
-Review the complete public diff, including untracked files. Search for absolute workstation paths, credentials, authorization headers, signing identifiers, internal repository names, private issue references, generated transcripts, and AI-session artifacts. Confirm ignored files are actually ignored and no required source file is hidden by an overly broad rule.
+Review the full diff and check untracked files with `git status --short --untracked-files=all`.
 
-The public snapshot should read like a maintained software project: comments explain real constraints, documentation matches the current architecture, and there are no placeholders, prompt fragments, generated summaries, redundant section banners, or speculative abstractions.
+- Check for credentials, authorization headers, signing identifiers, local paths, internal repository names, and private issue references.
+- Exclude session transcripts, prompts, scratch notes, and temporary reports.
+- Check that ignore rules exclude local files and still allow all required source files.
+- Remove placeholders, unused abstractions, and redundant comments or banners. Keep comments that explain constraints and check the documentation against the exported code.
 
 ## Verification
 
