@@ -14,7 +14,7 @@ struct LibraryClubDiscussion: View {
             Overline("Discussion")
             Text("Read at your pace").font(.hearthDisplay(22, weight: .semibold)).accessibilityAddTraits(.isHeader)
             ClubNote("Choose a checkpoint. Later conversations unlock as you read or listen.")
-            Picker("Discussion checkpoint", selection: Binding(get: { model.checkpoint }, set: model.select)) {
+            Picker("Discussion checkpoint", selection: Binding(get: { model.checkpoint }, set: { model.select($0) })) {
                 ForEach(read.unlocked, id: \.self) { point in
                     Text(point == 0 ? "Start" : "\(point)%").tag(point)
                 }
