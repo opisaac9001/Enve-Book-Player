@@ -821,7 +821,7 @@ struct ReaderOfflineOpeningTests {
         }
     }
 
-    final class Provider: LibraryProvider, EbookProgressPulling, EbookDownloadProvider {
+    final class Provider: @MainActor LibraryProvider, @MainActor EbookProgressPulling, @MainActor EbookDownloadProvider {
         var connection = ServerConnection(name: "Synthetic offline fixture", url: "https://example.invalid", type: .kavita)
         var capabilities: ProviderCapabilities { [.downloads, .ebookProgressPull] }
         let mode: ServerMode
