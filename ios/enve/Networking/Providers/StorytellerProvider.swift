@@ -19,7 +19,7 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
     private var retired = false
     private let downloadSessionsLock = NSLock()
     private var downloadSessions: [ObjectIdentifier: ProviderURLSession] = [:]
-    private let requests: ProviderURLSession
+    let requests: ProviderURLSession
     private var isRetired: Bool { downloadSessionsLock.withLock { retired } }
     private let audioManifestCacheLock = NSLock()
     private var audioManifestCache: [String: (manifest: StorytellerAudioManifest, cachedAt: Date)] = [:]
@@ -157,7 +157,7 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         }
     }
 
-    private func makeRequest(
+    func makeRequest(
         path: String,
         method: String = "GET",
         body: Data? = nil,
@@ -617,6 +617,13 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         mirrorSnapshotCacheLock.unlock()
     }
 
+    #if os(iOS)
+    func invalidateUploadedAssets() {
+        clearAudioManifestCache()
+        clearMirrorSnapshotCache()
+    }
+    #endif
+
     private func clearMirrorSnapshotCache() {
         mirrorSnapshotCacheLock.lock()
         mirrorSnapshotCache = nil
@@ -1035,12 +1042,13 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         )
     }
 
+    @discardableResult
     func updateAudiobookProgress(
         for book: Book,
         currentTime: TimeInterval,
         observedAt: Date
-    ) async throws {
-        _ = try await positions().submitAudioPosition(
+    ) async throws -> StorytellerPositionSendResult {
+        return try await positions().submitAudioPosition(
             book: book,
             currentTime: currentTime,
             observedAt: observedAt,
@@ -1116,12 +1124,13 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         )
     }
 
+    @discardableResult
     func updateEbookProgress(
         for book: Book,
         progress: Double,
         epubLocator: String?,
         observedAt: Date
-    ) async throws {
+    ) async throws -> StorytellerPositionSendResult {
         var locatorDict: [String: Any]
         if let loc = epubLocator, !loc.isEmpty,
             let locData = loc.data(using: .utf8),
@@ -1143,7 +1152,7 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         else {
             throw ProviderError.invalidResponse
         }
-        _ = try await positions().submit(
+        return try await positions().submit(
             book: book,
             locatorJSON: locatorJSON,
             observedAt: observedAt,
@@ -1265,18 +1274,98 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         return try JSONDecoder().decode(StorytellerUser.self, from: data)
     }
 
-    func fetchManagementPermissions() async throws -> StorytellerPermissions {
-        let request = try makeRequest(path: "/api/v2/user")
-        let (data, http) = try await authorizedSend(request, refreshOnForbidden: false)
-        guard http.statusCode == 200 else {
-            throw managementError(data: data, response: http, action: "load account permissions")
-        }
-        let permissions = try JSONDecoder().decode(StorytellerUser.self, from: data).permissions
-        return StorytellerPermissions(
-            canListBooks: permissions.bookList,
-            canProcessBooks: permissions.bookProcess
+    #if os(iOS)
+    private func catalogRequest(
+        _ path: String, method: String = "GET", body: Data? = nil, type: String? = nil
+    ) async throws -> Data {
+        try Task.checkCancellation()
+        let request = try makeRequest(
+            path: "/api/v2/" + path, method: method, body: body,
+            contentType: type ?? (body == nil ? nil : "application/json")
         )
+        if method == "GET" {
+            let (data, http) = try await authorizedSend(request)
+            guard http.statusCode == 200 else {
+                throw managementError(data: data, response: http, action: "load library details")
+            }
+            return data
+        }
+        let (data, response) = try await requests.data(for: request, delegate: StorytellerWriteDelegate())
+        guard let http = response as? HTTPURLResponse, http.url == request.url else { throw ProviderError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw managementError(data: data, response: http, action: "save changes")
+        }
+        clearMirrorSnapshotCache()
+        return data
     }
+
+    private func confirmAccess(_ account: String, _ permission: KeyPath<StorytellerUser.Permissions, Bool>) async throws {
+        let current = try await fetchCurrentUser()
+        try current.requireAccess(account: account, permission: permission)
+    }
+
+    func adminCollections() async throws -> [StorytellerAdminCollection] {
+        let data = try await catalogRequest("collections")
+        return try JSONDecoder().decode([StorytellerAdminCollection].self, from: data)
+    }
+
+    private func currentCollection(_ original: StorytellerAdminCollection, account: String) async throws -> StorytellerAdminCollection {
+        guard UUID(uuidString: original.id) != nil else { throw ProviderError.invalidResponse }
+        let data = try await catalogRequest("collections/\(original.id)")
+        let current = try JSONDecoder().decode(StorytellerAdminCollection.self, from: data)
+        try current.validateAccess(account: account, original: original)
+        return current
+    }
+
+    func saveCollection(
+        _ collection: StorytellerAdminCollection?, name: String, description: String, isPublic: Bool, account: String
+    ) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw StorytellerManagementError.rejected("Enter a collection name.") }
+        if let collection {
+            let current = try await currentCollection(collection, account: account)
+            let body = try current.changes(name: name, description: description, account: account)
+            try await confirmAccess(account, \.canEditCollections)
+            _ = try await catalogRequest("collections/\(current.id)", method: "PUT", body: body)
+        } else {
+            let body = try JSONSerialization.data(withJSONObject: ["name": name, "description": description, "public": isPublic])
+            try await confirmAccess(account, \.canCreateCollections)
+            _ = try await catalogRequest("collections", method: "POST", body: body)
+        }
+    }
+
+    func deleteCollection(_ collection: StorytellerAdminCollection, account: String) async throws {
+        let current = try await currentCollection(collection, account: account)
+        try await confirmAccess(account, \.canEditCollections)
+        _ = try await catalogRequest("collections/\(current.id)", method: "DELETE")
+    }
+
+    func setMembership(
+        of book: StorytellerManagementBook, in collection: StorytellerAdminCollection, included: Bool, account: String
+    ) async throws {
+        guard UUID(uuidString: book.id) != nil else { throw ProviderError.invalidResponse }
+        let current = try await currentCollection(collection, account: account)
+        let body = try JSONEncoder().encode(["collections": [current.id], "books": [book.id]])
+        try await confirmAccess(account, \.canEditCollections)
+        _ = try await catalogRequest("collections/books", method: included ? "POST" : "DELETE", body: body)
+    }
+
+    func adminBookMetadata(id: String) async throws -> StorytellerBookMetadata {
+        guard UUID(uuidString: id) != nil else { throw ProviderError.invalidResponse }
+        let data = try await catalogRequest("books/\(id)")
+        let metadata = try JSONDecoder().decode(StorytellerBookMetadata.self, from: data)
+        guard metadata.id == id else { throw ProviderError.invalidResponse }
+        return metadata
+    }
+
+    func saveBookMetadata(_ draft: StorytellerBookMetadata, original: StorytellerBookMetadata, account: String) async throws {
+        let current = try await adminBookMetadata(id: draft.id)
+        let boundary = "Enve-\(UUID().uuidString)"
+        let body = try draft.multipart(from: original, current: current, boundary: boundary)
+        try await confirmAccess(account, \.canEditMetadata)
+        _ = try await catalogRequest("books/\(draft.id)", method: "PUT", body: body, type: "multipart/form-data; boundary=\(boundary)")
+    }
+    #endif
 
     func fetchStorytellerShelves() async throws -> [StorytellerShelf] {
         let request = try makeRequest(path: "/api/v2/shelves")
@@ -1329,7 +1418,7 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         let request = try makeRequest(path: "/api/v2/books")
         let (data, http) = try await authorizedSend(request, refreshOnForbidden: false)
         guard http.statusCode == 200 else {
-            throw managementError(data: data, response: http, action: "load shelf books")
+            throw managementError(data: data, response: http, action: "load books")
         }
         let decoded = try JSONDecoder().decode(LenientArrayWrapper<StorytellerBook>.self, from: data)
         return decoded.values
@@ -1337,7 +1426,8 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
                 StorytellerManagementBook(
                     id: $0.uuid,
                     title: resolveBookTitle($0),
-                    author: $0.authors.first?.name
+                    author: $0.authors.first?.name,
+                    collectionIDs: Set($0.collections.map(\.uuid))
                 )
             }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -1502,7 +1592,8 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
     private func fetchPosition(bookId: String) async throws -> StorytellerPosition? {
         let request = try makeRequest(path: "/api/v2/books/\(bookId)/positions")
         let (data, http) = try await authorizedSend(request)
-        guard http.statusCode == 200 else { return nil }
+        if http.statusCode == 404 || http.statusCode == 204 { return nil }
+        guard http.statusCode == 200 else { throw ProviderError.serverError("HTTP \(http.statusCode)") }
         return try JSONDecoder().decode(StorytellerPosition.self, from: data)
     }
 
@@ -1919,11 +2010,29 @@ struct StorytellerUser: Decodable {
     struct Permissions: Decodable {
         let bookList: Bool
         let bookProcess: Bool
+        let bookRead: Bool
+        let bookUpdate: Bool
+        let bookCreate: Bool
+        let collectionCreate: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case bookList, bookProcess, bookRead, bookUpdate, bookCreate, collectionCreate
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            bookList = try values.decodeIfPresent(Bool.self, forKey: .bookList) ?? false
+            bookProcess = try values.decodeIfPresent(Bool.self, forKey: .bookProcess) ?? false
+            bookRead = try values.decodeIfPresent(Bool.self, forKey: .bookRead) ?? false
+            bookUpdate = try values.decodeIfPresent(Bool.self, forKey: .bookUpdate) ?? false
+            bookCreate = try values.decodeIfPresent(Bool.self, forKey: .bookCreate) ?? false
+            collectionCreate = try values.decodeIfPresent(Bool.self, forKey: .collectionCreate) ?? false
+        }
     }
 
     let id: String
-    let name: String
-    let username: String
+    let name: String?
+    let username: String?
     let email: String?
     let permissions: Permissions
 }

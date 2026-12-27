@@ -4,6 +4,8 @@ struct AddServerView_tvOS: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.hearth) private var hearth
 
+    var editing: ServerConnection?
+
     enum Backend: String, CaseIterable, Identifiable {
         case audiobookshelf
         case plex
@@ -110,63 +112,43 @@ struct AddServerView_tvOS: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                hearth.bg.ignoresSafeArea()
-
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Add Server")
-                                .font(.hearthDisplay(56))
-                                .foregroundStyle(hearth.text)
-                            Text("Choose your media server. You can connect more than one.")
-                                .font(.title3)
-                                .foregroundStyle(hearth.textSecondary)
-                        }
-                        Spacer()
-                        Button("Cancel") { dismiss() }
-                            .buttonStyle(.bordered)
-                    }
-                    .padding(.horizontal, 90)
-                    .padding(.top, 70)
-                    .padding(.bottom, 40)
-
-                    ScrollView {
-                        VStack(spacing: 20) {
-                            ForEach(Backend.allCases) { backend in
-                                NavigationLink {
-                                    destination(for: backend)
-                                } label: {
-                                    backendRow(backend)
-                                }
-                                .buttonStyle(.card)
-                            }
-                        }
-                        .padding(.horizontal, 90)
-                        .padding(.bottom, 60)
-                    }
-                }
+            if let editing, let backend = Backend(editing: editing.type) {
+                ServerLoginForm_tvOS(backend: backend, editing: editing)
+            } else {
+                providerPicker
             }
         }
+        .environment(\.finishServerSetup, dismiss)
     }
 
-    private func backendRow(_ backend: Backend) -> some View {
-        HStack(spacing: 24) {
-            Image(systemName: backend.icon)
-                .font(.system(size: 34))
-                .foregroundStyle(.tint)
-                .frame(width: 56)
-            Text(backend.displayName)
-                .font(.title2)
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.title3)
-                .foregroundStyle(.secondary)
+    private var providerPicker: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            Text("Add Server").font(.hearthDisplay(54)).foregroundStyle(hearth.text)
+            Text("Choose the service that hosts your library.")
+                .foregroundStyle(hearth.textSecondary)
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: 4), spacing: 32) {
+                    ForEach(Backend.allCases) { backend in
+                        NavigationLink {
+                            destination(for: backend)
+                        } label: {
+                            VStack(spacing: 18) {
+                                Image(systemName: backend.icon).font(.system(size: 46))
+                                Text(backend.displayName).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 130)
+                        }
+                        .buttonBorderShape(.roundedRectangle)
+                    }
+                }
+                .padding(32)
+            }
+            .focusSection()
         }
-        .padding(.horizontal, 36)
-        .padding(.vertical, 28)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(hearth.bgElevated, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 48)
+        .padding(.top, 36)
+        .hearthCanvas()
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     @ViewBuilder
@@ -178,4 +160,8 @@ struct AddServerView_tvOS: View {
             ServerLoginForm_tvOS(backend: backend)
         }
     }
+}
+
+extension EnvironmentValues {
+    @Entry var finishServerSetup: DismissAction?
 }

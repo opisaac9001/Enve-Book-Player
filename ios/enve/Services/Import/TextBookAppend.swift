@@ -39,9 +39,9 @@ nonisolated struct EnveTextEPUB: Sendable {
     let manifest: WebStoryEPUBManifest
 
     private static let fixedEntries: Set<String> = [
-        "mimetype", "META-INF/container.xml", "OEBPS/style.css", "OEBPS/content.opf", "OEBPS/nav.xhtml", "OEBPS/toc.ncx", "OEBPS/cover.jpg",
+        "mimetype", "META-INF/container.xml", "OEBPS/style.css", "OEBPS/content.opf", "OEBPS/nav.xhtml", "OEBPS/toc.ncx",
     ]
-    private static let fixedManifestHrefs: Set<String> = ["nav.xhtml", "toc.ncx", "style.css", "cover.jpg"]
+    private static let optionalEntries: Set<String> = ["OEBPS/cover.jpg", "OEBPS/links.xhtml"]
     private static let maxEntries = 20_000
 
     static func read(_ url: URL, hashingChapters: Bool = true) async throws -> EnveTextEPUB {
@@ -50,12 +50,12 @@ nonisolated struct EnveTextEPUB: Sendable {
         guard entries.count <= maxEntries else { throw TextBookAppendError.notEnveBook }
         var paths: Set<String> = []
         for entry in entries where entry.type != .directory {
-            guard entry.type == .file, fixedEntries.contains(entry.path) || isChapterPath(entry.path) else {
-                throw TextBookAppendError.notEnveBook
-            }
-            paths.insert(entry.path)
+            guard entry.type == .file, paths.insert(entry.path).inserted,
+                fixedEntries.contains(entry.path) || optionalEntries.contains(entry.path)
+                    || isChapterPath(entry.path) || WebStoryEPUBBuilder.isImagePath(entry.path)
+            else { throw TextBookAppendError.notEnveBook }
         }
-        guard paths.isSuperset(of: fixedEntries.subtracting(["OEBPS/cover.jpg"])) else { throw TextBookAppendError.notEnveBook }
+        guard paths.isSuperset(of: fixedEntries) else { throw TextBookAppendError.notEnveBook }
 
         let package = PackageParser()
         let opf = XMLParser(data: try await EpubArchive.entryData("OEBPS/content.opf", from: archive))
@@ -68,8 +68,9 @@ nonisolated struct EnveTextEPUB: Sendable {
             guard let href = package.items[idref], isChapterPath("OEBPS/\(href)") else { throw TextBookAppendError.notEnveBook }
             return href
         }
+        let resources = paths.filter { $0.hasPrefix("OEBPS/") && $0 != "OEBPS/content.opf" }
         guard !spine.isEmpty, Set(spine).count == spine.count,
-            Set(package.items.values) == fixedManifestHrefs.intersection(package.items.values).union(spine),
+            Set(package.items.values.map { "OEBPS/\($0)" }) == resources,
             Set(spine.map { "OEBPS/\($0)" }) == paths.filter(isChapterPath)
         else { throw TextBookAppendError.notEnveBook }
 
@@ -77,7 +78,8 @@ nonisolated struct EnveTextEPUB: Sendable {
         let navParser = XMLParser(data: try await EpubArchive.entryData("OEBPS/nav.xhtml", from: archive))
         navParser.shouldResolveExternalEntities = false
         navParser.delegate = nav
-        guard navParser.parse(), nav.links.map(\.href) == spine else { throw TextBookAppendError.notEnveBook }
+        let references = paths.contains("OEBPS/links.xhtml") ? ["links.xhtml"] : []
+        guard navParser.parse(), nav.links.map(\.href) == spine + references else { throw TextBookAppendError.notEnveBook }
 
         var chapters: [WebStoryEPUBChapter] = []
         for (index, href) in spine.enumerated() {
@@ -277,7 +279,9 @@ final class TextBookAppendService {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("TextAppend-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
-            let builder = try await WebStoryEPUBBuilder(directory: directory, metadata: epub.metadata, identifier: epub.manifest.identifier)
+            let builder = try await WebStoryEPUBBuilder(
+                directory: directory, metadata: epub.metadata, identifier: epub.manifest.identifier, saveImages: draft.saveImages
+            )
             try await builder.carry(from: file, manifest: epub.manifest)
             for chapter in chapters {
                 try Task.checkCancellation()

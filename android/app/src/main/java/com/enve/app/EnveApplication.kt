@@ -3,6 +3,7 @@ package com.enve.app
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.os.Build
 import android.os.Process
 import androidx.hilt.work.HiltWorkerFactory
@@ -13,6 +14,7 @@ import com.enve.app.diagnostics.CrashLogger
 import com.enve.app.playback.AudiobookDownloadWorker
 import com.enve.app.readium.ReadiumManager
 import com.enve.app.storyalign.StoryAlignWorker
+import com.google.android.play.core.splitcompat.SplitCompat
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -40,6 +42,11 @@ class EnveApplication : Application(), ImageLoaderFactory, Configuration.Provide
             .setWorkerFactory(workerFactory)
             .build()
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        if (BuildConfig.PLAY_DELIVERY) SplitCompat.install(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
         if (isLibrarianModelProcess()) {
@@ -66,7 +73,9 @@ class EnveApplication : Application(), ImageLoaderFactory, Configuration.Provide
             field.set(null, 50 * 1024 * 1024)
         }
 
+        val launch = System.currentTimeMillis()
         Thread {
+            TemporaryFiles.clean(cacheDir, launch)
             runCatching {
                 val availability = com.google.android.gms.common.GoogleApiAvailability.getInstance()
                 if (availability.isGooglePlayServicesAvailable(this) ==

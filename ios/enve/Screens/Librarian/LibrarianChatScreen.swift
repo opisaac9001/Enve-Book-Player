@@ -24,6 +24,8 @@ private struct OwnerLibrarianChatScreen: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
 
+    let profileSession: ProfileSession
+    @State private var showingGuide = false
     @State private var model: LibrarianChatModel
     @State private var ambient: Color = Hearth.accent
     @State private var pendingRequest: LibrarianReadingRequest?
@@ -41,6 +43,7 @@ private struct OwnerLibrarianChatScreen: View {
         book: Book, readerConversation: LibrarianChatModel?, profileSession: ProfileSession,
         onPreviewPassage: ((LibrarianReadingCitation) -> Void)?
     ) {
+        self.profileSession = profileSession
         _model = State(initialValue: readerConversation ?? LibrarianChatModel(book: book, profileSession: profileSession))
         self.onPreviewPassage = onPreviewPassage
     }
@@ -54,17 +57,24 @@ private struct OwnerLibrarianChatScreen: View {
             statusPanel
             scopeRow
             quickPromptRow
+            if model.hasHiddenHistory {
+                Text("Later messages are hidden until you reach them again.")
+                    .font(.hearthCaption).foregroundStyle(hearth.textSecondary)
+            }
             conversation
             composer
         }
         .background(hearth.bgElevated.ignoresSafeArea())
+        .sheet(isPresented: $showingGuide) {
+            StoryCompanionSheet(book: model.book, session: profileSession, reading: model.readingContext)
+        }
         .alert("The Librarian", isPresented: librarianAlertPresented) {
             Button("All right") { model.alertMessage = nil }
         } message: {
             Text(model.alertMessage ?? "")
         }
-        .alert("Send book excerpts?", isPresented: showingProviderConsent) {
-            Button("Send excerpts") {
+        .alert("Send book text?", isPresented: showingProviderConsent) {
+            Button("Send text") {
                 if let pendingRequest, let pendingServer,
                     pendingServer == BookIntelligenceSettingsStore.shared.librarianServerBaseURL
                 {
@@ -79,7 +89,7 @@ private struct OwnerLibrarianChatScreen: View {
                 pendingServer = nil
             }
         } message: {
-            Text("Your question and passages you have read will be sent to the AI server you configured. This applies until you close the Librarian.")
+            Text("Your AI server will receive your question and book text. Recaps can send the entire selected section, up to your reading position, in multiple requests. This applies until you close the Librarian.")
         }
         .sheet(isPresented: $showingSetup) {
             PlaybackScreen(librarianOnly: true)
@@ -245,8 +255,8 @@ private struct OwnerLibrarianChatScreen: View {
     }
 
     private var displayedScopes: [BookIntelligenceScope] {
-        model.readingContext == nil
-            ? BookIntelligenceScope.allCases
+        model.book.mediaType == .audiobook
+            ? [.lastTenMinutes, .currentChapterSoFar, .previousChapter, .bookSoFar]
             : [.bookSoFar, .currentChapterSoFar, .lastTenMinutes, .previousChapter]
     }
 
@@ -278,20 +288,23 @@ private struct OwnerLibrarianChatScreen: View {
     private var quickPromptRow: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
+                Button("Story Guide") { showingGuide = true }
+                    .font(.hearthUI(13, weight: .semibold))
+                    .foregroundStyle(hearth.ember)
                 if let context = model.readingContext {
                     if let name = context.selectedName {
                         librarianQuickPrompt("Who is this?") {
                             sendReading(.lookup(name, model.selectedScope))
                         }
                     }
-                    librarianQuickPrompt("Catch me up") { sendReading(.recap) }
+                    librarianQuickPrompt("Catch me up") { sendReading(.catchUp(model.selectedScope)) }
                 } else {
                     librarianQuickPrompt("Catch me up") {
-                        Task { await model.sendCatchUp(currentTime: currentContextPosition) }
+                        readingTask = Task { await model.sendCatchUp(currentTime: currentContextPosition) }
                     }
                     ForEach(["Who was involved?", "Important details", "Open threads"], id: \.self) { question in
                         librarianQuickPrompt(question) {
-                            Task { await model.send(question: question, scope: model.selectedScope, currentTime: currentContextPosition) }
+                            readingTask = Task { await model.send(question: question, scope: model.selectedScope, currentTime: currentContextPosition) }
                         }
                     }
                 }
@@ -376,8 +389,12 @@ private struct OwnerLibrarianChatScreen: View {
                                 .font(.hearthUI(12))
                                 .foregroundStyle(hearth.textTertiary)
                             Spacer()
+                            Button("Stop") { readingTask?.cancel() }
+                                .foregroundStyle(ambient)
+                                .frame(minHeight: 44)
                         }
                         .padding(.horizontal, 4)
+                        .id("librarian-progress")
                     }
                 }
                 .padding(.horizontal, 24)
@@ -393,7 +410,11 @@ private struct OwnerLibrarianChatScreen: View {
             .onChange(of: model.messages.count) {
                 guard let last = model.messages.last else { return }
                 withAnimation(.smooth(duration: 0.25)) {
-                    proxy.scrollTo(last.id, anchor: .bottom)
+                    if model.isSending, last.role == .user {
+                        proxy.scrollTo("librarian-progress", anchor: .bottom)
+                    } else {
+                        proxy.scrollTo(last.id, anchor: last.role == .assistant ? .top : .bottom)
+                    }
                 }
             }
         }
@@ -445,7 +466,7 @@ private struct OwnerLibrarianChatScreen: View {
                         sendReading(.question(question, model.selectedScope))
                     } else {
                         model.draftQuestion = ""
-                        Task {
+                        readingTask = Task {
                             await model.send(question: question, scope: model.selectedScope, currentTime: currentContextPosition)
                         }
                     }
@@ -462,7 +483,7 @@ private struct OwnerLibrarianChatScreen: View {
             Text(
                 BookIntelligenceSettingsStore.shared.activeBackend.keepsDataOnDevice
                     ? "The book's text and this conversation stay on this device."
-                    : "Questions and excerpts are sent to your selected AI server."
+                    : "Your AI server receives questions and book text, including full sections for recaps."
             )
             .font(.hearthUI(11))
             .foregroundStyle(hearth.textTertiary)
@@ -481,10 +502,7 @@ private struct OwnerLibrarianChatScreen: View {
     }
 
     private var currentContextPosition: TimeInterval {
-        if model.book.mediaType == .ebook {
-            return model.book.canonicalEbookProgress
-        }
-        return ActivePlayback.controller.snapshot.position
+        model.currentPosition
     }
 
     private var librarianAlertPresented: Binding<Bool> {

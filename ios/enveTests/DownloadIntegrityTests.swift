@@ -3,7 +3,7 @@ import Testing
 
 @testable import enve
 
-private final class SessionDownloadFixtureProvider: PlaybackSessionProvider {
+private final class SessionDownloadFixtureProvider: @MainActor PlaybackSessionProvider {
     var connection = ServerConnection(name: "Fixture", url: "https://example.test", type: .silo, token: "stale")
     var capabilities: ProviderCapabilities { [] }
     var trackURLs: [String] = []

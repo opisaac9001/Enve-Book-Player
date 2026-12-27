@@ -5,6 +5,7 @@ struct ReaderSearchPlace: Equatable, Sendable {
     let resourceIndex: Int?
     let progression: Double?
     let totalProgression: Double?
+    var sideOfAnchor: ReaderSearchSide?
 
     init(resourceIndex: Int?, progression: Double?, totalProgression: Double?) {
         self.resourceIndex = resourceIndex
@@ -41,6 +42,7 @@ enum ReaderSearchPlacement {
     // A hit at exactly the reading position counts as read: it is on the page the reader left.
     static func side(of hit: ReaderSearchPlace?, relativeTo anchor: ReaderSearchPlace?) -> ReaderSearchSide {
         guard let hit, let anchor else { return .unknown }
+        if let side = hit.sideOfAnchor { return side }
         if let hitIndex = hit.resourceIndex, let anchorIndex = anchor.resourceIndex {
             if hitIndex != anchorIndex { return hitIndex < anchorIndex ? .read : .unread }
             if let hitProgress = hit.progression, let anchorProgress = anchor.progression {

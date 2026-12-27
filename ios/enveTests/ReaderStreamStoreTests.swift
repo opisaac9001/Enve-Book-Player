@@ -6,6 +6,7 @@ import Testing
 @MainActor
 struct ReaderStreamStoreTests {
     private struct Denied: Error {}
+    private let files = TestDirectory()
 
     private func makeStore(authorize: @escaping () throws -> Void = {}) -> (ReaderStreamStore, UserDefaults) {
         let defaults = UserDefaults(suiteName: "ReaderStreamStoreTests-\(UUID().uuidString)")!
@@ -79,12 +80,12 @@ struct ReaderStreamStoreTests {
 
     private func makeLocalStore(authorize: @escaping () throws -> Void = {}) -> ReaderStreamStore {
         let defaults = UserDefaults(suiteName: "ReaderStreamStoreTests-\(UUID().uuidString)")!
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ReaderSounds-\(UUID().uuidString)", isDirectory: true)
+        let directory = files.url.appendingPathComponent("ReaderSounds", isDirectory: true)
         return ReaderStreamStore(defaults: { defaults }, directory: { directory }, authorize: authorize)
     }
 
     private func makeSourceFile(named name: String) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = files.url
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(name)
         try Data("RIFF".utf8).write(to: url)

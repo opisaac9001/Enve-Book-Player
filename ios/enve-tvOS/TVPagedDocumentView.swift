@@ -18,6 +18,7 @@ struct TVPagedDocumentView: View {
     @State private var panAnchor: CGPoint
     @State private var surfaceSize: CGSize = .zero
     @State private var controlsVisible = false
+    @FocusState private var focusedPage: Int?
     @FocusState private var surfaceFocused: Bool
 
     private static let zoomLevels: [CGFloat] = [1, 1.5, 2, 3, 4]
@@ -38,11 +39,10 @@ struct TVPagedDocumentView: View {
         let message: String
     }
 
-    init(book: Book, document: TVPagedDocument) {
+    init(book: Book, document: TVPagedDocument, resume: TVResumePosition) {
         self.book = book
         self.document = document
-        let saved = TVPagedDocumentProgressStore.page(for: book.stableId) ?? 0
-        _pageIndex = State(initialValue: min(max(saved, 0), max(document.pageCount - 1, 0)))
+        _pageIndex = State(initialValue: TVPagedDocumentProgressStore.page(for: book.stableId, count: document.pageCount, resume: resume))
         _panAnchor = State(initialValue: Self.startAnchor(rightToLeft: document.rightToLeft))
     }
 
@@ -62,6 +62,7 @@ struct TVPagedDocumentView: View {
         .task(id: PageRequest(index: pageIndex, attempt: loadAttempt)) { await loadPage(pageIndex) }
         .onChange(of: pageIndex) { _, index in
             TVPagedDocumentProgressStore.save(page: index, for: book.stableId)
+            TVRecentReading.record(book.stableId)
         }
         .sheet(isPresented: $controlsVisible, onDismiss: { surfaceFocused = true }) {
             readerControls
@@ -142,7 +143,8 @@ struct TVPagedDocumentView: View {
                     .onChange(of: geometry.size, initial: true) { _, size in surfaceSize = size }
             }
         }
-        .buttonStyle(PageSurfaceStyle())
+        .buttonStyle(TVSurfaceButtonStyle())
+        .contentShape(Rectangle())
         .focused($surfaceFocused)
         .onAppear { surfaceFocused = true }
         .onMoveCommand(perform: handleMove)
@@ -217,6 +219,30 @@ struct TVPagedDocumentView: View {
                     }
                 }
                 Section("Page \(pageIndex + 1) of \(document.pageCount)") {
+                    NavigationLink("Go to Page") {
+                        ScrollViewReader { proxy in
+                            List(1...document.pageCount, id: \.self) { page in
+                                Button {
+                                    pageIndex = page - 1
+                                    fitPage()
+                                    controlsVisible = false
+                                } label: {
+                                    HStack {
+                                        Text("Page \(page)")
+                                        Spacer()
+                                        if page == pageIndex + 1 { Image(systemName: "checkmark") }
+                                    }
+                                }
+                                .focused($focusedPage, equals: page)
+                            }
+                            .defaultFocus($focusedPage, pageIndex + 1)
+                            .onAppear {
+                                proxy.scrollTo(pageIndex + 1, anchor: .center)
+                                focusedPage = pageIndex + 1
+                            }
+                        }
+                        .navigationTitle("Go to Page")
+                    }
                     Button("Previous Page", systemImage: "backward") {
                         turnPage(forward: false)
                         controlsVisible = false
@@ -231,7 +257,6 @@ struct TVPagedDocumentView: View {
             .hearthCanvas()
             .navigationTitle("Reader Controls")
         }
-        .onExitCommand { controlsVisible = false }
     }
 
     private var rightToLeft: Bool { document.rightToLeft }
@@ -330,23 +355,17 @@ private struct PageLayout {
     }
 }
 
-// The surface owns focus without the system lift so the publication page is never scaled or distorted.
-private struct PageSurfaceStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-    }
-}
-
 private enum TVPagedDocumentProgressStore {
     private static let keyPrefix = "enveTV.pagedDocument.page."
 
-    static func page(for bookID: String) -> Int? {
-        UserDefaults.standard.object(forKey: keyPrefix + bookID) as? Int
+    static func page(for bookID: String, count: Int, resume: TVResumePosition) -> Int {
+        let key = keyPrefix + bookID
+        return resume.page(count: count, saved: UserDefaults.standard.object(forKey: key) as? Int,
+                           savedAt: UserDefaults.standard.object(forKey: key + ".date") as? Date)
     }
 
     static func save(page: Int, for bookID: String) {
         UserDefaults.standard.set(page, forKey: keyPrefix + bookID)
+        UserDefaults.standard.set(Date(), forKey: keyPrefix + bookID + ".date")
     }
 }

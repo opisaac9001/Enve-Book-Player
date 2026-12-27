@@ -53,4 +53,16 @@ class DynamicUrlRewriterTest {
 
         assertEquals("https://library.example.com/proxy/root/api/v1/books?library=main&sort=added", rewritten.toString())
     }
+
+    @Test
+    fun replacesOnlyTheConfiguredAddressAndKeepsTheResourcePath() {
+        val home = "http://home.example:3000/bookorbit".toHttpUrl()
+        val remote = "https://books.example/remote".toHttpUrl()
+        val oldStream = "http://home.example:3000/bookorbit/api/v1/books/14?part=2".toHttpUrl()
+
+        assertEquals("https://books.example/remote/api/v1/books/14?part=2",
+            DynamicUrlRewriter.replaceBase(oldStream, home, remote).toString())
+        assertNull(DynamicUrlRewriter.replaceBase("http://home.example:3000/bookorbit-other/a".toHttpUrl(), home, remote))
+        assertNull(DynamicUrlRewriter.replaceBase("https://cdn.example/api/v1/books/14".toHttpUrl(), home, remote))
+    }
 }

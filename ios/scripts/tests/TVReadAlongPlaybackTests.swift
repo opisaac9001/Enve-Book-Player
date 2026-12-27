@@ -149,6 +149,24 @@ final class PlaybackTestDelegate: UIResponder, UIApplicationDelegate {
         await wait()
         check("valid remote recovers an obsolete local anchor", player.currentClipIndex == 2 && abs(player.elapsedTime - 1.5) < 0.04)
         player.cleanup()
+        player.load(clips: clips, audioDir: root)
+        var checkpoints: [TVReadAlongLocator] = []
+        player.onCheckpoint = { value, _ in
+            if let locator = try? JSONDecoder().decode(TVReadAlongLocator.self, from: Data(value.utf8)) {
+                checkpoints.append(locator)
+            }
+        }
+        let fresh = #"{"href":"chapter2.xhtml","type":"application/xhtml+xml","locations":{"fragments":["s1"],"totalProgression":0.75}}"#
+        player.restorePosition(for: book, freshLocator: fresh, observedAt: Date().addingTimeInterval(2))
+        await wait()
+        player.pause()
+        check("a fresh remote locator restores a precise time without echoing", abs(player.elapsedTime - 2.25) < 0.04 && checkpoints.isEmpty)
+        player.previous()
+        await wait()
+        player.pause()
+        check("intentional seek publishes one chapter-qualified checkpoint", checkpoints.count == 1 && checkpoints.first?.href == "chapter1.xhtml" && checkpoints.first?.locations.fragments == ["s2"])
+        player.cleanup()
+        check("unchanged close does not restamp the checkpoint", checkpoints.count == 1)
         let result: [String: Any] = ["checks": checks, "complete": true]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: URL.documentsDirectory.appendingPathComponent("results.json"), options: .atomic)

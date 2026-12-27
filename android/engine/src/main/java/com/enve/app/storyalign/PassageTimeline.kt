@@ -2,7 +2,6 @@ package com.enve.app.storyalign
 
 import com.enve.app.storyalign.ctc.CtcSentenceMatch
 import com.enve.app.storyalign.ctc.CtcSentenceSelector
-import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlinx.serialization.Serializable
@@ -80,10 +79,7 @@ internal class PassageTimeline(
     fun nextWindow(position: Double, ahead: Double): Pair<Int, Int>? = synchronized(lock) {
         windowsBetween(position - WINDOW, position + ahead)
             .filter { it !in attempted && it !in failed && it != analyzing }
-            .minByOrNull { (track, index) ->
-                val start = tracks[track].start + index * WINDOW
-                if (position >= start && position < start + WINDOW) -1.0 else abs(start - position)
-            }
+            .minByOrNull { distanceToWindow(it, position) }
     }
 
     fun hasHandoff(): Boolean = synchronized(lock) { handoff?.let { it.remaining > 0 } == true }
@@ -199,10 +195,18 @@ internal class PassageTimeline(
         val estimate = estimate(request.target)
         return windowsBetween(estimate - HANDOFF_RADIUS, estimate + HANDOFF_RADIUS)
             .filter { it !in attempted && it !in failed && it != analyzing }
-            .minByOrNull { (track, index) ->
-                val start = tracks[track].start + index * WINDOW
-                if (estimate >= start && estimate < start + WINDOW) 0.0 else minOf(abs(start - estimate), abs(start + WINDOW - estimate))
-            }
+            .minByOrNull { distanceToWindow(it, estimate) }
+    }
+
+    private fun distanceToWindow(ref: Pair<Int, Int>, time: Double): Double {
+        val track = tracks[ref.first]
+        val start = track.start + ref.second * WINDOW
+        val end = minOf(start + WINDOW, track.start + track.duration)
+        return when {
+            time < start -> start - time
+            time >= end -> time - end
+            else -> -1.0
+        }
     }
 
     private fun stateOf(ref: Pair<Int, Int>): PassageWindowState = when {

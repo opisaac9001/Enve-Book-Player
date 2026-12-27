@@ -93,24 +93,11 @@ extension BookloreProvider {
     func mapToBook(_ detail: BookloreLegacyBook, fallbackLibraryId: String) -> Book {
         var book = BookloreCatalogMapper.book(from: detail, context: catalogMapperContext(libraryId: fallbackLibraryId))
 
-        // Book details prefer the ebook format's own progress over KOReader or Kobo progress.
-        if book.mediaType == .ebook,
-            let formatProgress = BookloreBookMapper.fraction(
-                fromPercent: detail.epubProgress?.percentage ?? detail.pdfProgress?.percentage
-            )
-        {
-            book.ebookProgress = formatProgress
-            book.isFinished = book.isFinished || formatProgress >= Book.finishedProgressThreshold
-        }
-
         let readAloudTags: Set<String> = ["read aloud", "readaloud", "read-aloud"]
         if book.genres?.contains(where: { readAloudTags.contains($0.lowercased()) }) == true {
             book.epub3Features = EPUB3Features(hasMediaOverlay: true, hasFixedLayout: false, smilFileCount: 1)
         }
 
-        if detail.epubProgress == nil, let page = detail.pdfProgress?.page {
-            book.epubLocator = "{\"page\":\(page)}"
-        }
         return book
     }
 }

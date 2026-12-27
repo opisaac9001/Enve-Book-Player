@@ -49,6 +49,13 @@ struct WebStoryQueueSection: View {
                         row(item)
                     }
                 }
+                SourcesToggleRow(
+                    title: "Save images offline",
+                    subtitle: "Download up to 24 public images per book from their original sites.",
+                    isOn: Binding(get: { runner.saveImages }, set: { runner.saveImages = $0 })
+                )
+                .disabled(runner.isRunning)
+                .accessibilityIdentifier("web-queue-images")
                 controls
             }
             if !runner.isOnline {
@@ -73,7 +80,7 @@ struct WebStoryQueueSection: View {
                         .font(.hearthBody)
                         .foregroundStyle(hearth.text)
                         .lineLimit(1)
-                    Text(item.lastError ?? item.url.absoluteString)
+                    Text((item.state == .importing ? runner.retryMessage : nil) ?? item.lastError ?? item.url.absoluteString)
                         .font(.hearthCaption)
                         .foregroundStyle(hearth.textTertiary)
                         .lineLimit(2)

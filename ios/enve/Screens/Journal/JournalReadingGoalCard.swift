@@ -63,18 +63,24 @@ struct JournalReadingGoalCard: View {
     }
 
     private var reminderFingerprint: String {
-        [
-            store.reminderMinute.map(String.init) ?? "off",
-            store.targetMinutes.map(String.init) ?? "none",
+        let secondary = store.secondaryGoal.map { goal in
+            "\(goal.period.rawValue)-\(goal.minutes)-\(goal.activity.rawValue)"
+        }
+        let weekdays = store.activeWeekdays.sorted().map { String($0) }.joined(separator: ",")
+        let paused = store.pausedThrough().map { ReadingGoalStore.dayKey(for: $0, calendar: .current) }
+        let fields: [String] = [
+            store.reminderMinute.map { String($0) } ?? "off",
+            store.targetMinutes.map { String($0) } ?? "none",
             store.period.rawValue,
             store.activity.rawValue,
-            store.secondaryGoal.map { "\($0.period.rawValue)-\($0.minutes)-\($0.activity.rawValue)" } ?? "single",
-            store.activeWeekdays.sorted().map(String.init).joined(separator: ","),
-            store.pausedThrough().map { ReadingGoalStore.dayKey(for: $0, calendar: .current) } ?? "active",
+            secondary ?? "single",
+            weekdays,
+            paused ?? "active",
             store.progress(ledger: ledger)?.isComplete == true ? "met" : "open",
             store.secondaryProgress(ledger: ledger)?.isComplete == true ? "met" : "open",
             ReadingGoalStore.dayKey(for: activatedAt, calendar: .current),
-        ].joined(separator: "|")
+        ]
+        return fields.joined(separator: "|")
     }
 
     private var offCard: some View {

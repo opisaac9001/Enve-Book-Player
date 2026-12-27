@@ -10,6 +10,9 @@ plugins {
     id("com.google.dagger.hilt.android")
 }
 
+val foliateSource = rootProject.layout.projectDirectory.dir("ThirdParty/foliate-js")
+val foliateMetadata = rootProject.layout.projectDirectory.dir("BuildSupport/FoliateRuntime")
+val generatedFoliateAssets = layout.buildDirectory.dir("generated/foliateRuntime/assets")
 val generatedLegalAssets = layout.buildDirectory.dir("generated/legal/assets")
 val releaseKeystoreFile = providers.environmentVariable("ENVE_RELEASE_KEYSTORE_FILE").orNull
 val releaseStorePassword = providers.environmentVariable("ENVE_RELEASE_STORE_PASSWORD").orNull
@@ -27,6 +30,87 @@ check(releaseSigningValues.none { !it.isNullOrBlank() } || releaseSigningConfigu
     "Release signing requires ENVE_RELEASE_KEYSTORE_FILE, ENVE_RELEASE_STORE_PASSWORD, " +
         "ENVE_RELEASE_KEY_ALIAS, and ENVE_RELEASE_KEY_PASSWORD."
 }
+val foliateRuntimeFiles = listOf(
+    "view.js",
+    "epub.js",
+    "mobi.js",
+    "vendor/fflate.js",
+    "epubcfi.js",
+    "progress.js",
+    "overlayer.js",
+    "text-walker.js",
+    "search.js",
+    "tts.js",
+    "footnotes.js",
+    "vendor/zip.js",
+)
+val patchedFoliateRuntimeFiles = listOf(
+    "fixed-layout.js",
+    "paginator.js",
+)
+
+val generateFoliateRuntimeAssets = tasks.register<Sync>("generateFoliateRuntimeAssets") {
+    into(generatedFoliateAssets)
+
+    from(foliateSource) {
+        include(*foliateRuntimeFiles.toTypedArray())
+        into("foliate")
+    }
+    from(foliateSource) {
+        include(*patchedFoliateRuntimeFiles.toTypedArray())
+        into("foliate")
+        filter { line: String ->
+            when {
+                line.contains("`allow-scripts` is needed") -> ""
+                line.contains("bugs.webkit.org/show_bug.cgi?id=218086") -> ""
+                else -> line.replace(
+                    "allow-same-origin allow-scripts",
+                    "allow-same-origin"
+                )
+            }
+        }
+    }
+    from(foliateSource.file("LICENSE")) {
+        into("licenses")
+        rename { "foliate-LICENSE.txt" }
+    }
+    from(foliateMetadata) {
+        include("UPSTREAM.txt", "zip.js-LICENSE.txt", "fflate-LICENSE.txt")
+        into("licenses")
+    }
+
+    doFirst {
+        check(foliateSource.file("view.js").asFile.isFile) {
+            "Foliate submodule is missing. Run git submodule update --init --recursive."
+        }
+    }
+    doLast {
+        val expected = (
+            foliateRuntimeFiles.map { "foliate/$it" }
+                + patchedFoliateRuntimeFiles.map { "foliate/$it" }
+                + listOf(
+                    "licenses/foliate-LICENSE.txt",
+                    "licenses/UPSTREAM.txt",
+                    "licenses/zip.js-LICENSE.txt",
+                    "licenses/fflate-LICENSE.txt",
+                )
+            ).toSet()
+        val destination = generatedFoliateAssets.get().asFile
+        val actual = destination.walkTopDown()
+            .filter(File::isFile)
+            .map { it.relativeTo(destination).invariantSeparatorsPath }
+            .toSet()
+        check(actual == expected) {
+            "Generated Foliate runtime does not match its allowlist."
+        }
+        for (file in patchedFoliateRuntimeFiles) {
+            check(!destination.resolve("foliate/$file").readText().contains("allow-scripts")) {
+                "Publication scripts must remain disabled in $file."
+            }
+        }
+    }
+}
+
 val generateLegalAssets = tasks.register<Sync>("generateLegalAssets") {
     into(generatedLegalAssets.map { it.dir("licenses") })
 
@@ -52,9 +136,6 @@ val generateLegalAssets = tasks.register<Sync>("generateLegalAssets") {
     from(rootProject.file("BuildSupport/ReaderFonts/Literata-OFL.txt")) { rename { "Literata-OFL-1.1.txt" } }
     from(rootProject.file("BuildSupport/ReaderFonts/Atkinson-Hyperlegible-Next-OFL.txt")) { rename { "Atkinson-Hyperlegible-Next-OFL-1.1.txt" } }
     from(rootProject.file("BuildSupport/ReaderFonts/Lexend-OFL.txt")) { rename { "Lexend-OFL-1.1.txt" } }
-    from(rootProject.file("ThirdParty/foliate-js/LICENSE")) { rename { "foliate-LICENSE.txt" } }
-    from(rootProject.file("BuildSupport/FoliateRuntime/zip.js-LICENSE.txt"))
-    from(rootProject.file("BuildSupport/FoliateRuntime/fflate-LICENSE.txt"))
     from(rootProject.file("BuildSupport/Licenses/Apache-2.0.txt")) { rename { "pdf.js-Apache-2.0.txt" } }
     from(rootProject.file("ThirdParty/foliate-js/vendor/pdfjs/cmaps/LICENSE")) { rename { "pdf.js-CMaps-BSD.txt" } }
     from(rootProject.file("ThirdParty/foliate-js/vendor/pdfjs/standard_fonts/LICENSE_FOXIT")) { rename { "pdf.js-Foxit-fonts-BSD.txt" } }
@@ -66,6 +147,15 @@ val generateLegalAssets = tasks.register<Sync>("generateLegalAssets") {
 
 android {
     namespace = "com.enve.app"
+    val packs = rootProject.findProject(":delivery")?.subprojects.orEmpty()
+    dynamicFeatures += packs.map { it.path }
+    defaultConfig.buildConfigField("boolean", "PLAY_DELIVERY", packs.isNotEmpty().toString())
+    if (packs.isNotEmpty()) {
+        packaging.jniLibs.excludes += setOf(
+            "**/libtranslate_jni.so", "**/liblanguage_id_l2c_jni.so", "**/libmlkit_google_ocr_pipeline.so",
+        )
+        androidResources.ignoreAssetsPatterns += listOf("mlkit-google-ocr-models", "tflite_langid.tflite.jpg")
+    }
     compileSdk { version = release(36) { minorApiLevel = 1 } }
     buildToolsVersion = "35.0.0"
     ndkVersion = "27.2.12479018"
@@ -127,6 +217,9 @@ android {
         buildConfig = true
     }
 
+    sourceSets.getByName("main").assets.srcDir(
+        files(generatedFoliateAssets).builtBy(generateFoliateRuntimeAssets)
+    )
     sourceSets.getByName("main").assets.srcDir(
         files(generatedLegalAssets).builtBy(generateLegalAssets)
     )
@@ -215,6 +308,7 @@ dependencies {
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
 
     implementation("com.google.mlkit:genai-prompt:1.0.0-beta2")
+    implementation("com.google.android.play:feature-delivery:2.1.0")
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:language-id:17.0.6")
@@ -268,6 +362,7 @@ tasks.configureEach {
         name.startsWith("merge") && name.endsWith("Assets")
             || name.contains("lint", ignoreCase = true)
     ) {
+        dependsOn(generateFoliateRuntimeAssets)
         dependsOn(generateLegalAssets)
     }
     if (name.startsWith("check") && name.endsWith("Classpath")) {

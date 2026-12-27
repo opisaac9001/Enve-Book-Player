@@ -1,5 +1,6 @@
 package com.enve.app.ui.screens
 
+import com.enve.app.document.ReaderCachedSource
 import com.enve.app.document.EbookSourceFormat
 import org.junit.Assert.*
 import org.junit.Rule

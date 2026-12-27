@@ -432,14 +432,9 @@ struct ReaderAppearanceTray: View {
             if !scrollEnabled {
                 if !isPDF && !model.isFixedLayoutBook {
                     Overline("Columns")
-                    HStack(spacing: 8) {
-                        ForEach(ReaderColumnOption.allCases) { option in
-                            HearthChip(title: option.label, isSelected: model.appearance.columnMode == option) {
-                                PlatformHaptics.selection()
-                                model.appearance.columnMode = option
-                            }
-                            .accessibilityLabel(option == .auto ? "Automatic columns" : option == .one ? "One column" : "Two columns")
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { columnOptions }.fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 8) { columnOptions }
                     }
                 }
                 pageTurnControls
@@ -448,9 +443,20 @@ struct ReaderAppearanceTray: View {
     }
 
     @ViewBuilder
+    private var columnOptions: some View {
+        ForEach(ReaderColumnOption.allCases) { option in
+            HearthChip(title: option.label, isSelected: model.appearance.columnMode == option) {
+                PlatformHaptics.selection()
+                model.appearance.columnMode = option
+            }
+            .accessibilityLabel(option == .auto ? "Automatic columns" : option.label)
+        }
+    }
+
+    @ViewBuilder
     private var pageTurnControls: some View {
         switch model.state {
-        case .readyEPUB, .readyPDF:
+        case .readyEPUB, .readyFoliate, .readyPDF:
             VStack(alignment: .leading, spacing: 12) {
                 Overline("Page turn")
                 HStack(spacing: 8) {

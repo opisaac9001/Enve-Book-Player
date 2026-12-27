@@ -23,7 +23,7 @@ The shared source list is in the [main README](../../README.md#connect-your-libr
 
 **Cloud imports.** Optional iOS Google Drive, Dropbox, and OneDrive connections need OAuth configuration in source builds. Provider verification and client configuration determine public sign-in availability. See [cloud import setup](../../ios/docs/reference/cloud-drive-import.md) and [OneDrive](../../ios/docs/reference/onedrive.md).
 
-**Backup and transfer.** Recent source snapshots support moving settings and connections between iOS and Android with a QR code, a six-digit code, or an encrypted file. Both devices need a build containing the feature. See [Backup and transfer](backup-and-transfer.md).
+**Backup and transfer.** Enve supports moving settings and connections between iOS and Android with a QR code, a six-digit code, or an encrypted file. Both devices need a build containing the feature. See [Backup and transfer](backup-and-transfer.md).
 
 **Book Clubs.** The repository includes native clients and an optional [self-hosted server and browser app](../../ios/BookClubsServer/README.md). On iOS, adult profiles can connect one or more servers in Settings → Book Clubs. Android enables Clubs when the build has a configured service URL. Clubs profiles and shared discussion data live on that chosen service. They are separate from using Enve for ordinary local reading or listening.
 

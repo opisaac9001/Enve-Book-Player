@@ -37,6 +37,28 @@ struct TVReadAlongRegressionTests {
         expect(timeline.elapsedTime(atAudioTime: 8, clipIndex: 0) == 5, "Narration clock holds during unmapped silence")
         expect(timeline.elapsedTime(atAudioTime: 8, clipIndex: 2) == 15, "Nonzero file starts map to book time")
         expect(clips[0].id != clips[2].id, "Repeated fragment IDs in different chapters remain distinct")
+        let checkpoint = timeline.locator(at: 2, elapsed: 12.5)!
+        expect(checkpoint.locations.totalProgression == 0.5, "Whole-book time excludes silence")
+        expect(checkpoint.locations.progression == 2.5 / 15, "Chapter time uses the chapter range")
+        expect(timeline.target(for: checkpoint.json!) == .init(index: 2, offset: 2.5), "Preserve offsets across clients")
+        let relative = #"{"href":"Text/two.xhtml","locations":{"fragments":["s1"]}}"#
+        expect(timeline.target(for: relative) == .init(index: 2, offset: 0), "Resolve package-relative chapters")
+        let reordered = TVStorytellerTimeline(clips: Array(clips[2...]) + clips.prefix(2))
+        expect(reordered.target(for: checkpoint.json!) == .init(index: 0, offset: 0), "Fragment wins over stale total progression")
+        let ambiguous = TVStorytellerTimeline(clips: [
+            clip("Text/two.xhtml", "s1", "a", 0, 2),
+            clip("Other/two.xhtml", "s1", "b", 0, 2),
+        ])
+        expect(ambiguous.target(for: #"{"href":"two.xhtml#s1","locations":{}}"#) == nil, "Reject ambiguous chapter suffixes")
+        expect(timeline.target(for: #"{"href":"Text/two.xhtml#s1","locations":{}}"#)?.index == 2, "Inline fragment")
+        expect(timeline.target(for: #"{"href":"","locations":{"totalProgression":0}}"#)?.index == 0, "Explicit Storyteller reset")
+        expect(timeline.target(for: #"{"href":"","locations":{"totalProgression":1}}"#)?.offset == 5, "Explicit Storyteller finish")
+        expect(timeline.target(for: #"{"href":"missing","locations":{"totalProgression":0.4}}"#) == nil, "Do not invent an anchor")
+        let textLocation = #"{"href":"Text/two.xhtml","locations":{"progression":0.8,"totalProgression":0.12}}"#
+        expect(timeline.target(for: textLocation) == .init(index: 3, offset: 2), "Ebook handoff follows the chapter")
+        let narrated = #"{"href":"Text/two.xhtml","locations":{"fragments":["s1","t=43.0"],"totalProgression":0.1,"enveSpokenTime":12.5}}"#
+        expect(timeline.target(for: narrated) == .init(index: 2, offset: 2.5), "Spoken time wins over text percentage")
+        expect(checkpoint.locations.enveNarration == true && checkpoint.locations.enveSpokenTime == 12.5, "TV checkpoints identify narration")
         let replay = TVStorytellerTimeline(clips: [clips[0], clip("one", "repeat", clips[0].audioSrc, 0, 2)])
         expect(replay.groups.count == 2, "Reused audio that jumps backwards gets a fresh queue item")
         expect(TVStorytellerTimeline(clips: []).clipIndex(at: 0) == nil, "An empty book has no passage")
@@ -94,10 +116,16 @@ struct TVReadAlongRegressionTests {
         expect(text.segments.map(\.text) == ["The chapter", "A quiet night — with “stars”.", "The road & the river.", "Context after the narration."], "Aligned text respects element boundaries and retains surrounding prose")
         expect(text.segments.map(\.fragmentId) == [nil, "sentence-1", "sentence-2", nil], "Only SMIL-referenced anchors own a passage")
         expect(text.segments.map(\.id) == [40, 41, 42, 43], "Segment identities are stable and unique across chapters")
+        if text.segments.count == 4 {
+            expect(text.segments[1].paragraph == text.segments[2].paragraph, "Two timed sentences in one paragraph share a highlight group")
+            expect(text.segments[2].paragraph != text.segments[3].paragraph, "Paragraph highlighting stops at the next block")
+        }
         let paragraph = TVStorytellerTextParser(fragments: ["p1"], counterStart: 0)
         expect(paragraph.parse("<html><body><p id='p1'>One <strong id='unrelated'>whole</strong> paragraph.</p><p>Unaligned.</p></body></html>"), "Paragraph-level alignment parses")
         expect(paragraph.segments.first?.text == "One whole paragraph.", "Nested unrelated IDs cannot steal paragraph text")
         expect(paragraph.segments.last?.fragmentId == nil, "An aligned passage cannot consume following unaligned paragraphs")
+        expect(TVStorytellerTimeline.sliceCount(height: 340, viewport: 720) == 1, "Ordinary sentences stay centered")
+        expect(TVStorytellerTimeline.sliceCount(height: 1400, viewport: 720) == 4, "Tall passages advance in readable portions")
         let verse = TVStorytellerTextParser(fragments: ["verse"], counterStart: 0)
         expect(verse.parse("<html><body><div id='verse'><p>Line one,<br/>line two.</p><p>Another stanza.</p></div></body></html>"), "Block-level and verse alignment parses")
         expect(verse.segments.count == 1 && verse.segments.first?.text == "Line one, line two. Another stanza.", "A single aligned fragment highlights all its lines and nested blocks")

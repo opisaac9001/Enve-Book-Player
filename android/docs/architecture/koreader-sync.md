@@ -1,11 +1,10 @@
 # KOReader / KOSync interoperability
 
-Enve talks the KOSync protocol from two places:
+For books from Grimmory, open **Settings → Downloads & sync → Sync cloud → KOReader Sync**. Choose the source, enter the KOReader account for that server, and tap **Verify and save**. With server sync enabled for the profile, this covers both opening the book and saving reading progress. The source uses `KosyncClient` and `BookloreKoreaderSink` at the server’s `/api/koreader` endpoint.
 
-- `engine/data/sync/KOReaderHubClient` + `KOReaderHubService` — the standalone **KOReader Hub**, configured in Settings and backed by `KOReaderHubConfig`. It syncs ebook progress against any KOSync-compatible server.
-- `engine/data/sync/KosyncClient` + `BookloreKoreaderSink` — the KOSync endpoint a Booklore/Grimmory connection exposes under `/api/koreader`.
+**Settings → Downloads & sync → KOReader** connects a standalone KOSync server. Use it for a separate sync service or custom book links. `KOReaderHubService` handles automatic reading updates for both routes. When the server endpoint, account, and document match, a successful source update also satisfies the standalone link.
 
-Neither is a `ProviderAdapter`. KOSync is a progress transport, not a library backend.
+The reader and both sync routes share `ReaderCachedSource` to locate the EPUB for the book’s connection and file ID. A converted KOReader position carries the chapter, full EPUB CFI, and server timestamp so the reader can restore the passage even when the two devices calculate different percentages.
 
 ## Transport rules
 
@@ -13,7 +12,7 @@ Neither is a `ProviderAdapter`. KOSync is a progress transport, not a library ba
 - **`204` and an empty 2xx body mean "no remote progress"**, not an error. They take the same path as `404`.
 - The reference server answers a missing record with `200 {}`; a record whose `progress` is blank and whose `percentage` is `0` is also treated as absent. Both clients apply the same rule.
 - Servers that omit `document` in the response still produce a usable record — the requested hash is filled in.
-- Credentials travel as `x-auth-user` / `x-auth-key` headers. `x-auth-key` is the MD5 of the password; the plaintext password is never stored or sent.
+- Credentials travel as `x-auth-user` / `x-auth-key` headers. `x-auth-key` is the MD5 of the password. The profile’s credential vault stores the source credentials. Failed verification leaves the existing pair in place.
 - Pushes carry only `document`, `progress`, `percentage`, `device` and `device_id`. Enve does not send book metadata — no title, author or file name leaves the device beyond the opaque document ID.
 
 ## Document matching

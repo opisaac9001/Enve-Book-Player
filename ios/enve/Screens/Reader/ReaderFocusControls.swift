@@ -9,7 +9,7 @@ struct ReaderFocusControls: View {
     var body: some View {
         rulerControls
         switch model.state {
-        case .readyEPUB:
+        case .readyEPUB, .readyFoliate:
             dialogueControls
             imageControls
         default: EmptyView()

@@ -386,8 +386,9 @@ final class LinkedBookProgressCoordinator {
         return duration > 0 ? mappedAudioProgress(for: Self.clamp(progression), pair: pair) * duration : nil
     }
 
-    func pairedStableId(for book: Book) async -> String? {
+    func pairedStableId(for book: Book, requiringAlignment: Bool = false) async -> String? {
         guard let pair = await progressPair(for: book) else { return nil }
+        if requiringAlignment, !(await hasVerifiedAlignment(pair)) { return nil }
         return book.mediaType == .audiobook ? pair.ebook.stableId : pair.audiobook.stableId
     }
 
@@ -396,7 +397,7 @@ final class LinkedBookProgressCoordinator {
         finished: Bool,
         observedAt: Date = Date()
     ) async {
-        guard let pair = await progressPair(for: book) else { return }
+        guard let pair = await progressPair(for: book), await hasVerifiedAlignment(pair) else { return }
         let progress: Double = finished ? 1 : 0
 
         _ = await applyEbookProgress(
@@ -430,6 +431,7 @@ final class LinkedBookProgressCoordinator {
             )
             return
         }
+        guard await hasVerifiedAlignment(pair) else { return }
         let progression = audio.isFinished ? 1 : mappedEbookProgress(for: audio.progress, pair: pair)
         let locator = pair.ebook.ebookFormat == EbookFormat.epub.rawValue
             ? SharedReadingLocator.encoded([
@@ -443,9 +445,12 @@ final class LinkedBookProgressCoordinator {
     }
 
     private func applyReadingObservation(progression: Double, locatorJSON: String?, isFinished: Bool, observedAt: Date, pair: Pair, forceRemote: Bool) async {
-        var audioProgress = mappedAudioProgress(for: progression, pair: pair)
+        let audioProgress: Double
         if !isFinished, let prepared = await preparedAudioProgress(pair: pair, locatorJSON: locatorJSON, progression: progression) {
             audioProgress = prepared
+        } else {
+            guard await hasVerifiedAlignment(pair) else { return }
+            audioProgress = mappedAudioProgress(for: progression, pair: pair)
         }
         _ = await applyAudioProgress(audioProgress, to: pair.audiobook, isFinished: isFinished, observedAt: observedAt, forceRemote: forceRemote)
     }
@@ -484,6 +489,19 @@ final class LinkedBookProgressCoordinator {
         }
         lastPropagation[key] = date
         return true
+    }
+
+    private func hasVerifiedAlignment(_ pair: Pair) async -> Bool {
+        if mappings.contains(where: {
+            $0.ebookStableId == pair.ebook.stableId && $0.audiobookStableId == pair.audiobook.stableId
+                && (!$0.exactAnchors.isEmpty || $0.calibratedAnchors?.isEmpty == false)
+        }) { return true }
+        #if os(iOS)
+        let context = await profileSession.passageAlignment.readAlongContext(ebook: pair.ebook, audiobook: pair.audiobook)
+        return context?.set.mappings.isEmpty == false
+        #else
+        return false
+        #endif
     }
 
     private func progressPair(for book: Book) async -> Pair? {

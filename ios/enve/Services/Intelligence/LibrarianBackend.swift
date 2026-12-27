@@ -9,9 +9,40 @@ protocol LibrarianBackend {
     var displayName: String { get }
     var contextBudgetCharacters: Int { get }
     var keepsDataOnDevice: Bool { get }
+    var summaryBudgetCharacters: Int { get }
+    func summarize(instructions: String, prompt: String) async throws -> String
     func availabilityMessage() -> String?
     func answer(instructions: String, prompt: String, history: [LibrarianMessage]) async throws -> String
+    func answerReading(instructions: String, prompt: String) async throws -> String
+    func recap(instructions: String, prompt: String) async throws -> String
 }
+
+extension LibrarianBackend {
+    var summaryBudgetCharacters: Int { contextBudgetCharacters }
+
+    func summarize(instructions: String, prompt: String) async throws -> String {
+        try await recap(instructions: instructions, prompt: prompt)
+    }
+
+    func recap(instructions: String, prompt: String) async throws -> String {
+        try await answer(instructions: instructions, prompt: prompt, history: [])
+    }
+
+    func answerReading(instructions: String, prompt: String) async throws -> String {
+        try await answer(instructions: instructions, prompt: prompt, history: [])
+    }
+}
+
+#if os(iOS)
+@available(iOS 26.0, *)
+@Generable
+nonisolated private struct CitedLibrarianReply: Encodable {
+    @Guide(description: "A concise answer in one or two sentences using only facts stated in the numbered excerpts. Leave empty if not established.")
+    var answer: String
+    @Guide(description: "The distinct numbers of the excerpts that support the answer. Empty if the answer is empty.")
+    var sources: [Int]
+}
+#endif
 
 final class FoundationModelsLibrarianBackend: LibrarianBackend {
     static let shared = FoundationModelsLibrarianBackend()
@@ -21,6 +52,7 @@ final class FoundationModelsLibrarianBackend: LibrarianBackend {
     let displayName = "Apple Intelligence"
 
     let contextBudgetCharacters = 7_000
+    let summaryBudgetCharacters = 11_200
     let keepsDataOnDevice = true
 
     func availabilityMessage() -> String? {
@@ -47,6 +79,24 @@ final class FoundationModelsLibrarianBackend: LibrarianBackend {
     }
 
     func answer(instructions: String, prompt: String, history: [LibrarianMessage]) async throws -> String {
+        try await generate(instructions: instructions, prompt: prompt, history: history, style: .chat)
+    }
+
+    func answerReading(instructions: String, prompt: String) async throws -> String {
+        try await generate(instructions: instructions, prompt: prompt, history: [], style: .cited)
+    }
+
+    func recap(instructions: String, prompt: String) async throws -> String {
+        try await generate(instructions: instructions, prompt: prompt, history: [], style: .recap)
+    }
+
+    func summarize(instructions: String, prompt: String) async throws -> String {
+        try await generate(instructions: instructions, prompt: prompt, history: [], style: .summary)
+    }
+
+    nonisolated private enum Style: Sendable { case chat, cited, recap, summary }
+
+    private func generate(instructions: String, prompt: String, history: [LibrarianMessage], style: Style) async throws -> String {
         #if os(iOS)
         guard #available(iOS 26.0, *) else { throw EnveLibrarianError.backendUnavailable("Apple Intelligence requires iOS 26 or later.") }
         if let message = availabilityMessage() { throw EnveLibrarianError.backendUnavailable(message) }
@@ -56,16 +106,45 @@ final class FoundationModelsLibrarianBackend: LibrarianBackend {
             .joined(separator: "\n\n")
         do {
             let content = try await Task.withTimeout(seconds: 45) {
-                let session = LanguageModelSession(instructions: instructions)
-                let response = try await session.respond(to: fullPrompt)
+                let model = style == .summary ? SystemLanguageModel(guardrails: .permissiveContentTransformations) : .default
+                let session = LanguageModelSession(model: model, instructions: instructions)
+                #if compiler(>=6.4)
+                let greedy = GenerationOptions(samplingMode: .greedy)
+                #else
+                let greedy = GenerationOptions(sampling: .greedy)
+                #endif
+                if style == .cited {
+                    let reply = try await session.respond(
+                        to: fullPrompt,
+                        generating: CitedLibrarianReply.self,
+                        options: greedy
+                    )
+                    return String(decoding: try JSONEncoder().encode(reply.content), as: UTF8.self)
+                }
+                let options = style == .chat ? GenerationOptions() : greedy
+                let response = try await session.respond(to: fullPrompt, options: options)
                 return response.content
             }
             return content.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch let error as URLError where error.code == .timedOut {
             throw EnveLibrarianError.responseTimedOut
-        } catch let error as LanguageModelSession.GenerationError {
-            if case .exceededContextWindowSize = error { throw EnveLibrarianError.contextTooLarge }
-            throw error
+        } catch {
+            #if compiler(>=6.4)
+            if #available(iOS 27.0, *), let failure = error as? LanguageModelError {
+                switch failure {
+                case .contextSizeExceeded: throw EnveLibrarianError.contextTooLarge
+                case .guardrailViolation, .refusal: throw EnveLibrarianError.generationDeclined
+                case .timeout: throw EnveLibrarianError.responseTimedOut
+                default: throw failure
+                }
+            }
+            #endif
+            guard let failure = error as? LanguageModelSession.GenerationError else { throw error }
+            switch failure {
+            case .exceededContextWindowSize: throw EnveLibrarianError.contextTooLarge
+            case .guardrailViolation, .refusal: throw EnveLibrarianError.generationDeclined
+            default: throw failure
+            }
         }
         #else
         throw EnveLibrarianError.backendUnavailable("Enve Librarian requires iOS.")

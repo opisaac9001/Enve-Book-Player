@@ -125,8 +125,7 @@ final class ReadAloudPlaybackCoordinator {
         overlayClips = clips
         overlayTimeline = timeline
         overlayChapterDurations = chapterDurations
-        lastOverlayDecorationAppliedAt = 0
-        lastOverlayDecorationKey = nil
+        resetOverlayDecoration()
         var seenHrefs = Set<String>()
         orderedOverlayChapterHrefs = clips.compactMap { clip in
             seenHrefs.insert(clip.textHref).inserted ? clip.textHref : nil
@@ -221,6 +220,11 @@ final class ReadAloudPlaybackCoordinator {
         return true
     }
 
+    func resetOverlayDecoration() {
+        lastOverlayDecorationAppliedAt = 0
+        lastOverlayDecorationKey = nil
+    }
+
     func shouldApplyOverlayDecoration(key: String, now: TimeInterval = CFAbsoluteTimeGetCurrent()) -> Bool {
         if key == lastOverlayDecorationKey { return false }
         if now - lastOverlayDecorationAppliedAt < 0.5 { return false }
@@ -289,8 +293,7 @@ final class ReadAloudPlaybackCoordinator {
         overlayClipIndicesMap = [:]
         overlayClipIndicesByParentGroup = [:]
         lastPageFollowCheckAt = 0
-        lastOverlayDecorationAppliedAt = 0
-        lastOverlayDecorationKey = nil
+        resetOverlayDecoration()
         isReadAloudMode = false
         lastSyncedFragmentId = nil
         lastSyncedClipIndex = -1

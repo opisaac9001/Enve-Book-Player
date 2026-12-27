@@ -1,15 +1,8 @@
-# Public Release Model
+# iOS releases
 
-This repository contains public source snapshots of Enve Book Player. Active development takes place in a separate private repository.
+Open changes against `develop` and use the [release guide](../docs/publishing/public-source-release.md) to promote a tested build. Version tags identify the source for individual releases.
 
-Each public update is prepared from a reviewed development revision and published as a clean snapshot. The public repository does not mirror private development history, temporary branches, credentials, signing material, or internal release notes. Snapshots may include features ahead of their app-store release; the changelog records known verification limits.
-
-## What to expect
-
-- `main` represents the latest public source snapshot.
-- Version tags identify the source corresponding to public app releases.
-- Release notes describe user-visible changes and known limitations.
-- Urgent public fixes may land between app releases when needed.
-- Pull requests are reviewed against the current public source and may be integrated into a later stable release.
-
-Published snapshots are expected to include the files required to build the public version, subject to developer-owned signing, bundle identifiers, entitlements, and optional OAuth configuration.
+- Build and run the [AllTests plan](DEVELOPMENT.md) on an Apple-silicon simulator. Exercise upgrades with existing profiles, library data, downloads and reading positions.
+- Use the shared `enve` scheme in `ios/enve.xcodeproj`. Verify recursive submodules before resolving packages.
+- Check the App Store version and build number, signing, app groups, CloudKit, companion targets, privacy declarations and embedded framework metadata before uploading.
+- Record the source commit and distribution build together. Verify a TestFlight update before releasing to the App Store.

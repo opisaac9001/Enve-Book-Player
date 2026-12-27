@@ -15,16 +15,17 @@ if [[ "$release_mode" == "production" ]]; then
         echo "Production evidence requires a clean source checkout." >&2
         exit 1
     }
-    [[ -n "${ENVE_PUBLIC_SOURCE_REVISION:-}" ]] || {
+    [[ "${ENVE_PUBLIC_SOURCE_REVISION:-}" == "$(git rev-parse HEAD)" ]] || {
         echo "Set ENVE_PUBLIC_SOURCE_REVISION to the matching public source commit." >&2
         exit 1
     }
 fi
 
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
-private_revision=$(git rev-parse HEAD)
-public_revision=${ENVE_PUBLIC_SOURCE_REVISION:-not-recorded-local-preparation}
-evidence_root="app/build/reports/release-evidence/build-46-${timestamp}"
+public_revision=$(git rev-parse HEAD)
+phone_build=$(sed -n 's/^enve\.phoneReleaseNumber=//p' gradle.properties)
+[[ "$phone_build" =~ ^[0-9]+$ ]] || exit 1
+evidence_root="app/build/reports/release-evidence/build-${phone_build}-${timestamp}"
 artifacts_dir="$evidence_root/artifacts"
 legal_dir="$evidence_root/legal"
 source_dir="$evidence_root/corresponding-source"
@@ -42,8 +43,8 @@ mkdir -p "$artifacts_dir" "$legal_dir" "$source_dir" "$reports_dir"
     :wear:assembleDebug \
     :app:assembleRelease \
     :wear:assembleRelease \
-    :app:bundleRelease \
     :wear:bundleRelease
+./gradlew --no-daemon :app:bundleRelease
 
 app_bundle=${ENVE_APP_BUNDLE:-app/build/outputs/bundle/release/app-release.aab}
 wear_bundle=${ENVE_WEAR_BUNDLE:-wear/build/outputs/bundle/release/wear-release.aab}
@@ -77,7 +78,7 @@ curl --fail --location --silent --show-error \
 curl --fail --location --silent --show-error \
     "https://github.com/AgNO3/jcifs-ng/archive/refs/tags/jcifs-ng-2.1.10.tar.gz" \
     --output "$source_dir/jcifs-ng-2.1.10.tar.gz"
-tar -czf "$source_dir/enve-vendored-libmobi-build-46.tar.gz" engine/src/main/cpp/libmobi
+tar -czf "$source_dir/enve-vendored-libmobi-build-${phone_build}.tar.gz" engine/src/main/cpp/libmobi
 
 verify_digest() {
     local expected=$1
@@ -104,14 +105,14 @@ done
 temporary_dir=$(mktemp -d)
 trap 'rm -rf "$temporary_dir"' EXIT
 unzip -q "$artifacts_dir/app-release.aab" -d "$temporary_dir/app-bundle"
-find "$temporary_dir/app-bundle" -type f -print | sort > "$reports_dir/app-release-files.txt"
+(cd "$temporary_dir/app-bundle" && find . -type f -print | sort) > "$reports_dir/app-release-files.txt"
 : > "$reports_dir/sensitive-or-build-path-scan.txt"
 while IFS= read -r -d '' packaged_file; do
     matches=$(LC_ALL=C grep -a -o -E \
         'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9]+|xox[baprs]-[A-Za-z0-9-]+|sk_live_[A-Za-z0-9]+|/Users/[^/]+/(Desktop|Documents|Downloads|Library|Projects|Source|Workspace|workspace)/|/Volumes/[^/]+/[^[:space:]]*(Enve|enve|Workspace|workspace)' \
         "$packaged_file" | sort -u || true)
     if [[ -n "$matches" ]]; then
-        printf '%s\n%s\n' "$packaged_file" "$matches" >> "$reports_dir/sensitive-or-build-path-scan.txt"
+        printf '%s\n' "${packaged_file#"$temporary_dir/app-bundle/"}" >> "$reports_dir/sensitive-or-build-path-scan.txt"
     fi
 done < <(find "$temporary_dir/app-bundle" -type f -print0)
 
@@ -149,9 +150,8 @@ fi
 {
     echo "release_mode=$release_mode"
     echo "version=1.2"
-    echo "build=46"
+    echo "build=$phone_build"
     echo "generated_utc=$timestamp"
-    echo "private_revision=$private_revision"
     echo "public_source_revision=$public_revision"
     echo "android_auto_required_in_public_source=true"
 } > "$evidence_root/RELEASE.txt"

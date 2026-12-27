@@ -144,10 +144,7 @@ extension BookloreProvider {
         return BookloreProgressClient.ebookProgress(
             for: book,
             from: detail,
-            usesEpubProgress: resource.flatMap(\.format).map {
-                ![EbookFormat.pdf.rawValue, EbookFormat.cbz.rawValue, EbookFormat.cbr.rawValue,
-                  EbookFormat.imagefolder.rawValue].contains($0)
-            } ?? false
+            format: resource?.format ?? book.ebookFormat
         )
     }
 

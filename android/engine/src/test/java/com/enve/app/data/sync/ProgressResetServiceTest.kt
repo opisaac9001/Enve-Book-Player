@@ -2,16 +2,24 @@ package com.enve.app.data.sync
 
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.CachedBook
+import com.enve.core.data.local.DEFAULT_ADULT_PROFILE_ID
 import com.enve.core.data.local.PendingProgressPush
 import com.enve.core.data.local.PendingProgressPushDao
+import com.enve.core.data.local.ProfileStorageLocations
 import com.enve.core.data.local.toCachedBook
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.sync.AudiobookCheckpointOrder
+import com.enve.core.data.sync.AudiobookProgressBaseline
+import com.enve.core.data.sync.AudiobookProgressBaselineStore
+import com.enve.core.data.sync.AudiobookProgressConflict
+import com.enve.core.data.sync.AudiobookProgressKey
+import com.enve.core.data.sync.AudiobookProgressPoint
 import com.enve.core.data.sync.AudiobookProgressWriteCoordinator
 import java.io.IOException
 import java.lang.reflect.Proxy
+import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,11 +80,32 @@ class ProgressResetServiceTest {
         }
     } as PendingProgressPushDao
 
+    private val baselines = AudiobookProgressBaselineStore(
+        ProfileStorageLocations.forProfile(DEFAULT_ADULT_PROFILE_ID, createTempDirectory().toFile(), createTempDirectory().toFile(),
+            createTempDirectory().toFile()),
+    )
+
     private val service = ProgressResetService(
         dao,
         pending,
         AudiobookProgressPushService(dao, pending, RemoteRewindTracker(), AudiobookProgressWriteCoordinator(), AudiobookCheckpointOrder()),
+        baselines,
     )
+
+    @Test
+    fun explicitResetClearsAnUnresolvedConflictAndBecomesTheConfirmedBase() = runBlocking {
+        val key = AudiobookProgressKey.of(audiobook)
+        val conflict = AudiobookProgressConflict(AudiobookProgressPoint(900.0, .25f), AudiobookProgressPoint(1800.0, .5f),
+            2000L, "Audiobookshelf", 3000L)
+        baselines.recordConflict(key, conflict)
+
+        service.reset(audiobook, syncEnabled = true) { throw IOException("Offline") }
+        assertNull(baselines.conflict(key))
+        assertTrue(baselines.get(key)!!.preferLocal)
+
+        service.reset(audiobook, syncEnabled = true) { Result.success(Unit) }
+        assertEquals(AudiobookProgressBaseline(base = AudiobookProgressPoint.START), baselines.get(key))
+    }
 
     @Test
     fun offlineEbookResetStillClearsLocalProgressAndQueuesServerReset() = runBlocking {

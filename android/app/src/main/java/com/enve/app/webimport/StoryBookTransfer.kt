@@ -39,7 +39,9 @@ internal class StoryBookTransfer(
     private val workDir = File(locations.cacheDirectory, "story-transfer")
     private val backups = File(locations.filesDirectory, "story-transfer-backups")
 
-    private class LocalChapter(val href: String, val id: String, val title: String, val text: String, val url: String?, val local: Boolean)
+    private class LocalChapter(val href: String, val id: String, val title: String, val content: StoryBookText.Content, val url: String?, val local: Boolean) {
+        val text get() = content.text
+    }
 
     private class LocalStory(
         val book: Book,
@@ -72,7 +74,7 @@ internal class StoryBookTransfer(
                 id = local.portableId,
                 title = local.book.title,
                 author = local.book.author.orEmpty(),
-                chapters = local.chapters.map { StorySection(it.id, it.title, it.text, it.url, it.local) },
+                chapters = local.chapters.map { StorySection(it.id, it.title, it.text, it.url, it.local, it.content.annotations) },
                 follow = local.follow?.let { follow ->
                     val ids = local.chapters.associate { it.href to it.id }
                     StorySubscription(
@@ -107,9 +109,13 @@ internal class StoryBookTransfer(
             else checkNotNull(read(book, file, follows.get(book.id), known)) { "The saved story changed. Reopen the library and try again." }
         }
         val kind = story.follow?.let { checkNotNull(StoryBookIds.kind(it.kind)) }
-        val sections = story.chapters.map { it.copy(text = StoryBookText.roundTrip(it.text)) }
+        val sections = story.chapters.map { section ->
+            val content = StoryBookText.normalized(section.text, section.annotations.orEmpty())
+            section.copy(text = content.text, annotations = content.annotations)
+        }
         val digest = StoryBookText.digest(sections.map { Triple(it.id, it.title, it.text) })
-        val unchanged = existing != null && existing.digest == digest && (kind == null || existing.followable)
+        val unchanged = existing != null && existing.digest == digest && (kind == null || existing.followable) &&
+            sections.indices.all { sections[it].annotations == existing.chapters[it].content.annotations }
         val hrefs = if (unchanged) existing.chapters.map { it.href } else sections.indices.map(WebStoryPackage::chapterHref)
         val paths = hrefs.zip(sections).associate { (href, section) -> "OEBPS/$href" to section.id }
         val previousFollow = existing?.let { follows.get(it.book.id) }
@@ -119,7 +125,7 @@ internal class StoryBookTransfer(
             val bookId = if (existing != null) {
                 check(!OpenEbookGuard.isOpen(locations, existing.book.id)) { "Close ${existing.book.title} before it is updated." }
                 if (!unchanged) {
-                    val staged = epub(story, sections, kind, existing.packageId, existing.language)
+                    val staged = epub(story, sections, kind, existing.packageId, existing.language, existing.file)
                     try {
                         backup = backup(existing.book.id, existing.file)
                         importer.replaceEbook(existing.book.id, staged)
@@ -204,17 +210,18 @@ internal class StoryBookTransfer(
         kind: WebStoryFollowKind?,
         packageId: String,
         language: String,
+        illustrationSource: File? = null,
     ): File = withContext(Dispatchers.IO) {
         check(workDir.isDirectory || workDir.mkdirs())
         val file = File(workDir, "${UUID.randomUUID()}.epub")
         try {
-            WebStoryEpubWriter(file, MAX_BOOK_BYTES, packageId).use { writer ->
+            WebStoryEpubWriter(file, MAX_BOOK_BYTES, packageId, illustrationSource).use { writer ->
                 coverBytes(story.cover)?.let { (format, bytes) -> writer.addCover(format, bytes.inputStream(), bytes.size.toLong()) }
                 val source = story.follow?.url?.toHttpUrl()
                 sections.forEach { section ->
                     writer.addChapter(
                         title = section.title.trim(),
-                        bodyXhtml = StoryBookText.xhtml(section.text),
+                        bodyXhtml = section.annotations?.let { StoryVisuals.xhtml(section.text, it) } ?: StoryBookText.xhtml(section.text),
                         language = language,
                         source = section.url?.toHttpUrlOrNull() ?: source,
                         sourceId = section.id.takeIf { kind != null },
@@ -261,7 +268,7 @@ internal class StoryBookTransfer(
                     href = chapter.href,
                     id = saved?.chapters?.get(chapter.href)?.takeIf { StoryBookIds.validSection(it, followed = true) } ?: chapter.id,
                     title = chapter.title,
-                    text = StoryBookText.plain(pkg.chapterText(chapter)),
+                    content = StoryBookText.content(pkg.chapterText(chapter)),
                     url = chapter.url,
                     local = chapter.local,
                 )
@@ -290,7 +297,7 @@ internal class StoryBookTransfer(
                     if (entry.size > WebStoryPackage.MAX_CHAPTER_BYTES) return null
                     val document = zip.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
                     val title = Jsoup.parse(document).selectFirst("h1")?.text().orEmpty().ifEmpty { "Chapter ${index + 1}" }
-                    LocalChapter(href, ids[index], title, StoryBookText.plain(document), url = null, local = false)
+                    LocalChapter(href, ids[index], title, StoryBookText.content(document), url = null, local = false)
                 }
                 LocalStory(
                     book = book,
@@ -359,6 +366,12 @@ internal class StoryBookTransfer(
             story.chapters.forEach { section ->
                 val address = section.url?.let { requireNotNull(WebStoryFollowStore.webAddress(it)?.toHttpUrl()) { "A chapter address is invalid." } }
                 require(address == null || kind == WebStoryFollowKind.FEED || WebStoryUrls.sameOrigin(address, origin)) { "A chapter address is invalid." }
+                if (kind == WebStoryFollowKind.AO3 && !section.id.startsWith(WebStoryPackage.LOCAL_PREFIX)) {
+                    val route = address?.let { AO3Source.route(it) }
+                    require(route != null && "ao3:${route.workId}" == story.id &&
+                        (route.chapterId ?: "0") == section.id
+                    ) { "The chapter doesn't belong to this AO3 work." }
+                }
             }
         }
         story.chapters.forEach { section ->

@@ -224,6 +224,7 @@ final class PlaybackManager {
     }
     private var currentProvider: (any PlaybackSessionProvider)?
     private var showedDownloadedProgressConflict = false
+    private var presentedAudioBaseline: DownloadedProgressBaseline?
     private var playbackEndObserver: NSObjectProtocol?
     private var playbackFailureObserver: NSObjectProtocol?
     private var playbackStalledObserver: NSObjectProtocol?
@@ -470,7 +471,7 @@ final class PlaybackManager {
         NotificationCenter.default.post(name: .continueListeningNeedsRefresh, object: nil)
     }
 
-    init(profileSession: ProfileSession, startupTimeout: TimeInterval = 20, progressTimeout: TimeInterval = 5) {
+    init(profileSession: ProfileSession, startupTimeout: TimeInterval = 20, progressTimeout: TimeInterval = 1.5) {
         self.profileSession = profileSession
         self.startupTimeout = startupTimeout
         self.progressTimeout = progressTimeout
@@ -696,10 +697,9 @@ final class PlaybackManager {
         let generation = audioSessionGeneration
         let voiceMode = profileSession.preferences.loadPreferences().basicVoiceMode.audioSessionMode
         let policy: AVAudioSession.RouteSharingPolicy = voiceMode == .voicePrompt ? .default : .longFormAudio
-        let options: AVAudioSession.CategoryOptions = policy == .default ? [.allowAirPlay, .allowBluetoothA2DP] : []
         AudioSessionQueue.perform {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: voiceMode, policy: policy, options: options)
+            try session.setCategory(.playback, mode: voiceMode, policy: policy, options: [])
             if activate { try session.setActive(true) }
         } completion: { [weak self] failure in
             guard let self, self.audioSessionGeneration == generation, !self.isRetired else { return }
@@ -1287,6 +1287,13 @@ final class PlaybackManager {
             return
         }
 
+        #if os(tvOS)
+        if localTime == 0, book.currentTime > 0, book.lastUpdate > localUpdate {
+            localTime = book.currentTime
+            localUpdate = book.lastUpdate
+        }
+        #endif
+
         if book.source == .booklore, book.mediaType == .audiobook {
             currentBook = book
             currentProvider = provider
@@ -1515,6 +1522,7 @@ final class PlaybackManager {
 
         let tolerance = AppConstants.Playback.syncConflictThreshold
         if book.source == .storyteller, let serverStamp = result.updatedAt {
+            if let localUpdate, localUpdate >= serverStamp { return initialResumeTime }
             let anchor = profileSession.bookProgress.loadServerStamp(for: book)
             let serverChanged = anchor == nil || serverStamp > anchor!.addingTimeInterval(0.5)
             if serverChanged || initialResumeTime <= tolerance {
@@ -2576,6 +2584,7 @@ final class PlaybackManager {
         abandonTrackSwitch()
         if showedDownloadedProgressConflict {
             syncConflict = nil
+            presentedAudioBaseline = nil
             showedDownloadedProgressConflict = false
         }
         let wasOverlayPlayback = isOverlayPlaybackActive
@@ -2830,6 +2839,7 @@ final class PlaybackManager {
         guard let book = currentBook, book.stableId == stableId, !showedDownloadedProgressConflict,
             profileSession.pendingSync.entries[stableId]?.downloadedBaseline != nil
         else { return }
+        presentedAudioBaseline = profileSession.pendingSync.conflictingAudio[stableId]
         showedDownloadedProgressConflict = true
         syncConflict = (local: currentTime, server: serverPosition, bookId: book.id)
     }
@@ -2844,7 +2854,18 @@ final class PlaybackManager {
         let isDownloadedConflict = showedDownloadedProgressConflict
         let targetTime = useServer ? conflict.server : (isDownloadedConflict ? currentTime : conflict.local)
         if isDownloadedConflict {
-            profileSession.pendingSync.resolveDownloadedProgress(stableId: book.stableId)
+            let pending = profileSession.pendingSync
+            let server = presentedAudioBaseline
+            presentedAudioBaseline = nil
+            pending.resolveDownloadedProgress(stableId: book.stableId)
+            if let server {
+                pending.confirmedAudio[book.stableId] = server
+                profileSession.sync.enqueuePendingSync(
+                    book: book, position: targetTime, duration: book.duration ?? 0,
+                    serverItemId: book.partKey ?? book.id, isFinished: useServer ? server.isFinished : book.isFinished,
+                    downloadedBaseline: server
+                )
+            }
             showedDownloadedProgressConflict = false
         }
         syncConflict = nil

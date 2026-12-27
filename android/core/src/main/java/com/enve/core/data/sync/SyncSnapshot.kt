@@ -14,9 +14,13 @@ data class SyncSnapshot(
     val isReset: Boolean = false,
 )
 
-class SupersededAudioProgress(
+open class SupersededAudioProgress(
     val progress: SyncSnapshot,
 ) : IllegalStateException("The server has a newer listening position")
+
+class AdoptedRemoteAudioProgress(progress: SyncSnapshot) : SupersededAudioProgress(progress)
+
+class UnresolvedAudioProgressConflict : IllegalStateException("Choose which listening position to keep")
 
 class SupersededReadingProgress(
     val providerFileId: String,

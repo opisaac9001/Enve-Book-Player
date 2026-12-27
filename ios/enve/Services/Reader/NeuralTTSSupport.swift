@@ -99,11 +99,13 @@ struct SpokenTextSlice {
 
 @MainActor
 final class EbookTTSStartAnchor {
+    let cueReader = SpeechCueReader()
     var pronunciations: ReaderPronunciations?
     private var fragment: String?
     private var remainingSearches = 0
 
     func prepare(fragment: String?) {
+        cueReader.previous = nil
         self.fragment =
             fragment?
             .split(whereSeparator: { $0.isWhitespace })
@@ -184,7 +186,9 @@ final class AnchoredAVTTSEngine: NSObject, @preconcurrency TTSEngine, AVSpeechSy
         guard let slice = anchor.slice(for: utterance.text) else {
             return .success(())
         }
-        return await speak(utterance, slice: slice, onSpeakRange: onSpeakRange)
+        return await anchor.cueReader.play(utterance.text, slice: slice, onSpeakRange: onSpeakRange) { part, report in
+            await self.speak(utterance, slice: part, onSpeakRange: report)
+        }
     }
 
     func speak(

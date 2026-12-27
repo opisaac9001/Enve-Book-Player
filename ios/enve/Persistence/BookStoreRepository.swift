@@ -255,6 +255,7 @@ protocol BookQuerying: Sendable {
     func rediscoverCandidates(after cursor: String?, limit: Int) async -> [RediscoverPolicy.Candidate]
     func downloadedAudiobooks(storageKeys: Set<String>) async -> [Book]
     func booksForDownloadImport(stableIds: Set<String>) async throws -> [Book]
+    func visibleLinkedEditions(for books: [Book]) async -> LinkedEditions
     func readerArtifactBookStableIds() async -> Set<String>
     func finishedBookSummaries() async -> [FinishedBookSummary]
     func bookStatisticsSlices() async -> [BookStatisticsSlice]
@@ -359,6 +360,13 @@ protocol BookQuerying: Sendable {
 
 // In-memory defaults for fakes; SwiftDataBookStore filters, orders and pages in the store.
 extension BookQuerying {
+    func visibleLinkedEditions(for books: [Book]) async -> LinkedEditions {
+        let catalog = await allBooks()
+        let links = catalog.map { ($0.stableId, $0.linkedAudiobookStableId, $0.readAloudSourceStableId) }
+        let ids = TitleGrouping.linkedIDs(for: books, links: links)
+        return LinkedEditions(books: catalog.filter { ids.contains($0.stableId) })
+    }
+
     func booksForDownloadImport(stableIds: Set<String>) async throws -> [Book] {
         try Task.checkCancellation()
         guard !stableIds.isEmpty else { return [] }

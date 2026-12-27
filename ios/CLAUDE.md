@@ -22,7 +22,7 @@ Then read the documentation relevant to the task:
 3. `DEVELOPMENT.md` for setup, signing, build, and runtime verification.
 4. `CONTRIBUTING.md` and `SECURITY.md` for public contribution and security rules.
 5. The focused documentation under `docs/` for the feature or provider being changed.
-6. `docs/distribution/public-source-release.md` before preparing or publishing a public source snapshot.
+6. `docs/distribution/public-source-release.md` before preparing or publishing a release.
 
 Do not inspect a file marked `// AGENT-LOCKED` beyond its first line until every step in `AGENTS.md` has been followed. The authorization applies only to the files and task approved by the user in that agent turn.
 

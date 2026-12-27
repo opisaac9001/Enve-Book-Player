@@ -80,8 +80,8 @@ Primarily on `ClassicReaderModel` (`Reader/Engine/ClassicReaderModel.swift`):
 - On an open Duo held sideways, a paged PDF defaults to facing pages around the measured vertical fold. PDFKit uses the full display width, including the status column. Accessibility text sizes default to one page. A manual two-page choice applies to the book across poses and text sizes.
 
 **Locator / position model**
-- Canonical position = Readium **Locator JSON** persisted on `Book.epubLocator` + fraction on `Book.ebookProgress`. PDF locator `{"page":N}`, comic locator `cbz-page:N` (`ReaderLocatorProgress.swift` — snapshot/restore/parse helpers; mid-page text-anchor enrichment lives on `ReaderProgressController`)
-- `navigator(_:locationDidChange:)` drives progress, stats ticks, section title, read-aloud resync, companion broadcast, chapter-boundary server flush
+- EPUB positions use locator JSON in `Book.epubLocator` and a fraction in `Book.ebookProgress`. Foliate includes the CFI from the rendered text range. Its fraction describes the end of the spread, so the page display also uses the start of the visible range. PDF uses `{"page":N}` and comics use `cbz-page:N`.
+- Both engines report relocations to `ClassicReaderModel` for progress, reading stats, chapter titles and companion updates.
 - Sync fan-out on save: SwiftData `bookStore.updateEbookProgress`, `SyncCoordinator.shared.pushProgress`, `KOReaderSyncService.shared.pushIfLinked` (converts the locator to a KOReader xpointer through `KOReaderXPointerConverter`, falling back to the locator JSON, then the percentage), `StorytellerProvider.updateEbookProgress`, linked-audiobook time mirror
 
 `Reader/Engine/ReaderProgressController.swift` owns everything position-persistence in this stack:
@@ -101,15 +101,16 @@ It reaches the navigator, publication, engine adapter, bridge session, and reade
 - Rendered as Readium **Decorations** (`navigator.apply(decorations:in:)`) with custom `HTMLDecorationTemplate`s for strikethrough/squiggly/note-indicator (ClassicReaderModel.swift:312)
 - Persistence: `Services/Reader/ReaderArtifactsStore.swift` (`ReaderArtifactsStore.shared` — `save/loadBookmarks(bookId:)`, `save/loadAnnotations(bookId:)`, `save/loadCachedChapters(bookId:)`; this is the "BookmarksStore") fronted per-book by `ReaderArtifactsAdapter` (also mirrors into SwiftData `AppState.shared.bookStore` and schedules Obsidian export). Models: `Models/Reader/Bookmark.swift` (`position: TimeInterval` = progression 0–1 for ebooks, `locator: String?` = Locator JSON), `Models/Reader/ReaderAnnotation.swift`. Remote sync: Booklore notebook merge in-model (`syncNotebookEntriesIfNeeded`) + `Services/Reader/AnnotationSyncService.swift`.
 
-**Search**: `func search(query: String)` → `ReaderSearchModel` → `Services/Reader/EbookSearchService.swift`, which uses Readium's search service and returns locator-backed results.
+**Search** uses `EbookSearchService` for both engines. Readium orders matches by spine position and progression. Foliate compares the start CFIs of each match and the current passage for “Your place” and “Hide unread”.
 
 **Highlight export**: `ReaderExportSheet` shares Markdown, plain text, JSON, CSV, or a paginated PDF through `AnnotationExporter` and `AnnotationExportFile`. Files retain chapter names and notes; temporary files live through the share sheet and are removed on release. PDF uses CoreText pagination with selectable text. Readwise is a separate explicit Send action for the current book's non-placeholder highlights. `ProfileSession.readwise` owns the connection and export task, so profile retirement cancels work. Confirmed highlight IDs and payload hashes are persisted per profile to resume partial sends and update edited text or notes. Export does not synchronize book metadata changes, pull highlights, or delete remote highlights.
 
 ---
 
-## 3. Theming — Readium preferences API + JS injection (both)
+## 3. Theming and reading preferences
 
 - Settings struct: `ClassicReaderAppearance` (`Reader/Engine/ClassicReaderAppearance.swift`), persisted under `enve.ebookReaderAppearance.v2`. `ReaderAppearance.swift` remains for migration.
+- Foliate receives the shared theme, typography, reading focus and narration settings through `FoliateReaderPreferences`. Keep its keys in sync with `validatePreferences` in `BuildSupport/FoliateRuntime/adapter.js`. Preserve DOM child order when applying styles so saved CFIs stay valid.
 - Applied via **Readium preferences**: `appearance.readiumPreferences` / `readiumPreferencesForFixedLayout` build `EPUBPreferences`; live changes go through `nav.submitPreferences(...)` (debounced 100 ms Combine pipeline on `$appearance`). Theme maps to Readium `.light/.sepia/.dark` + explicit `backgroundColor/textColor` for paper/eink.
 - **JS/CSS injection on top** (per chapter, re-run on `locationDidChange`): custom-font `@font-face` base64 injection (`injectCustomFontCSS`), bionic reading (`ReaderBionicScript.makeScript`), safe-area CSS fix. Fonts: `Services/Reader/ReaderFontLibrary.swift` — Google Fonts download/import, `readiumDeclarations: [AnyHTMLFontFamilyDeclaration]` fed into `EPUBNavigatorViewController.Configuration(fontFamilyDeclarations:)`.
 - **Font browser:** Appearance → Browse fonts opens `ReaderFontBrowser`, with search and serif/sans-serif/monospace filters. `ReaderFontCatalog` stores family names only. Selecting an undownloaded family explicitly downloads it; installed files supply the previews and remain available offline. Downloads validate font data, expose cancellation/retry, and retain a separate license copy when available. TTF/OTF import is in the same browser.
@@ -174,18 +175,35 @@ Steps 4 and 5 are both reached through `UnifiedDownloadService.prepareReaderAsse
 
 A Grimmory streamed EPUB is attempted after step 3 misses and before the step 5 download, and it *opens* there: the `openStreamed` callback runs inside that branch so a failed streamed open still falls through to the download path. `resolveAsset` returns `.streamed`, `.file(URL)`, `.downloadFailed`, `.notFound`, or `.cancelled`; the model owns the error alert and `State` for each. `Services/Reader/ReaderOpenCoordinator.swift` is the separate *pre-presentation* download coordinator and is not part of the in-reader session.
 
-Formats (`enum EbookFormat`, `Models/LocalLibrary.swift:396`): `epub`, `pdf`, `cbz`, `cbr`, `mobi`, `azw3`, `azw`, `imagefolder`.
-- **MOBI/AZW/AZW3** → `Services/Import/MobiConverter.swift` + `KF8Reader.swift` (native Swift PalmDB/KF8 parser) `convertMobiToEpub` → opened by Readium; DRM detected (`MobiConversionError.encrypted`); fallback `extractHTMLForWebKit` → `readyHTML` WKWebView.
+`Models/Library/LocalLibrary.swift` defines the supported formats in `EbookFormat`. `epub`, `pdf`, `cbz`, `cbr`, `mobi`, `azw3`, `azw`, `fb2`, `imagefolder`.
+- **AZW3 and FB2** open directly in Foliate.
+- **MOBI/AZW** → `Services/Import/MobiConverter.swift` + `KF8Reader.swift` (native Swift PalmDB/KF8 parser) `convertMobiToEpub` → opened by Readium; DRM detected (`MobiConversionError.encrypted`); fallback `extractHTMLForWebKit` → `readyHTML` WKWebView.
 - **CBZ/CBR/imagefolder** → `Services/ComicArchiveService.swift` (ZIPFoundation + `LocalPackages/UnrarKit`; reads ComicInfo.xml manga direction) → `[URL]` pages → `ComicReaderBridge` (paged UIPageViewController with RTL/spread/zoom, or vertical scroll mode), opened and owned by `ReaderPagedContentController`. Comics never go through Readium.
 - **Comic direction** → a per-book choice (`ComicReadingDirectionStore`, cleared by Auto) wins, then the provider's series direction (`ComicReadingDirectionProvider`, Komga), then ComicInfo.xml, then the global default; a global Scroll default is not overridden by paged metadata. Landscape spreads keep the cover alone, pair pages in order, and restart pairing after each wide page; progress uses the last visible page.
 - **PDF** → PDFKit directly (`PDFReaderController`, also owned by `ReaderPagedContentController`). Page flow (`pdfScrollEnabled`) stays a global appearance setting; the two-page view and its "Show cover separately" option are per-book, per-profile choices in `PDFReadingPreferencesStore` (`Services/Reader/`), keyed by `Book.stableId` and applied natively through `PDFView.displayMode` (`.twoUp` / `.twoUpContinuous`) and `displaysAsBook`. `ReaderPagedPagePolicy.pdfSpread` mirrors that pairing (`[1,2],[3,4]…`, or `[1],[2,3],[4,5]…` with the cover alone) so a paged turn advances a whole spread, the visible page range reports the spread, and navigation progress follows the last visible page, while a layout toggle preserves existing progress. `PDFReaderController.configure` rebuilds the `PDFView` only when the flow or layout actually changes and keeps the requested page as the selection when PDFKit reports its spread partner.
-- **EPUB** → Readium (`openPublication(at:)`), with `copyToCanonicalLocation` retry for local imports.
+- **EPUB** opens as a Readium publication for indexing. `ReaderEnginePolicy` selects Foliate or Readium for display.
 
 ---
+
+## Offline companions
+
+In Settings → Downloads & storage → Storage, enable **Keep next items offline** to reveal **Include ebooks**. It starts off. While playing a downloaded audiobook in a series, Enve can save the linked ebook for each upcoming title, including titles whose audio is already downloaded. An ebook does not use an extra series slot. Numbered series follow the same volume order as autoplay and stay within the current library and provider. Enve checks again when an allowed network returns and leaves paused and cancelled downloads alone.
+
+## Story Guide and Where was I?
+
+Open **Story Guide** from a name selection, book details or the Librarian. Choose **Where was I?** in the player or on the featured book after three days away. The guide quotes the last completed chapter and up to six recent sentences. It uses text on the device. For audio, use a timed edition or a transcript. If neither is available, the player offers a 30-second rewind.
+
+**Catch me up** uses the most recent passages or completed transcript segments before your position. When asking about a book, **Who was involved?** looks for named participants, **Important details** looks for decisions and consequences, and **Open threads** looks for questions the text raises. A question may already have been answered elsewhere. In the reader, check the cited passages for context. Enve can show excerpts when a model gives unreliable citations or combines unsupported details.
+
+The encyclopedia uses earlier passages to find names, aliases, places and groups. **When they met** keeps the first meeting with a setting or activity, alongside later evidence of a relationship or a significant action. Direct dialogue and repeated interactions can also appear with their source passages. Check the chapter and original wording for context. The matching rules recognize English phrasing and can miss indirect references. A greeting alone does not establish a connection.
+
+Rewinding hides later saved Librarian exchanges from both the conversation and the context for new questions. Older exchanges without a position reappear at the end of the book. Clearing the conversation also removes hidden messages.
 
 ## Enve Librarian
 
 Tap **Librarian** in the controls of a reflowable ebook to ask about the story or catch up on recent pages. Select a name and tap **Who is this?** for a quick lookup. On narrow screens, find **Who is this?** under the selection toolbar’s more actions. Tap a source passage to open it in a bottom pane while your current page stays visible above. Close the pane to return to the Librarian conversation, or choose **Open in book** to jump to the passage. The reader sends text only up to the first visible words or the end of the selected name. If the position cannot be matched, the open section is excluded.
+
+Tap **Catch me up** or ask “What’s happened?” for a short recap of the recent scene. Enve uses consecutive passages up to your reading or listening position. If it can’t verify the recap, it shows the book’s wording instead. Questions about a particular person or event still use the selected scope.
 
 Choose Apple Intelligence or an OpenAI-compatible endpoint and model from **Set up Librarian** in the Librarian sheet or under **Settings → Playback → Librarian**. Server requests require consent when opening a new Librarian session. Only the question and the selected excerpts go to that endpoint. API keys are optional for self-hosted models and are stored in Keychain for the configured endpoint.
 
@@ -203,13 +221,13 @@ Apple references: [OpenIntent](https://developer.apple.com/documentation/appinte
 
 A new UI can be built **without touching the engine** by treating these as the API surface:
 
-1. **`ClassicReaderModel`** (rename/move aside, it is UI-agnostic apart from `UIApplication` orientation checks): construct with `Book` (+ optional `EbookReaderInitialSelection`), call `startIfNeeded()`, render by switching on `state`, embed the `EPUBNavigatorViewController` in your own representable, observe the `@Published` set, and call: `pageForward/pageBackward`, `navigateTo(locator:/link:)`, `navigateToTOCEntry`, `seekToBookmark/seekToAnnotation`, `addBookmark/addAnnotationFromSelection/updateAnnotation/removeAnnotation`, `search(query:)` + `searchService.results/next/previousResult`, `appearance` (set the struct; engine persists + applies), `toggleReadAloud/syncAudioToVisiblePage/handleReadAloudTap`, `startTTS` + `ttsService`, `startReadTogether/stopReadTogether`, `saveProgress/flushProgressToServer`, `cleanupOverlayPlayer` on dismiss.
-2. **Persistence/sync contracts already wired inside the model** (a new UI gets them for free): `ReaderArtifactsStore`/`ReaderArtifactsAdapter`, `ReaderLocatorProgress`, `BookProgressStore`/`SyncCoordinator`/`KOReaderSyncService` fan-out, server hydration + conflict resolution, ReadingStats/ReadingSpeed trackers, Obsidian export. All of the position half is owned by `ReaderProgressController`.
-3. **Locator invariants**: positions are Readium Locator JSON (use `locator.jsonString` — property, not method, on Readium 3.11); never mint CFIs for Booklore/Grimmory (use `EpubLocationBridge` percentage form).
+1. Create `ClassicReaderModel` with the book and an optional `EbookReaderInitialSelection`. Call `startIfNeeded()` and observe its state. Embed the active adapter’s view controller for either EPUB engine. Use the model for navigation, bookmarks, annotations, search, appearance and playback.
+2. Keep progress and artifact writes in the model. `ReaderProgressController` owns server hydration, conflict resolution and saving. `ReaderArtifactsStore` and `ReaderArtifactsAdapter` handle bookmarks and annotations.
+3. **Preserve native Foliate CFIs for Grimmory.** Never derive a CFI from Readium locator JSON or a percentage. See `BookloreProgressClient` for provider payloads.
 
 ## Renderer recommendation
 
-**Build the new reader UI on the existing Readium 3.11 `EPUBNavigatorViewController` stack and reuse `ClassicReaderModel` as the engine.** Reasons:
+Use `ClassicReaderModel` and the active `ReaderEngineAdapter` for shared reader controls. Keep engine selection in `ReaderEnginePolicy`.
 
 - The read-along pipeline (SMIL parsing, fragment→Decoration highlight, auto-page/pre-flip, StoryAlign output) is built directly against Readium navigator APIs (`go(to:)`, `apply(decorations:in:)`, `evaluateJavaScript`).
-- Keep Readium rendering in `enve/Reader/Engine/`, reader services in `enve/Services/Reader/`, and presentation in `enve/Screens/Reader/`.
+- Keep both renderers in `enve/Reader/Engine/`, reader services in `enve/Services/Reader/`, and presentation in `enve/Screens/Reader/`.

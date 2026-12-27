@@ -24,7 +24,15 @@ data class ProviderConnection(
 
     val isAdmin: Boolean = false,
     private val calibreProgressAccount: String? = null,
+    val serverAddresses: ServerAddresses? = null,
+    val selectedLibraryIds: Set<String>? = null,
+    val awaitingLibrarySelection: Boolean = false,
 ) {
+    val catalogEnabled: Boolean get() = enabled && !awaitingLibrarySelection
+
+    fun includesLibrary(id: String?): Boolean =
+        selectedLibraryIds?.let { id != null && id.removePrefix("${this.id}::") in it } ?: true
+
     private val calibreAccount: String
         get() = "$id\n${serverUrl.trimEnd('/')}\n$username".encodeUtf8().sha256().hex()
 

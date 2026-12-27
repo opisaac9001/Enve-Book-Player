@@ -132,12 +132,15 @@ nonisolated struct WebStoryQueue: Codable, Hashable, Sendable {
 
 nonisolated struct WebStoryQueueStore: Sendable {
     let fileURL: URL
+    let pageRoot: URL
 
     init(fileURL: URL) {
         self.fileURL = fileURL
+        pageRoot = fileURL.deletingLastPathComponent().appendingPathComponent("WebStoryPages", isDirectory: true)
     }
 
     init(storage: ProfileStorageLocations) {
+        pageRoot = storage.cachesDirectory.appendingPathComponent("WebStoryPages", isDirectory: true)
         fileURL = storage.applicationSupportDirectory.appendingPathComponent("Enve/WebStoryImportQueue.json")
     }
 

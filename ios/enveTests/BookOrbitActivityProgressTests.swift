@@ -29,10 +29,12 @@ struct BookOrbitActivityProgressTests {
         )
     }
 
-    @Test func percentageOnlySnapshotThatMovedKeepsTheExactLocalAnchor() {
+    @Test func percentageOnlySnapshotThatMovedUsesItsOwnProgression() {
         let book = ebook()
 
-        #expect(BookOrbitSyncStrategy.ebookLocator(serverCFI: nil, fraction: 0.9, book: book) == book.epubLocator)
+        let locator = BookOrbitSyncStrategy.ebookLocator(serverCFI: nil, fraction: 0.9, book: book)
+        #expect(EpubLocationBridge.totalProgression(from: locator) == 0.9)
+        #expect(EpubLocationBridge.epubCFI(from: locator) == nil)
     }
 
     @Test func explicitUnreadClearsAnAnchorAndAcceptsOnlyACurrentReset() {
@@ -49,7 +51,6 @@ struct BookOrbitActivityProgressTests {
         #expect(BookOrbitSyncStrategy.serverProgressIsStale(
             book: book, serverProgress: olderReset, serverLocator: nil, isExplicitReset: true
         ))
-        #expect(BookOrbitSyncStrategy.ebookLocator(serverCFI: nil, fraction: 0, book: book) == book.epubLocator)
     }
 
     @Test func olderServerSnapshotDoesNotRollBackNewerLocalProgress() {
@@ -86,17 +87,16 @@ struct BookOrbitActivityProgressTests {
         )
     }
 
-    @Test func percentageOnlyServerSnapshotCannotReplaceAnExactLocalAnchor() {
+    @Test func percentageOnlyServerSnapshotReplacesAnExactAnchorOnlyWhenNewerAndFarther() {
         let book = ebook()
         let server = progress(fraction: 0.9, lastUpdate: Self.localDate.addingTimeInterval(3_600))
+        let stale = progress(fraction: 0.9, lastUpdate: Self.localDate.addingTimeInterval(-3_600))
+        let nearby = progress(fraction: 0.622, lastUpdate: server.lastUpdate)
+        let locator = EpubLocationBridge.readiumLocator(href: nil, fraction: 0.9, sourceEngine: .foliate)
 
-        #expect(
-            BookOrbitSyncStrategy.serverProgressIsStale(
-                book: book,
-                serverProgress: server,
-                serverLocator: EpubLocationBridge.readiumLocator(href: nil, fraction: 0.9, sourceEngine: .foliate)
-            )
-        )
+        #expect(!BookOrbitSyncStrategy.serverProgressIsStale(book: book, serverProgress: server, serverLocator: locator))
+        #expect(BookOrbitSyncStrategy.serverProgressIsStale(book: book, serverProgress: stale, serverLocator: locator))
+        #expect(BookOrbitSyncStrategy.serverProgressIsStale(book: book, serverProgress: nearby, serverLocator: locator))
     }
 
     @Test func anOlderSnapshotAtTheSamePositionIsNotStale() {

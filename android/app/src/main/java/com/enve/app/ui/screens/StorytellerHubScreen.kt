@@ -194,6 +194,16 @@ fun StorytellerHubScreen(
                         LoadingRowCard("Loading Storyteller data")
                     }
 
+                    state.selectedConnection?.let { connection ->
+                        androidx.compose.runtime.key(connection.id, state.access?.userId) {
+                            StorytellerLibraryCard(state, viewModel)
+                            val access = state.access
+                            if (access != null && (access.permissions.bookCreate || access.permissions.bookUpdate && access.permissions.bookList)) {
+                                StorytellerUploadEntry(connection, state.books, access, viewModel.uploader, onUploaded = { viewModel.refresh() })
+                            }
+                        }
+                    }
+
                     ShelvesCard(
                         state = state,
                         onCreate = { creatingShelf = true },
@@ -1147,10 +1157,10 @@ private fun LoadingRowCard(text: String) {
     }
 }
 
-private fun storytellerBookLabel(book: StorytellerBookDto): String =
+internal fun storytellerBookLabel(book: StorytellerBookDto): String =
     book.title.takeIf { it.isNotBlank() } ?: book.uuid
 
-private fun storytellerBookSearchText(book: StorytellerBookDto): String = buildString {
+internal fun storytellerBookSearchText(book: StorytellerBookDto): String = buildString {
     append(book.title)
     book.subtitle?.let { append(' ').append(it) }
     book.authors.orEmpty().forEach { append(' ').append(it.name) }

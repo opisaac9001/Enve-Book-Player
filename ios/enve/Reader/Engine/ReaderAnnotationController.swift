@@ -27,6 +27,9 @@ final class ReaderAnnotationController {
     var onChange: (() -> Void)?
     var onDecorationRefresh: (() -> Void)?
     var locationProvider: (() -> ReaderArtifactLocation?)?
+    var enrichMarkLocation: ((ReaderArtifactLocation) async -> ReaderArtifactLocation)?
+    var markRecovery: ReaderMarkRecovery?
+    private var recoveredMarks: [String: Locator] = [:]
     var contextProvider: (() -> Context?)?
     var clearSelection: (() -> Void)?
     var markupPreferences: (() -> ReaderMarkupPreferences)?
@@ -90,11 +93,21 @@ final class ReaderAnnotationController {
         store.loadBookmarks()
     }
 
-    func addBookmark(title: String? = nil, note: String? = nil) {
+    private func withLocation(_ save: @escaping (ReaderArtifactLocation) -> Void) {
         guard let location = locationProvider?() else { return }
-        let bookmark = store.addBookmark(location: location, title: title, note: note)
-        AppLogger.general.debug("Added ebook bookmark bookDiagnosticID=\(bookDiagnosticID)")
-        dispatch { await $0.bookmarkAdded(bookmark) }
+        if let enrichMarkLocation {
+            Task { save(await enrichMarkLocation(location)) }
+        } else {
+            save(location)
+        }
+    }
+
+    func addBookmark(title: String? = nil, note: String? = nil) {
+        withLocation { [self] location in
+            let bookmark = store.addBookmark(location: location, title: title, note: note)
+            AppLogger.general.debug("Added ebook bookmark bookDiagnosticID=\(bookDiagnosticID)")
+            dispatch { await $0.bookmarkAdded(bookmark) }
+        }
     }
 
     func updateBookmark(_ bookmark: Bookmark, title: String, note: String?) {
@@ -113,11 +126,12 @@ final class ReaderAnnotationController {
     }
 
     func addAnnotation(text: String, note: String?, style: ReaderAnnotationStyle, colorHex: String) {
-        guard let location = locationProvider?() else { return }
-        let annotation = store.addAnnotation(text: text, note: note, style: style, colorHex: colorHex, location: location)
-        history.record(.added(annotation))
-        onDecorationRefresh?()
-        dispatch { await $0.annotationUpserted(annotation) }
+        withLocation { [self] location in
+            let annotation = store.addAnnotation(text: text, note: note, style: style, colorHex: colorHex, location: location)
+            history.record(.added(annotation))
+            onDecorationRefresh?()
+            dispatch { await $0.annotationUpserted(annotation) }
+        }
     }
 
     func addAnnotationFromSelection(style: ReaderAnnotationStyle, colorHex: String, note: String? = nil) {
@@ -194,7 +208,7 @@ final class ReaderAnnotationController {
             colorHex: colorHex,
             location: ReaderArtifactLocation(
                 position: position,
-                locator: locator,
+                locator: markRecovery?.stamp(locator) ?? locator,
                 chapterTitle: context.chapterTitle?.isEmpty == false ? context.chapterTitle : nil
             )
         )
@@ -344,15 +358,42 @@ final class ReaderAnnotationController {
 
     var highlightOpacity = 0.4
 
+    func recoverMarks(in publication: Publication) async {
+        guard let markRecovery else { return }
+        var recovered: [String: Locator] = [:]
+        var resolved: [String: Bool] = [:]
+        for annotation in annotations where markRecovery.needsRecovery(annotation.locator) {
+            guard !Task.isCancelled else { return }
+            let match = await markRecovery.recover(annotation.locator, selectedText: annotation.text, in: publication)
+            recovered[annotation.id] = match
+            resolved[annotation.id] = match != nil
+        }
+        guard !Task.isCancelled else { return }
+        recoveredMarks = recovered
+        updateAnchorResolution(resolved)
+    }
+
+    var foliateAnnotations: [ReaderAnnotation] {
+        annotations.map { annotation in
+            guard let recovered = recoveredMarks[annotation.id] else { return annotation }
+            var copy = annotation
+            copy.locator = try? recovered.jsonString()
+            return copy
+        }
+    }
+
     var readiumDecorations: (annotations: [Decoration], noteIndicators: [Decoration]) {
         var decorations: [Decoration] = []
         var noteIndicators: [Decoration] = []
         for annotation in annotations {
-            guard let locatorJSON = annotation.locator,
-                let readiumLocatorJSON = EpubLocationBridge.locatorForReadiumRestore(locatorJSON),
-                let locator = try? Locator(jsonString: readiumLocatorJSON)
-            else {
-                continue
+            let locator: Locator
+            if let recovered = recoveredMarks[annotation.id] {
+                locator = recovered
+            } else {
+                guard anchorResolution[annotation.id] != false, let json = annotation.locator,
+                    let portable = EpubLocationBridge.locatorForReadiumRestore(json),
+                    let stored = try? Locator(jsonString: portable) else { continue }
+                locator = stored
             }
             let tint = UIColor(hexString: annotation.colorHex) ?? UIColor.systemYellow
             let style: Decoration.Style

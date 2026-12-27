@@ -129,6 +129,10 @@ fun EnveLibrarianScreen(
     var submittedDraft by rememberSaveable { mutableStateOf<String?>(null) }
     var lastVisibleMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var showGuide by rememberSaveable { mutableStateOf(false) }
+    if (showGuide) state.story?.let { story ->
+        com.enve.app.ui.screens.reader.StoryCompanionSheet(story, state.selectedName) { showGuide = false }
+    }
     var showModelSettings by rememberSaveable { mutableStateOf(false) }
     var showGeminiTerms by remember { mutableStateOf(false) }
     var showRecommendedModelTerms by remember { mutableStateOf(false) }
@@ -156,9 +160,9 @@ fun EnveLibrarianScreen(
             }
             lastVisibleMessage = latest.id
             if (suppressAnimations) {
-                listState.scrollToItem(state.messages.lastIndex)
+                listState.scrollToItem(state.messages.lastIndex + if (state.hiddenHistory) 1 else 0)
             } else {
-                listState.animateScrollToItem(state.messages.lastIndex)
+                listState.animateScrollToItem(state.messages.lastIndex + if (state.hiddenHistory) 1 else 0)
             }
         }
     }
@@ -226,6 +230,7 @@ fun EnveLibrarianScreen(
             state.selectedName?.let { name ->
                 LibrarianChip("Who is $name?", selected = false, onClick = { onSend("Who is $name?") }, enabled = canAsk)
             }
+            LibrarianChip("Story Guide", selected = false, onClick = { showGuide = true }, enabled = state.story != null)
             LibrarianChip("Catch me up", selected = false, onClick = onCatchUp, enabled = canAsk)
             listOf("Who was involved?", "Important details", "Open threads").forEach { prompt ->
                 LibrarianChip(prompt, selected = false, onClick = { onSend(prompt) }, enabled = canAsk)
@@ -240,6 +245,9 @@ fun EnveLibrarianScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 16.dp),
         ) {
+            if (state.hiddenHistory) item {
+                Text("Later conversations are hidden until you reach them.", style = HearthText.Caption, color = palette.textSecondary)
+            }
             if (state.messages.isEmpty()) {
                 item { LibrarianEmptyState(onOpenModelSettings = { showModelSettings = true }) }
             }

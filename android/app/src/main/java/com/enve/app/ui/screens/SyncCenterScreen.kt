@@ -80,7 +80,7 @@ fun SyncCenterScreen(
     onKoreaderUsernameChange: (String) -> Unit,
     onKoreaderPasswordChange: (String) -> Unit,
     onSaveKoreaderCredentials: () -> Unit,
-    onTestKoreaderAuth: () -> Unit,
+    onSelectKoreaderSource: (String) -> Unit,
     onClearKoreaderCredentials: () -> Unit,
     onRetryPending: (PendingProgressPush) -> Unit,
     onDiscardPending: (PendingProgressPush) -> Unit,
@@ -278,14 +278,13 @@ fun SyncCenterScreen(
                 }
             }
 
-            val hasGrimmory = state.providers.any { it.source == BookSource.GRIMMORY }
-            if (hasGrimmory || state.koreaderEnabled) {
+            if (state.koreaderSourceId != null) {
                 KoreaderSyncSection(
                     state = state,
                     onUsernameChange = onKoreaderUsernameChange,
                     onPasswordChange = onKoreaderPasswordChange,
                     onSave = onSaveKoreaderCredentials,
-                    onTest = onTestKoreaderAuth,
+                    onSelectSource = onSelectKoreaderSource,
                     onClear = onClearKoreaderCredentials,
                     colors = colors,
                     metrics = metrics,
@@ -613,12 +612,12 @@ private fun KoreaderSyncSection(
     onUsernameChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onSave: () -> Unit,
-    onTest: () -> Unit,
+    onSelectSource: (String) -> Unit,
     onClear: () -> Unit,
     colors: com.enve.app.ui.theme.EnveColorScheme,
     metrics: com.enve.app.ui.theme.AdaptiveMetrics,
 ) {
-    var showPassword by remember { mutableStateOf(false) }
+    var showPassword by remember(state.koreaderSourceId) { mutableStateOf(false) }
 
     SettingsSectionHeader(title = "KOReader Sync")
     SettingsCard(modifier = Modifier.padding(horizontal = DS.Spacing.LG.scaled(metrics))) {
@@ -626,14 +625,33 @@ private fun KoreaderSyncSection(
             modifier = Modifier.fillMaxWidth().padding(DS.Spacing.MD.scaled(metrics)),
             verticalArrangement = Arrangement.spacedBy(DS.Spacing.MD.scaled(metrics)),
         ) {
+            val sources = state.providers.filter { it.source == BookSource.GRIMMORY }
+            if (sources.size > 1) {
+                sources.forEach { source ->
+                    FilterChip(
+                        selected = state.koreaderSourceId == source.connectionId,
+                        onClick = { onSelectSource(source.connectionId) },
+                        label = { Text(source.name) },
+                    )
+                }
+            }
             Text(
-                text = "Enable KOReader progress sync via Grimmory's kosync endpoint.",
+                text = "Use the KOReader account on your Grimmory server. This is the only setup needed for its books.",
                 color = colors.secondaryText,
                 fontSize = DS.FontSize.Caption.scaled(metrics),
             )
+            if (!state.serverSyncEnabled) {
+                Text("Server sync is off for this profile.", color = colors.secondaryText)
+            }
+            if (state.koreaderEnabled) {
+                sources.find { it.connectionId == state.koreaderSourceId }?.let { source ->
+                    Text("Saved for ${source.name}", color = colors.secondaryText)
+                }
+            }
 
             OutlinedTextField(
                 value = state.koreaderUsername,
+                enabled = !state.koreaderTesting,
                 onValueChange = onUsernameChange,
                 label = { Text("KOReader Username") },
                 singleLine = true,
@@ -647,8 +665,9 @@ private fun KoreaderSyncSection(
 
             OutlinedTextField(
                 value = state.koreaderPassword,
+                enabled = !state.koreaderTesting,
                 onValueChange = onPasswordChange,
-                label = { Text("KOReader Password") },
+                label = { Text(if (state.koreaderEnabled) "KOReader Password (saved)" else "KOReader Password") },
                 singleLine = true,
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -675,21 +694,15 @@ private fun KoreaderSyncSection(
             ) {
                 OutlinedButton(
                     onClick = onSave,
-                    modifier = Modifier.weight(1f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.accent),
-                ) {
-                    Text("Save", color = colors.accent)
-                }
-                OutlinedButton(
-                    onClick = onTest,
-                    enabled = !state.koreaderTesting && state.koreaderUsername.isNotBlank() && state.koreaderPassword.isNotBlank(),
+                    enabled = !state.koreaderTesting && state.koreaderUsername.isNotBlank() &&
+                        (state.koreaderPassword.isNotEmpty() || state.koreaderEnabled),
                     modifier = Modifier.weight(1f),
                     border = androidx.compose.foundation.BorderStroke(1.dp, colors.accent),
                 ) {
                     if (state.koreaderTesting) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), color = colors.accent, strokeWidth = 2.dp)
                     } else {
-                        Text("Test", color = colors.accent)
+                        Text("Verify and save", color = colors.accent)
                     }
                 }
                 if (state.koreaderEnabled) {
@@ -703,7 +716,7 @@ private fun KoreaderSyncSection(
             }
 
             state.koreaderTestResult?.let { result ->
-                val isSuccess = result == "Connected"
+                val isSuccess = result == "Verified and saved"
                 Text(
                     text = result,
                     color = if (isSuccess) Color(0xFF6F8F6A) else com.enve.hearth.design.Hearth.palette.statusError,

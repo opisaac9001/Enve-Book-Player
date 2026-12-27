@@ -103,12 +103,14 @@ final class SiloEbookSyncStrategy: ProviderSyncStrategy {
                         localPosition: localProgress,
                         localDate: localDate,
                         serverPosition: serverProgress,
-                        serverDate: serverDate
+                        serverDate: serverDate,
+                        localLocator: book.epubLocator,
+                        serverLocator: serverResult.locator
                     )
                     let direction: SyncDirection
                     if serverDate > localDate,
                         let serverLocator = serverResult.locator,
-                        !serverLocator.isEmpty,
+                        EpubLocationBridge.canRestoreDirectly(serverLocator),
                         serverLocator != book.epubLocator
                     {
                         direction = .pull

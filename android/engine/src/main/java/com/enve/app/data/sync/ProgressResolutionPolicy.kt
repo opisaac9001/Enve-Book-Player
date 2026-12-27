@@ -65,6 +65,21 @@ object ProgressResolutionPolicy {
         return if (remoteValue > localValue) Decision.PULL else Decision.PUSH
     }
 
+    fun shouldOfferStorytellerJump(
+        localProgress: Float,
+        localLocatorJson: String?,
+        lastObservedAt: Long,
+        remote: SyncSnapshot,
+    ): Boolean {
+        if (remote.source != "Storyteller" || (remote.updatedAt ?: 0L) <= lastObservedAt ||
+            remote.percentage !in 0f..1f || remote.isReset
+        ) return false
+        val here = narratedSentence(localLocatorJson)
+        val there = narratedSentence(remote.locatorJson)
+        if (here != null && there != null) return here != there
+        return kotlin.math.abs(remote.percentage - localProgress) > ZERO_EPSILON
+    }
+
     private fun sentenceDecision(localLocatorJson: String?, localUpdatedAt: Long?, remote: SyncSnapshot): Decision? {
         val localSentence = narratedSentence(localLocatorJson)
         val remoteSentence = narratedSentence(remote.locatorJson)

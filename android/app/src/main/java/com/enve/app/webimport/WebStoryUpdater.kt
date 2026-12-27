@@ -48,6 +48,17 @@ internal class WebStoryUpdater(
             if (manifest.kind != follow.kind || manifest.sourceUrl != follow.sourceUrl) throw WebStoryImportException(Reason.NOT_FOLLOWABLE)
             val tracked = follow.tracked(manifest.chapters)
             when (follow.kind) {
+                WebStoryFollowKind.AO3 -> {
+                    val budget = WebFetchBudget(limits)
+                    val fresh = ao3Text(manifest, tracked, budget, deep = false)
+                    val pace = WebStoryCheckSchedule.pace(fresh.publishedAt)
+                    val checked = tracked.copy(
+                        etag = null, chapterCount = manifest.chapters.size + fresh.chapters.size,
+                        ao3StandaloneId = fresh.ao3StandaloneId,
+                    )
+                    if (fresh.chapters.isEmpty()) Outcome.Current(WebStoryCheckSchedule.succeeded(checked, clock(), pace))
+                    else appended(pkg, workDir, checked, fresh.chapters.map { NewChapter(it.sourceId, it.title, it.page) }, null, budget, pace)
+                }
                 WebStoryFollowKind.ROYAL_ROAD -> royalRoad(tracked, pkg, workDir, thorough)
                 WebStoryFollowKind.FORUM -> forumThread(tracked, pkg, workDir, thorough)
                 WebStoryFollowKind.FEED -> Outcome.Current(feed(tracked, manifest))
@@ -66,6 +77,7 @@ internal class WebStoryUpdater(
             val now = clock()
             val budget = WebFetchBudget(limits)
             val fetched = when (follow.kind) {
+                WebStoryFollowKind.AO3 -> ao3Text(manifest, tracked, budget, deep = true)
                 WebStoryFollowKind.ROYAL_ROAD -> royalRoadText(manifest, budget, workDir)
                 WebStoryFollowKind.FORUM -> forumText(manifest, budget)
                 WebStoryFollowKind.FEED -> throw WebStoryImportException(Reason.NOT_FOLLOWABLE)
@@ -78,7 +90,10 @@ internal class WebStoryUpdater(
             val plan = WebStoryRevision.plan(saved, remote, marks)
             if (plan.steps.size > limits.maxChapters) throw WebStoryImportException(Reason.STORY_TOO_LARGE)
             val pace = WebStoryCheckSchedule.pace(fetched.publishedAt)
-            val checked = tracked.copy(etag = null, chapterCount = plan.steps.size, locked = fetched.locked ?: tracked.locked)
+            val checked = tracked.copy(
+                etag = null, chapterCount = plan.steps.size, locked = fetched.locked ?: tracked.locked,
+                ao3StandaloneId = fetched.ao3StandaloneId,
+            )
             if (!plan.changed) {
                 val current = checked.copy(revisionSummary = plan.summary(), revisedAt = now)
                 return@use Outcome.Current(WebStoryCheckSchedule.succeeded(current, now, pace))
@@ -249,7 +264,38 @@ internal class WebStoryUpdater(
         val publishedAt: List<Long>,
         val coverUrl: HttpUrl?,
         val locked: Boolean?,
+        val ao3StandaloneId: String? = null,
     )
+
+    private suspend fun ao3Text(
+        manifest: WebStorySourceManifest,
+        follow: WebStoryFollow,
+        budget: WebFetchBudget,
+        deep: Boolean,
+    ): Fetched {
+        val source = AO3Source.route(manifest.source)?.takeIf { it.workUrl == manifest.source }
+            ?: throw WebStoryImportException(Reason.NOT_FOLLOWABLE)
+        val saved = manifest.chapters.filterNot { it.local }
+        val index = source.index(fetcher.fetchDocument(source.indexUrl, budget, source.workUrl), limits.maxChapters)
+        val standaloneId = follow.ao3StandaloneId ?: index.first().sourceId.takeIf { saved.firstOrNull()?.id == "0" }
+        val refs = index.map { ref -> if (ref.sourceId == standaloneId) ref.copy(sourceId = "0") else ref }
+        if (!deep) {
+            requirePrefix(saved.map { it.id }, refs.map { it.sourceId })
+            if (saved.indices.any { saved[it].title != refs[it].title }) throw WebStoryImportException(Reason.SOURCE_CHANGED)
+        }
+        val needed = if (deep) refs else refs.drop(saved.size)
+        val dates = refs.mapNotNull { it.publishedAt }
+        if (needed.isEmpty()) return Fetched(emptyList(), dates, null, null, standaloneId)
+        val single = saved.size.takeIf { !deep && needed.size == 1 && refs.size > 1 }
+        delay(requestSpacingMs)
+        val page = fetcher.fetchDocument(single?.let { refs[it].url } ?: source.workUrl, budget, source.workUrl)
+        val content = source.content(page, limits.maxChapters, refs, single)
+        val chapters = needed.map { ref ->
+            val chapter = content.collectedPages[ref.sourceId] ?: throw WebStoryImportException(Reason.STORY_INCOMPLETE)
+            WebStoryCollectedChapter(ref.sourceId, ref.title, chapter, ref.publishedAt)
+        }
+        return Fetched(chapters, dates, null, null, standaloneId)
+    }
 
     private suspend fun royalRoadText(manifest: WebStorySourceManifest, budget: WebFetchBudget, workDir: File): Fetched {
         val source = manifest.source
@@ -277,13 +323,13 @@ internal class WebStoryUpdater(
         check(workDir.isDirectory || workDir.mkdirs())
         val file = File(workDir, "${UUID.randomUUID()}.epub")
         try {
-            WebStoryEpubWriter(file, limits.maxEpubBytes, manifest.packageId).use { writer ->
+            WebStoryEpubWriter(file, limits.maxEpubBytes, manifest.packageId, pkg.file).use { writer ->
                 for (step in plan.steps) {
                     when (step) {
                         is WebStoryRevision.Step.Keep -> {
                             val source = step.saved.url.toHttpUrlOrNull() ?: throw WebStoryImportException(Reason.NOT_FOLLOWABLE)
                             val (input, size) = pkg.chapter(step.saved)
-                            writer.copyChapter(step.saved, source, input, size)
+                            writer.copyChapter(step.saved, source, input, size, pkg)
                         }
                         is WebStoryRevision.Step.Replace -> writer.addChapter(
                             step.remote.title, step.remote.page.bodyXhtml, manifest.language, step.remote.page.url, step.saved.id, step.href,
@@ -390,11 +436,11 @@ internal class WebStoryUpdater(
         check(workDir.isDirectory || workDir.mkdirs())
         val file = File(workDir, "${UUID.randomUUID()}.epub")
         try {
-            WebStoryEpubWriter(file, limits.maxEpubBytes, manifest.packageId).use { writer ->
+            WebStoryEpubWriter(file, limits.maxEpubBytes, manifest.packageId, pkg.file).use { writer ->
                 for (chapter in manifest.chapters) {
                     val source = chapter.url.toHttpUrlOrNull() ?: throw WebStoryImportException(Reason.NOT_FOLLOWABLE)
                     val (input, size) = pkg.chapter(chapter)
-                    writer.copyChapter(chapter, source, input, size)
+                    writer.copyChapter(chapter, source, input, size, pkg)
                 }
                 addCover(pkg, writer, coverUrl, budget)
                 for (chapter in chapters) {

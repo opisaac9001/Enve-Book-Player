@@ -32,7 +32,7 @@ nonisolated enum WebStoryPageResult: Sendable {
 
 @MainActor
 final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
-    static let maxDocumentBytes = 4 * 1024 * 1024
+    nonisolated static let maxDocumentBytes = 4 * 1024 * 1024
 
     let webView: WKWebView
     var onURLChange: ((URL?) -> Void)?
@@ -41,6 +41,7 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
     private struct Pending {
         let id: UUID
         let navigation: WKNavigation?
+        let exactURL: URL?
         let script: String?
         let continuation: CheckedContinuation<WebStoryPageResult, any Error>
     }
@@ -48,6 +49,9 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
     private var pending: Pending?
     private var deadline: Task<Void, Never>?
     private var responseStatus: Int?
+    private var response: HTTPURLResponse?
+    private var cooldown: Task<Void, Error>?
+    private var usedCredentials = false
     private var isRenderingMarkup = false
 
     override init() {
@@ -60,14 +64,59 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
     }
 
     func load(_ url: URL) async throws -> WebStoryPageResult {
-        try await navigate(script: nil) { $0.load(URLRequest(url: url)) }
+        try await fetch(url, script: nil)
     }
 
     func document(at url: URL, script: String) async throws -> Data {
-        guard case .document(let data) = try await navigate(script: script, { $0.load(URLRequest(url: url)) }) else {
+        guard case .document(let data) = try await fetch(url, script: script) else {
             throw WebStoryImportError.unreadablePage
         }
         return data
+    }
+
+    private func fetch(_ url: URL, script: String?) async throws -> WebStoryPageResult {
+        let run = WebImportRun.current ?? WebImportRun()
+        let pages = run.pages
+        let eligible = pages != nil && WebStoryPageCache.eligible(url)
+        if eligible, await canReusePublicPages(), let saved = await pages?.load(url, script: script) {
+            try Task.checkCancellation()
+            onURLChange?(url)
+            return saved
+        }
+        let exact = url.host?.lowercased() == "archiveofourown.org" ? url : nil
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let result = try await navigate(script: script, exactURL: exact) { $0.load(URLRequest(url: url)) }
+                if eligible, let response, WebStoryPageCache.isPublic(response, for: url), await canReusePublicPages() {
+                    await pages?.save(result, url: url, script: script)
+                }
+                return result
+            } catch let limited as WebStoryRateLimit {
+                guard let seconds = run.retrySeconds(url: url, header: limited.retryAfter, attempt: attempt) else { throw limited }
+                attempt += 1
+                let wait = Task { try await run.pause(seconds) }
+                cooldown = wait
+                try await withTaskCancellationHandler {
+                    try await wait.value
+                } onCancel: {
+                    wait.cancel()
+                }
+                cooldown = nil
+            }
+        }
+    }
+
+    private func canReusePublicPages() async -> Bool {
+        guard !usedCredentials else { return false }
+        let empty: Bool = await withCheckedContinuation { continuation in
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                continuation.resume(returning: cookies.isEmpty)
+            }
+        }
+        if !empty { usedCredentials = true }
+        return !usedCredentials
     }
 
     func render(html: String, baseURL: URL?) async throws -> WebStoryPage {
@@ -80,14 +129,14 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
         return page
     }
 
-    private func navigate(script: String?, _ start: @escaping (WKWebView) -> WKNavigation?) async throws -> WebStoryPageResult {
+    private func navigate(script: String?, exactURL: URL? = nil, _ start: @escaping (WKWebView) -> WKNavigation?) async throws -> WebStoryPageResult {
         cancel()
         try Task.checkCancellation()
         let id = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let navigation = start(webView)
-                pending = Pending(id: id, navigation: navigation, script: script, continuation: continuation)
+                pending = Pending(id: id, navigation: navigation, exactURL: exactURL, script: script, continuation: continuation)
                 deadline = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(35)) } catch { return }
                     self?.finish(id: id, result: .failure(WebStoryImportError.loadFailed))
@@ -136,11 +185,14 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
     }
 
     func open(_ url: URL) {
+        usedCredentials = true
         cancel()
         webView.load(URLRequest(url: url))
     }
 
     func cancel() {
+        cooldown?.cancel()
+        cooldown = nil
         deadline?.cancel()
         deadline = nil
         let completion = pending?.continuation
@@ -161,6 +213,7 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         currentFile = nil
         responseStatus = nil
+        response = nil
         onURLChange?(webView.url)
     }
 
@@ -198,6 +251,14 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
             url.user == nil, url.password == nil,
             let scheme = url.scheme?.lowercased(), ["http", "https", "about"].contains(scheme)
         else { return (.cancel, preferences) }
+        if navigationAction.targetFrame?.isMainFrame == true, let pending, let exact = pending.exactURL, url != exact {
+            finish(id: pending.id, result: .failure(WebStoryImportError.accessRequired))
+            return (.cancel, preferences)
+        }
+        if navigationAction.request.value(forHTTPHeaderField: "Cookie") != nil ||
+            navigationAction.request.value(forHTTPHeaderField: "Authorization") != nil {
+            usedCredentials = true
+        }
         if isRenderingMarkup {
             guard navigationAction.targetFrame?.isMainFrame == true, navigationAction.navigationType == .other else { return (.cancel, preferences) }
             preferences.allowsContentJavaScript = false
@@ -210,7 +271,17 @@ final class WebStoryPageLoader: NSObject, WKNavigationDelegate {
         let response = navigationResponse.response
         responseStatus = (response as? HTTPURLResponse)?.statusCode
         guard let url = response.url else { return .cancel }
+        if let pending, let exact = pending.exactURL, url != exact {
+            finish(id: pending.id, result: .failure(WebStoryImportError.accessRequired))
+            return .cancel
+        }
+        self.response = response as? HTTPURLResponse
         onURLChange?(url)
+        if let response = response as? HTTPURLResponse, response.statusCode == 429, let pending {
+            let limit = WebStoryRateLimit(retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
+            finish(id: pending.id, result: .failure(limit))
+            return .cancel
+        }
         if let response = response as? HTTPURLResponse, response.statusCode == 404 || response.statusCode == 410 {
             if let pending { finish(id: pending.id, result: .failure(WebStoryImportError.missingChapter)) }
             return .cancel

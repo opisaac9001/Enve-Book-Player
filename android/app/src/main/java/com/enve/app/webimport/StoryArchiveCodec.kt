@@ -33,10 +33,18 @@ internal object StoryArchiveCodec {
         val text = data.decodeToString().removePrefix("\uFEFF")
         try {
             val header = json.decodeFromString<Header>(text)
-            require(header.version == 1) { INVALID }
+            require(header.version == 1 || (header.format == null && header.version == null)) { INVALID }
             return when (header.format) {
                 "enve-stories" -> json.decodeFromString<StoryArchive>(text)
                 "still-reader-backup" -> json.decodeFromString<StillLibrary>(text).archive()
+                null -> {
+                    require(header.kind == "story") { INVALID }
+                    val root = json.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject
+                    val single = if ("id" in root) root else kotlinx.serialization.json.JsonObject(
+                        root + ("id" to kotlinx.serialization.json.JsonPrimitive(stableID(text)))
+                    )
+                    StillLibrary(listOf(json.decodeFromString<Item>(single.toString()))).archive()
+                }
                 else -> throw IllegalArgumentException(INVALID)
             }.also(::validate)
         } catch (e: SerializationException) {
@@ -65,6 +73,11 @@ internal object StoryArchiveCodec {
             archive.deletions.all { it.book.isNotEmpty() && uuid.matches(it.mark) && it.modified in 0..253402300799999L }) { INVALID }
         for (book in archive.books) {
             val ids = book.chapters.mapTo(hashSetOf()) { it.id }
+            require(book.chapters.sumOf { it.annotations.orEmpty().size.toLong() } <= 30_000 &&
+                book.chapters.all { section ->
+                    val ranges = section.annotations.orEmpty()
+                    ranges.isEmpty() || StoryVisuals.validated(section.text, ranges.asSequence()) == ranges.sortedWith(StoryVisuals.rangeOrder)
+                }) { INVALID }
             require(book.recentPlaces.size <= 8 && book.recentPlaces.distinctBy { it.id }.size == book.recentPlaces.size &&
                 book.recentPlaces.all {
                     it.kind == "recent" && uuid.matches(it.id) && it.modified in 1..253402300799999L &&
@@ -79,14 +92,14 @@ internal object StoryArchiveCodec {
                         else it.kind in setOf("bookmark", "highlight", "note") && uuid.matches(it.id)
                 }) { INVALID }
             book.follow?.let {
-                require(ids.containsAll(it.unread) && it.kind in setOf("royalRoad", "forum", "feed") &&
+                require(ids.containsAll(it.unread) && it.kind in setOf("royalRoad", "forum", "feed", "ao3") &&
                     validUrl(it.url) && (it.feed == null || validUrl(it.feed))) { INVALID }
             }
         }
     }
 
     @Serializable
-    private class Header(val format: String, val version: Int)
+    private class Header(val format: String? = null, val version: Int? = null, val kind: String? = null)
 
     @Serializable
     private class Rule(val id: String, val from: String, val to: String, val caseSensitive: Boolean = true) {
@@ -116,15 +129,19 @@ internal object StoryArchiveCodec {
         val id: String, val title: String, val text: String, val author: String = "",
         val source: String? = null, val updatedAt: String? = null, val coverImage: String? = null,
         val position: Int = 0, val chapters: List<Heading> = emptyList(), val bookmarks: List<Bookmark> = emptyList(),
+        val annotations: kotlinx.serialization.json.JsonElement? = null,
     ) {
         fun book(dictionary: DictionarySettings?): PortableStory {
             require(text.isNotEmpty() && id.isNotEmpty()) { INVALID }
             fun valid(index: Int) = index in 0..text.length && (index == text.length || !text[index].isLowSurrogate())
             val headings = if (chapters.firstOrNull()?.start == 0) chapters else listOf(Heading(0, title)) + chapters
+            require(headings.size <= 10_000 && headings.all { valid(it.start) } &&
+                headings.zipWithNext().all { (a, b) -> a.start < b.start }) { INVALID }
+            val visuals = StoryVisuals.chapters(headings.map { it.start }, text.length, StoryVisuals.read(text, annotations))
             val sections = headings.mapIndexed { i, h ->
                 val end = headings.getOrNull(i + 1)?.start ?: text.length
                 require(valid(h.start) && valid(end) && end > h.start) { INVALID }
-                StorySection("c" + (i + 1), h.title, text.substring(h.start, end), null, false)
+                StorySection("c" + (i + 1), h.title, text.substring(h.start, end), null, false, visuals[i].ifEmpty { null })
             }
             val time = try {
                 updatedAt?.let { Instant.parse(it).toEpochMilli() } ?: 0L
@@ -179,7 +196,15 @@ internal object StoryArchiveCodec {
             val kind: WebStoryFollowKind
             val address: String
             val ids: List<String>
-            if (feed != null) {
+            val ao3 = AO3Source.route(source)
+            if (ao3 != null && feed == null) {
+                if (posts.size != headingCount || posts.isEmpty() || posts.distinct().size != posts.size ||
+                    (posts != listOf(0L) && posts.any { it !in 1..999999999999999L })
+                ) return story
+                kind = WebStoryFollowKind.AO3
+                address = ao3.workUrl.toString()
+                ids = posts.map { it.toString() }
+            } else if (feed != null) {
                 kind = WebStoryFollowKind.FEED
                 address = feed.toString()
                 ids = story.chapters.indices.map { "local-" + stableID(story.id + ":" + it) }
@@ -213,6 +238,8 @@ internal object StoryArchiveCodec {
                 val key = ids.getOrNull(index - offset) ?: ("local-" + stableID(story.id + ":intro"))
                 val url = when {
                     key.startsWith("local-") -> null
+                    kind == WebStoryFollowKind.AO3 && ao3 != null ->
+                        if (key == "0") ao3.workUrl else ao3.workUrl.resolve("/works/${ao3.workId}/chapters/$key")
                     kind == WebStoryFollowKind.FORUM -> source.resolve("/posts/" + posts[index - offset] + "/")
                     else -> source.resolve("/fiction/chapter/$key")
                 }

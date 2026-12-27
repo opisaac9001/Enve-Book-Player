@@ -1,6 +1,6 @@
 package com.enve.app.insights
 
-import android.content.res.AssetManager
+import android.content.Context
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -23,8 +23,10 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import com.enve.app.data.insights.*
 import com.enve.app.data.offline.offlineDownloadKey
 import com.enve.app.document.EbookSourceFormat
+import com.enve.app.packs.PackUnavailable
+import com.enve.app.packs.ReadingPacks
 import com.enve.app.profiles.ProfileRuntimeComponent
-import com.enve.app.ui.screens.ReaderCachedSource
+import com.enve.app.document.ReaderCachedSource
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
@@ -44,7 +46,7 @@ private val readingPace = intPreferencesKey("bookInsights.pace")
 
 private class AnalysisSession(
     val component: ProfileRuntimeComponent,
-    private val assets: AssetManager,
+    private val context: Context,
     private val initial: Book?,
     private val scope: CoroutineScope,
 ) {
@@ -94,7 +96,7 @@ private class AnalysisSession(
     private suspend fun analyze(queue: List<Candidate>) {
         var failed = 0
         val lexicons = mutableMapOf<String, InsightLexicon>()
-        val service = BookAnalysisService { code -> lexicons.getOrPut(code) { InsightLexicon.load(assets, code) } }
+        val service = BookAnalysisService { code -> lexicons.getOrPut(code) { ReadingPacks.lexicon(context, code) } }
         for ((i, candidate) in queue.withIndex()) {
             val (book, file) = candidate
             status = "Analyzing " + (i + 1) + " of " + queue.size + " · " + book.title
@@ -105,6 +107,9 @@ private class AnalysisSession(
                 books = books.filterNot { it.id == entry.id } + entry
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (e: PackUnavailable) {
+                message = e.message
+                return
             } catch (_: Exception) {
                 failed++
             }
@@ -166,7 +171,7 @@ internal fun InsightsScreen(component: ProfileRuntimeComponent, initial: Book?, 
     val prefs by store.data.collectAsState(initial = null)
     val pace = prefs?.get(readingPace) ?: 250
     val scope = rememberCoroutineScope()
-    val session = remember(component, initial) { AnalysisSession(component, context.assets, initial, scope) }
+    val session = remember(component, initial) { AnalysisSession(component, context.applicationContext, initial, scope) }
     LaunchedEffect(session) { session.load() }
     val stack = session.stack
     val destination = stack.last()
@@ -224,15 +229,29 @@ internal fun InsightsScreen(component: ProfileRuntimeComponent, initial: Book?, 
                         }
                         ChapterPlanner(current, pace, saved) { stack.add(Destination(Page.WORDS, current.id, it)) }
                     } else {
-                        val report by produceState<Pair<List<InsightBook>, InsightLexicon>?>(null, group) {
-                            value = withContext(Dispatchers.IO) { session.full(group) to InsightLexicon.load(context.assets, code) }
+                        var retry by remember(code) { mutableIntStateOf(0) }
+                        var error by remember(code) { mutableStateOf<String?>(null) }
+                        val words = destination.page == Page.WORDS
+                        val report by produceState<Pair<List<InsightBook>, InsightLexicon?>?>(null, group, words, retry) {
+                            value = null
+                            error = null
+                            try {
+                                val lexicon = if (words) ReadingPacks.lexicon(context, code) else null
+                                value = session.full(group) to lexicon
+                            } catch (e: IOException) {
+                                error = e.message
+                            }
                         }
                         val result = report
                         val book = result?.first?.firstOrNull { it.id == current.id }
                         when {
-                            result == null -> CircularProgressIndicator(Modifier.padding(24.dp))
+                            error != null -> Column(Modifier.padding(24.dp)) {
+                                Text(error.orEmpty())
+                                TextButton(onClick = { retry++ }) { Text("Try again") }
+                            }
+                            result == null || (words && result.second == null) -> CircularProgressIndicator(Modifier.padding(24.dp))
                             book == null -> TextButton(onClick = { session.scan(true) }) { Text("Re-analyze downloaded EPUBs") }
-                            destination.page == Page.WORDS -> InsightWords(book, result.first, result.second, component, destination.term, ::back)
+                            words -> InsightWords(book, result.first, requireNotNull(result.second), component, destination.term, ::back)
                             else -> BookInsights(book, result.first, pace,
                                 { value -> scope.launch { store.edit { it[readingPace] = value } } },
                                 { stack.add(Destination(Page.WORDS, current.id, it)) },

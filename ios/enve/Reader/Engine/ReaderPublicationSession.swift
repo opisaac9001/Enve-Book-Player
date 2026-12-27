@@ -193,6 +193,18 @@ final class ReaderPublicationSession {
         }
     }
 
+    func foliateSource() throws -> FoliateBookSource {
+        if let streaming {
+            return .streamed(streaming)
+        }
+        guard let fileURL else {
+            throw ClassicReaderError.fileNotFound(nil)
+        }
+        let recordedExtension = fileURL.pathExtension
+        let readerExtension = EbookFormat.from(fileExtension: recordedExtension)?.rawValue ?? recordedExtension
+        return .file(fileURL, fileExtension: readerExtension)
+    }
+
     func discardUnreadableAsset(at fileURL: URL) {
         let importer = profileSession.ebooks
         guard Self.isDiscardableAsset(

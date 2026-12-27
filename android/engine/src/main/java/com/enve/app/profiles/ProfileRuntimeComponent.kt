@@ -33,6 +33,7 @@ interface ProfileRuntimeComponent {
     fun resources(): ProfileResources
     fun clubs(): com.enve.app.clubs.ClubsStore
     fun listeningPosition(): com.enve.engine.listeningposition.ListeningPositionFacade
+    fun storytellerCopy(): com.enve.engine.library.StorytellerBookCopy
     fun grimmoryUpload(): com.enve.engine.library.GrimmoryUploadFacade
     fun library(): com.enve.engine.library.LibraryFacade
     fun savedBooks(): com.enve.engine.library.SavedBooksFacade
@@ -155,6 +156,7 @@ interface ProfileRuntimeComponent {
     fun recentlyPlayedSyncService(): com.enve.app.data.sync.RecentlyPlayedSyncService
     fun bookloreKoreaderSink(): com.enve.app.data.sync.BookloreKoreaderSink
     fun siloRepository(): com.enve.silo.SiloRepository
+    fun storyAudio(): com.enve.app.readium.PlayerReadAloudService
     fun ebookContextService(): com.enve.app.data.librarian.EbookContextService
     fun enveLibrarianService(): com.enve.app.data.librarian.EnveLibrarianService
     fun librarianEngineManager(): com.enve.app.data.librarian.LibrarianEngineManager
@@ -177,6 +179,7 @@ interface ProfileRuntimeComponent {
 
     fun epdRefreshManager(): com.enve.app.eink.EpdRefreshManager
     fun playbackOpenProgressResolver(): com.enve.app.playback.PlaybackOpenProgressResolver
+    fun storytellerPlaybackSync(): com.enve.app.playback.StorytellerPlaybackSync
 
     fun progressConflictPassageService(): com.enve.app.data.sync.ProgressConflictPassageService
 

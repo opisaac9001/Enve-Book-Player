@@ -42,6 +42,7 @@ internal data class StorySection(
     val text: String,
     val url: String?,
     val local: Boolean,
+    val annotations: List<StoryVisual>? = null,
 )
 
 @Serializable

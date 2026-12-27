@@ -1,10 +1,13 @@
 package com.enve.app.webimport
 
+import android.content.Context
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.graphics.createBitmap
+import com.enve.app.packs.PackUnavailable
+import com.enve.app.packs.ReadingPacks
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -61,7 +64,7 @@ internal object PdfStoryReader {
         if (encrypted) throw PdfImportException(PROTECTED)
     }
 
-    fun read(file: File, checkActive: () -> Unit = {}): PdfText {
+    suspend fun read(context: Context, file: File, checkActive: () -> Unit = {}): PdfText {
         val renderer = try {
             PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
         } catch (_: SecurityException) {
@@ -82,6 +85,13 @@ internal object PdfStoryReader {
                             page.textContents.joinToString("\n") { content -> content.text }
                         } else ""
                         val text = if (layer.count { c -> !c.isWhitespace() } < 16) {
+                            if (!recognizer.isInitialized()) {
+                                try {
+                                    ReadingPacks.recognition(context)
+                                } catch (e: PackUnavailable) {
+                                    throw PdfImportException(e.message.orEmpty())
+                                }
+                            }
                             val detected = recognize(page, recognizer.value)
                             if (detected.length > layer.length) {
                                 scans++

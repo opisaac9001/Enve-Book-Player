@@ -88,7 +88,7 @@ nonisolated enum StoryArchiveCodec {
                   })
             else { throw StoryTransferError.invalid }
             if let follow = book.follow {
-                guard Set(follow.unread).isSubset(of: ids), ["royalRoad", "forum", "feed"].contains(follow.kind),
+                guard Set(follow.unread).isSubset(of: ids), ["royalRoad", "forum", "feed", "ao3"].contains(follow.kind),
                       validURL(follow.url), follow.feed.map(validURL) ?? true
                 else { throw StoryTransferError.invalid }
             }
@@ -131,6 +131,7 @@ private nonisolated struct StillLibrary: Decodable {
         let position: Int?
         let chapters: [Heading]?
         let bookmarks: [Bookmark]?
+        let annotations: [StoryVisualRange.Entry]?
     }
     struct Watch: Decodable {
         struct Site: Decodable {
@@ -154,9 +155,16 @@ private nonisolated struct StillLibrary: Decodable {
                     address = feed
                     ids = story.chapters.indices.map { "local-" + StoryArchiveCodec.stableID("\(story.id):\($0)") }
                 } else {
+                    let route = AO3Source(url: url)
+                    let single = route != nil && values == [0]
                     guard values.count == headingCount, !values.isEmpty,
-                          values.allSatisfy({ (1...999999999999999).contains($0) }), Set(values).count == values.count else { return original }
-                    if WebStorySourceTrust.royalRoadFictionID(url) != nil {
+                          single || values.allSatisfy({ (1...999999999999999).contains($0) }),
+                          Set(values).count == values.count else { return original }
+                    if let route {
+                        kind = "ao3"
+                        address = route.workURL
+                        ids = values.map(String.init)
+                    } else if WebStorySourceTrust.royalRoadFictionID(url) != nil {
                         kind = "royalRoad"
                         address = url
                         ids = values.map(String.init)
@@ -180,7 +188,11 @@ private nonisolated struct StillLibrary: Decodable {
                     mapping[story.chapters[i].id] = key
                     story.chapters[i].id = key
                     story.chapters[i].local = key.hasPrefix("local-")
-                    if !story.chapters[i].local {
+                    if !story.chapters[i].local && kind == "ao3" {
+                        story.chapters[i].url = StoryBookTransferIDs.nativeSourceID(
+                            for: story.chapters[i], index: i, source: route, known: [:]
+                        )
+                    } else if !story.chapters[i].local {
                         let path = kind == "forum" ? "/posts/\(values[i - offset])/" : "/fiction/chapter/\(key)"
                         story.chapters[i].url = URL(string: path, relativeTo: address)?.absoluteString
                     }
@@ -210,12 +222,14 @@ private nonisolated struct StillLibrary: Decodable {
             func valid(_ index: Int) -> Bool {
                 (0...text.length).contains(index) && (index == text.length || !(0xdc00...0xdfff).contains(text.character(at: index)))
             }
+            guard headings.count <= 10_000 else { throw StoryTransferError.invalid }
+            let ranges = StoryVisualRange.chapters(item.annotations?.compactMap(\.range), text: text, starts: headings.map(\.start))
             let chapters = try headings.enumerated().map { i, heading -> StorySection in
                 let end = i + 1 < headings.count ? headings[i + 1].start : text.length
                 guard valid(heading.start), valid(end), end > heading.start else { throw StoryTransferError.invalid }
                 return StorySection(id: "c\(i + 1)", title: heading.title,
                                     text: text.substring(with: NSRange(location: heading.start, length: end - heading.start)),
-                                    url: nil, local: false)
+                                    url: nil, local: false, annotations: ranges[i].isEmpty ? nil : ranges[i])
             }
             let date = item.updatedAt.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }
                 ?? item.updatedAt.flatMap { try? Date.ISO8601FormatStyle().parse($0) }

@@ -95,6 +95,7 @@ import com.enve.app.data.reader.ReaderFont
 import com.enve.app.data.reader.ReaderProgressDisplay
 import com.enve.app.data.reader.ReaderTheme
 import androidx.compose.foundation.layout.widthIn
+import com.enve.app.data.reader.NarrationFollow
 import com.enve.app.data.reader.ReaderPreferences
 import com.enve.app.readium.MAX_NARRATOR_BUFFER
 import com.enve.app.readium.MAX_SPEECH_PAUSE_MS
@@ -128,6 +129,8 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HearthReaderSheets(
+    recentInk: String?,
+    rememberInk: (String) -> Unit,
     dictionaries: com.enve.app.data.vocab.InstalledDictionariesStore,
     vocabulary: com.enve.app.data.repository.VocabRepository,
     bookId: String,
@@ -223,7 +226,7 @@ fun HearthReaderSheets(
             shape = sheetShape,
             containerColor = palette.bgElevated,
         ) {
-            NoteSheet(vm, state)
+            NoteSheet(vm, state, recentInk, rememberInk)
         }
     }
 }
@@ -273,6 +276,7 @@ private fun ReaderSpeechControls(vm: ReaderViewModel, state: ReaderUiState, onVo
             Spacer(Modifier.width(Hearth.Spacing.XL))
             SpeechGlyph(Icons.Filled.SkipNext, "Next paragraph", 48.dp, enabled = playback.active, onClick = vm::nextTtsParagraph)
         }
+        playback.failure?.let { Text(it, style = HearthText.Caption, color = palette.statusError) }
         if (playback.preparing && playback.playing) {
             Text("Preparing speech…", style = HearthText.Caption, color = palette.textSecondary, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
@@ -308,6 +312,8 @@ private fun ReaderSpeechControls(vm: ReaderViewModel, state: ReaderUiState, onVo
         val tuning by vm.readBackTuning.collectAsStateWithLifecycle()
         SpeechTuningSlider("Pause after sentences", tuning.sentencePauseMs, 0..MAX_SPEECH_PAUSE_MS, SPEECH_PAUSE_STEP_MS, ::formatSpeechPause, vm::setSentencePause)
         SpeechTuningSlider("Pause at ellipses", tuning.ellipsisPauseMs, 0..MAX_SPEECH_PAUSE_MS, SPEECH_PAUSE_STEP_MS, ::formatSpeechPause, vm::setEllipsisPause)
+        ReaderSpeechCues(tuning.speechCues, vm::setSpeechCues)
+        NarrationControls(vm, state.prefs)
         val presets by vm.readerPresets.collectAsStateWithLifecycle()
         HearthToggleRow("Skip author's notes", presets.skipAuthorNotes, vm::setSkipAuthorNotes)
         if (state.ttsNarratorPack in listOf(NarratorPack.POCKET, NarratorPack.PHONON, NarratorPack.WOOF)) {
@@ -720,11 +726,11 @@ private fun NarratorTermsDialog(pack: NarratorPack, size: String, onAgree: () ->
 }
 
 @Composable
-private fun NoteSheet(vm: ReaderViewModel, state: ReaderUiState) {
+private fun NoteSheet(vm: ReaderViewModel, state: ReaderUiState, recentInk: String?, rememberInk: (String) -> Unit) {
     val palette = Hearth.palette
     val shape = RoundedCornerShape(Hearth.Radius.Inner)
     var note by remember { mutableStateOf("") }
-    var ink by remember { mutableStateOf(NARRATION_INKS[0]) }
+    var ink by remember { mutableStateOf(recentInk ?: NARRATION_INKS.first()) }
     Column(Modifier.fillMaxWidth().padding(horizontal = Hearth.Spacing.XL).padding(bottom = Hearth.Spacing.XXL), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.L)) {
         Overline("Add a note")
         if (state.selectionText.isNotBlank()) {
@@ -746,8 +752,8 @@ private fun NoteSheet(vm: ReaderViewModel, state: ReaderUiState) {
                 modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
             )
         }
-        Row {
-            NARRATION_INKS.forEach { hex ->
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            (NARRATION_INKS + listOfNotNull(recentInk)).distinct().forEach { hex ->
                 InkSwatch(hex, selected = hex == ink) { ink = hex }
             }
         }
@@ -763,7 +769,10 @@ private fun NoteSheet(vm: ReaderViewModel, state: ReaderUiState) {
                 "Save note", style = HearthText.Label.copy(fontWeight = FontWeight.SemiBold), color = palette.readableOnEmber,
                 modifier = Modifier.sizeIn(minHeight = 48.dp).clip(RoundedCornerShape(50)).background(palette.ember)
                     .clickable(role = Role.Button) {
-                        state.pendingSelection?.let { vm.addAnnotation(it, AnnotationStyle.HIGHLIGHT, ink, note, state.selectionText) }
+                        state.pendingSelection?.let {
+                            vm.addAnnotation(it, AnnotationStyle.HIGHLIGHT, ink, note, state.selectionText)
+                            rememberInk(ink)
+                        }
                         vm.showAnnotationDialog(false)
                         vm.hideSelectionPopup()
                     }
@@ -799,10 +808,69 @@ private fun InkSwatch(hex: String, selected: Boolean, onSelect: () -> Unit) {
 }
 
 @Composable
+private fun NarrationControls(vm: ReaderViewModel, prefs: ReaderPreferences) {
+    val studio = prefs.studio
+    Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+        Overline("Follow along")
+        HearthToggleRow("Follow spoken text", prefs.readAloudAutoTurn) {
+            vm.updatePreferences(prefs.copy(readAloudAutoTurn = it))
+        }
+        if (prefs.readAloudAutoTurn) {
+            HearthToggleRow("Scroll continuously", prefs.scroll) { vm.updatePreferences(prefs.copy(scroll = it)) }
+        }
+        if (prefs.readAloudAutoTurn && prefs.scroll) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+                NarrationFollow.entries.forEach { mode ->
+                    HearthChip(
+                        mode.label,
+                        selected = studio.narrationFollow == mode,
+                        onClick = { vm.updatePreferences(prefs.copy(studio = studio.copy(narrationFollow = mode))) },
+                    )
+                }
+            }
+            if (studio.narrationFollow == NarrationFollow.PARAGRAPH) {
+                Text(
+                    "When a paragraph is taller than the page, follow the current sentence.",
+                    style = HearthText.Caption,
+                    color = Hearth.palette.textSecondary,
+                )
+            }
+        }
+        HearthToggleRow("Mark spoken text", prefs.readAloudHighlight) { vm.updatePreferences(prefs.copy(readAloudHighlight = it)) }
+        if (prefs.readAloudHighlight) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+                ReadAloudHighlightStyle.entries.forEach { style ->
+                    HearthChip(
+                        style.label,
+                        selected = prefs.readAloudHighlightStyle == style,
+                        onClick = { vm.updatePreferences(prefs.copy(readAloudHighlightStyle = style)) },
+                    )
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                NARRATION_INKS.forEach { hex ->
+                    InkSwatch(hex, selected = hex.equals(prefs.readAloudHighlightHex, ignoreCase = true)) {
+                        vm.updatePreferences(prefs.copy(readAloudHighlightHex = hex))
+                    }
+                }
+            }
+            SpeechTuningSlider(
+                "Mark strength", studio.narrationStrength, 15..80, 5, { "$it%" },
+                { vm.updatePreferences(prefs.copy(studio = studio.copy(narrationStrength = it))) },
+            )
+        }
+    }
+}
+
+@Composable
 private fun ReadAloudSheet(vm: ReaderViewModel, state: ReaderUiState) {
     val palette = Hearth.palette
     val prefs = state.prefs
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Hearth.Spacing.XL).padding(bottom = Hearth.Spacing.XXL), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.L)) {
+        if (state.liveReadAlongActive) {
+            NarrationControls(vm, prefs)
+            return@Column
+        }
         Overline("Read Aloud")
 
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
@@ -821,26 +889,7 @@ private fun ReadAloudSheet(vm: ReaderViewModel, state: ReaderUiState) {
             { vm.updatePreferences(prefs.copy(readAloudSyncOffsetMs = (prefs.readAloudSyncOffsetMs + 100).coerceIn(-1000, 1000))) },
         )
 
-        HearthToggleRow("Mark spoken text", prefs.readAloudHighlight) { vm.updatePreferences(prefs.copy(readAloudHighlight = it)) }
-        if (prefs.readAloudHighlight) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
-                ReadAloudHighlightStyle.entries.forEach { style ->
-                    HearthChip(
-                        style.label,
-                        selected = prefs.readAloudHighlightStyle == style,
-                        onClick = { vm.updatePreferences(prefs.copy(readAloudHighlightStyle = style)) },
-                    )
-                }
-            }
-            if (prefs.readAloudHighlightStyle == ReadAloudHighlightStyle.HIGHLIGHT) Row {
-                NARRATION_INKS.forEach { hex ->
-                    InkSwatch(hex, selected = hex.equals(prefs.readAloudHighlightHex, ignoreCase = true)) {
-                        vm.updatePreferences(prefs.copy(readAloudHighlightHex = hex))
-                    }
-                }
-            }
-        }
-        HearthToggleRow("Turn pages with read aloud", prefs.readAloudAutoTurn) { vm.updatePreferences(prefs.copy(readAloudAutoTurn = it)) }
+        NarrationControls(vm, prefs)
         HearthToggleRow("Skip audio on page turn", prefs.readAloudSkipOnPageTurn) { vm.updatePreferences(prefs.copy(readAloudSkipOnPageTurn = it)) }
         HearthToggleRow("Skip footnotes & page numbers", prefs.readAloudSkipAsides) { vm.updatePreferences(prefs.copy(readAloudSkipAsides = it)) }
 
@@ -1069,6 +1118,7 @@ private fun AppearanceSheet(
         }
         HearthToggleRow("Clock", prefs.showClock) { update(prefs.copy(showClock = it)) }
         HearthToggleRow("Battery", prefs.showBattery) { update(prefs.copy(showBattery = it)) }
+        if (state.liveReadAlongActive) NarrationControls(vm, prefs)
     }
 }
 

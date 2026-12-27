@@ -34,7 +34,6 @@ private const val TAG = "SyncCoordinator"
 @Singleton
 class SyncCoordinator @Inject constructor(
     private val uploadedBooks: GrimmoryUploadLinks,
-    private val koreaderSink: BookloreKoreaderSink,
     private val koreaderHub: KOReaderHubService,
     private val annotationRepo: AnnotationRepository,
     private val bookCacheDao: com.enve.core.data.local.BookCacheDao,
@@ -172,19 +171,9 @@ class SyncCoordinator @Inject constructor(
         if (!serverSync.isEnabled) return null
         val snapshots = mutableListOf<SyncSnapshot>()
 
-        if (book.source == BookSource.GRIMMORY) {
-            val koreaderCreds = koreaderSink.credentialsForBook(book)
-            if (koreaderCreds != null && koreaderCreds.enabled) {
-                val snap = runSuspendCatching {
-                    koreaderSink.pull(book)
-                }.getOrNull()
-                if (snap != null) snapshots += snap
-            }
-        }
-
         if (book.mediaType == AppMediaType.EBOOK) {
             uploadedBooks.snapshot(book)?.let { snapshots += it }
-            runSuspendCatching { koreaderHub.snapshotFor(book) }.getOrNull()?.let { snapshots += it }
+            snapshots += runSuspendCatching { koreaderHub.snapshotsFor(book) }.getOrDefault(emptyList())
         }
 
         for (adapter in adapters) {
@@ -269,6 +258,10 @@ class SyncCoordinator @Inject constructor(
     ): OpenSyncResult {
         if (!serverSync.isEnabled) return OpenSyncResult.Apply(null, useRemote = false, allowRemoteCheckpoint = false)
         if (snapshot == null) return OpenSyncResult.Apply(null, useRemote = false)
+        if (book.source == BookSource.STORYTELLER && book.mediaType == AppMediaType.AUDIOBOOK &&
+            snapshot.source == "Storyteller" && localUpdatedAt != null && snapshot.updatedAt == localUpdatedAt &&
+            book.epubLocator != null && snapshot.positionMs != null && snapshot.locatorJson == null
+        ) return OpenSyncResult.Apply(snapshot, useRemote = true)
         val audioPositionMs = when (book.mediaType) {
             AppMediaType.AUDIOBOOK, AppMediaType.PODCAST ->
                 if (book.currentTime > 0L) book.currentTime * 1000L
@@ -377,21 +370,11 @@ class SyncCoordinator @Inject constructor(
                         )
                     }
                     val conflict = result.exceptionOrNull()
-                    if (conflict is SupersededReadingProgress || conflict is SupersededAudioProgress) return@withLock
+                    if (conflict is SupersededReadingProgress || conflict is SupersededAudioProgress ||
+                        conflict is com.enve.core.data.sync.UnresolvedAudioProgressConflict
+                    ) return@withLock
                     result.getOrThrow()
                     remoteWritten = true
-                }
-
-                if (book.source == BookSource.GRIMMORY && book.mediaType == AppMediaType.EBOOK) {
-                    val creds = koreaderSink.credentialsForBook(book)
-                    if (creds != null && creds.enabled) {
-                        try {
-                            koreaderSink.push(book, ebookLocator, normalizedProgress)
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                        }
-                    }
                 }
 
                 if (book.mediaType == AppMediaType.EBOOK) {

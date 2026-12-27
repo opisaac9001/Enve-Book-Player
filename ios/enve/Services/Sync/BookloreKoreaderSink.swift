@@ -6,11 +6,33 @@ import Logging
 import UIKit
 #endif
 
-struct BookloreKoreaderCredentials: Codable {
+struct BookloreKoreaderCredentials: Codable, Equatable {
     var username: String
     var passwordMD5: String
     var enabled: Bool = false
     var syncWithBookloreReader: Bool = false
+
+    var isActive: Bool { enabled && !username.isEmpty && !passwordMD5.isEmpty }
+
+    func matches(_ config: KOReaderConfig, server: URL) -> Bool {
+        guard isActive, config.isConfigured, username == config.username, passwordMD5 == config.passwordHash,
+            let endpoint = config.baseURL else { return false }
+        return endpoint == server.appendingPathComponent("api/koreader")
+    }
+
+    static func draft(username: String, password: String, saved: Self?) -> Self? {
+        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let hash: String
+        if password.isEmpty {
+            guard let saved, saved.username == name, !saved.passwordMD5.isEmpty else { return nil }
+            hash = saved.passwordMD5
+        } else {
+            hash = BookloreKoreaderSink.md5Hex(password)
+        }
+        return Self(username: name, passwordMD5: hash, enabled: true,
+            syncWithBookloreReader: saved?.syncWithBookloreReader ?? false)
+    }
 }
 
 @MainActor
@@ -21,25 +43,38 @@ final class BookloreKoreaderSink {
     private var documentHashFingerprint: [String: String] = [:]
     private let providerConnections: any ProviderConnectionAccessing
 
-    private let session: URLSession = {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: cfg)
-    }()
-
+    private let session: URLSession
     private unowned let profileSession: ProfileSession
 
-    init(providerConnections: any ProviderConnectionAccessing, profileSession: ProfileSession) {
+    init(
+        providerConnections: any ProviderConnectionAccessing,
+        profileSession: ProfileSession,
+        configuration: URLSessionConfiguration = .default
+    ) {
         self.profileSession = profileSession
         self.providerConnections = providerConnections
-        loadAllCredentials()
+        configuration.timeoutIntervalForRequest = 20
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.session = URLSession(configuration: configuration)
     }
 
     func retire() { session.invalidateAndCancel() }
 
     func credentials(for providerId: UUID) -> BookloreKoreaderCredentials? {
-        credentialsCache[providerId]
+        if let cached = credentialsCache[providerId] { return cached }
+        guard profileSession.defaults.object(forKey: storageKey("enabled", providerId: providerId)) != nil,
+            let username = profileSession.legacyKeychain.get(storageKey("username", providerId: providerId)),
+            !username.isEmpty,
+            let hash = profileSession.legacyKeychain.get(storageKey("passwordMD5", providerId: providerId)),
+            !hash.isEmpty
+        else { return nil }
+        let saved = BookloreKoreaderCredentials(
+            username: username, passwordMD5: hash,
+            enabled: profileSession.defaults.bool(forKey: storageKey("enabled", providerId: providerId)),
+            syncWithBookloreReader: profileSession.defaults.bool(forKey: storageKey("syncWithReader", providerId: providerId))
+        )
+        credentialsCache[providerId] = saved
+        return saved
     }
 
     func setCredentials(_ creds: BookloreKoreaderCredentials, for providerId: UUID) {
@@ -47,14 +82,38 @@ final class BookloreKoreaderSink {
         persistCredentials(creds, for: providerId)
     }
 
-    func testAuth(providerId: UUID, baseURL: URL) async throws -> Bool {
-        guard let creds = credentialsCache[providerId], !creds.username.isEmpty else { return false }
+    func testAuth(_ creds: BookloreKoreaderCredentials, baseURL: URL) async throws -> Bool {
+        guard creds.isActive else { return false }
         var req = URLRequest(url: baseURL.appendingPathComponent("api/koreader/users/auth"))
         req.httpMethod = "GET"
         addKoreaderHeaders(&req, creds: creds)
-        let (_, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else { return false }
-        return KOReaderResponseClass(statusCode: http.statusCode) == .success
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse,
+            KOReaderResponseClass(statusCode: http.statusCode) == .success else { return false }
+        if data.isEmpty { return true }
+        struct Account: Decodable { let username: String }
+        return try JSONDecoder().decode(Account.self, from: data).username == creds.username
+    }
+
+    func alsoConfigured(in config: KOReaderConfig, for book: Book) -> Bool {
+        guard config.isConfigured, let provider = providerConnections.provider(for: book) as? BookloreProvider,
+            let server = buildBaseURL(from: provider.connection),
+            let saved = credentials(for: provider.connection.id) else { return false }
+        return saved.matches(config, server: server)
+    }
+
+    func pullBeforeOpening(_ book: Book) async -> KOReaderProgress? {
+        guard let provider = providerConnections.provider(for: book) as? BookloreProvider,
+            credentials(for: provider.connection.id)?.isActive == true,
+            let url = profileSession.ebookChapters.resolvedFileURL(for: book) else { return nil }
+        let edits = profileSession.pendingBookEdits
+        let generation = edits.resetGeneration
+        guard !edits.hasGrimmoryReset(for: book, connection: provider.connection),
+            let remote = await pull(book: book, provider: provider, epubFileURL: url),
+            !edits.hasGrimmoryReset(for: book, connection: provider.connection, since: generation),
+            let timestamp = remote.timestamp, timestamp >= floor(book.lastUpdate.timeIntervalSince1970)
+        else { return nil }
+        return remote
     }
 
     func push(
@@ -66,7 +125,7 @@ final class BookloreKoreaderSink {
     ) async {
         let providerId = provider.connection.id
         let diagnosticID = DiagnosticLogSanitizer.identifier(for: book.stableId)
-        guard let creds = credentialsCache[providerId], creds.enabled, !creds.username.isEmpty else { return }
+        guard let creds = credentials(for: providerId), creds.isActive else { return }
         guard let baseURL = buildBaseURL(from: provider.connection) else { return }
 
         guard let hash = await resolveDocumentHash(for: book, epubFileURL: epubFileURL) else {
@@ -95,6 +154,7 @@ final class BookloreKoreaderSink {
         ]
 
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return }
+        guard !Task.isCancelled, credentials(for: providerId) == creds else { return }
         var req = URLRequest(url: baseURL.appendingPathComponent("api/koreader/syncs/progress"))
         req.httpMethod = "PUT"
         req.httpBody = payload
@@ -110,14 +170,14 @@ final class BookloreKoreaderSink {
                 AppLogger.sync.error("[BookloreKOReader] Push returned HTTP \(status) bookDiagnosticID=\(diagnosticID)")
             }
         } catch {
-            AppLogger.sync.error("[BookloreKOReader] Push failed bookDiagnosticID=\(diagnosticID): \(error.localizedDescription)")
+            AppLogger.sync.error("[BookloreKOReader] Push failed bookDiagnosticID=\(diagnosticID)")
         }
     }
 
-    func pull(book: Book, provider: BookloreProvider, epubFileURL: URL?) async -> (progress: Double, xpointer: String?, timestamp: Date)? {
+    func pull(book: Book, provider: BookloreProvider, epubFileURL: URL?) async -> KOReaderProgress? {
         let providerId = provider.connection.id
         let diagnosticID = DiagnosticLogSanitizer.identifier(for: book.stableId)
-        guard let creds = credentialsCache[providerId], creds.enabled, !creds.username.isEmpty else { return nil }
+        guard let creds = credentials(for: providerId), creds.isActive else { return nil }
         guard let baseURL = buildBaseURL(from: provider.connection) else { return nil }
         guard let hash = await resolveDocumentHash(for: book, epubFileURL: epubFileURL) else { return nil }
 
@@ -130,7 +190,7 @@ final class BookloreKoreaderSink {
         do {
             (data, response) = try await session.data(for: req)
         } catch {
-            AppLogger.sync.warning("[KOReader] pull network error bookDiagnosticID=\(diagnosticID): \(error.localizedDescription)")
+            if !Task.isCancelled { AppLogger.sync.warning("[KOReader] pull network error bookDiagnosticID=\(diagnosticID)") }
             return nil
         }
         guard let http = response as? HTTPURLResponse else { return nil }
@@ -148,19 +208,11 @@ final class BookloreKoreaderSink {
         // A 204 or an empty 200 body means the server has no stored progress for this document.
         guard http.statusCode != 204, !data.isEmpty else { return nil }
 
-        struct KOReaderResponse: Decodable {
-            let document: String?
-            let progress: String?
-            let percentage: Double?
-            let timestamp: Int?
-        }
-
-        guard let decoded = try? JSONDecoder().decode(KOReaderResponse.self, from: data),
-            let pct = decoded.percentage
+        guard let remote = try? JSONDecoder().decode(KOReaderProgress.self, from: data),
+            remote.document == hash, !remote.progress.isEmpty, (0...1).contains(remote.percentage),
+            credentials(for: providerId) == creds, !Task.isCancelled
         else { return nil }
-
-        let ts = decoded.timestamp.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? Date()
-        return (progress: pct, xpointer: decoded.progress, timestamp: ts)
+        return remote
     }
 
     func resolveDocumentHash(for book: Book, epubFileURL: URL?) async -> String? {
@@ -178,7 +230,6 @@ final class BookloreKoreaderSink {
         guard let hash = await KOReaderSyncService.computePartialMD5(fileURL: fileURL) else { return nil }
         documentHashCache[bookId] = hash
         if let fingerprint { documentHashFingerprint[bookId] = fingerprint }
-        profileSession.defaults.set(hash, forKey: "enve.booklore.koreader.documentHash.\(bookId)")
         return hash
     }
 
@@ -219,59 +270,24 @@ final class BookloreKoreaderSink {
         profileSession.storageService.loadDeviceUUID()
     }
 
-    private func keychainKey(_ field: String, providerId: UUID) -> String {
-        "enve.booklore.koreader.\(field).\(providerId.uuidString)"
-    }
-
-    private func udKey(_ field: String, providerId: UUID) -> String {
+    private func storageKey(_ field: String, providerId: UUID) -> String {
         "enve.booklore.koreader.\(field).\(providerId.uuidString)"
     }
 
     private func persistCredentials(_ creds: BookloreKoreaderCredentials, for providerId: UUID) {
         if !creds.username.isEmpty {
-            profileSession.legacyKeychain.set(creds.username, key: keychainKey("username", providerId: providerId))
+            profileSession.legacyKeychain.set(creds.username, key: storageKey("username", providerId: providerId))
         }
         if !creds.passwordMD5.isEmpty {
-            profileSession.legacyKeychain.set(creds.passwordMD5, key: keychainKey("passwordMD5", providerId: providerId))
+            profileSession.legacyKeychain.set(creds.passwordMD5, key: storageKey("passwordMD5", providerId: providerId))
         }
-        profileSession.defaults.set(creds.enabled, forKey: udKey("enabled", providerId: providerId))
-        profileSession.defaults.set(creds.syncWithBookloreReader, forKey: udKey("syncWithReader", providerId: providerId))
-    }
-
-    private func loadAllCredentials() {
-        let connections = providerConnections.connections.filter { $0.type == .booklore }
-        for conn in connections {
-            let usernameKey = keychainKey("username", providerId: conn.id)
-            let passwordKey = keychainKey("passwordMD5", providerId: conn.id)
-            let enabledKey = udKey("enabled", providerId: conn.id)
-            let readerKey = udKey("syncWithReader", providerId: conn.id)
-
-            guard let username = profileSession.legacyKeychain.get(usernameKey), !username.isEmpty else { continue }
-            let passwordMD5 = profileSession.legacyKeychain.get(passwordKey) ?? ""
-            let enabled = profileSession.defaults.bool(forKey: enabledKey)
-            let syncWithReader = profileSession.defaults.bool(forKey: readerKey)
-
-            credentialsCache[conn.id] = BookloreKoreaderCredentials(
-                username: username,
-                passwordMD5: passwordMD5,
-                enabled: enabled,
-                syncWithBookloreReader: syncWithReader
-            )
-        }
-
-        let hashKeys = profileSession.defaults.dictionaryRepresentation()
-            .filter { $0.key.hasPrefix("enve.booklore.koreader.documentHash.") }
-        for (key, value) in hashKeys {
-            if let hash = value as? String {
-                let bookId = String(key.dropFirst("enve.booklore.koreader.documentHash.".count))
-                documentHashCache[bookId] = hash
-            }
-        }
+        profileSession.defaults.set(creds.enabled, forKey: storageKey("enabled", providerId: providerId))
+        profileSession.defaults.set(creds.syncWithBookloreReader, forKey: storageKey("syncWithReader", providerId: providerId))
     }
 }
 
 extension BookloreKoreaderSink {
-    static func md5Hex(_ string: String) -> String {
+    nonisolated static func md5Hex(_ string: String) -> String {
         let data = Data(string.utf8)
         let digest = Insecure.MD5.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
@@ -285,8 +301,7 @@ extension BookloreKoreaderSink: SyncSink {
     func isApplicable(to book: Book, domain: ProgressSyncDomain) -> Bool {
         guard domain.usesEbookProgress else { return false }
         guard let provider = providerConnections.provider(for: book) as? BookloreProvider else { return false }
-        guard let creds = credentialsCache[provider.connection.id], creds.enabled, !creds.username.isEmpty else { return false }
-        return true
+        return credentials(for: provider.connection.id)?.isActive == true
     }
 
     func pull(book: Book, domain: ProgressSyncDomain) async -> SyncSnapshot? {
@@ -296,10 +311,10 @@ extension BookloreKoreaderSink: SyncSink {
         guard let raw = await pull(book: book, provider: provider, epubFileURL: epubURL) else { return nil }
         let sourceName = provider.connection.name.isEmpty ? provider.connection.type.rawValue : provider.connection.name
         return SyncSnapshot(
-            progress: raw.progress,
+            progress: raw.percentage,
             positionSeconds: 0,
-            locator: raw.xpointer,
-            lastUpdate: raw.timestamp,
+            locator: Double(raw.progress) == nil ? raw.progress : nil,
+            lastUpdate: raw.timestamp.map(Date.init(timeIntervalSince1970:)) ?? Date(),
             isFinished: false,
             source: "KOReader@\(sourceName)"
         )

@@ -68,8 +68,10 @@ class InsightLexicon(language: String, bytes: ByteArray) {
     }
 
     companion object {
+        val languages = setOf("en", "es", "fr", "de", "sv", "fi")
+
         fun load(assets: AssetManager, language: String): InsightLexicon {
-            val data = if (language in setOf("en", "es", "fr", "de", "sv", "fi")) {
+            val data = if (language in languages) {
                 assets.open("insights/ReadingFrequency-$language.bin").use { it.readBytes() }
             } else byteArrayOf()
             return InsightLexicon(language, data)

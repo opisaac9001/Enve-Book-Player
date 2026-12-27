@@ -26,6 +26,7 @@ internal class WebStoryImportViewModel(
         importer = WebStoryImporter(),
         workDir = workDir,
         onFollow = updates::follow,
+        pageRoot = WebStoryPageCache.profileDirectory(root, queueFile),
     )
     private val queue = WebStoryQueueSession(
         scope = viewModelScope,
@@ -40,6 +41,7 @@ internal class WebStoryImportViewModel(
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            WebStoryPageCache.prune(WebStoryPageCache.profileDirectory(root, queueFile))
             val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(STALE_HOURS)
             root.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
         }
@@ -49,8 +51,8 @@ internal class WebStoryImportViewModel(
 
     fun previewCaptured(url: String, html: String) = session.previewCaptured(url, html)
 
-    fun import(scope: WebStoryScope, follow: Boolean, range: IntRange?, onImport: suspend (File) -> String) =
-        session.import(scope, follow, range, onImport)
+    fun import(scope: WebStoryScope, follow: Boolean, range: IntRange?, onImport: suspend (File) -> String, saveImages: Boolean = false) =
+        session.import(scope, follow, range, saveImages, onImport)
 
     fun cancel() = session.cancel()
 
@@ -58,11 +60,11 @@ internal class WebStoryImportViewModel(
 
     fun enqueue(text: String) = queue.add(text)
 
-    fun startQueue(onImport: suspend (File) -> String) = queue.start(onImport)
+    fun startQueue(onImport: suspend (File) -> String, saveImages: Boolean = false) = queue.start(saveImages, onImport)
 
     fun pauseQueue() = queue.pause()
 
-    fun retryQueue(onImport: suspend (File) -> String) = queue.retryFailed(onImport)
+    fun retryQueue(onImport: suspend (File) -> String, saveImages: Boolean = false) = queue.retryFailed(saveImages, onImport)
 
     fun removeQueued(url: String) = queue.remove(url)
 

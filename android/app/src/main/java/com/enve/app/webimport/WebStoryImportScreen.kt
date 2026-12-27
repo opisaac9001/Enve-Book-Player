@@ -152,15 +152,27 @@ internal fun WebStoryImportScreen(
                         mode = ImportMode.QUEUE
                     },
                 )
-                ImportMode.QUEUE -> WebStoryQueueContent(
-                    state = queueState,
-                    onAdd = viewModel::enqueue,
-                    onStart = { viewModel.startQueue(commit) },
-                    onPause = viewModel::pauseQueue,
-                    onRetry = { viewModel.retryQueue(commit) },
-                    onRemove = viewModel::removeQueued,
-                    onClearFinished = viewModel::clearFinishedQueue,
-                )
+                ImportMode.QUEUE -> {
+                    var saveImages by rememberSaveable(queueFile) { mutableStateOf(false) }
+                    if (!queueState.running && (queueState.pending > 0 || queueState.failed > 0)) {
+                        OfflineImages(saveImages) { saveImages = it }
+                    }
+                    WebStoryQueueContent(
+                        state = queueState,
+                        onAdd = viewModel::enqueue,
+                        onStart = {
+                            viewModel.startQueue(commit, saveImages = saveImages)
+                            saveImages = false
+                        },
+                        onPause = viewModel::pauseQueue,
+                        onRetry = {
+                            viewModel.retryQueue(commit, saveImages = saveImages)
+                            saveImages = false
+                        },
+                        onRemove = viewModel::removeQueued,
+                        onClearFinished = viewModel::clearFinishedQueue,
+                    )
+                }
                 ImportMode.TEXT -> TextImportContent(textViewModel, commit, appendService, onDone = onBack)
                 ImportMode.UPDATES -> WebStoryUpdatesContent(
                     viewModel = updatesViewModel,
@@ -220,8 +232,8 @@ private fun LinkContent(
         is WebStoryImportUiState.Entry -> {
             state.error?.let { ImportErrorText(it) }
             Text(
-                "Paste a web article, a Royal Road story, a SpaceBattles or Sufficient Velocity reader link, or a direct ebook link. " +
-                    "Use Open in browser for pages that need sign-in or a verification step, then import the page you're viewing.",
+                "Paste an article, ebook, Royal Road story, SpaceBattles or Sufficient Velocity reader link, " +
+                    "or a public Archive of Our Own (AO3) work or chapter. AO3 works that require sign-in or age confirmation can’t be imported.",
                 style = HearthText.Caption,
                 color = palette.textSecondary,
             )
@@ -229,13 +241,15 @@ private fun LinkContent(
         }
         WebStoryImportUiState.Loading -> WorkingContent("Reading the page", null, onCancel = viewModel::cancel)
         is WebStoryImportUiState.Ready -> {
-            ReadyContent(state, updates) { scope, follow, range -> viewModel.import(scope, follow, range, commit) }
+            ReadyContent(state, updates) { scope, follow, range, saveImages ->
+                viewModel.import(scope, follow, range, commit, saveImages = saveImages)
+            }
             (state.preview as? WebStoryPreview.Page)?.let { page ->
                 QuietButton("Edit before importing", onClick = { onEditPage(page) }, modifier = Modifier.fillMaxWidth())
             }
             if (state.preview !is WebStoryPreview.Download) {
                 QuietButton(
-                    "Add to queue instead",
+                    if (state.preview is WebStoryPreview.Serial) "Queue whole story" else "Add to queue instead",
                     onClick = { onQueue(state.preview.metadata.sourceUrl.toString()) },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -284,7 +298,7 @@ private fun EntryActions(canUse: Boolean, onPreview: () -> Unit, onOpenInBrowser
 private fun ReadyContent(
     state: WebStoryImportUiState.Ready,
     updates: WebStoryUpdateService,
-    onImport: (WebStoryScope, Boolean, IntRange?) -> Unit,
+    onImport: (WebStoryScope, Boolean, IntRange?, Boolean) -> Unit,
 ) {
     val palette = Hearth.palette
     val preview = state.preview
@@ -292,6 +306,7 @@ private fun ReadyContent(
     var scope by rememberSaveable(preview) {
         mutableStateOf(serial?.defaultScope ?: WebStoryScope.WHOLE_STORY)
     }
+    var saveImages by rememberSaveable(preview) { mutableStateOf(false) }
     var choosing by rememberSaveable(preview) { mutableStateOf(false) }
     var from by rememberSaveable(preview) { mutableStateOf("1") }
     var to by rememberSaveable(preview) { mutableStateOf(serial?.chapters?.size?.toString().orEmpty()) }
@@ -310,7 +325,11 @@ private fun ReadyContent(
     ImportCard {
         Overline(
             when (preview) {
-                is WebStoryPreview.Serial -> "${preview.chapters.size} chapters · ${preview.metadata.sourceUrl.host}"
+                is WebStoryPreview.Serial -> {
+                    val site = if (preview.series?.kind == WebStoryFollowKind.AO3) "AO3" else preview.metadata.sourceUrl.host
+                    val count = preview.chapters.size
+                    if (count == 1) "1 chapter · $site" else "$count chapters · $site"
+                }
                 is WebStoryPreview.Collected -> "${preview.chapters.size} threadmarks · ${preview.metadata.sourceUrl.host}"
                 is WebStoryPreview.Download -> "${preview.format.extension.uppercase()} file · ${preview.metadata.sourceUrl.host}"
                 is WebStoryPreview.Page -> preview.metadata.sourceUrl.host
@@ -395,6 +414,9 @@ private fun ReadyContent(
         }
     }
 
+    if (preview !is WebStoryPreview.Download) {
+        OfflineImages(saveImages) { saveImages = it }
+    }
     state.error?.let { ImportErrorText(it) }
     val label = when (preview) {
         is WebStoryPreview.Serial -> {
@@ -412,19 +434,34 @@ private fun ReadyContent(
         onClick = {
             when {
                 !canImport -> Unit
-                choosing -> onImport(WebStoryScope.WHOLE_STORY, follow && followKind != null, partial)
-                else -> onImport(scope, follow && followKind != null, null)
+                choosing -> onImport(WebStoryScope.WHOLE_STORY, follow && followKind != null, partial, saveImages)
+                else -> onImport(scope, follow && followKind != null, null, saveImages)
             }
+            if (canImport) saveImages = false
         },
         modifier = Modifier
             .alpha(if (canImport || Hearth.eink.active) 1f else 0.4f)
             .fillMaxWidth(),
     )
-    Text(
-        "Imports are snapshots. Images are kept as their descriptions, and a missing or blocked chapter stops the import.",
-        style = HearthText.Caption,
-        color = palette.textSecondary,
-    )
+    if (serial != null) {
+        Text(
+            "A missing or blocked chapter stops the import.",
+            style = HearthText.Caption,
+            color = palette.textSecondary,
+        )
+    }
+}
+
+@Composable
+internal fun OfflineImages(checked: Boolean, onCheck: (Boolean) -> Unit) {
+    ImportCard {
+        HearthToggleRow(label = "Save images offline", checked = checked, onCheck = onCheck)
+        Text(
+            "Download up to 24 public images from their original sites. Up to 24 MB per book.",
+            style = HearthText.Caption,
+            color = Hearth.palette.textSecondary,
+        )
+    }
 }
 
 private fun WebStoryScope.label() = when (this) {

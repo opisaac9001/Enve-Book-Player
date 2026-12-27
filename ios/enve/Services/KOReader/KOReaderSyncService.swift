@@ -183,6 +183,9 @@ final class KOReaderSyncService {
         guard config.isConfigured, config.autoSyncEnabled else { return }
         guard let plan = await documentMatchPlan(for: book) else { return }
         let fileURL = EbookChapterSyncService.shared.resolvedFileURL(for: book)
+        let source = ProfileSession.owner.koreaderSink
+        if source.alsoConfigured(in: config, for: book),
+            await source.resolveDocumentHash(for: book, epubFileURL: fileURL) == plan.pushHash { return }
         let payloadProgress = await Self.koreaderProgressString(locator: locator, progress: progress, epubFileURL: fileURL)
         do {
             try await pushProgress(
@@ -219,6 +222,18 @@ final class KOReaderSyncService {
         lastSyncDate = Date()
         userDefaults.set(lastSyncDate, forKey: lastSyncKey)
         return applied
+    }
+
+    func pullBeforeOpening(_ book: Book, profileSession: ProfileSession) async {
+        guard profileSession.isOwner, profileSession.serverSyncEnabled, !profileSession.isRetired,
+            book.mediaType == .ebook, !Task.isCancelled else { return }
+        let source = profileSession.koreaderSink
+        if let remote = await source.pullBeforeOpening(book) {
+            await mergeRemoteProgress(into: book, remote: remote, profileSession: profileSession)
+            if source.alsoConfigured(in: config, for: book), config.documentMatching == .binary,
+                links[book.stableId]?.isAutomatic != false { return }
+        }
+        if config.autoSyncEnabled { await pullAndMerge(book: book) }
     }
 
     @discardableResult

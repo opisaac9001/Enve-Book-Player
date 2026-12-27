@@ -7,6 +7,7 @@ struct QuickConnectView_tvOS: View {
     let customHeaders: [String: String]?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.finishServerSetup) private var finishServerSetup
     @Environment(\.hearth) private var hearth
     @Environment(AppState.self) private var appState
 
@@ -173,7 +174,7 @@ struct QuickConnectView_tvOS: View {
                 appState.providerConnections.connections.append(connection)
             }
             Task { await LibraryCatalogCoordinator.shared.refreshLibrary() }
-            dismiss()
+            if let finishServerSetup { finishServerSetup() } else { dismiss() }
         } catch {
             phase = .error(error.localizedDescription)
         }

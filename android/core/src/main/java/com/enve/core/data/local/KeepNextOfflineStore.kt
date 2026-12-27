@@ -15,6 +15,7 @@ import javax.inject.Singleton
 data class KeepNextOfflineSettings(
     val enabled: Boolean = false,
     val count: Int = 1,
+    val includeEbookCompanions: Boolean = false,
 ) {
     companion object {
         val ALLOWED_COUNTS = listOf(1, 2, 3, 5, 10)
@@ -32,6 +33,7 @@ class KeepNextOfflineStore(private val dataStore: DataStore<Preferences>) {
         KeepNextOfflineSettings(
             enabled = preferences[ENABLED] ?: false,
             count = KeepNextOfflineSettings.normalizeCount(preferences[COUNT] ?: 1),
+            includeEbookCompanions = preferences[INCLUDE_EBOOK_COMPANIONS] ?: false,
         )
     }
 
@@ -43,8 +45,13 @@ class KeepNextOfflineStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[COUNT] = KeepNextOfflineSettings.normalizeCount(count) }
     }
 
+    suspend fun setIncludeEbookCompanions(include: Boolean) {
+        dataStore.edit { it[INCLUDE_EBOOK_COMPANIONS] = include }
+    }
+
     private companion object {
         val ENABLED = booleanPreferencesKey("enve.downloads.keepNextOfflineEnabled")
         val COUNT = intPreferencesKey("enve.downloads.keepNextOfflineCount")
+        val INCLUDE_EBOOK_COMPANIONS = booleanPreferencesKey("enve.downloads.keepNextOfflineEbookCompanions")
     }
 }

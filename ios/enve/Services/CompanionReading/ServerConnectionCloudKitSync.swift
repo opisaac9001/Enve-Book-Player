@@ -204,7 +204,7 @@ final class ServerConnectionCloudKitSync {
         let recordID = CKRecord.ID(recordName: connection.id.uuidString, zoneID: zoneID)
         let record = CKRecord(recordType: recordType, recordID: recordID)
         record["name"] = connection.name as CKRecordValue
-        record["url"] = connection.url as CKRecordValue
+        record["url"] = (connection.serverAddresses?.remote ?? connection.url) as CKRecordValue
         record["type"] = connection.type.rawValue as CKRecordValue
         if let username = connection.username { record["username"] = username as CKRecordValue }
         if let userId = connection.userId { record["userId"] = userId as CKRecordValue }
@@ -296,6 +296,11 @@ final class ServerConnectionCloudKitSync {
 
     private func merge(_ remote: ServerConnection, keepingDeviceStateFrom local: ServerConnection) -> ServerConnection {
         var combined = remote
+        if let addresses = local.serverAddresses, ServerAddresses.normalized(remote.url) == addresses.remote,
+           remote.type == local.type, remote.username == local.username {
+            combined.serverAddresses = addresses
+            combined.url = local.url
+        }
         combined.isConnected = local.isConnected
         combined.lastVerified = local.lastVerified
         combined.knownLibraryIds = local.knownLibraryIds

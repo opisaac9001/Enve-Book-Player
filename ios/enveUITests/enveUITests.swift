@@ -138,6 +138,21 @@ final class enveUISmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testPlayerOffersRewindWithoutTranscript() {
+        let app = launch(route: "player", extraArguments: ["-imagineUnlinkedPlayerFixture", "YES"])
+        let tools = app.buttons["More player tools"]
+        XCTAssertTrue(tools.waitForExistence(timeout: 25))
+        tools.tap()
+        let guide = app.buttons["Where was I?"].firstMatch
+        XCTAssertTrue(guide.waitForExistence(timeout: 8))
+        guide.tap()
+        XCTAssertTrue(app.buttons["Go back 30 seconds"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Explore the encyclopedia"].exists)
+        app.buttons["Close Story Guide"].tap()
+        XCTAssertTrue(tools.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     func testPlayerWithCoverArtFitsWindow() {
         let app = launch(route: "player", extraArguments: ["-imagineUnlinkedPlayerFixture", "YES"])
         XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 60))
@@ -148,6 +163,10 @@ final class enveUISmokeTests: XCTestCase {
         ]
         checkPlayerOrientations(in: app) { window, orientation in
             attachScreenshot(of: XCUIScreen.main, named: orientation.isLandscape ? "Landscape player" : "Portrait player")
+            if orientation.isPortrait {
+                XCTAssertTrue(app.buttons["Series, The Hearth Collection"].isHittable)
+                XCTAssertGreaterThanOrEqual(window.frame.maxY - app.buttons["Chapters"].frame.maxY, 14)
+            }
             for control in controls {
                 XCTAssertTrue(control.exists)
                 XCTAssertTrue(window.frame.contains(control.frame), "\(control.label) extends beyond the window")

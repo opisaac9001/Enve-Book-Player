@@ -1,31 +1,36 @@
+#if os(iOS)
 import Foundation
 
 enum SeriesNextDownloadPolicy {
-    static func nextBook(after current: Book, in series: [Book], canDownload: (Book) -> Bool) -> Book? {
-        guard let currentSequence = SeriesAutoAdvancePolicy.sequenceValue(of: current) else { return nil }
-        let later = series.compactMap { book -> (Double, Book)? in
-            guard book.uniqueId != current.uniqueId,
-                book.stableId != current.stableId,
-                !book.isPodcastEpisode,
-                TitleFormat(book) == .audiobook,
-                let sequence = SeriesAutoAdvancePolicy.sequenceValue(of: book),
-                sequence > currentSequence
-            else { return nil }
-            return (sequence, book)
+    struct Selection {
+        let book: Book
+        let sequence: String
+
+        var label: String {
+            "Book \(sequence) · \(LibraryDisplayFormatter.displayTitle(book.title))"
         }
-        guard let nextSequence = later.map(\.0).min() else { return nil }
-        let atNext = later.filter { $0.0 == nextSequence }.map(\.1)
-        let sameLibrary = atNext.filter { $0.providerId == current.providerId && $0.libraryId == current.libraryId }
-        let choices = sameLibrary.isEmpty ? atNext : sameLibrary
-        guard choices.count == 1, canDownload(choices[0]) else { return nil }
-        return choices[0]
     }
 
-    static func label(for book: Book) -> String {
-        let title = LibraryDisplayFormatter.displayTitle(book.title)
-        guard let sequence = book.seriesInfo?.sequence?.trimmingCharacters(in: .whitespacesAndNewlines), !sequence.isEmpty else {
-            return title
+    static func nextBook(after current: Book, in groups: [TitleGroup], canDownload: (Book) -> Bool) -> Selection? {
+        guard let currentSequence = SeriesVolume.of(current) else { return nil }
+        let later = groups.compactMap { group -> (Double, String, TitleGroup)? in
+            guard !group.members.contains(where: { $0.stableId == current.stableId }),
+                  let volume = group.members.first(where: { !$0.isPodcastEpisode && SeriesVolume.of($0) != nil }),
+                  let sequence = SeriesVolume.of(volume), sequence > currentSequence,
+                  let label = volume.seriesInfo?.sequence else { return nil }
+            return (sequence, label, group)
         }
-        return "Book \(sequence) · \(title)"
+        guard let next = later.map(\.0).min() else { return nil }
+        let candidates = later.filter { $0.0 == next }.flatMap { _, label, group in
+            group.members.filter {
+                !$0.isPodcastEpisode && TitleFormat($0) == .audiobook && (SeriesVolume.of($0) ?? next) == next && canDownload($0)
+            }.map { Selection(book: $0, sequence: label) }
+        }
+        let sameLibrary = candidates.filter {
+            $0.book.providerId == current.providerId && $0.book.libraryId == current.libraryId
+        }
+        let choices = sameLibrary.isEmpty ? candidates : sameLibrary
+        return choices.count == 1 ? choices[0] : nil
     }
 }
+#endif

@@ -13,7 +13,7 @@ The remaining binary release gates are:
 1. Generate the release evidence bundle from the exact signed candidate and confirm its artifact digests, signature, dependency inventory, native libraries, notices, and source archives.
 2. Audit the final APK and app bundle for unexpected assets, debug metadata, credentials, private URLs, and build paths.
 3. Verify the current Google SDK and service terms for ML Kit GenAI, LiteRT-LM, Google Cast, Play services, and Play Billing, then make the matching Google Play Data safety and Health apps declarations.
-4. Publish and independently build the public source snapshot that corresponds to the production binary, including Android Auto and every other shipped feature.
+4. Publish and independently build the tagged public source that corresponds to the production binary, including Android Auto and every other shipped feature.
 5. Complete the required physical-device, Android Auto, Wear OS, Cast, and server-integration checks listed in the release checklist.
 
 ## Source repository checks

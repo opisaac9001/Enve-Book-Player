@@ -30,9 +30,23 @@ final class AdminStorytellerModel {
         profileSession.appState.getProvider(connection.id) as? StorytellerProvider
     }
 
+    var permissions: StorytellerUser.Permissions? { currentUser?.permissions }
+
+    func catalogAccess() throws -> (provider: StorytellerProvider, account: String) {
+        guard !profileSession.isRetired, let provider, provider.connection.url == connection.url,
+            let currentUser, currentUser.permissions.bookList
+        else {
+            throw StorytellerManagementError.forbidden
+        }
+        return (provider, currentUser.id)
+    }
+
     func refreshAll() async {
         guard !isLoading else { return }
         guard let provider else {
+            currentUser = nil
+            canListBooks = false
+            canProcessBooks = false
             error = "This source has no live connection. Open it from its source page first."
             hasLoaded = true
             return
@@ -43,12 +57,15 @@ final class AdminStorytellerModel {
         defer { isLoading = false }
 
         do {
-            currentUser = try await provider.fetchCurrentUser()
-            let permissions = try await provider.fetchManagementPermissions()
-            canListBooks = permissions.canListBooks
-            canProcessBooks = permissions.canProcessBooks
+            let user = try await provider.fetchCurrentUser()
+            currentUser = user
+            canListBooks = user.permissions.bookList
+            canProcessBooks = user.permissions.bookProcess
         } catch {
             guard !isStorytellerCancellation(error) else { return }
+            currentUser = nil
+            canListBooks = false
+            canProcessBooks = false
             self.error = error.localizedDescription
             hasLoaded = true
             return

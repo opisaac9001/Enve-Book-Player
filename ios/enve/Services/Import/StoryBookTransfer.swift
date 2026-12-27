@@ -50,6 +50,7 @@ nonisolated enum StoryBookTransferIDs {
 
     static func storyID(for source: WebStoryFollowSource) -> String? {
         switch source {
+        case .ao3(let url): AO3Source(url: url).map { "ao3:\($0.workID)" }
         case .royalRoad(let url): WebStorySourceTrust.royalRoadFictionID(url).map { "royalroad:\($0)" }
         case .forum(let thread, _): "forum:\(thread.host):\(thread.threadID)"
         case .feed(let url): "feed:\(url.absoluteString)"
@@ -79,6 +80,8 @@ nonisolated enum StoryBookTransferIDs {
             return "local-\((UUID(uuidString: suffix) ?? UUID()).uuidString.lowercased())"
         }
         switch source {
+        case .ao3?:
+            return URL(string: chapter.sourceID).flatMap { AO3Source(url: $0)?.chapterID } ?? "0"
         case .royalRoad?, .forum?:
             if let match = chapter.sourceID.firstMatch(of: /(\d{1,15})\/?$/) {
                 if case .forum? = source { return "post-" + match.1 }
@@ -96,6 +99,9 @@ nonisolated enum StoryBookTransferIDs {
         if let known = known[section.id] { return known }
         if section.id.hasPrefix("local-") { return WebStoryEPUBChapter.localSourcePrefix + String(section.id.dropFirst(6)) }
         switch source {
+        case .ao3(let url)?:
+            guard section.id != "0", let route = AO3Source(url: url) else { return url.absoluteString }
+            return "https://archiveofourown.org/works/\(route.workID)/chapters/\(section.id)"
         case .royalRoad(let fictionURL)?:
             if let url = section.url.flatMap(webURL), let fictionID = WebStorySourceTrust.royalRoadFictionID(fictionURL),
                 WebStorySourceTrust.isRoyalRoadChapter(url, fictionID: fictionID) {
@@ -114,6 +120,7 @@ nonisolated enum StoryBookTransferIDs {
     static func source(for subscription: StorySubscription) -> WebStoryFollowSource? {
         guard let url = webURL(subscription.url) else { return nil }
         switch subscription.kind {
+        case "ao3": return AO3Source(url: url).map { .ao3(workURL: $0.workURL) }
         case "royalRoad": return WebStorySourceTrust.royalRoadFictionID(url) == nil ? nil : .royalRoad(fictionURL: url)
         case "forum": return WebForumThread(url: url).map { .forum($0, pageSize: nil) }
         case "feed": return webURL(subscription.feed ?? subscription.url).map { .feed($0) }
@@ -123,6 +130,7 @@ nonisolated enum StoryBookTransferIDs {
 
     static func kind(of source: WebStoryFollowSource) -> String {
         switch source {
+        case .ao3: "ao3"
         case .royalRoad: "royalRoad"
         case .forum: "forum"
         case .feed: "feed"
@@ -140,7 +148,9 @@ nonisolated enum StoryBookTransferIDs {
         func fail(_ reason: String) -> StoryBookTransferError { .invalidStory(reason) }
         guard isToken(story.id, max: 2200) else { throw fail("id") }
         let validID: Bool
-        if story.id.hasPrefix("royalroad:") {
+        if story.id.hasPrefix("ao3:") {
+            validID = story.id.dropFirst(4).wholeMatch(of: /[1-9][0-9]{0,14}/) != nil
+        } else if story.id.hasPrefix("royalroad:") {
             validID = story.id.dropFirst(10).wholeMatch(of: /[1-9]\d{0,14}/) != nil
         } else if story.id.hasPrefix("forum:") {
             let parts = story.id.split(separator: ":", omittingEmptySubsequences: false)
@@ -165,6 +175,13 @@ nonisolated enum StoryBookTransferIDs {
             guard let source = source(for: follow), storyID(for: source) == story.id,
                 follow.unread.allSatisfy(Set(story.chapters.map(\.id)).contains), follow.filter.count <= 100
             else { throw fail("follow") }
+            if case .ao3 = source {
+                for chapter in story.chapters where !chapter.local {
+                    guard chapter.id == "0" || chapter.id.wholeMatch(of: /[1-9][0-9]{0,14}/) != nil,
+                        chapter.url == nil || chapter.url == nativeSourceID(for: chapter, index: 0, source: source, known: [:])
+                    else { throw fail("AO3 chapter") }
+                }
+            }
         }
     }
 
@@ -184,20 +201,50 @@ nonisolated final class StoryChapterText: NSObject, XMLParserDelegate {
         "p", "div", "blockquote", "li", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article", "figure", "hr", "ul", "ol", "table",
     ]
     private var text = ""
+    private var offset = 0
+    private var depth = 0
+    private var open: [Int: StoryVisualRange] = [:]
+    private var ranges: [StoryVisualRange] = []
     private var inBody = false
     private var skipDepth = 0
     private var skippedHeading = false
 
     static func text(_ data: Data) -> String {
+        content(data).text
+    }
+
+    static func content(_ data: Data) -> (text: String, annotations: [StoryVisualRange]?) {
         let delegate = StoryChapterText()
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
         let raw = parser.parse() ? delegate.text : WebStoryAnchorResolver.plainText(data)
-        return raw.split(separator: /\n[ \t]*\n\s*/)
+        let plain = raw.split(separator: /\n[ \t]*\n\s*/)
             .map { $0.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n") }
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
+        guard !delegate.ranges.isEmpty, !plain.isEmpty else { return (plain, nil) }
+        let source = raw as NSString
+        let result = plain as NSString
+        let ranges = StoryVisualRange.chapters(delegate.ranges, text: source, starts: [0])[0]
+        var index = 0
+        var rendered = 0
+        var offsets: [Int: Int] = [:]
+        for point in Set(ranges.flatMap { [$0.start, $0.end] }).sorted() {
+            while index < point && rendered < result.length {
+                if source.character(at: index) == result.character(at: rendered) { rendered += 1 }
+                index += 1
+            }
+            offsets[point] = rendered
+        }
+        let shifted = ranges.map { range in
+            var span = range
+            span.start = offsets[range.start] ?? 0
+            span.end = offsets[range.end] ?? 0
+            return span
+        }
+        let valid = StoryVisualRange.chapters(shifted, text: result, starts: [0])[0]
+        return (plain, valid.isEmpty ? nil : valid)
     }
 
     static func normalize(_ text: String) -> String {
@@ -207,6 +254,7 @@ nonisolated final class StoryChapterText: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]) {
         if elementName == "body" { inBody = true }
         guard inBody else { return }
+        depth += 1
         if skipDepth > 0 {
             skipDepth += 1
             return
@@ -217,20 +265,48 @@ nonisolated final class StoryChapterText: NSObject, XMLParserDelegate {
             skipDepth = 1
         } else if elementName == "br" {
             text += "\n"
+            offset += 1
+        } else if ranges.count + open.count < 30_000 {
+            if let url = attributes["data-enve-image"] {
+                open[depth] = .init(start: offset, end: offset, href: url, image: true, alt: attributes["alt"] ?? attributes["aria-label"])
+            } else if let url = attributes["data-enve-media"] ?? (elementName == "a" ? attributes["href"] : nil) {
+                open[depth] = .init(start: offset, end: offset, href: url, alt: attributes["aria-label"])
+            } else if let style = attributes["data-enve-style"] ?? Self.tags[elementName] {
+                open[depth] = .init(start: offset, end: offset, style: style)
+            }
         }
     }
 
+    private static let tags = [
+        "b": "bold", "strong": "bold", "em": "italic", "i": "italic", "u": "underline",
+        "s": "strike", "del": "strike", "sup": "super", "sub": "sub", "small": "small",
+        "code": "mono", "blockquote": "quote", "q": "quote",
+    ]
+
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         guard inBody, skipDepth == 0 else { return }
+        if var image = open[depth], image.image == true {
+            image.alt = String(((image.alt ?? "") + string).prefix(200))
+            open[depth] = image
+            return
+        }
+        offset += string.utf16.count
         text += string.replacingOccurrences(of: "\n", with: " ")
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
         guard inBody else { return }
+        defer { depth -= 1 }
+        if elementName == "body" { inBody = false }
+        if var span = open.removeValue(forKey: depth) {
+            span.end = offset
+            ranges.append(span)
+        }
         if skipDepth > 0 {
             skipDepth -= 1
         } else if Self.blocks.contains(elementName) {
             text += "\n\n"
+            offset += 2
         }
     }
 }
@@ -344,6 +420,7 @@ final class StoryBookTransfer {
             let current = sections(of: local, assignment: existing)
             let currentSourceIDs = local.manifest.chapters.map(\.sourceID)
             unchanged = current.map { [$0.id, $0.title, $0.text] } == story.chapters.map { [$0.id, $0.title, StoryChapterText.normalize($0.text)] }
+                && zip(current, story.chapters).allSatisfy { $1.annotations == nil || $0.annotations == $1.annotations }
                 && (source == nil || currentSourceIDs == sourceIDs)
                 && (story.cover == nil || local.cover != nil)
         }
@@ -366,6 +443,7 @@ final class StoryBookTransfer {
             ),
             identifier: local?.manifest.identifier ?? StoryBookTransferIDs.identifier(for: story.id)
         )
+        if let local { try await builder.carryImages(from: local.file) }
         let reused = story.chapters.compactMap { section in hrefs[section.id].flatMap { href in local?.manifest.chapters.first { $0.href == href } } }
         builder.reserve(reused.map(\.href))
         let oldTexts = local.map { Dictionary(uniqueKeysWithValues: sections(of: $0, assignment: existing).map { ($0.id, $0) }) } ?? [:]
@@ -373,10 +451,11 @@ final class StoryBookTransfer {
             try Task.checkCancellation()
             let title = section.title.isEmpty ? "Chapter \(index + 1)" : section.title
             let url = section.url.flatMap(StoryBookTransferIDs.webURL)
-            let body = TextBookXHTML.plain(section.text)
+            let body = StoryVisualRange.xhtml(section.text, annotations: section.annotations)
             if let href = hrefs[section.id], let old = local?.manifest.chapters.first(where: { $0.href == href }) {
                 let previous = oldTexts[section.id]
                 let data = previous?.title == section.title && previous?.text == StoryChapterText.normalize(section.text)
+                    && (section.annotations == nil || previous?.annotations == section.annotations)
                     ? local?.data[href] ?? builder.chapterData(title: title, bodyXHTML: body, language: language)
                     : builder.chapterData(title: title, bodyXHTML: body, language: language)
                 try await builder.write(WebStoryEPUBChapter(sourceID: sourceIDs[index], title: title, url: url, path: old.path, sha256: ""), data: data)
@@ -585,10 +664,12 @@ final class StoryBookTransfer {
 
     private func sections(of local: LocalStory, assignment: Assignment) -> [StorySection] {
         local.manifest.chapters.map { chapter in
-            StorySection(
+            let content = local.data[chapter.href].map(StoryChapterText.content)
+            return StorySection(
                 id: assignment.sections[chapter.href] ?? chapter.sourceID, title: chapter.title,
-                text: local.data[chapter.href].map(StoryChapterText.text) ?? "",
-                url: chapter.url?.absoluteString, local: chapter.isLocal || local.follow == nil
+                text: content?.text ?? "",
+                url: chapter.url?.absoluteString, local: chapter.isLocal || local.follow == nil,
+                annotations: content?.annotations
             )
         }
     }
@@ -626,6 +707,7 @@ final class StoryBookTransfer {
 
     private static func siteName(_ source: WebStoryFollowSource) -> String {
         switch source {
+        case .ao3: "Archive of Our Own"
         case .royalRoad: "Royal Road"
         case .forum(let thread, _): thread.siteName
         case .feed(let url): url.host ?? url.absoluteString

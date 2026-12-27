@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 @preconcurrency import ReadiumNavigator
@@ -114,6 +115,54 @@ struct EbookTTSServicePlaybackTests {
         service.startSpeaking()
         try await waitUntil(timeout: .seconds(30)) { service.highlightLocator != nil }
         #expect(service.isPlaying)
+    }
+
+    @Test(arguments: [true, false])
+    func interruptionOnlyResumesWithPermission(shouldResume: Bool) async throws {
+        let (service, defaults, suiteName) = try makeService()
+        defer {
+            service.tearDown()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        service.configure(with: makePublication())
+        service.startSpeaking()
+        try await waitUntil { service.highlightLocator != nil }
+        let place = try #require(service.highlightLocator)
+        postInterruption(.began)
+        try await waitUntil { service.isPaused }
+        #expect(service.highlightLocator == place)
+
+        postInterruption(.ended, options: shouldResume ? [.shouldResume] : [])
+        if shouldResume {
+            try await waitUntil { service.isPlaying && !service.isPaused }
+        } else {
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(service.isPaused && !service.isPlaying)
+        }
+    }
+
+    @Test func manualPauseDuringInterruptionPreventsAutomaticResume() async throws {
+        let (service, defaults, suiteName) = try makeService()
+        defer {
+            service.tearDown()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        service.configure(with: makePublication())
+        service.startSpeaking()
+        try await waitUntil { service.highlightLocator != nil }
+        postInterruption(.began)
+        try await waitUntil { service.isPaused }
+        service.pause()
+        postInterruption(.ended, options: .shouldResume)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(service.isPaused && !service.isPlaying)
+    }
+
+    private func postInterruption(_ type: AVAudioSession.InterruptionType, options: AVAudioSession.InterruptionOptions = []) {
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+            AVAudioSessionInterruptionTypeKey: type.rawValue,
+            AVAudioSessionInterruptionOptionKey: options.rawValue,
+        ])
     }
 
     @Test func changingLanguageWhilePausedKeepsNarrationPaused() async throws {

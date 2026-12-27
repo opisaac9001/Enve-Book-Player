@@ -1,6 +1,6 @@
 # Backup and settings transfer
 
-Recent Enve source snapshots let you move supported settings and library connections between iOS and Android. Both devices need a version with **Backup & transfer**. Store releases can lag behind the [GitHub releases](https://github.com/opisaac9001/Enve-Book-Player/releases).
+Enve lets you move supported settings and library connections between iOS and Android. Both devices need a version with **Backup & transfer**. Store releases can lag behind the [GitHub releases](https://github.com/opisaac9001/Enve-Book-Player/releases).
 
 Open **Settings → Sync → Backup & transfer**. A new device can also begin from **Add a source → Import from backup**. Use the owner profile when profile permissions restrict these actions.
 

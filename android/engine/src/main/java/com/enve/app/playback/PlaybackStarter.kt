@@ -72,19 +72,19 @@ class PlaybackStarter @Inject constructor(
             if (embedded != null) {
                 val durationMs = embedded.tracks.sumOf { it.durationMs }
                 val resolved = original.forAudioPlayback().copy(duration = durationMs / 1000L)
-                val startSec = startPositionMs?.let { it / 1000L } ?: openProgress.resolveStartSeconds(resolved)
+                val startMs = playbackStartMs(startPositionMs) { openProgress.resolveStartSeconds(resolved, hasLocalAudio = true) }
                 val chapters = synthesize(embedded.tracks.map { it.title }, embedded.tracks.map { it.durationMs })
                 storeChapters(resolved, chapters)
                 coroutineContext.ensureActive()
                 submitPlayback { requestJob ->
                     audioManager.playMultiTrack(
                         tracks = embedded.tracks, bookId = resolved.id, title = resolved.title,
-                        author = resolved.author, coverUrl = resolved.coverUrl, startPositionMs = startSec * 1000L,
+                        author = resolved.author, coverUrl = resolved.coverUrl, startPositionMs = startMs,
                         mediaId = AutoMediaBrowserHelper.mediaIdForCacheKey(resolved.uniqueKey),
                         requestJob = requestJob,
                     )
                 }
-                sessionService.start(resolved, startSec, resolved.duration)
+                sessionService.start(resolved, startMs / 1000L, resolved.duration)
                 lastOpenedBookStore.record(resolved)
                 return@withContext true
             }
@@ -101,26 +101,27 @@ class PlaybackStarter @Inject constructor(
 
             val mediaId = AutoMediaBrowserHelper.mediaIdForCacheKey(resolved.uniqueKey)
             val feedEnclosureUrl = resolved.podcastEnclosureUrl
-            val startSec = when {
-                startPositionMs != null -> startPositionMs / 1000L
-                offlineOnly -> audioLocalStartSeconds(resolved)
-                feedEnclosureUrl == null -> openProgress.resolveStartSeconds(resolved, hasLocalAudio = !localTracks.isNullOrEmpty())
-                else -> localStartSeconds(resolved)
+            val startMs = playbackStartMs(startPositionMs) {
+                when {
+                    offlineOnly -> audioLocalStartSeconds(resolved)
+                    feedEnclosureUrl == null -> openProgress.resolveStartSeconds(resolved, hasLocalAudio = !localTracks.isNullOrEmpty())
+                    else -> localStartSeconds(resolved)
+                }
             }
 
             coroutineContext.ensureActive()
             val started = when {
                 !localTracks.isNullOrEmpty() -> {
-                    startOffline(resolved, localTracks, startSec, mediaId)
+                    startOffline(resolved, localTracks, startMs, mediaId)
                     true
                 }
                 feedEnclosureUrl != null -> {
-                    startFeedEpisode(resolved, feedEnclosureUrl, startSec, mediaId)
+                    startFeedEpisode(resolved, feedEnclosureUrl, startMs, mediaId)
                     true
                 }
-                resolved.source != BookSource.GRIMMORY -> startProvider(resolved, startSec, mediaId)
+                resolved.source != BookSource.GRIMMORY -> startProvider(resolved, startMs, mediaId)
                 else -> {
-                    startGrimmory(resolved, startSec, mediaId)
+                    startGrimmory(resolved, startMs, mediaId)
                     true
                 }
             }
@@ -145,7 +146,7 @@ class PlaybackStarter @Inject constructor(
         return book.copy(chapters = chapters)
     }
 
-    private suspend fun startOffline(book: Book, tracks: List<OfflineTrackInfo>, startSec: Long, mediaId: String) {
+    private suspend fun startOffline(book: Book, tracks: List<OfflineTrackInfo>, startMs: Long, mediaId: String) {
         withContext(Dispatchers.IO) {
             bookCache.updateDownloadedStatus(book.id, book.connectionId, true, System.currentTimeMillis())
         }
@@ -161,7 +162,7 @@ class PlaybackStarter @Inject constructor(
                 audioManager.playMultiTrack(
                     tracks = tracks.map { AudioPlaybackManager.TrackInfo(it.uri, it.title, it.durationMs) },
                     bookId = book.id, title = book.title, author = book.author, coverUrl = book.coverUrl,
-                    startPositionMs = startSec * 1000, mediaId = mediaId,
+                    startPositionMs = startMs, mediaId = mediaId,
                     requestJob = requestJob,
                 )
             }
@@ -169,15 +170,15 @@ class PlaybackStarter @Inject constructor(
             submitPlayback { requestJob ->
                 audioManager.play(
                     streamUrl = tracks.first().uri, bookId = book.id, title = book.title, author = book.author,
-                    coverUrl = book.coverUrl, startPositionMs = startSec * 1000, mediaId = mediaId,
+                    coverUrl = book.coverUrl, startPositionMs = startMs, mediaId = mediaId,
                     requestJob = requestJob,
                 )
             }
         }
-        sessionService.start(book.copy(duration = durationSec), startSec, durationSec)
+        sessionService.start(book.copy(duration = durationSec), startMs / 1000L, durationSec)
     }
 
-    private suspend fun startGrimmory(book: Book, startSec: Long, mediaId: String) {
+    private suspend fun startGrimmory(book: Book, startMs: Long, mediaId: String) {
         val info = grimmory.getAudiobookInfo(book.id).getOrNull()
         val durationSec = (info?.durationMs ?: (book.duration * 1000)) / 1000
         val tracks = info?.tracks
@@ -211,7 +212,7 @@ class PlaybackStarter @Inject constructor(
                 audioManager.playMultiTrack(
                     tracks = playbackTracks,
                     bookId = book.id, title = book.title, author = book.author, coverUrl = book.coverUrl,
-                    startPositionMs = startSec * 1000, mediaId = mediaId,
+                    startPositionMs = startMs, mediaId = mediaId,
                     requestJob = requestJob,
                 )
             }
@@ -220,15 +221,15 @@ class PlaybackStarter @Inject constructor(
             submitPlayback { requestJob ->
                 audioManager.play(
                     streamUrl = streamUrl, bookId = book.id, title = book.title,
-                    author = book.author, coverUrl = book.coverUrl, startPositionMs = startSec * 1000, mediaId = mediaId,
+                    author = book.author, coverUrl = book.coverUrl, startPositionMs = startMs, mediaId = mediaId,
                     requestJob = requestJob,
                 )
             }
         }
-        sessionService.start(book.copy(duration = durationSec), startSec, durationSec)
+        sessionService.start(book.copy(duration = durationSec), startMs / 1000L, durationSec)
     }
 
-    private suspend fun startProvider(book: Book, startSec: Long, mediaId: String): Boolean {
+    private suspend fun startProvider(book: Book, startMs: Long, mediaId: String): Boolean {
         val sessionResult = aggregator.startPlaybackSession(book)
         val session = sessionResult.getOrNull()
         val tracks = (session?.audioTracks?.takeIf { it.isNotEmpty() }
@@ -246,7 +247,6 @@ class PlaybackStarter @Inject constructor(
             tracks.sumOf { it.durationMs } > 0L -> tracks.sumOf { it.durationMs } / 1000L
             else -> 0L
         }
-        val effectiveStart = startSec.coerceAtLeast(0L)
         val knownChapters = session?.chapters?.takeIf { it.isNotEmpty() } ?: book.chapters.takeIf { it.size > 1 }
         storeChapters(
             book,
@@ -263,7 +263,7 @@ class PlaybackStarter @Inject constructor(
                         AudioPlaybackManager.TrackInfo(it.contentUrl.orEmpty(), it.title ?: it.fileName, it.durationMs, it.format)
                     },
                     bookId = book.id, title = book.title, author = book.author, coverUrl = book.coverUrl,
-                    startPositionMs = effectiveStart * 1000, mediaId = mediaId, authToken = castToken,
+                    startPositionMs = startMs, mediaId = mediaId, authToken = castToken,
                     connectionId = book.connectionId,
                     requestJob = requestJob,
                 )
@@ -272,14 +272,14 @@ class PlaybackStarter @Inject constructor(
             submitPlayback { requestJob ->
                 audioManager.play(
                     streamUrl = tracks.first().contentUrl.orEmpty(), bookId = book.id, title = book.title,
-                    author = book.author, coverUrl = book.coverUrl, startPositionMs = effectiveStart * 1000,
+                    author = book.author, coverUrl = book.coverUrl, startPositionMs = startMs,
                     mediaId = mediaId, authToken = castToken, format = tracks.first().format,
                     connectionId = book.connectionId,
                     requestJob = requestJob,
                 )
             }
         }
-        sessionService.start(book.copy(duration = durationSec), effectiveStart, durationSec, session?.sessionId)
+        sessionService.start(book.copy(duration = durationSec), startMs / 1000L, durationSec, session?.sessionId)
         if (knownChapters == null && tracks.size == 1) probeEmbeddedChapters(book, tracks, durationSec)
         return true
     }
@@ -296,16 +296,16 @@ class PlaybackStarter @Inject constructor(
         if (embedded.isNotEmpty()) storeChapters(book, embedded)
     }
 
-    private suspend fun startFeedEpisode(book: Book, enclosureUrl: String, startSec: Long, mediaId: String) {
+    private suspend fun startFeedEpisode(book: Book, enclosureUrl: String, startMs: Long, mediaId: String) {
         storeChapters(book, emptyList())
         submitPlayback { requestJob ->
             audioManager.play(
                 streamUrl = publicStreamUrl(enclosureUrl), bookId = book.id, title = book.title, author = book.author,
-                coverUrl = book.coverUrl, startPositionMs = startSec * 1000, mediaId = mediaId,
+                coverUrl = book.coverUrl, startPositionMs = startMs, mediaId = mediaId,
                 requestJob = requestJob,
             )
         }
-        sessionService.start(book, startSec, book.duration)
+        sessionService.start(book, startMs / 1000L, book.duration)
     }
 
     private suspend fun storeChapters(book: Book, chapters: List<Chapter>) {
@@ -344,3 +344,6 @@ class PlaybackStarter @Inject constructor(
         else -> 0L
     }
 }
+
+internal inline fun playbackStartMs(requestedMs: Long?, resumeSeconds: () -> Long): Long =
+    (requestedMs ?: (resumeSeconds() * 1000L)).coerceAtLeast(0L)

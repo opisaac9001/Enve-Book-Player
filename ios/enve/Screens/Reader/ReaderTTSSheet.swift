@@ -6,6 +6,7 @@ import SwiftUI
 struct ReaderTTSSheet: View {
     @ObservedObject var tts: EbookTTSService
 
+    let model: ClassicReaderModel
     let linked: Bool
     let onListen: (Locator) -> Void
     let onStartFromCurrentPosition: () -> Void
@@ -14,11 +15,12 @@ struct ReaderTTSSheet: View {
     @State private var showingVoices = false
     @State private var showingPronunciations = false
 
-    init(tts: EbookTTSService, linked: Bool, onListen: @escaping (Locator) -> Void,
+    init(model: ClassicReaderModel, linked: Bool, onListen: @escaping (Locator) -> Void,
          onStartFromCurrentPosition: @escaping () -> Void) {
         self.linked = linked
         self.onListen = onListen
-        self.tts = tts
+        self.model = model
+        self.tts = model.ttsService
         self.onStartFromCurrentPosition = onStartFromCurrentPosition
         _showingVoices = State(
             initialValue: [
@@ -146,6 +148,7 @@ struct ReaderTTSSheet: View {
                 }
 
                 ReaderSpeechTuningSection(tts: tts)
+                ReaderNarrationControls(model: model)
 
                 if linked, let anchor = tts.narrationAnchor, tts.isPlaying || tts.isPaused {
                     QuietButton(title: "Listen from this passage", systemImage: "headphones") {

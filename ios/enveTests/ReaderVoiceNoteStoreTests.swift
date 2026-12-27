@@ -5,7 +5,8 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct ReaderVoiceNoteStoreTests {
-    private let root = FileManager.default.temporaryDirectory.appending(path: "ReaderVoiceNoteStoreTests-\(UUID().uuidString)")
+    private let directory = TestDirectory()
+    private var root: URL { directory.url }
 
     private func note(createdAt: Date = .now) -> ReaderVoiceNote {
         ReaderVoiceNote(

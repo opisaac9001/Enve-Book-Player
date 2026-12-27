@@ -1,0 +1,38 @@
+name: Nightly
+on:
+  schedule:
+    - cron: '23 8 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency: nightly
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main' && github.repository == 'opisaac9001/Enve-Book-Player'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Advance nightly to a verified development build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          sha=$(gh api "$repo/git/ref/heads/develop" --jq .object.sha)
+          current=$(gh api "$repo/git/ref/heads/nightly" --jq .object.sha)
+          if [[ "$sha" == "$current" ]]; then
+            echo "No new development commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for workflow in privacy.yml ios.yml android.yml; do
+            run=$(gh api "$repo/actions/workflows/$workflow/runs?branch=develop&event=push&head_sha=$sha&per_page=1")
+            if [[ $(jq -r '.workflow_runs[0].conclusion' <<< "$run") != success ]]; then
+              echo "Keeping the previous nightly. $workflow has not passed for $sha." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            jq -r '.workflow_runs[0].html_url' <<< "$run" >> "$GITHUB_STEP_SUMMARY"
+          done
+          gh api --method PATCH "$repo/git/refs/heads/nightly" -f sha="$sha" -F force=false --silent
+          echo "Promoted $sha" >> "$GITHUB_STEP_SUMMARY"

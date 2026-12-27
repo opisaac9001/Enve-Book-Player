@@ -123,6 +123,16 @@ struct StorageScreen: View {
                         }
                     }
                 }
+                SourcesToggleRow(
+                    title: "Include ebooks",
+                    subtitle: "Download linked ebooks with upcoming audiobooks in the series",
+                    isOn: Binding(
+                        get: { prefs.keepNextOfflineEbookCompanions },
+                        set: { value in
+                            prefs = SettingsPrefs.mutate(in: session.preferences) { $0.keepNextOfflineEbookCompanions = value }
+                        }
+                    )
+                )
                 Text("Only runs when the current item is downloaded. Cellular use follows your download settings.")
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.textSecondary)

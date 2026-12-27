@@ -28,6 +28,15 @@ import com.enve.audiobookshelf.listening.AbsLocalListeningStore
 import com.enve.audiobookshelf.listening.AbsPlaybackSessionHttpException
 import com.enve.core.data.remote.ConnectionScope
 import com.enve.core.data.remote.dto.AbsLoginRequest
+import com.enve.core.data.sync.AdoptedRemoteAudioProgress
+import com.enve.core.data.sync.AudiobookProgressBaselineStore
+import com.enve.core.data.sync.AudiobookProgressConflict
+import com.enve.core.data.sync.AudiobookProgressDivergence
+import com.enve.core.data.sync.AudiobookProgressKey
+import com.enve.core.data.sync.AudiobookProgressPoint
+import com.enve.core.data.sync.SyncSnapshot
+import com.enve.core.data.sync.UnresolvedAudioProgressConflict
+import kotlinx.coroutines.CancellationException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -43,6 +52,7 @@ import javax.inject.Singleton
 
 private const val TAG = "AudiobookshelfRepo"
 private const val HTTP_FORBIDDEN = 403
+private const val ABS_PROGRESS_SOURCE = "Audiobookshelf"
 
 internal fun absRemoteLibraryId(libraryId: String): String = libraryId.substringAfterLast("::")
 
@@ -74,6 +84,7 @@ class AudiobookshelfRepository @Inject constructor(
     private val pendingProgress: com.enve.core.data.local.PendingProgressPushDao,
     private val locations: ProfileStorageLocations = ProfileStorageLocations.forProfile(context, DEFAULT_ADULT_PROFILE_ID),
     private val serverSync: com.enve.core.data.local.ProfileServerSyncStore = com.enve.core.data.local.ProfileServerSyncStore(context, locations),
+    private val baselines: AudiobookProgressBaselineStore = AudiobookProgressBaselineStore(locations),
 ) {
     suspend fun getCollections(libraryId: String): Result<List<AbsCollectionDto>> = runSuspendCatching {
         val response = api.getCollections(absRemoteLibraryId(libraryId))
@@ -241,8 +252,8 @@ class AudiobookshelfRepository @Inject constructor(
         val response = api.login(AbsLoginRequest(username, password))
         if (!response.isSuccessful) error("Audiobookshelf login failed: HTTP ${response.code()}")
         val body = response.body() ?: error("Audiobookshelf login returned an empty response")
-        val accessToken = body.user?.accessToken ?: body.user?.token ?: body.accessToken
-        val refreshToken = body.user?.refreshToken ?: body.refreshToken
+        val accessToken = body.sessionAccessToken
+        val refreshToken = body.sessionRefreshToken
         if (accessToken.isNullOrBlank()) error("Audiobookshelf login succeeded but no token was returned")
         prefs.saveAuth(accessToken, refreshToken)
     }
@@ -331,11 +342,9 @@ class AudiobookshelfRepository @Inject constructor(
                     com.enve.core.data.remote.dto.AbsLoginResponse.serializer(),
                     body,
                 )
-                val accessToken = parsed.user?.accessToken
-                    ?: parsed.user?.token
-                    ?: parsed.accessToken
+                val accessToken = parsed.sessionAccessToken
                     ?: error("Token exchange succeeded but no access token returned")
-                val refreshToken = parsed.user?.refreshToken ?: parsed.refreshToken
+                val refreshToken = parsed.sessionRefreshToken
 
                 prefs.setActiveBookSource(BookSource.AUDIOBOOKSHELF)
                 val effectiveUsername = parsed.user?.username ?: username.orEmpty()
@@ -722,12 +731,14 @@ class AudiobookshelfRepository @Inject constructor(
     }
 
     suspend fun syncPlaybackSession(
+        book: Book,
         sessionId: String,
         currentTimeSec: Long,
         timeListenedMs: Long,
         durationSec: Long,
     ): Result<Unit> {
         return submitPlaybackSessionUpdate(
+            book = book,
             sessionId = sessionId,
             currentTimeSec = currentTimeSec,
             timeListenedMs = timeListenedMs,
@@ -737,12 +748,14 @@ class AudiobookshelfRepository @Inject constructor(
     }
 
     suspend fun closePlaybackSession(
+        book: Book,
         sessionId: String,
         currentTimeSec: Long,
         timeListenedMs: Long,
         durationSec: Long,
     ): Result<Unit> {
         return submitPlaybackSessionUpdate(
+            book = book,
             sessionId = sessionId,
             currentTimeSec = currentTimeSec,
             timeListenedMs = timeListenedMs,
@@ -752,6 +765,7 @@ class AudiobookshelfRepository @Inject constructor(
     }
 
     private suspend fun submitPlaybackSessionUpdate(
+        book: Book,
         sessionId: String,
         currentTimeSec: Long,
         timeListenedMs: Long,
@@ -768,13 +782,16 @@ class AudiobookshelfRepository @Inject constructor(
                 duration = durationSec.coerceAtLeast(0).toDouble(),
             )
             if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
-            val response = if (close) {
-                api.closePlaybackSession(sessionId, request)
-            } else {
-                api.syncPlaybackSession(sessionId, request)
-            }
-            if (!response.isSuccessful) {
-                throw AbsPlaybackSessionHttpException(response.code(), if (close) "close" else "sync")
+            val progress = if (durationSec > 0L) (request.currentTime / durationSec).toFloat().coerceIn(0f, 1f) else book.progress
+            guardedProgressWrite(book, request.currentTime, progress) {
+                val response = if (close) {
+                    api.closePlaybackSession(sessionId, request)
+                } else {
+                    api.syncPlaybackSession(sessionId, request)
+                }
+                if (!response.isSuccessful) {
+                    throw AbsPlaybackSessionHttpException(response.code(), if (close) "close" else "sync")
+                }
             }
         }
     }
@@ -849,18 +866,37 @@ class AudiobookshelfRepository @Inject constructor(
                     response.body()
                 }
             }
-            val ready = AbsCrossProviderHistory.readyForUpload(pending, progressByItem).filter { session ->
+            val candidates = AbsCrossProviderHistory.readyForUpload(pending, progressByItem).filter { session ->
                 if (session.episodeId == null) progressByItem[session.libraryItemId]?.isSuccess == true
                 else episodeProgress["${session.libraryItemId}:${session.episodeId}"]?.isSuccess == true
             }
-            val dirtyPositionByItem = ready.filter { it.accountId == null && it.episodeId == null }
-                .map { it.libraryItemId }.distinct().associateWith { id ->
-                    val connectionId = ConnectionScope.getConnectionId()
-                    val dirty = pendingProgress.get(id, BookSource.AUDIOBOOKSHELF.name, connectionId.orEmpty(), "AUDIOBOOK")
-                    if (dirty != null) {
-                        bookCache.getByCacheKey("${connectionId ?: BookSource.AUDIOBOOKSHELF.name}:$id")?.currentTime?.toDouble()
-                    } else null
+            val connectionId = ConnectionScope.getConnectionId()
+            val blocked = HashSet<String>()
+            val dirtyPositionByItem = HashMap<String, Double>()
+            for (id in candidates.filter { it.episodeId == null }.map { it.libraryItemId }.distinct()) {
+                val key = AudiobookProgressKey(BookSource.AUDIOBOOKSHELF.name, connectionId.orEmpty(), id)
+                val state = baselines.get(key)
+                if (state?.conflict != null) {
+                    blocked += id
+                    continue
                 }
+                pendingProgress.get(id, BookSource.AUDIOBOOKSHELF.name, connectionId.orEmpty(), AppMediaType.AUDIOBOOK.name) ?: continue
+                val cached = bookCache.getByCacheKey("${connectionId ?: BookSource.AUDIOBOOKSHELF.name}:$id") ?: continue
+                val local = AudiobookProgressPoint(cached.currentTime.toDouble(), cached.readProgress)
+                val remote = progressByItem[id]?.getOrNull()
+                val decision = if (baselines.isVerified(key) || state?.preferLocal == true) AudiobookProgressDivergence.PUSH_LOCAL
+                    else AudiobookProgressDivergence.evaluate(state?.base, local, remote.listeningPoint())
+                when (decision) {
+                    AudiobookProgressDivergence.CONFLICT -> {
+                        baselines.recordConflict(key, AudiobookProgressConflict(local, remote.listeningPoint(), remote?.lastUpdate,
+                            ABS_PROGRESS_SOURCE, System.currentTimeMillis()))
+                        blocked += id
+                    }
+                    AudiobookProgressDivergence.ADOPT_REMOTE -> Unit
+                    AudiobookProgressDivergence.IN_SYNC, AudiobookProgressDivergence.PUSH_LOCAL -> dirtyPositionByItem[id] = local.positionSec
+                }
+            }
+            val ready = candidates.filter { it.episodeId != null || it.libraryItemId !in blocked }
             if (ready.isEmpty()) return@runSuspendCatching 0
             if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching 0
             requireProgressConnection(ConnectionScope.getConnectionId())
@@ -894,7 +930,8 @@ class AudiobookshelfRepository @Inject constructor(
             if (!response.isSuccessful) error("Audiobookshelf local session upload failed: HTTP ${response.code()}")
             val results = response.body()?.results.orEmpty()
             val succeeded = results.filter { it.success }.mapTo(HashSet()) { it.id }
-            val rejected = results.filter { !it.success && it.error != null }.mapTo(HashSet()) { it.id }
+            val rejected = results.filter { it.permanentlyRejected }.mapTo(HashSet()) { it.id }
+            rejected.retainAll(ready.mapTo(HashSet()) { it.id })
             localListening.markUploaded(ready.filter { it.id in succeeded }, rejected)
             succeeded.size
         }
@@ -934,26 +971,102 @@ class AudiobookshelfRepository @Inject constructor(
             )
             val episodeId = book.episodeId
             if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
-            val response = if (episodeId != null) {
-                api.updateEpisodeProgress(book.absItemId, episodeId, request)
-            } else {
-                api.updateProgress(book.id, request)
+            guardedProgressWrite(book, currentTimeSec.toDouble().coerceAtLeast(0.0), request.progress) {
+                val response = if (episodeId != null) {
+                    api.updateEpisodeProgress(book.absItemId, episodeId, request)
+                } else {
+                    api.updateProgress(book.id, request)
+                }
+                if (!response.isSuccessful) error("Audiobookshelf progress sync failed: HTTP ${response.code()}")
             }
-            if (!response.isSuccessful) error("Audiobookshelf progress sync failed: HTTP ${response.code()}")
         }
     }
 
-    suspend fun fetchAudiobookProgress(book: Book): Result<com.enve.core.data.sync.SyncSnapshot?> = runSuspendCatching {
-        if (!serverSync.isEnabled) return@runSuspendCatching null
+    private suspend fun guardedProgressWrite(book: Book, positionSec: Double, progress: Float, write: suspend () -> Unit) {
+        val connectionKey = (ConnectionScope.getConnectionId() ?: book.connectionId).orEmpty()
+        val key = AudiobookProgressKey(BookSource.AUDIOBOOKSHELF.name, connectionKey, book.id)
+        val state = baselines.get(key)
+        if (state?.conflict != null) throw UnresolvedAudioProgressConflict()
+        val local = AudiobookProgressPoint(positionSec, progress)
+        val verify = !baselines.isVerified(key) &&
+            pendingProgress.get(book.id, BookSource.AUDIOBOOKSHELF.name, connectionKey, AppMediaType.AUDIOBOOK.name) != null
+        try {
+            if (verify && state?.preferLocal != true) {
+                val remote = try {
+                    remoteListeningProgress(book)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    throw IllegalStateException("Audiobookshelf listening position could not be checked", error)
+                }
+                val remotePoint = remote.listeningPoint()
+                when (AudiobookProgressDivergence.evaluate(state?.base, local, remotePoint)) {
+                    AudiobookProgressDivergence.CONFLICT -> {
+                        baselines.recordConflict(key, AudiobookProgressConflict(local, remotePoint, remote?.lastUpdate,
+                            ABS_PROGRESS_SOURCE, System.currentTimeMillis()))
+                        throw UnresolvedAudioProgressConflict()
+                    }
+                    AudiobookProgressDivergence.ADOPT_REMOTE -> {
+                        baselines.confirm(key, remotePoint)
+                        throw AdoptedRemoteAudioProgress(SyncSnapshot(
+                            percentage = remotePoint.percentage,
+                            positionMs = (remotePoint.positionSec * 1000).toLong(),
+                            source = ABS_PROGRESS_SOURCE,
+                            updatedAt = remote?.lastUpdate,
+                            finished = remote?.resolvedIsFinished == true,
+                        ))
+                    }
+                    AudiobookProgressDivergence.IN_SYNC, AudiobookProgressDivergence.PUSH_LOCAL -> Unit
+                }
+            }
+            write()
+            if (verify) {
+                val confirmed = try {
+                    remoteListeningProgress(book).listeningPoint().matches(local)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    throw java.io.IOException("Audiobookshelf could not confirm the listening position", error)
+                }
+                if (!confirmed) throw java.io.IOException("Audiobookshelf did not confirm the listening position")
+                baselines.markVerified(key)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (error !is UnresolvedAudioProgressConflict && error !is AdoptedRemoteAudioProgress) baselines.unverify(key)
+            throw error
+        }
+        baselines.confirm(key, local)
+    }
+
+    private suspend fun remoteListeningProgress(book: Book): AbsMediaProgressDto? {
         val episodeId = book.episodeId
         val response = if (episodeId != null) api.getEpisodeProgress(book.absItemId, episodeId) else api.getProgress(book.id)
-        val progress = response.body()
-        if (!response.isSuccessful || progress == null) return@runSuspendCatching null
+        if (response.code() == 404) return null
+        if (!response.isSuccessful) error("Audiobookshelf progress lookup failed: HTTP ${response.code()}")
+        return response.body()
+    }
+
+    private fun AbsMediaProgressDto?.listeningPoint(): AudiobookProgressPoint =
+        if (this == null) AudiobookProgressPoint.START
+        else AudiobookProgressPoint((currentTime ?: 0.0).coerceAtLeast(0.0), (progress ?: 0f).coerceIn(0f, 1f))
+
+    suspend fun fetchAudiobookProgress(book: Book): Result<com.enve.core.data.sync.SyncSnapshot?> = runSuspendCatching {
+        if (!serverSync.isEnabled) return@runSuspendCatching null
+        val progress = remoteListeningProgress(book)
+        val connectionKey = (ConnectionScope.getConnectionId() ?: book.connectionId).orEmpty()
+        if (pendingProgress.get(book.id, BookSource.AUDIOBOOKSHELF.name, connectionKey, AppMediaType.AUDIOBOOK.name) == null) {
+            val key = AudiobookProgressKey(BookSource.AUDIOBOOKSHELF.name, connectionKey, book.id)
+            baselines.seed(key, progress.listeningPoint())
+            if (baselines.get(key)?.conflict == null) baselines.markVerified(key)
+        }
+        if (progress == null) return@runSuspendCatching null
         val pct = progress.progress?.coerceIn(0f, 1f)?.takeIf { it > 0f } ?: return@runSuspendCatching null
         com.enve.core.data.sync.SyncSnapshot(
             percentage = pct,
             positionMs = progress.currentTime?.let { (it * 1000).toLong() },
-            source = "Audiobookshelf",
+            source = ABS_PROGRESS_SOURCE,
             updatedAt = progress.lastUpdate,
         )
     }

@@ -134,8 +134,9 @@ struct BookOrbitMixedFormatTests {
         let sessions = """
         {"items":[
           {"id":1,"bookFileId":410,"format":"mp3","startedAt":"2026-12-01T11:00:00Z","endedAt":"2026-12-01T11:01:00Z","durationSeconds":60},
-          {"id":2,"bookFileId":412,"format":"epub","startedAt":"2026-12-01T11:02:00Z","endedAt":"2026-12-01T11:03:00Z","durationSeconds":60}
-        ],"total":2,"page":1,"pageSize":100}
+          {"id":2,"bookFileId":412,"format":"epub","startedAt":"2026-12-01T11:02:00Z","endedAt":"2026-12-01T11:03:00Z","durationSeconds":60},
+          {"id":3,"bookFileId":412,"format":"epub","startedAt":"2026-12-01T11:02:00Z","endedAt":"2026-12-01T11:03:00Z","durationSeconds":\(Int.min)}
+        ],"total":3,"page":1,"pageSize":100}
         """
         let bookmarks = """
         [{"id":1,"title":"Audio bookmark","positionSeconds":30,"createdAt":"2026-12-01T11:00:00Z"},

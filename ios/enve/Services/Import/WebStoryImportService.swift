@@ -61,6 +61,11 @@ final class WebStoryImportService {
         _ = try Self.validatedURL(from: url.absoluteString)
         pages.removeAll()
         remoteFile = nil
+        if let source = AO3Source(url: url) {
+            let content = try await source.content(ao3Document(source.workURL))
+            pages = content.pages
+            return content.preview
+        }
         if Self.supportsFile(url.lastPathComponent) {
             return try filePreview(WebStoryRemoteFile(url: url, filename: url.lastPathComponent))
         }
@@ -71,6 +76,15 @@ final class WebStoryImportService {
         case .page(let page): return try await preview(page: page)
         case .file(let file): return try filePreview(file)
         case .document: throw WebStoryImportError.unreadablePage
+        }
+    }
+
+    func ao3Document(_ url: URL) async throws -> Data {
+        let isolated = WebStoryPageLoader()
+        do {
+            return try await isolated.document(at: url, script: AO3Source.script)
+        } catch WebStoryImportError.accessRequired {
+            throw AO3Source.Failure.restricted
         }
     }
 
@@ -118,6 +132,7 @@ final class WebStoryImportService {
     }
 
     func previewCurrentPage() async throws -> WebStoryPreview {
+        if let url = loader.webView.url, AO3Source(url: url) != nil { return try await preview(url: url) }
         if let file = loader.currentFile { return try filePreview(file) }
         return try await preview(page: loader.snapshot())
     }
@@ -143,6 +158,7 @@ final class WebStoryImportService {
 
     private func preview(page: WebStoryPage) async throws -> WebStoryPreview {
         _ = try Self.validatedURL(from: page.url.absoluteString)
+        if AO3Source(url: page.url) != nil { return try await preview(url: page.url) }
         pages[page.chapter.id] = page
         var index = page
         if page.chapters.isEmpty, let storyURL = page.storyURL, storyURL != page.url {
@@ -185,7 +201,7 @@ final class WebStoryImportService {
         return try? await WebBoundedDownload.data(from: url, session: session, maxBytes: WebStoryEPUBBuilder.maxCoverBytes, accept: "image/*").0
     }
 
-    func stage(preview: WebStoryPreview, chapters: Range<Int>) async throws -> WebStoryStaging {
+    func stage(preview: WebStoryPreview, chapters: Range<Int>, saveImages: Bool = false) async throws -> WebStoryStaging {
         guard !chapters.isEmpty, chapters.lowerBound >= 0, chapters.upperBound <= preview.chapters.count else {
             throw WebStoryImportError.missingChapter
         }
@@ -208,7 +224,7 @@ final class WebStoryImportService {
                 progress = WebStoryImportProgress(completedChapters: 1, totalChapters: 1, chapterTitle: preview.title)
                 return WebStoryStaging(url: url, directory: directory)
             }
-            let builder = try await WebStoryEPUBBuilder(directory: directory, preview: preview)
+            let builder = try await WebStoryEPUBBuilder(directory: directory, preview: preview, saveImages: saveImages)
             if let cover = await coverData(from: preview.coverURL) {
                 try await builder.setCover(imageData: cover)
             }
@@ -233,6 +249,7 @@ final class WebStoryImportService {
             guard !cached.html.isEmpty else { throw WebStoryImportError.accessRequired }
             return cached
         }
+        if AO3Source(url: chapter.url) != nil { throw WebStoryImportError.missingChapter }
         if !isFirst { try await Task.sleep(for: Self.chapterDelay) }
         guard case .page(let loaded) = try await loader.load(chapter.url), loaded.chapter.id == chapter.id else {
             throw WebStoryImportError.missingChapter

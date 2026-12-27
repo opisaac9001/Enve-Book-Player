@@ -142,7 +142,7 @@ class ListeningPositionIntegrationTest {
             assertEquals(0f, cached.progress, 0f)
             assertTrue(SharedReadingLocation.isSharedPosition(cached.locator))
             assertTrue(cached.updatedAt > 100)
-            val plan = vm.prepareEpubEngineOpen(resource, "fixture-publication", cached.locator,
+            val plan = vm.prepareEpubEngineOpen(ReaderEngineKind.READIUM, resource, "fixture-publication", cached.locator,
                 cached.progress, cached.updatedAt, OpenRemoteProgress(null, OpenProgressAuthority.LOCAL))
             assertEquals(0.0, plan.initialCheckpoint!!.totalProgression!!, 0.0)
             assertNull(plan.initialCheckpoint.href)

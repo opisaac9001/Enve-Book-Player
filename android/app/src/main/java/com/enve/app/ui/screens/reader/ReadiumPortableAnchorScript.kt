@@ -329,10 +329,15 @@ object ReadiumPortableAnchorScript {
         })();
     """.trimIndent()
 
-    fun restore(locatorJson: String, searchResult: Boolean = false): String = """
+    fun restore(
+        locatorJson: String,
+        searchResult: Boolean = false,
+        storyteller: Boolean = false,
+    ): String = """
         (function() {
             const target = $locatorJson;
             const searchResult = $searchResult;
+            const storyteller = $storyteller;
             const locations = target?.locations || {};
             const compact = value => String(value || '')
                 .normalize('NFC')
@@ -380,15 +385,28 @@ object ReadiumPortableAnchorScript {
                 return { text: chars.join(''), points, length };
             }
 
+            const fragments = Array.isArray(locations.fragments) ? locations.fragments : [];
+
+            function resolveSelector(selector) {
+                if (typeof selector !== 'string' || !selector) return null;
+                if (selector.startsWith('#')) {
+                    const id = selector.slice(1);
+                    const element = document.getElementById(id);
+                    if (element || fragments.includes(id)) return element;
+                }
+                try {
+                    return document.querySelector(selector);
+                } catch {
+                    return null;
+                }
+            }
+
+            const targetElement = resolveSelector(locations.cssSelector) ||
+                fragments.map(id => document.getElementById(id)).find(Boolean);
+
             function rangeFromTextQuote() {
                 const exact = compact(target?.text?.highlight);
                 if (!exact) return null;
-                let selectedScope = null;
-                if (locations.cssSelector) {
-                    try {
-                        selectedScope = document.querySelector(locations.cssSelector);
-                    } catch {}
-                }
                 function findInScope(scope) {
                     const mapped = textMap(scope);
                     const haystack = searchResult ? mapped.text : mapped.text.toLocaleLowerCase();
@@ -440,14 +458,14 @@ object ReadiumPortableAnchorScript {
                     range.setEnd(last.node, Math.min(last.node.data.length, last.endOffset));
                     return range;
                 }
-                return selectedScope
-                    ? findInScope(selectedScope) || findInScope(document.body)
+                return targetElement
+                    ? findInScope(targetElement) || findInScope(document.body)
                     : findInScope(document.body);
             }
 
             function domPoint(point) {
                 if (!point?.cssSelector) return null;
-                const element = document.querySelector(point.cssSelector);
+                const element = resolveSelector(point.cssSelector);
                 if (!element) return null;
                 const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
                 const textNodes = [];
@@ -473,6 +491,11 @@ object ReadiumPortableAnchorScript {
                 } catch {
                     return null;
                 }
+            }
+
+            function visible(target) {
+                return Array.from(target.getClientRects()).some(r => (r.width > 0 || target.collapsed) &&
+                    r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight);
             }
 
             const range = rangeFromTextQuote() || rangeFromDom();
@@ -508,6 +531,7 @@ object ReadiumPortableAnchorScript {
                         }
                     }));
                 }
+                if (storyteller && visible(range)) return 'true';
                 const marker = document.createElement('span');
                 marker.setAttribute('aria-hidden', 'true');
                 marker.style.cssText = 'display:inline-block;width:0;height:0;overflow:hidden';
@@ -519,13 +543,27 @@ object ReadiumPortableAnchorScript {
                 readium.scrollToId(marker.id);
                 marker.remove();
                 parent?.normalize();
-                return 'true';
+                return storyteller ? 'scrolling' : 'true';
             }
-            const element = locations.cssSelector
-                ? document.querySelector(locations.cssSelector)
-                : null;
-            if (!element) return 'false';
-            return String(readium.scrollToLocator({ locations: { cssSelector: locations.cssSelector } }));
+            if (targetElement) {
+                if (storyteller && visible(targetElement)) return 'true';
+                const moved = targetElement.id ? readium.scrollToId(targetElement.id)
+                    : readium.scrollToLocator({ locations: { cssSelector: locations.cssSelector } });
+                return storyteller && moved ? 'scrolling' : String(moved);
+            }
+            const fraction = locations.progression;
+            if (!storyteller || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) {
+                return 'false';
+            }
+            const root = document.scrollingElement;
+            const horizontal = root.scrollWidth > root.clientWidth;
+            const extent = horizontal ? root.scrollWidth : root.scrollHeight;
+            const size = horizontal ? root.clientWidth : root.clientHeight;
+            const start = Math.abs(horizontal ? root.scrollLeft : root.scrollTop);
+            const offset = fraction * extent;
+            if (size > 0 && start <= offset + 1 && offset <= start + size + 1) return 'progression';
+            readium.scrollToPosition(fraction);
+            return 'scrolling';
         })();
     """.trimIndent()
 }

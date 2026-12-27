@@ -1,6 +1,12 @@
 package com.enve.app.playback
 
+import com.enve.app.data.repository.AggregatorRepository
 import com.enve.app.data.sync.SyncCoordinator
+import com.enve.core.data.sync.AudiobookProgressBaselineStore
+import com.enve.core.data.sync.AudiobookProgressConflict
+import com.enve.core.data.sync.AudiobookProgressKey
+import com.enve.core.data.sync.AudiobookProgressPoint
+import com.enve.core.data.sync.SyncSnapshot
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.CachedBook
 import com.enve.core.data.local.PendingProgressPushDao
@@ -30,6 +36,7 @@ data class PlaybackProgressConflict(
     val remotePercentage: Float,
     val remoteUpdatedAt: Long?,
     val remoteSource: String,
+    val live: Boolean = false,
 )
 
 enum class PlaybackProgressConflictChoice { LOCAL, REMOTE, LATER }
@@ -43,13 +50,17 @@ class PlaybackOpenProgressResolver internal constructor(
     private val syncIsEnabled: () -> Boolean,
     private val syncAccepts: (Long) -> Boolean,
     private val recordChoice: (Book, String, Boolean) -> Unit,
+    private val baselines: AudiobookProgressBaselineStore,
+    private val fetchRemote: suspend (Book) -> Result<SyncSnapshot?>,
 ) {
     @Inject constructor(
         syncCoordinator: SyncCoordinator,
+        aggregator: AggregatorRepository,
         bookCache: BookCacheDao,
         pending: PendingProgressPushDao,
         serverSync: com.enve.core.data.local.ProfileServerSyncStore,
         checkpointOrder: AudiobookCheckpointOrder,
+        baselines: AudiobookProgressBaselineStore,
     ) : this(
         bookCache, pending, checkpointOrder,
         { book, percentage, updatedAt ->
@@ -58,6 +69,8 @@ class PlaybackOpenProgressResolver internal constructor(
         { serverSync.isEnabled },
         serverSync::accepts,
         { book, source, remote -> syncCoordinator.recordConflictResolution(book, source, remote) },
+        baselines,
+        aggregator::fetchAudiobookProgress,
     )
 
     private data class SubmittedChoice(val choice: PlaybackProgressConflictChoice, val sequence: Long)
@@ -84,18 +97,22 @@ class PlaybackOpenProgressResolver internal constructor(
             duration = book.duration.takeIf { it > 0L } ?: checkpoint.duration,
         ) ?: book
         val localStart = audioLocalStartSeconds(localBook)
+        if (syncIsEnabled()) baselines.conflict(AudiobookProgressKey.of(book))?.let { stored ->
+            return resolveStoredConflict(book, stored, promptForConflict, syncStartedAt)
+        }
         if (hasPending) return localStart
         val automaticSequence = checkpointOrder.newSequence()
         val result = try {
             val percentage = audioLocalPercentage(localBook)
             val updatedAt = audioLocalUpdatedAt(localBook)
-            if (hasLocalAudio || checkpoint?.isDownloaded == true) {
-                withTimeoutOrNull(DOWNLOADED_PROGRESS_TIMEOUT_MS) {
-                    pullProgress(localBook, percentage, updatedAt)
-                } ?: return latestLocalStart(book)
+            val budget = if (hasLocalAudio || checkpoint?.isDownloaded == true) {
+                DOWNLOADED_PROGRESS_TIMEOUT_MS
             } else {
-                pullProgress(localBook, percentage, updatedAt)
+                STREAM_PROGRESS_TIMEOUT_MS
             }
+            withTimeoutOrNull(budget) {
+                pullProgress(localBook, percentage, updatedAt)
+            } ?: return latestLocalStart(book)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -112,7 +129,7 @@ class PlaybackOpenProgressResolver internal constructor(
                 if (!result.useRemote || remote == null) {
                     localStart
                 } else {
-                    val start = remoteStartSeconds(remote.positionMs, remote.percentage, book.duration)
+                    val start = remoteStartSeconds(remote.positionMs, remote.percentage, localBook.duration)
                     if (mirrorPlaybackCheckpoint(checkpointOrder, book.uniqueKey, checkpoint, automaticSequence,
                             isEnabled = { syncIsEnabled() }) {
                             if (book.source == BookSource.ENVE_LIBRARY && remote.isReset) {
@@ -144,7 +161,7 @@ class PlaybackOpenProgressResolver internal constructor(
                     PlaybackProgressConflictChoice.REMOTE -> {
                         val choiceSequence = submitted.sequence
                         val chosenCheckpoint = bookCache.getByCacheKey(book.uniqueKey)
-                        val start = remoteStartSeconds(result.remote.positionMs, result.remote.percentage, book.duration)
+                        val start = remoteStartSeconds(result.remote.positionMs, result.remote.percentage, localBook.duration)
                         val mirrored = mirrorPlaybackCheckpoint(checkpointOrder, book.uniqueKey, chosenCheckpoint, choiceSequence,
                             explicitChoice = true, isEnabled = { syncIsEnabled() }) {
                             writeRemoteCheckpoint(it, result.remote.percentage, start)
@@ -159,13 +176,84 @@ class PlaybackOpenProgressResolver internal constructor(
         }
     }
 
+    private suspend fun resolveStoredConflict(
+        book: Book,
+        stored: AudiobookProgressConflict,
+        promptForConflict: Boolean,
+        syncStartedAt: Long,
+    ): Long {
+        if (!promptForConflict) return latestLocalStart(book)
+        val local = readLocalCheckpoint(book).first?.toBook()?.forAudioPlayback() ?: book
+        val submitted = awaitChoice(
+            PlaybackProgressConflict(
+                localPercentage = audioLocalPercentage(local),
+                localUpdatedAt = audioLocalUpdatedAt(local),
+                remotePercentage = stored.remote.percentage,
+                remoteUpdatedAt = stored.remoteUpdatedAt,
+                remoteSource = stored.remoteSource,
+            ),
+        )
+        if (submitted.choice == PlaybackProgressConflictChoice.LATER || !syncAccepts(syncStartedAt)) return latestLocalStart(book)
+        val key = AudiobookProgressKey.of(book)
+        val fresh = withTimeoutOrNull(REMOTE_RECHECK_TIMEOUT_MS) {
+            try {
+                fetchRemote(book).map { it to AudiobookProgressPoint.of(it, book.duration) }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (!syncAccepts(syncStartedAt) || baselines.conflict(key) != stored) return latestLocalStart(book)
+        if (fresh != null && !fresh.second.matches(stored.remote)) {
+            baselines.replaceConflict(key, stored, stored.copy(remote = fresh.second,
+                remoteUpdatedAt = fresh.first?.updatedAt, detectedAt = System.currentTimeMillis()))
+            return latestLocalStart(book)
+        }
+        if (submitted.choice == PlaybackProgressConflictChoice.LOCAL) {
+            if (baselines.resolve(key, stored, stored.remote)) recordChoice(book, stored.remoteSource, false)
+            return latestLocalStart(book)
+        }
+        val target = stored.remote
+        val start = remoteStartSeconds((target.positionSec * 1000).toLong(), target.percentage, book.duration)
+        val chosen = bookCache.getByCacheKey(book.uniqueKey) ?: return latestLocalStart(book)
+        val dirty = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), AppMediaType.AUDIOBOOK.name)
+        val mirrored = mirrorPlaybackCheckpoint(checkpointOrder, book.uniqueKey, chosen, submitted.sequence,
+            explicitChoice = true, isEnabled = { syncAccepts(syncStartedAt) }) { row ->
+            bookCache.acceptListeningPosition(row, dirty, start, target.percentage, target.percentage >= 0.99f)
+        }
+        if (!mirrored || !baselines.resolve(key, stored, target)) return latestLocalStart(book)
+        recordChoice(book, stored.remoteSource, true)
+        return start
+    }
+
     suspend fun resolveResumePositionMs(book: Book, state: PlaybackState): Long? {
         if (state.isPlaying || state.isBuffering) return null
         val connection = book.connectionId?.let(ConnectionScope::asContextElement) ?: EmptyCoroutineContext
         return withContext(connection) { resolveStartSeconds(book.forAudioPlayback()) * 1000L }
     }
 
-    fun shouldHoldPush(book: Book): Boolean = heldBookKey == book.uniqueKey
+    @Volatile
+    private var liveChoiceKey: String? = null
+
+    fun shouldHoldPush(book: Book): Boolean =
+        heldBookKey == book.uniqueKey || liveChoiceKey == book.uniqueKey
+
+    internal suspend fun chooseLivePosition(
+        book: Book,
+        conflict: PlaybackProgressConflict,
+        applyRemote: suspend () -> Unit,
+    ): PlaybackProgressConflictChoice {
+        if (shouldHoldPush(book) || _pendingConflict.value != null) return PlaybackProgressConflictChoice.LATER
+        liveChoiceKey = book.uniqueKey
+        try {
+            val choice = awaitChoice(conflict).choice
+            if (choice == PlaybackProgressConflictChoice.REMOTE) applyRemote()
+            return choice
+        } finally {
+            liveChoiceKey = null
+        }
+    }
 
     fun resolveConflict(choice: PlaybackProgressConflictChoice) {
         val waiting = pendingChoice ?: return
@@ -209,8 +297,10 @@ class PlaybackOpenProgressResolver internal constructor(
     ) > 0
 
     private companion object {
+        const val STREAM_PROGRESS_TIMEOUT_MS = 1_500L
         const val DOWNLOADED_PROGRESS_TIMEOUT_MS = 1_000L
         const val CONFLICT_PROMPT_TIMEOUT_MS = 30_000L
+        const val REMOTE_RECHECK_TIMEOUT_MS = 5_000L
     }
 }
 

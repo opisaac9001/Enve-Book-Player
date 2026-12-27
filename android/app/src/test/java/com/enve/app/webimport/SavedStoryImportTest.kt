@@ -25,16 +25,23 @@ class SavedStoryImportTest {
 
     @Test fun earlierEnveBooksCanBeFollowedOnlyWhenChapterLinksAgree() {
         val source = "https://www.royalroad.com/fiction/42/east".toHttpUrl()
-        fun snapshot(fileName: String, storyId: Int) = folder.newFile(fileName).also { file ->
+        fun snapshot(fileName: String, storyId: Int, illustrated: Boolean = false) = folder.newFile(fileName).also { file ->
             WebStoryEpubWriter(file, 1024 * 1024).use { writer ->
                 val url = "https://www.royalroad.com/fiction/$storyId/east/chapter/95/home".toHttpUrl()
-                writer.addChapter("Home", "<p>Once more.</p>", "en", url)
+                val html = if (illustrated) {
+                    writer.addIllustration("https://example.org/art.jpg".toHttpUrl(), byteArrayOf(-1, -40, -1, -32))
+                    """<p>Once more. <a href="https://example.org/home">Map</a></p>"""
+                } else "<p>Once more.</p>"
+                writer.addChapter("Home", html, "en", url)
                 writer.finish(WebStoryMetadata("East", null, null, "en", source), Instant.now())
             }
         }
         WebStoryPackage.open(snapshot("old.epub", 42), 10).use {
             assertEquals("95", it.manifest.chapters.single().id)
             assertEquals(source, it.manifest.source)
+        }
+        WebStoryPackage.open(snapshot("illustrated.epub", 42, illustrated = true), 10).use {
+            assertEquals("95", it.manifest.chapters.single().id)
         }
         assertThrows(WebStoryImportException::class.java) {
             WebStoryPackage.open(snapshot("other.epub", 77), 10).close()

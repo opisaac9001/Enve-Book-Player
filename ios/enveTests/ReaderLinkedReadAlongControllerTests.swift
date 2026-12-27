@@ -6,7 +6,7 @@ import Testing
 import UIKit
 @testable import enve
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(PassageDatabase(), .serialized, .timeLimit(.minutes(1)))
 struct ReaderLinkedReadAlongControllerTests {
     typealias Fixture = PassageAlignmentServiceTests.Fixture
 
@@ -169,6 +169,34 @@ struct ReaderLinkedReadAlongControllerTests {
         #expect(reader.transport.seeks.isEmpty)
         #expect(reader.transport.plays == 0)
         #expect(!reader.controller.isAvailable)
+        await fixture.session.retire()
+    }
+
+    @Test func highlightingAndAutomaticFollowingCanChangeWithoutMovingTheAudiobook() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.prepareNarratedSentence()
+        let reader = try await Reader(fixture: fixture)
+        let mapping = try #require(await fixture.service.audioResolution(
+            ebook: fixture.ebook, audiobook: fixture.audiobook, bookTime: 12
+        ).handoffMapping)
+        var appearance = ClassicReaderAppearance()
+        appearance.readAloudFollowEnabled = false
+        reader.controller.updateFocus(ReaderNarrationFocus(appearance))
+        reader.transport.load(fixture.audiobook, position: 12, isPlaying: true)
+        reader.controller.startFollowing()
+        try await fixture.until { reader.engine.decorations.last?.locatorJSON == mapping.locatorJSON }
+        #expect(reader.engine.follows.isEmpty)
+        appearance.readAloudFollowEnabled = true
+        appearance.readAloudHighlightEnabled = false
+        reader.controller.updateFocus(ReaderNarrationFocus(appearance))
+        try await fixture.until {
+            reader.engine.follows == [mapping.locatorJSON] && reader.engine.decorations.last?.locatorJSON == nil
+        }
+        #expect(reader.controller.highlighted?.key == mapping.key)
+        #expect(reader.transport.seeks.isEmpty)
+        #expect(reader.transport.plays == 0)
+        reader.controller.stopFollowing()
         await fixture.session.retire()
     }
 
@@ -1349,7 +1377,7 @@ struct ReaderLinkedReadAlongControllerTests {
 
         func applyTTSDecoration(locatorJSON: String?) async { ttsDecorations += 1 }
 
-        let kind = ReaderEngineKind.readium
+        let kind = ReaderEngineKind.foliate
         let viewController = UIViewController()
         let capabilities = Set(ReaderEngineCapability.allCases)
         let currentLocatorJSON: String? = nil

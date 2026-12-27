@@ -117,6 +117,8 @@ import com.enve.hearth.library.seriesPositionLabel
 import com.enve.engine.library.LibraryDownloadStatus
 import kotlin.math.roundToInt
 import com.enve.hearth.design.hearthDismissExclusion
+import com.enve.hearth.shell.LocalStoryCompanion
+import com.enve.hearth.shell.StoryRequest
 import com.enve.hearth.design.hearthDismissGesture
 import com.enve.hearth.design.rememberHearthDismissState
 
@@ -156,6 +158,16 @@ fun PlayerScreen(
     val showReadMode = readMode && readAvailable
     val sentences = remember(readAloud, readAvailable) {
         if (readAvailable) PlayerPracticePolicy.reliableLines(readAloud.lines) else emptyList()
+    }
+    val companion = LocalStoryCompanion.current
+    var story by remember(now?.bookKey) { mutableStateOf<StoryRequest?>(null) }
+    story?.let { companion?.invoke(it) { story = null } }
+    val openStory: (Long) -> Unit = { position ->
+        nowBook?.takeIf { it.uniqueKey == now?.bookKey }?.let {
+            story = StoryRequest(it.copy(chapters = chapters.ifEmpty { it.chapters }), position, sentences) {
+                vm.seekTo(PlayerPracticePolicy.briefRewindTarget(position))
+            }
+        }
     }
     var stepBySentence by rememberSaveable { mutableStateOf(true) }
     val practice = vm.practice
@@ -455,6 +467,7 @@ fun PlayerScreen(
                         bookKey = now?.bookKey,
                         onOpenPractice = { sheet = PlayerSheet.PRACTICE },
                         onOpenRecovery = { sheet = PlayerSheet.RECOVERY },
+                        onStory = if (companion != null && nowBook != null) openStory else null,
                         onExitLoop = { practice.exitLoop(vm) },
                     )
                 }
@@ -540,6 +553,13 @@ fun PlayerScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Bedtime, null, tint = if (sleepRemaining != null) palette.ember else palette.textSecondary) },
                                 onClick = { moreOpen = false; sheet = PlayerSheet.SLEEP },
                             )
+                            if (companion != null && nowBook?.uniqueKey == now?.bookKey && nowBook != null && transport.hasMedia) {
+                                DropdownMenuItem(
+                                    text = { Text("Story Guide · Where was I?", color = palette.text) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, null, tint = palette.textSecondary) },
+                                    onClick = { moreOpen = false; openStory(transport.positionMs) },
+                                )
+                            }
                             if (transport.hasMedia) {
                                 val saved = held?.positionMs
                                 DropdownMenuItem(

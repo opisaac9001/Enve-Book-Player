@@ -12,7 +12,9 @@ final class WebStoryQueueRunner {
     private(set) var lastAdd: WebStoryQueue.AddResult?
     var errorMessage: String?
 
-    @ObservationIgnored private lazy var service = WebStoryImportService()
+    var saveImages = false
+    private(set) var retryMessage: String?
+    @ObservationIgnored private var service: WebStoryImportService?
     @ObservationIgnored private let store: WebStoryQueueStore
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var monitor: NWPathMonitor?
@@ -53,7 +55,7 @@ final class WebStoryQueueRunner {
 
     func pause() {
         task?.cancel()
-        service.cancel()
+        service?.cancel()
     }
 
     func retryFailed() {
@@ -62,6 +64,9 @@ final class WebStoryQueueRunner {
     }
 
     func remove(_ id: UUID) {
+        guard queue.items.contains(where: { $0.id == id && $0.state != .importing }) else { return }
+        let pages = WebStoryPageCache(root: store.pageRoot, source: id.uuidString)
+        Task { await pages.clear() }
         queue.remove(id)
         persist()
     }
@@ -75,14 +80,23 @@ final class WebStoryQueueRunner {
         defer {
             isRunning = false
             task = nil
+            service = nil
+            retryMessage = nil
         }
         while let index = queue.nextIndex, !Task.isCancelled {
             let item = queue.items[index]
             queue.markImporting(item.id)
             persist()
+            let pages = WebStoryPageCache(root: store.pageRoot, source: item.id.uuidString)
+            let run = WebImportRun(pages: pages) { [weak self] in self?.retryMessage = $0 }
+            let service = WebStoryImportService()
+            self.service = service
             do {
-                let title = try await importItem(item.url, using: engine)
+                let title = try await WebImportRun.$current.withValue(run) {
+                    try await importItem(item.url, service: service, using: engine)
+                }
                 queue.markFinished(item.id, title: title)
+                await pages.clear()
             } catch where Task.isCancelled || SourcesWebImportModel.isCancellation(error) {
                 queue.markPending(item.id)
                 persist()
@@ -92,7 +106,12 @@ final class WebStoryQueueRunner {
                 errorMessage = Self.offlineMessage
                 persist()
                 return
+            } catch let limit as WebStoryRateLimit {
+                queue.markFailed(item.id, message: limit.localizedDescription)
+                persist()
+                return
             } catch {
+                if !WebImportRun.canResume(after: error) { await pages.clear() }
                 queue.markFailed(item.id, message: error.localizedDescription)
             }
             persist()
@@ -102,9 +121,9 @@ final class WebStoryQueueRunner {
         }
     }
 
-    private func importItem(_ url: URL, using engine: EnveEngine) async throws -> String {
+    private func importItem(_ url: URL, service: WebStoryImportService, using engine: EnveEngine) async throws -> String {
         let preview = try await service.preview(url: url)
-        let staging = try await service.stage(preview: preview, chapters: 0..<preview.chapters.count)
+        let staging = try await service.stage(preview: preview, chapters: 0..<preview.chapters.count, saveImages: saveImages)
         defer { staging.remove() }
         try Task.checkCancellation()
         let books = try await engine.sources.importFiles(urls: [staging.url], mode: .groupByFolder)

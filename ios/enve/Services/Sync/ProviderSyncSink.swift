@@ -41,6 +41,18 @@ final class ProviderSyncSink: SyncSink {
         self.pendingSync = pendingSync
     }
 
+    private func checkedPosition(
+        for book: Book, from provider: any AudiobookProgressPulling
+    ) async throws -> DownloadedProgressBaseline? {
+        guard let remote = try await PlaybackStartupDeadline.run(seconds: 5, operation: {
+            try await provider.fetchAudiobookProgressState(for: book)
+        }) else { return nil }
+        let position = remote.positionSeconds > 0 ? remote.positionSeconds : remote.percentage * (book.duration ?? 0)
+        return DownloadedProgressBaseline(
+            position: position, updatedAt: remote.updatedAt ?? .distantFuture, isFinished: remote.readState.isFinished
+        )
+    }
+
     func isApplicable(to book: Book, domain: ProgressSyncDomain) -> Bool {
         guard let provider = providerResolver.provider(for: book) else { return false }
         let supportsDomain = domain.usesEbookProgress
@@ -166,21 +178,30 @@ final class ProviderSyncSink: SyncSink {
             let pendingEntry = pendingSync?.entries[stableId]
             let baseline = pendingEntry?.downloadedBaseline
             let resolution = pendingSync?.downloadedProgressResolution(for: stableId)
-            if let baseline, let pulling = provider as? any AudiobookProgressPulling,
-                provider.syncCapability.contains(.pullProgress),
-                let remote = try await PlaybackStartupDeadline.run(seconds: 5, operation: {
-                    try await pulling.fetchAudiobookProgressState(for: update.book)
-                })
-            {
-                let serverPosition = remote.positionSeconds > 0
-                    ? remote.positionSeconds
-                    : remote.percentage * (update.book.duration ?? 0)
-                if baseline.conflicts(with: remote, position: serverPosition) {
-                    throw DownloadedProgressConflict(serverPosition: serverPosition)
+            let verifiesAudio = provider.connection.type == .audiobookshelf && !update.book.isPodcastEpisode
+            let target = DownloadedProgressBaseline(
+                position: update.positionSeconds, updatedAt: update.book.lastUpdate, isFinished: update.isFinished
+            )
+            let pulling = provider as? any AudiobookProgressPulling
+            if let baseline, let pulling, provider.syncCapability.contains(.pullProgress) {
+                let remote = try await checkedPosition(for: update.book, from: pulling)
+                guard pendingSync?.downloadedProgressResolution(for: stableId) == resolution,
+                      pendingSync?.entries[stableId]?.downloadedBaseline == baseline else { throw CancellationError() }
+                if verifiesAudio {
+                    let server = remote ?? DownloadedProgressBaseline(position: 0, updatedAt: .distantPast, isFinished: false)
+                    if server.matches(target), let remote, let pendingEntry, update.timeListened == 0 {
+                        pendingSync?.confirmedAudio[stableId] = remote
+                        pendingSync?.acknowledgeDownloadedProgress(pendingEntry, confirmed: remote)
+                        return
+                    }
+                    if !server.matches(baseline) && !server.matches(target) {
+                        pendingSync?.conflictingAudio[stableId] = server
+                        throw DownloadedProgressConflict(serverPosition: server.position)
+                    }
+                } else if let remote, remote.updatedAt > baseline.updatedAt,
+                          abs(remote.position - baseline.position) >= 1 || remote.isFinished != baseline.isFinished {
+                    throw DownloadedProgressConflict(serverPosition: remote.position)
                 }
-            }
-            if baseline != nil, pendingSync?.downloadedProgressResolution(for: stableId) != resolution {
-                throw CancellationError()
             }
             try Task.checkCancellation()
             try await progressProvider.updatePlaybackProgress(
@@ -190,8 +211,24 @@ final class ProviderSyncSink: SyncSink {
                 isFinished: update.isFinished,
                 timeListened: update.timeListened
             )
+            var confirmed: DownloadedProgressBaseline?
+            if verifiesAudio, let pendingSync {
+                if baseline != nil, let pulling {
+                    guard let server = try await checkedPosition(for: update.book, from: pulling) else {
+                        throw URLError(.badServerResponse)
+                    }
+                    guard pendingSync.downloadedProgressResolution(for: stableId) == resolution,
+                          pendingSync.entries[stableId]?.downloadedBaseline == baseline else { throw CancellationError() }
+                    guard server.matches(target) else {
+                        pendingSync.conflictingAudio[stableId] = server
+                        throw DownloadedProgressConflict(serverPosition: server.position)
+                    }
+                    confirmed = server
+                }
+                pendingSync.confirmedAudio[stableId] = confirmed ?? target
+            }
             if let pendingEntry, baseline != nil {
-                pendingSync?.acknowledgeDownloadedProgress(pendingEntry)
+                pendingSync?.acknowledgeDownloadedProgress(pendingEntry, confirmed: confirmed)
             }
         }
     }

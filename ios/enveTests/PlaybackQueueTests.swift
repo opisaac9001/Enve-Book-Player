@@ -117,6 +117,70 @@ private final class FakePlaybackController: PlaybackControlling, PlaybackEventPu
 @MainActor
 @Suite(.serialized)
 struct PlaybackQueueRoutingTests {
+    @Test func playingDownloadedAudioFillsOnlyTheMissingLinkedEbook() async throws {
+        let audioProvider = UUID()
+        let books = ["1", "1.25", "1.5"].map { sequence in
+            Book(id: sequence, title: "Part " + sequence, seriesInfo: SeriesInfo(name: "Series", sequence: sequence),
+                duration: 120, libraryId: "audio", providerId: audioProvider)
+        }
+        var paused = BookDownloadTask.create(bookId: books[2].downloadKey, title: books[2].title, source: books[2].source)
+        paused.status = .paused
+        let fixture = try DownloadLifecycleFixture(queue: [paused])
+        let session = fixture.session
+        let controller = FakePlaybackController()
+        let downloads = session.engine.downloads
+        let service = KeepNextOfflineService(
+            profileSession: session, downloads: downloads, appState: session.appState, playback: controller
+        )
+        do {
+            let provider = DownloadLinkRecoveryTests.GatedEbookProvider()
+            session.registry.register(libraryProviderFactory: { _ in provider }, for: .kavita)
+            session.providerConnections.connections = [provider.connection]
+            for book in books.prefix(2) {
+                let directory = session.localStorage.bookAudioDirectory(for: book.downloadKey)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try Data(repeating: 7, count: 120_000).write(to: directory.appendingPathComponent("chapter_0.mp3"))
+            }
+            session.localStorage.invalidateDownloadedIdsCache()
+            let ebook = DownloadLinkRecoveryTests.Lab.kavitaEbook("linked", provider: provider, linkedTo: books[1])
+            await session.bookStore.upsertBooks(books + [ebook])
+            try await fixture.startNetwork()
+            var preferences = session.preferences.loadPreferences()
+            preferences.keepNextItemsOfflineEnabled = true
+            preferences.keepNextItemsOfflineCount = 2
+            preferences.keepNextOfflineEbookCompanions = true
+            session.preferences.savePreferences(preferences)
+            #expect(session.preferences.loadPreferences().keepNextOfflineEbookCompanions)
+            #expect(downloads.isAudiobookDownloaded(books[0]))
+            #expect(downloads.isAudiobookDownloaded(books[1]))
+            #expect(downloads.canDownload(ebook))
+            #expect(downloads.isNetworkAvailable)
+            #expect(!downloads.isCellularWithDownloadsDisabled)
+            let listed = await session.appState.bookStore.books(inSeries: "Series")
+            let candidates = KeepNextOfflinePolicy.seriesCandidates(current: books[0], books: listed)
+            #expect(listed.map(\.id).sorted() == ["1", "1.25", "1.5"])
+            #expect(candidates.map(\.id) == ["1.25", "1.5"])
+            controller.becomeActive(with: books[0])
+            await waitUntil { !downloads.completedTasks.isEmpty || !downloads.failedTasks.isEmpty }
+            #expect(downloads.isDownloaded(ebook))
+            let stored = try #require(await session.bookStore.book(uniqueId: ebook.uniqueId))
+            #expect(stored.epubLocator == ebook.epubLocator)
+            #expect(stored.ebookProgress == ebook.ebookProgress)
+            service.reconcile()
+            try await Task.sleep(for: .milliseconds(650))
+            #expect(provider.requests == 1)
+            #expect(downloads.completedTasks.map(\.bookId) == [ebook.downloadKey])
+            #expect(downloads.pausedTasks.map(\.id) == [paused.id])
+            #expect(downloads.tasks.count == 2)
+        } catch {
+            await service.retire()
+            await fixture.close()
+            throw error
+        }
+        await service.retire()
+        await fixture.close()
+    }
+
     @Test(arguments: [false, true])
     func selectingAChapterDuringStartupReplacesThePendingStart(isLoading: Bool) async throws {
         let fixture = try makeFixture()
@@ -366,6 +430,38 @@ struct PlaybackQueueRoutingTests {
 
         #expect(fixture.starter.started.map(\.book.uniqueId) == [next.uniqueId])
         #expect(fixture.queue.entries.isEmpty)
+    }
+
+    @Test func retryingTheFailedBookManuallyKeepsTheNextBookQueued() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.tearDown() }
+        let playing = makeBook("retry")
+        let next = makeBook("still-queued")
+        fixture.controller.becomeActive(with: playing)
+        fixture.store.addLast(next)
+
+        fixture.controller.send(.failed(playing))
+        fixture.queue.playManually(playing, presentPlayer: true, startPosition: 42)
+        await waitUntil { !fixture.starter.started.isEmpty }
+
+        #expect(fixture.starter.started.map(\.book.id) == [playing.id])
+        #expect(fixture.starter.started.first?.startPosition == 42)
+        #expect(fixture.queue.entries.map(\.book.id) == [next.id])
+    }
+
+    @Test func retiringPlaybackDuringFailureRecoveryLeavesTheQueueIntact() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.tearDown() }
+        let playing = makeBook("retiring")
+        let next = makeBook("next")
+        fixture.controller.becomeActive(with: playing)
+        fixture.store.addLast(next)
+
+        fixture.controller.send(.failed(playing))
+        await fixture.queue.retire()
+
+        #expect(fixture.starter.started.isEmpty)
+        #expect(fixture.queue.entries.map(\.book.id) == [next.id])
     }
 
     @Test func duplicateFailureEventsAdvanceOnlyOnce() async throws {

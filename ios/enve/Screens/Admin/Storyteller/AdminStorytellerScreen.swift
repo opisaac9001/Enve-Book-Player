@@ -25,7 +25,9 @@ struct AdminStorytellerScreen: View {
                     if let user = model.currentUser { accountCard(user) }
                     overviewCard
                     toolsCard
-                    if !model.canListBooks || !model.shelvesSupported || !model.canProcessBooks {
+                    if !model.canListBooks || !model.shelvesSupported || !model.canProcessBooks
+                        || model.permissions?.canEditMetadata != true || model.permissions?.canCreateCollections != true
+                        || model.permissions?.canUpload != true {
                         permissionsCard
                     }
                     QuietButton(title: "Refresh", systemImage: "arrow.clockwise") {
@@ -53,24 +55,27 @@ struct AdminStorytellerScreen: View {
     }
 
     private func accountCard(_ user: StorytellerUser) -> some View {
-        SourcesCard {
+        let name = [user.name, user.username, user.email].compactMap { $0 }.first { !$0.isEmpty } ?? "Storyteller"
+        return SourcesCard {
             Overline("Connected as")
             HStack(spacing: 14) {
                 ZStack {
                     Circle()
                         .fill(hearth.emberSoft)
                         .frame(width: 46, height: 46)
-                    Text(String((user.name.isEmpty ? user.username : user.name).prefix(1)).uppercased())
+                    Text(String(name.prefix(1)).uppercased())
                         .font(.hearthDisplay(19))
                         .foregroundStyle(hearth.ember)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(user.name.isEmpty ? user.username : user.name)
+                    Text(name)
                         .font(.hearthUI(16, weight: .semibold))
                         .foregroundStyle(hearth.text)
-                    Text(user.email ?? user.username)
-                        .font(.hearthCaption)
-                        .foregroundStyle(hearth.textSecondary)
+                    if let detail = user.email ?? user.username, detail != name {
+                        Text(detail)
+                            .font(.hearthCaption)
+                            .foregroundStyle(hearth.textSecondary)
+                    }
                 }
                 Spacer()
             }
@@ -114,6 +119,27 @@ struct AdminStorytellerScreen: View {
                     AdminStorytellerShelvesScreen(model: model)
                 }
             }
+            if model.permissions?.bookList == true {
+                AdminLinkRow(
+                    systemImage: "rectangle.stack",
+                    title: "Collections",
+                    caption: "Public and private collections"
+                ) {
+                    AdminStorytellerCollectionsScreen(model: model)
+                }
+            }
+            if model.permissions?.canEditMetadata == true {
+                AdminLinkRow(
+                    systemImage: "text.book.closed",
+                    title: "Book metadata",
+                    caption: "Edit titles, descriptions and publication details"
+                ) {
+                    AdminStorytellerBooksScreen(model: model, collection: nil)
+                }
+            }
+            if model.permissions?.canUpload == true {
+                StorytellerUploadLink(model: model)
+            }
             if model.canProcessBooks {
                 AdminLinkRow(
                     systemImage: "waveform",
@@ -123,7 +149,7 @@ struct AdminStorytellerScreen: View {
                     AdminStorytellerProcessingScreen(model: model)
                 }
             }
-            if (!model.canListBooks || !model.shelvesSupported)
+            if model.permissions?.bookList != true && model.permissions?.canUpload != true
                 && !model.canProcessBooks
             {
                 AdminEmptyText("This account has no Storyteller management tools available.")
@@ -142,6 +168,22 @@ struct AdminStorytellerScreen: View {
                     detail: "Not supported by this server",
                     systemImage: "xmark.circle"
                 )
+            }
+            if model.permissions?.bookList != true {
+                permissionRow("Collections", detail: "Requires bookList")
+            } else {
+                if model.permissions?.collectionCreate != true {
+                    permissionRow("New collections", detail: "Requires collectionCreate")
+                }
+                if model.permissions?.bookUpdate != true {
+                    permissionRow("Collection edits", detail: "Requires bookUpdate")
+                }
+            }
+            if model.permissions?.canEditMetadata != true {
+                permissionRow("Book metadata", detail: "Requires bookList, bookRead and bookUpdate")
+            }
+            if model.permissions?.canUpload != true {
+                permissionRow("Uploads", detail: "Requires bookCreate or both bookList and bookUpdate")
             }
             if !model.canProcessBooks {
                 permissionRow("Alignment", detail: "Requires bookProcess")

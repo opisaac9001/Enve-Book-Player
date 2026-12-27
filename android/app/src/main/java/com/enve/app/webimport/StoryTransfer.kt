@@ -45,7 +45,11 @@ internal class StoryTransfer(
         val merged = StoryLibraryMerge.merge(local, incoming)
         StoryArchiveCodec.encode(merged)
         val count = apply(local, merged).first
-        if (count == 0) "Your stories are up to date." else "Restored $count of " + incoming.books.size + " stories. Existing reading data was merged."
+        when {
+            count == 0 -> "Your stories are up to date."
+            count == 1 && incoming.books.size == 1 -> "Restored one story and merged its reading data."
+            else -> "Restored $count of ${incoming.books.size} stories. Existing reading data was merged."
+        }
     }
 
     suspend fun replace(expected: PortableStory, updated: PortableStory): Int = exclusive {
@@ -181,7 +185,11 @@ internal class StoryTransfer(
             val rules = archive.books.sumOf { it.rules.size } + archive.rules.size
             val followed = archive.books.count { it.follow != null }
             val details = if (archive.device == "still-reader") " Only matched subscriptions from the optional watch data can reconnect automatically." else ""
-            return "$count stories, $marks reading locations, $rules pronunciation rules and $followed subscriptions.$details"
+            val stories = if (count == 1) "1 story" else "$count stories"
+            val locations = if (marks == 1) "1 reading location" else "$marks reading locations"
+            val pronunciations = if (rules == 1) "1 pronunciation rule" else "$rules pronunciation rules"
+            val subscriptions = if (followed == 1) "1 subscription" else "$followed subscriptions"
+            return "$stories, $locations, $pronunciations and $subscriptions.$details"
         }
     }
 }

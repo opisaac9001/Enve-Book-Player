@@ -190,10 +190,10 @@
 				Reader/Engine/ClassicReaderAppearance.swift,
 				Reader/Engine/ClassicReaderModel.swift,
 				Reader/Engine/ComicReaders.swift,
+				Reader/Engine/FoliateReaderEngineAdapter.swift,
 				Reader/Engine/ReaderAnnotationController.swift,
 				Reader/Engine/ReaderAppearance.swift,
 				Reader/Engine/ReaderAppearanceController.swift,
-				Reader/Engine/ReaderArtifactsAdapter.swift,
 				Reader/Engine/ReaderBionicScript.swift,
 				Reader/Engine/ReaderBridges.swift,
 				Reader/Engine/ReaderCompanionController.swift,
@@ -246,6 +246,8 @@
 				Screens/Admin/Storyteller/AdminStorytellerProcessingScreen.swift,
 				Screens/Admin/Storyteller/AdminStorytellerScreen.swift,
 				Screens/Admin/Storyteller/AdminStorytellerShelfMembershipScreen.swift,
+				Screens/BookDetails/AudioPeekButton.swift,
+				Screens/BookDetails/PeekModePicker.swift,
 				Screens/BookDetails/BookDetailScreen.swift,
 				Screens/BookDetails/ChapterEditorScreen.swift,
 				Screens/BookDetails/DetailBookmarksSection.swift,
@@ -690,6 +692,7 @@
 				1D03D0E92F1629100008FD58 /* Sources */,
 				1D03D0EA2F1629100008FD58 /* Frameworks */,
 				1D03D0EB2F1629100008FD58 /* Resources */,
+				F011A7E50000000000000001 /* Embed Foliate Runtime */,
 				1D925ADD2F2FE9C8004B6146 /* Embed Frameworks */,
 				C7C000010000000000000001 /* Correct ONNX Framework Metadata */,
 				B00C00300000000000000001 /* Embed App Extensions */,
@@ -963,6 +966,76 @@
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$SRCROOT/BuildSupport/fix-onnx-framework-metadata.sh\"\n";
 		};
+		F011A7E50000000000000001 /* Embed Foliate Runtime */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/BuildSupport/embed-foliate-runtime.sh",
+				"$(SRCROOT)/BuildSupport/FoliateRuntime/index.html",
+				"$(SRCROOT)/BuildSupport/FoliateRuntime/reader.css",
+				"$(SRCROOT)/BuildSupport/FoliateRuntime/adapter.js",
+				"$(SRCROOT)/BuildSupport/FoliateRuntime/grouping.js",
+				"$(SRCROOT)/BuildSupport/FoliateRuntime/zip.js-LICENSE.txt",
+				"$(SRCROOT)/BuildSupport/FoliateRuntime/fflate-LICENSE.txt",
+				"$(SRCROOT)/BuildSupport/FoliateRuntime/UPSTREAM.txt",
+				"$(SRCROOT)/ThirdParty/foliate-js/LICENSE",
+				"$(SRCROOT)/ThirdParty/foliate-js/view.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/epub.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/fb2.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/mobi.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/epubcfi.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/fixed-layout.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/paginator.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/progress.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/overlayer.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/text-walker.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/search.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/tts.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/footnotes.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/vendor/zip.js",
+				"$(SRCROOT)/ThirdParty/foliate-js/vendor/fflate.js",
+			);
+			name = "Embed Foliate Runtime";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/foliate_runtime_embedded.stamp",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/vendor",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/index.html",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/reader.css",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/adapter.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/view.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/epub.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/fb2.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/mobi.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/epubcfi.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/fixed-layout.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/paginator.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/progress.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/overlayer.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/text-walker.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/search.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/tts.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/footnotes.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/vendor/zip.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/foliate/vendor/fflate.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses/foliate-LICENSE.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses/zip.js-LICENSE.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses/fflate-LICENSE.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FoliateRuntime.bundle/licenses/UPSTREAM.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/BuildSupport/embed-foliate-runtime.sh\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -1210,7 +1283,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enve;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -1269,7 +1342,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enve;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -1297,7 +1370,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enveTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
@@ -1325,7 +1398,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enveTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
@@ -1352,7 +1425,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enveUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
@@ -1377,7 +1450,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enveUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
@@ -1423,7 +1496,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enve;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = appletvos;
@@ -1467,7 +1540,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enve;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = appletvos;
@@ -1502,7 +1575,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enve.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -1537,7 +1610,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enve.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -1570,7 +1643,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enve.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -1599,7 +1672,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.2.9;
+				MARKETING_VERSION = 1.2.91;
 				PRODUCT_BUNDLE_IDENTIFIER = com.enve.enve.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

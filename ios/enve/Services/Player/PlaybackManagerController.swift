@@ -314,10 +314,13 @@ final class PlaybackManagerAudioProcessingController: PlaybackAudioProcessingCon
 
     func setBasicVoiceMode(_ mode: BasicVoiceMode) {
         #if os(iOS)
-        do {
-            try AVAudioSession.sharedInstance().setMode(mode.audioSessionMode)
-        } catch {
-            AppLogger.player.error("Failed to set playback voice mode: \(error)")
+        let audioMode = mode.audioSessionMode
+        AudioSessionQueue.perform {
+            try AVAudioSession.sharedInstance().setMode(audioMode)
+        } completion: { error in
+            if let error {
+                AppLogger.player.error("Failed to set playback voice mode: \(error)")
+            }
         }
         #endif
     }

@@ -6,6 +6,9 @@ import com.enve.core.data.local.PendingProgressPushDao
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
+import com.enve.core.data.sync.AudiobookProgressBaselineStore
+import com.enve.core.data.sync.AudiobookProgressKey
+import com.enve.core.data.sync.AudiobookProgressPoint
 import com.enve.core.data.util.runSuspendCatching
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -15,12 +18,17 @@ class ProgressResetService @Inject constructor(
     private val books: BookCacheDao,
     private val pending: PendingProgressPushDao,
     private val audiobookProgressPush: AudiobookProgressPushService,
+    private val baselines: AudiobookProgressBaselineStore,
 ) {
     suspend fun reset(book: Book, syncEnabled: Boolean, write: suspend () -> Result<Unit>): Result<Unit> {
         val audio = book.mediaType == AppMediaType.AUDIOBOOK || book.mediaType == AppMediaType.PODCAST
-        if (audio) resetAudioLocally(book) else resetEbookLocally(book)
+        if (audio) {
+            baselines.preferLocalIfTracked(AudiobookProgressKey.of(book))
+            resetAudioLocally(book)
+        } else resetEbookLocally(book)
         if (!syncEnabled) return Result.success(Unit)
         val result = audiobookProgressPush.ordered(book) { runSuspendCatching { write().getOrThrow() } }
+        if (audio && result.isSuccess) baselines.confirmIfTracked(AudiobookProgressKey.of(book), AudiobookProgressPoint.START)
         if (result.isFailure && book.source != BookSource.LOCAL) {
             queue(book, if (audio) AppMediaType.AUDIOBOOK else AppMediaType.EBOOK)
         }

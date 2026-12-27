@@ -2,11 +2,8 @@ package com.enve.app.data.librarian
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.text.BreakIterator
-import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.math.min
 
 class EnveLibrarianException(message: String) : Exception(message)
 
@@ -14,28 +11,64 @@ class EnveLibrarianException(message: String) : Exception(message)
 class EnveLibrarianService @Inject constructor(
     private val contextService: EbookContextService,
     private val contextRetriever: BookContextRetriever,
+    private val memory: StoryMemory,
     private val engineManager: LibrarianEngineManager,
 ) {
+    fun isRecap(question: String): Boolean = LibrarianEvidence.intent(question) == LibrarianEvidence.Intent.RECAP
+
     suspend fun answer(
         question: String,
         book: LibrarianBookRef,
         scope: BookIntelligenceScope,
         currentProgress: Double,
         readingAnchor: LibrarianReadingAnchor? = null,
+        history: List<LibrarianMessage> = emptyList(),
         requestRemoteConsent: suspend (String) -> Boolean = { false },
     ): LibrarianAnswer {
-        val trimmed = question.trim()
+        val turn = StoryDialogue.resolve(question.trim(), history, scope)
+        turn.clarification?.let { return LibrarianAnswer(it, "Enve Librarian") }
+        val trimmed = turn.question
         if (trimmed.isBlank()) throw EnveLibrarianException("Ask a question first.")
         val ebook = contextService.prepareContext(book, readingAnchor)
+        if (isRecap(trimmed) || readingAnchor != null && LibrarianEvidence.intent(trimmed) == LibrarianEvidence.Intent.SUMMARY) {
+            val recap = memory.recap(ebook, book, readingAnchor, currentProgress, scope, trimmed)
+                ?: return LibrarianAnswer(
+                    if (trimmed.contains("last session", true) || trimmed.contains("last time", true)) {
+                        "I don’t have a completed reading session with a start and stop for this book yet."
+                    } else INSUFFICIENT_READING_CONTEXT, "Enve Librarian",
+                )
+            if (engineManager.selectedPreference() != LibrarianEnginePreference.LOCAL_EXTRACTIVE) {
+                try {
+                    val generated = engineManager.completeGenerative(
+                        recap.instruction, recap.prompt, true, requestRemoteConsent,
+                        liteRtPrompt = "Retell only the following facts.\n\n" + recap.rewrite,
+                    )
+                    val answer = generated.text.sanitizeLibrarianAnswer()
+                    if (recap.accepts(answer)) return generated.copy(text = answer, citations = recap.citations)
+                } catch (e: EnveLibrarianException) {
+                    if (engineManager.selectedPreference() != LibrarianEnginePreference.AUTOMATIC) throw e
+                }
+            }
+            return withContext(Dispatchers.Default) { recap.localAnswer() }
+        }
         val context = if (readingAnchor == null) {
             contextRetriever.contextForWithFallback(book, scope, currentProgress, trimmed)
         } else {
             withContext(Dispatchers.Default) { readingContext(ebook.chunks, readingAnchor, scope, trimmed) }
         }
-        if (readingAnchor != null && context.isEmpty) return LibrarianAnswer(INSUFFICIENT_READING_CONTEXT, "Enve Librarian")
-        if (context.isEmpty) throw EnveLibrarianException("Prepare local book context before asking Enve Librarian.")
+        if (context.isEmpty) return LibrarianAnswer(INSUFFICIENT_READING_CONTEXT, "Enve Librarian")
         val answer = engineManager.answer(trimmed, book, context, requestRemoteConsent = requestRemoteConsent)
-        return answer.copy(text = answer.text.sanitizeLibrarianAnswer())
+        val text = answer.text.sanitizeLibrarianAnswer()
+        if (answer.engineTitle == "Basic Local") return answer.copy(text = text)
+        val sources = if (answer.citations.isEmpty()) context.text.lines() else answer.citations.map { it.excerpt }
+        val direct = readingAnchor != null && LibrarianEvidence.intent(trimmed) in setOf(LibrarianEvidence.Intent.QUESTION, LibrarianEvidence.Intent.LOOKUP)
+        val verified = withContext(Dispatchers.Default) {
+            if (direct) StoryQuestion(trimmed).accepts(text, sources) else LibrarianEvidence.supported(text, sources)
+        }
+        if (!verified) {
+            return withContext(Dispatchers.Default) { context.extractiveReadingAnswer(trimmed, "Basic Local") }
+        }
+        return answer.copy(text = text)
     }
 }
 
@@ -54,147 +87,7 @@ class LocalExtractiveLibrarianEngine @Inject constructor() : LibrarianGeneration
         )
 
     override suspend fun answer(question: String, book: LibrarianBookRef, context: BookContextResult): LibrarianAnswer {
-        if (context.citations.isNotEmpty()) return context.extractiveReadingAnswer(question, title)
-        val sentences = context.text.sentences()
-        if (sentences.isEmpty()) return LibrarianAnswer("I don't see that in the local context just yet.", title)
-
-        val lowered = question.lowercase(Locale.US)
-        val selected = when {
-            lowered.contains("catch me up") || lowered.contains("summary") || lowered.contains("summarize") ->
-                summary(sentences)
-            lowered.contains("who") || lowered.contains("involved") || lowered.contains("character") ->
-                peopleAnswer(sentences)
-            lowered.contains("important") || lowered.contains("details") ->
-                detailAnswer(sentences)
-            lowered.contains("open thread") || lowered.contains("unresolved") || lowered.contains("mystery") ->
-                openThreadsAnswer(sentences)
-            else ->
-                questionAnswer(question, sentences)
-        }
-
-        return LibrarianAnswer(
-            text = selected.ifBlank { "The local context does not show that yet." },
-            engineTitle = title,
-        )
-    }
-
-    private fun summary(sentences: List<String>): String =
-        buildResponse(
-            intro = "Here is what I found in the local context:",
-            sentences = sentences.evenlySample(maxItems = 5),
-        )
-
-    private fun detailAnswer(sentences: List<String>): String =
-        buildResponse(
-            intro = "Here are the important details I found in the local context:",
-            sentences = sentences.evenlySample(maxItems = 5),
-        )
-
-    private fun openThreadsAnswer(sentences: List<String>): String {
-        val cues = setOf("why", "how", "whether", "if", "but", "still", "not yet", "unknown", "secret", "mystery", "promise")
-        val matches = sentences
-            .filter { sentence -> cues.any { sentence.contains(it, ignoreCase = true) } }
-            .takeLast(5)
-            .ifEmpty { sentences.takeLast(min(4, sentences.size)) }
-        return buildResponse("Here are the open threads I can see in the local context:", matches)
-    }
-
-    private fun peopleAnswer(sentences: List<String>): String {
-        val names = sentences
-            .flatMap { namePattern.findAll(it).map { match -> match.value.trim() } }
-            .filterNot { it in commonCapitalizedWords }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-            .take(8)
-            .map { it.key }
-        val evidence = sentences
-            .filter { sentence -> names.any { name -> sentence.contains(name) } }
-            .takeLast(4)
-        return if (names.isEmpty()) {
-            buildResponse("I can't clearly identify everyone involved from the local context, but here is what it shows:", sentences.takeLast(4))
-        } else {
-            val lead = "The local context points to ${names.joinToString(", ")}."
-            val support = evidence.takeIf { it.isNotEmpty() }?.let { "\n\n" + buildResponse("Here are the relevant details:", it) }.orEmpty()
-            lead + support
-        }
-    }
-
-    private fun questionAnswer(question: String, sentences: List<String>): String {
-        val terms = question
-            .lowercase(Locale.US)
-            .split(Regex("[^a-z0-9']+"))
-            .filter { it.length >= 3 && it !in stopWords }
-            .toSet()
-        if (terms.isEmpty()) return summary(sentences)
-
-        val ranked = sentences
-            .map { sentence ->
-                val lower = sentence.lowercase(Locale.US)
-                val score = terms.count { lower.contains(it) }
-                sentence to score
-            }
-            .filter { it.second > 0 }
-            .sortedByDescending { it.second }
-            .map { it.first }
-            .take(5)
-
-        if (ranked.isEmpty()) {
-            return "I don't see that in the local context just yet."
-        }
-        return buildResponse("From the local context, here is what I found:", ranked)
-    }
-
-    private fun buildResponse(intro: String, sentences: List<String>): String {
-        val cleaned = sentences
-            .map { it.trim() }
-            .filter { it.length > 24 }
-            .distinct()
-            .take(5)
-        if (cleaned.isEmpty()) return ""
-        return intro + "\n\n" + cleaned.joinToString("\n") { "- $it" }
-    }
-
-    private fun List<String>.evenlySample(maxItems: Int): List<String> {
-        if (size <= maxItems) return this
-        val result = mutableListOf<String>()
-        val step = size.toDouble() / maxItems.toDouble()
-        repeat(maxItems) { index ->
-            result += this[(index * step).toInt().coerceIn(0, lastIndex)]
-        }
-        return result
-    }
-
-    private fun String.sentences(): List<String> {
-        val iterator = BreakIterator.getSentenceInstance(Locale.getDefault())
-        iterator.setText(this)
-        val result = mutableListOf<String>()
-        var start = iterator.first()
-        var end = iterator.next()
-        while (end != BreakIterator.DONE) {
-            substring(start, end)
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .takeIf { it.length > 20 }
-                ?.let { result += it }
-            start = end
-            end = iterator.next()
-        }
-        return result
-    }
-
-    private companion object {
-        val namePattern = Regex("\\b[A-Z][a-z]+(?:\\s+[A-Z][a-z]+){0,2}\\b")
-        val commonCapitalizedWords = setOf(
-            "The", "A", "An", "I", "He", "She", "They", "We", "It", "This", "That",
-            "Chapter", "Page", "Book", "Enve",
-        )
-        val stopWords = setOf(
-            "the", "and", "for", "are", "but", "you", "your", "about", "what", "when",
-            "where", "who", "why", "how", "was", "were", "with", "from", "that", "this",
-            "there", "their", "them", "then", "than", "have", "has", "had", "does", "did",
-        )
+        return withContext(Dispatchers.Default) { context.extractiveReadingAnswer(question, title) }
     }
 }
 

@@ -2,14 +2,13 @@ import SwiftUI
 
 struct RootView_tvOS: View {
     @Environment(AppState.self) private var appState
-    @State private var selectedTab: TVTab = .library
+    @Environment(PlayerViewModel.self) private var player
+    @State private var selectedTab: TVTab = .home
+    @State private var filter: LibraryGridView_tvOS.Filter = .all
+    @State private var selectedBook: BookRoute_tvOS?
 
-    enum TVTab: Hashable {
-        case library
-        case audiobooks
-        case books
-        case readTogether
-        case settings
+    private enum TVTab: Hashable {
+        case home, library, search, readTogether, playing, settings
     }
 
     @State private var companionReceiver = CompanionReceiverService_tvOS.shared
@@ -20,37 +19,76 @@ struct RootView_tvOS: View {
     @State private var debugReadAlongBook: Book?
     #endif
 
-    private var companionSessionActive: Bool {
-        if case .connected = companionReceiver.state { return true }
-        return false
+    @State private var showingCompanion = false
+
+    private var companionSessionID: UUID? {
+        if case .connected(let session) = companionReceiver.state { return session.id }
+        return nil
     }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            LibraryHomeView_tvOS()
-                .tabItem { Label("Home", systemImage: "house.fill") }
-                .tag(TVTab.library)
+        @Bindable var presentation = appState.presentation
+        NavigationStack {
+            TabView(selection: $selectedTab) {
+                LibraryHomeView_tvOS(selectedBook: $selectedBook)
+                    .tabItem { Text("Home") }
+                    .tag(TVTab.home)
 
-            AudiobookLibraryView_tvOS()
-                .tabItem { Label("Audiobooks", systemImage: "headphones") }
-                .tag(TVTab.audiobooks)
+                LibraryGridView_tvOS(filter: $filter, selectedBook: $selectedBook)
+                    .tabItem { Text("Library") }
+                    .tag(TVTab.library)
 
-            EbookLibraryView_tvOS()
-                .tabItem { Label("Books", systemImage: "text.book.closed.fill") }
-                .tag(TVTab.books)
+                LibraryGridView_tvOS(filter: .constant(.search), selectedBook: $selectedBook)
+                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                    .tag(TVTab.search)
 
-            ReadTogetherView_tvOS()
-                .tabItem { Label("Read together", systemImage: "person.2.fill") }
-                .tag(TVTab.readTogether)
+                ReadTogetherView_tvOS(showingCompanion: $showingCompanion)
+                    .tabItem { Text("Read Together") }
+                    .tag(TVTab.readTogether)
 
-            SettingsView_tvOS()
-                .tabItem { Label("Settings", systemImage: "gear") }
-                .tag(TVTab.settings)
+                if player.currentBook != nil {
+                    PlayerView_tvOS()
+                        .tabItem { Label("Now Playing", systemImage: "waveform") }
+                        .tag(TVTab.playing)
+                }
+
+                SettingsView_tvOS(showingCompanion: $showingCompanion)
+                    .tabItem { Image(systemName: "gear").accessibilityLabel("Settings") }
+                    .tag(TVTab.settings)
+            }
+            .onPlayPauseCommand(perform: player.currentBook == nil ? nil : { player.toggleTVPlayback() })
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(item: $selectedBook) { route in
+                BookDetailView_tvOS(book: route.book)
+            }
         }
-        .miniPlayerOverlay()
-
-        .fullScreenCover(isPresented: .constant(companionSessionActive)) {
-            CompanionSessionView_tvOS()
+        .fullScreenCover(isPresented: Binding(
+            get: { showingCompanion || presentation.isPlayerPresented },
+            set: { visible in
+                if !visible {
+                    showingCompanion = false
+                    presentation.isPlayerPresented = false
+                }
+            }
+        )) {
+            if showingCompanion {
+                CompanionSessionView_tvOS()
+            } else {
+                PlayerView_tvOS()
+                    .onPlayPauseCommand { player.toggleTVPlayback() }
+            }
+        }
+        .onChange(of: player.currentBook?.stableId) { _, newID in
+            if newID == nil {
+                if selectedTab == .playing { selectedTab = .home }
+                presentation.isPlayerPresented = false
+            } else if !player.currentBookWasRestored && !showingCompanion {
+                presentation.isPlayerPresented = true
+            }
+        }
+        .onChange(of: companionSessionID, initial: true) { _, id in
+            if id != nil { presentation.isPlayerPresented = false }
+            showingCompanion = id != nil
         }
         #if DEBUG
         .fullScreenCover(item: $debugDetailBook) { book in
@@ -90,9 +128,18 @@ struct RootView_tvOS: View {
 
         if args.contains("-tvReadTogether") { selectedTab = .readTogether }
         switch value("-tvTab") {
-        case "home": selectedTab = .library
-        case "audiobooks": selectedTab = .audiobooks
-        case "books": selectedTab = .books
+        case "home": selectedTab = .home
+        case "library": selectedTab = .library
+        case "audiobooks":
+            filter = .audiobooks
+            selectedTab = .library
+        case "books":
+            filter = .ebooks
+            selectedTab = .library
+        case "readalong":
+            filter = .readAlong
+            selectedTab = .library
+        case "search": selectedTab = .search
         case "settings": selectedTab = .settings
         default: break
         }

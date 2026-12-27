@@ -53,12 +53,22 @@ internal class WebStoryPackage private constructor(
     val manifest: WebStorySourceManifest,
 ) : Closeable {
 
+    val file: File get() = File(zip.name)
+
     fun chapter(chapter: WebStorySourceChapter): Pair<InputStream, Long> = entry(chapter.href, MAX_CHAPTER_BYTES)
 
     fun chapterText(chapter: WebStorySourceChapter): String = try {
         chapter(chapter).first.use { it.readBytes().toString(Charsets.UTF_8) }
     } catch (_: IOException) {
         throw WebStoryImportException(Reason.NOT_FOLLOWABLE)
+    }
+
+    fun hasIllustration(href: String): Boolean =
+        href.matches(Regex("media/[a-f0-9]{64}[.]jpg")) && zip.getEntry("$CONTENT_DIR/$href") != null
+
+    fun illustration(href: String): Pair<InputStream, Long> {
+        require(hasIllustration(href))
+        return entry(href, 4L * 1024 * 1024)
     }
 
     fun cover(): Pair<InputStream, Long>? = manifest.cover?.let { entry(it, MAX_COVER_BYTES) }

@@ -1,35 +1,30 @@
 package com.enve.core.data.model
 
-import com.enve.core.data.util.NaturalSort
-
 object KeepNextOfflinePolicy {
-    fun seriesCandidates(current: Book, books: List<Book>): List<Book> {
-        val series = current.seriesName?.trim()?.takeIf(String::isNotEmpty) ?: return emptyList()
-        val ordered = books
-            .filter { book ->
-                book.source == current.source &&
-                    book.connectionId == current.connectionId &&
-                    book.libraryId == current.libraryId &&
-                    book.mediaType == AppMediaType.AUDIOBOOK &&
-                    book.seriesName?.trim()?.equals(series, ignoreCase = true) == true
-            }
-            .sortedWith { left, right ->
-                NaturalSort.compare(left.seriesNumber, right.seriesNumber)
-                    .takeIf { it != 0 }
-                    ?: NaturalSort.compare(left.title, right.title)
-            }
-
-        val currentIndex = ordered.indexOfFirst { it.uniqueKey == current.uniqueKey }
-        if (currentIndex < 0) return emptyList()
-        return ordered.drop(currentIndex + 1).filterNot { it.isCompleteForKeepOffline() }
-    }
+    fun seriesCandidates(current: Book, books: List<Book>): List<Book> =
+        SeriesAutoAdvancePolicy.candidates(current, books, allowUnnumbered = true)
 
     fun downloadsNeeded(
         candidates: List<Book>,
         targetCount: Int,
         isKeptOffline: (Book) -> Boolean,
-    ): List<Book> = candidates.take(targetCount.coerceAtLeast(1)).filterNot(isKeptOffline)
+    ): List<Book> = window(candidates, targetCount).filterNot(isKeptOffline)
 
-    private fun Book.isCompleteForKeepOffline(): Boolean =
-        isFinished || readStatus == ReadStatus.COMPLETED || readProgress >= 0.999f
+    fun ebookCompanionsNeeded(
+        candidates: List<Book>,
+        targetCount: Int,
+        linkedEbooks: Map<String, Book> = emptyMap(),
+        isKeptOffline: (Book) -> Boolean,
+    ): List<Book> = window(candidates, targetCount)
+        .mapNotNull { audio ->
+            linkedEbooks[audio.uniqueKey]?.takeIf { it.mediaType == AppMediaType.EBOOK }
+                ?: audio.takeIf { it.hasEbook && !it.readAlongAvailable }
+                    ?.copy(mediaType = AppMediaType.EBOOK, primaryFileType = null)
+        }
+        .filterNot { it.source == BookSource.LOCAL }
+        .distinctBy { it.uniqueKey }
+        .filterNot(isKeptOffline)
+
+    private fun window(candidates: List<Book>, targetCount: Int): List<Book> =
+        candidates.take(targetCount.coerceAtLeast(1))
 }

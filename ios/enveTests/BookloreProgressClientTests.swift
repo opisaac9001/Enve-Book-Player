@@ -142,7 +142,7 @@ struct BookloreProgressClientTests {
             {"id":42,"readStatus":"READING","lastReadTime":"2026-08-21T12:30:00Z",
              "epubProgress":{"percentage":40,"cfi":"epubcfi(/6/2[chapter]!/4/2/2:0)","href":"chapter.xhtml"}}
             """,
-            usesEpubProgress: true
+            format: "epub"
         )
 
         #expect(progress?.progress == 0.4)
@@ -157,7 +157,7 @@ struct BookloreProgressClientTests {
             {"id":42,"readStatus":"READING","lastReadTime":"2026-08-21 12:30:00",
              "pdfProgress":{"page":7,"percentage":30}}
             """,
-            usesEpubProgress: false
+            format: "pdf"
         )
 
         #expect(progress?.progress == 0.3)
@@ -174,7 +174,7 @@ struct BookloreProgressClientTests {
         ])
         let detail = try JSONDecoder().decode(BookloreLegacyBook.self, from: fixture)
 
-        let progress = BookloreProgressClient.ebookProgress(for: Self.ebook, from: detail, usesEpubProgress: true)
+        let progress = BookloreProgressClient.ebookProgress(for: Self.ebook, from: detail, format: "epub")
 
         #expect(progress?.progress == 0.4)
         #expect(progress?.locator == locator)
@@ -186,7 +186,7 @@ struct BookloreProgressClientTests {
             {"id":42,"readStatus":"READING",
              "epubProgress":{"percentage":42,"href":"OEBPS/Text/chapter03.xhtml","contentSourceProgressPercent":37.5}}
             """,
-            usesEpubProgress: true
+            format: "epub"
         )
 
         #expect(progress?.progress == 0.42)
@@ -207,7 +207,7 @@ struct BookloreProgressClientTests {
             ],
         ])
         let detail = try JSONDecoder().decode(BookloreLegacyBook.self, from: fixture)
-        let progress = try #require(BookloreProgressClient.ebookProgress(for: Self.ebook, from: detail, usesEpubProgress: true))
+        let progress = try #require(BookloreProgressClient.ebookProgress(for: Self.ebook, from: detail, format: "epub"))
         #expect(SharedReadingLocator.object(progress.locator)?["enveSharedPosition"] as? Bool == true)
         #expect(Self.locations(progress.locator)?["totalProgression"] as? Double == progress.progress)
         #expect(EpubLocationBridge.href(from: progress.locator) == nil)
@@ -219,21 +219,22 @@ struct BookloreProgressClientTests {
             {"id":42,"readStatus":"READING",
              "epubProgress":{"percentage":10,"href":"chapter.xhtml","cfi":"epubcfi(/6/2!/4/2/2:0)","contentSourceProgressPercent":50}}
             """,
-            usesEpubProgress: true
+            format: "epub"
         )
 
         #expect(EpubLocationBridge.epubCFI(from: progress?.locator) == "epubcfi(/6/2!/4/2/2:0)")
-        #expect(Self.locations(progress?.locator)?["progression"] == nil)
+        #expect(Self.locations(progress?.locator)?["progression"] as? Double == 0.5)
     }
 
-    @Test func epubPercentageWithoutPositionHasNoLocator() throws {
+    @Test func epubPercentageWithoutAChapterOffsetUsesBookProgress() throws {
         let progress = try Self.ebookProgress(
             #"{"id":42,"readStatus":"READING","epubProgress":{"percentage":10,"href":"chapter.xhtml"}}"#,
-            usesEpubProgress: true
+            format: "epub"
         )
 
         #expect(progress?.progress == 0.1)
-        #expect(progress?.locator == nil)
+        #expect(EpubLocationBridge.totalProgression(from: progress?.locator) == 0.1)
+        #expect(EpubLocationBridge.href(from: progress?.locator) == nil)
     }
 
     @Test func bookComicProgressMapsServerPageToLocalPage() throws {
@@ -242,7 +243,7 @@ struct BookloreProgressClientTests {
             {"id":42,"readStatus":"READING","lastReadTime":"2026-09-14T07:00:00Z",
              "cbxProgress":{"percentage":37,"page":4}}
             """,
-            usesEpubProgress: false
+            format: "cbz"
         )
 
         #expect(progress?.progress == 0.37)
@@ -253,7 +254,7 @@ struct BookloreProgressClientTests {
     @Test func koreaderPercentageIsAlreadyScaledInBookResponses() throws {
         let progress = try Self.ebookProgress(
             #"{"id":42,"readStatus":"READING","koreaderProgress":{"percentage":25}}"#,
-            usesEpubProgress: true
+            format: "epub"
         )
 
         #expect(progress?.progress == 0.25)
@@ -265,7 +266,7 @@ struct BookloreProgressClientTests {
             {"id":42,"readStatus":"READING",
              "audiobookProgress":{"positionMs":60000,"trackIndex":2,"percentage":80}}
             """,
-            usesEpubProgress: true
+            format: "epub"
         )
 
         #expect(progress == nil)
@@ -307,10 +308,30 @@ struct BookloreProgressClientTests {
         #expect(fileProgress["contentSourceProgressPercent"] as? Double == 40)
     }
 
+    @Test func readiumProgressUsesGrimmoryChapterFallbackWithoutACFI() async throws {
+        var request: URLRequest?
+        let client = Self.capturingClient { request = $0 }
+        let locator = EpubLocationBridge.readiumLocator(
+            href: "chapter.xhtml", epubCFI: "epubcfi(/6/2!/4/2)", fraction: 0.45,
+            resourceProgression: 0.2, sourceEngine: .readium
+        )
+        try await client.updateEbookProgress(
+            for: Self.ebook, bookId: 42, resourceFileId: 107, resourceFormat: "epub",
+            progress: 0.45, epubLocator: locator, sourceEngine: .readium
+        )
+        let body = try #require(request?.httpBody)
+        let root = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let file = try #require(root["fileProgress"] as? [String: Any])
+        #expect(file["positionData"] == nil)
+        #expect(file["positionHref"] as? String == "chapter.xhtml")
+        #expect(file["contentSourceProgressPercent"] as? Double == 20)
+        #expect(file["progressPercent"] as? Double == 45)
+    }
+
     @Test func updateEbookProgressPreservesReadAloudLocatorForEPUBResource() async throws {
         var capturedRequest: URLRequest?
         let client = Self.capturingClient { capturedRequest = $0 }
-        let locator = "{\"href\":\"chapter.xhtml\",\"type\":\"application/xhtml+xml\",\"locations\":{\"totalProgression\":0.4,\"progression\":0.2,\"fragments\":[\"sentence-4\"]}}"
+        let locator = "{\"href\":\"chapter.xhtml\",\"type\":\"application/xhtml+xml\",\"locations\":{\"totalProgression\":0.4,\"progression\":0.2,\"fragments\":[\"sentence-4\",\"t=183.2\"]}}"
 
         try await client.updateEbookProgress(
             for: Self.ebook,
@@ -387,9 +408,9 @@ struct BookloreProgressClientTests {
         libraryId: "tests"
     )
 
-    private static func ebookProgress(_ json: String, usesEpubProgress: Bool) throws -> ProviderEbookProgress? {
+    private static func ebookProgress(_ json: String, format: String) throws -> ProviderEbookProgress? {
         let detail = try JSONDecoder().decode(BookloreLegacyBook.self, from: Data(json.utf8))
-        return BookloreProgressClient.ebookProgress(for: ebook, from: detail, usesEpubProgress: usesEpubProgress)
+        return BookloreProgressClient.ebookProgress(for: ebook, from: detail, format: format)
     }
 
     private static func client(status: Int, body: Data) -> (BookloreProgressClient, () -> [String]) {

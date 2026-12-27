@@ -30,6 +30,9 @@ internal class WebStoryImporter(
     ): WebStoryPreview = withContext(Dispatchers.IO) {
         val url = WebStoryUrls.parseInput(input)
         val budget = WebFetchBudget(limits)
+        AO3Source.route(url)?.let { source ->
+            return@withContext source.content(fetcher.fetchDocument(source.workUrl, budget, source.workUrl), limits.maxChapters)
+        }
         val fictionId = WebStoryUrls.royalRoadFictionId(url)
         if (fictionId != null) return@withContext royalRoad(url, fictionId, budget)
         ForumReaderSource.route(url)?.let { route -> return@withContext forumStory(route, budget, onProgress) }
@@ -49,6 +52,11 @@ internal class WebStoryImporter(
 
     suspend fun previewCaptured(url: String, html: String): WebStoryPreview = withContext(Dispatchers.Default) {
         val pageUrl = WebStoryUrls.parseInput(url)
+        AO3Source.route(pageUrl)?.let { source ->
+            return@withContext withContext(Dispatchers.IO) {
+                source.content(fetcher.fetchDocument(source.workUrl, WebFetchBudget(limits), source.workUrl), limits.maxChapters)
+            }
+        }
         if (html.length > limits.maxPageBytes) throw WebStoryImportException(Reason.TOO_LARGE)
         val doc = Jsoup.parse(html, pageUrl.toString())
         val chapterId = WebStoryUrls.chapterId(pageUrl)
@@ -73,13 +81,16 @@ internal class WebStoryImporter(
         workDir: File,
         follow: Boolean = false,
         range: IntRange? = null,
+        saveImages: Boolean = false,
         onProgress: (WebStoryImportProgress) -> Unit,
     ): WebStoryImportResult = withContext(Dispatchers.IO) {
+        val images = if (saveImages) StoryImageCollector() else null
         when (preview) {
             is WebStoryPreview.Download -> WebStoryImportResult(preview.file, preview.metadata.title, chapters = 0)
             is WebStoryPreview.Page -> {
                 val feed = preview.feedUrl?.takeIf { follow }
                 val result = buildEpub(preview.metadata, workDir, feed?.let { WebStoryFollowKind.FEED }) { writer ->
+                    images?.collect(preview.page.bodyXhtml, writer::addIllustration)
                     writer.addChapter(
                         preview.metadata.title,
                         preview.page.bodyXhtml,
@@ -97,6 +108,7 @@ internal class WebStoryImporter(
                     val budget = WebFetchBudget(limits)
                     addCover(writer, preview.metadata.coverUrl, budget)
                     preview.chapters.forEachIndexed { index, chapter ->
+                        images?.collect(chapter.page.bodyXhtml, writer::addIllustration)
                         writer.addChapter(chapter.title, chapter.page.bodyXhtml, preview.metadata.language, chapter.page.url, chapter.sourceId)
                         onProgress(WebStoryImportProgress(index + 1, preview.chapters.size))
                     }
@@ -119,12 +131,15 @@ internal class WebStoryImporter(
                     if (series != null) addCover(writer, preview.metadata.coverUrl, budget)
                     indices.forEachIndexed { position, index ->
                         val ref = preview.chapters[index]
-                        val page = if (index == preview.currentIndex && preview.currentPage != null) {
+                        val page = preview.collectedPages[ref.sourceId] ?: if (preview.series?.kind == WebStoryFollowKind.AO3) {
+                            throw WebStoryImportException(Reason.STORY_INCOMPLETE)
+                        } else if (index == preview.currentIndex && preview.currentPage != null) {
                             preview.currentPage
                         } else {
                             if (position > 0) delay(requestSpacingMs)
                             fetchChapter(ref, budget, preview.metadata.sourceUrl, fictionId)
                         }
+                        images?.collect(page.bodyXhtml, writer::addIllustration)
                         writer.addChapter(ref.title, page.bodyXhtml, preview.metadata.language, page.url, ref.sourceId.takeIf { series != null })
                         onProgress(WebStoryImportProgress(position + 1, total))
                     }

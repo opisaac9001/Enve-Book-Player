@@ -3,7 +3,7 @@ import { code, hash, HTTPError, normalizeCode, passFilter, password as passwordI
 const day = 86_400_000;
 export const registrationPolicies = ["open", "invite", "closed"];
 export const sessionLifetime = { bearer: 180 * day, browser: 30 * day };
-export const defaultSourceURL = "https://github.com/opisaac9001/Enve-Book-Player-iOS/tree/main/BookClubsServer";
+export const defaultSourceURL = "https://github.com/opisaac9001/Enve-Book-Player/tree/main/ios/BookClubsServer";
 // Refuses changes that would leave the instance without an enabled administrator.
 export const keepsAnAdministrator = "(role <> 'admin' OR (SELECT count(*) FROM accounts AS others WHERE others.role = 'admin' AND others.disabled_at IS NULL AND others.id <> accounts.id) >= 1)";
 const currentPolicy = "COALESCE((SELECT value FROM instance_settings WHERE key = 'registration'), ?)";

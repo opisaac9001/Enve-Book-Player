@@ -482,8 +482,12 @@ enum SourcesFinalizer {
         guard let duplicateIndex = duplicateIndex(for: connection, in: appState.providerConnections.connections) else {
             return connection
         }
+        let existing = appState.providerConnections.connections[duplicateIndex]
         var resolved = connection
-        resolved.id = appState.providerConnections.connections[duplicateIndex].id
+        resolved.id = existing.id
+        if existing.username == connection.username, existing.serverAddresses?.contains(connection.url) == true {
+            resolved.serverAddresses = existing.serverAddresses
+        }
         return resolved
     }
 
@@ -536,7 +540,8 @@ enum SourcesFinalizer {
             $0.id != connection.id
                 && !$0.isArchived
                 && $0.type == connection.type
-                && normalizedEndpoint($0.url) == target
+                && (normalizedEndpoint($0.url) == target ||
+                    ($0.username == connection.username && $0.serverAddresses?.contains(connection.url) == true))
         }
     }
 

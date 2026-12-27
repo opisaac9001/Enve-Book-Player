@@ -73,19 +73,19 @@ class EmbyService {
 struct LibrarySelectionView: View {
     let backendName: String
     let libraries: [LibraryMetadata]
-    let backendType: BackendConfig.BackendType
+    let loadFailed: Bool
     @Binding var selectedLibraryIds: Set<String>
     @Environment(\.dismiss) private var dismiss
 
     init(
         backendName: String,
         libraries: [LibraryMetadata],
-        backendType: BackendConfig.BackendType,
+        loadFailed: Bool,
         selectedLibraryIds: Binding<Set<String>>
     ) {
         self.backendName = backendName
         self.libraries = libraries
-        self.backendType = backendType
+        self.loadFailed = loadFailed
         self._selectedLibraryIds = selectedLibraryIds
     }
 
@@ -94,7 +94,7 @@ struct LibrarySelectionView: View {
             List {
                 if libraries.isEmpty {
                     Section {
-                        Text("No libraries found on this server.")
+                        Text(loadFailed ? "Couldn’t load libraries. You can change this in Sources after connecting." : "This source has no libraries to choose from.")
                             .foregroundColor(Theme.secondaryText)
                     }
                 } else {
@@ -127,11 +127,13 @@ struct LibrarySelectionView: View {
                                     }
                                 }
                             }
+                            .accessibilityAddTraits(selectedLibraryIds.contains(library.id) ? .isSelected : [])
+                            .accessibilityIdentifier("onboard-library-\(library.id)")
                         }
                     } header: {
-                        Text("Choose which libraries to include")
+                        Text("Choose what Enve imports from \(backendName).")
                     } footer: {
-                        Text("You can skip this and change it later.")
+                        Text("You can change this in Sources later.")
                             .font(.caption)
                             .foregroundColor(Theme.secondaryText)
                     }
@@ -141,17 +143,21 @@ struct LibrarySelectionView: View {
             .scrollContentBackground(.hidden)
             #endif
             .background(Theme.backgroundColor)
-            .navigationTitle("Libraries")
+            .navigationTitle("Choose libraries")
+            .interactiveDismissDisabled()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Skip") {
+                    Button("Use all libraries") {
+                        selectedLibraryIds = Set(libraries.map(\.id))
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button("Continue") {
                         dismiss()
                     }
+                    .disabled(selectedLibraryIds.isEmpty)
+                    .accessibilityIdentifier("onboard-confirm-libraries")
                 }
             }
             .safeAreaInset(edge: .bottom) {

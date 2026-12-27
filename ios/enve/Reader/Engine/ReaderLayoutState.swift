@@ -27,7 +27,7 @@ final class ReaderReflowCover {
     private weak var page: UIView?
     private var timeout: Task<Void, Never>?
 
-    func cover(_ view: UIView, showPage: Bool, recover: @escaping () -> Void) {
+    func cover(_ view: UIView, showPage: Bool, untilRestored: Bool = false, recover: @escaping () -> Void) {
         if showPage, page == nil, view.window != nil, let snapshot = view.snapshotView(afterScreenUpdates: false) {
             snapshot.isUserInteractionEnabled = false
             snapshot.accessibilityElementsHidden = true
@@ -35,9 +35,11 @@ final class ReaderReflowCover {
             snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.addSubview(snapshot)
             page = snapshot
-            Task { [weak snapshot] in
-                try? await Task.sleep(for: .milliseconds(180))
-                snapshot?.removeFromSuperview()
+            if !untilRestored {
+                Task { [weak snapshot] in
+                    try? await Task.sleep(for: .milliseconds(180))
+                    snapshot?.removeFromSuperview()
+                }
             }
         }
         timeout?.cancel()

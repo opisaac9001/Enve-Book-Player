@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 @MainActor
@@ -5,7 +6,31 @@ import Foundation
 final class LibrarianChatModel: Identifiable {
     let book: Book
     let readingContext: LibrarianReadingContext?
-    var messages: [LibrarianMessage]
+    private var conversation: [LibrarianMessage] = []
+
+    @ObservationIgnored private var playbackObservation: AnyCancellable?
+    private(set) var currentPosition: Double
+
+    var messages: [LibrarianMessage] {
+        guard readingContext == nil else { return conversation }
+        return history(at: currentPosition)
+    }
+
+    var hasHiddenHistory: Bool { messages.count < conversation.count }
+
+    private func history(at position: Double) -> [LibrarianMessage] {
+        let end = book.mediaType == .ebook ? 1 : book.duration ?? 0
+        return conversation.filter { message in
+            if let marker = message.position { return marker <= position }
+            return end > 0 && position >= end
+        }
+    }
+
+    private func save(_ message: LibrarianMessage) {
+        conversation.append(message)
+        conversation = Array(conversation.suffix(80))
+        conversationStore.saveMessages(conversation, bookStableId: book.stableId)
+    }
     var transcriptSegments: [TranscriptSegment] = []
     var ebookChunks: [EbookContextChunk] = []
     var ebookContextStatus: BookTranscriptStatus = .missing
@@ -35,10 +60,21 @@ final class LibrarianChatModel: Identifiable {
         self.profileSession = profileSession
         self.book = book
         self.readingContext = readingContext
-        self.selectedScope = readingContext == nil ? .previousChapter : .bookSoFar
-        self.messages = []
+        self.currentPosition = book.mediaType == .ebook ? book.canonicalEbookProgress : book.currentTime
+        self.selectedScope = book.mediaType == .ebook ? .bookSoFar : .lastTenMinutes
         guard isAvailable, readingContext == nil else { return }
-        self.messages = conversationStore.loadMessages(bookStableId: book.stableId)
+        if book.mediaType == .audiobook {
+            let playback = profileSession.playback.controller
+            let snapshot = playback.snapshot
+            if snapshot.currentBook?.stableId == book.stableId { currentPosition = snapshot.position }
+            playbackObservation = playback.snapshots
+                .receive(on: RunLoop.main)
+                .sink { [weak self] snapshot in
+                    guard let self, self.isAvailable, snapshot.currentBook?.stableId == self.book.stableId else { return }
+                    self.currentPosition = snapshot.position
+                }
+        }
+        conversation = conversationStore.loadMessages(bookStableId: book.stableId)
         reloadTranscript()
         reloadEbookContext()
     }
@@ -73,7 +109,7 @@ final class LibrarianChatModel: Identifiable {
 
     func clearConversation() {
         guard isAvailable else { return }
-        messages = []
+        conversation = []
         expandedSourceMessages.removeAll()
         sourceMessageToRestore = nil
         if readingContext == nil { conversationStore.clear(bookStableId: book.stableId) }
@@ -95,12 +131,12 @@ final class LibrarianChatModel: Identifiable {
             sendStatusText = nil
         }
 
-        let history = messages
-        messages.append(LibrarianMessage(role: .user, text: trimmed, scope: scope))
-        conversationStore.saveMessages(messages, bookStableId: book.stableId)
+        let scope = LibrarianEvidence.scope(for: trimmed, selected: scope)
+        let history = history(at: currentTime)
+        save(LibrarianMessage(role: .user, text: trimmed, scope: scope, position: currentTime))
 
         do {
-            let resolvedRange = resolvedContextRange(
+            let resolvedRange = await resolvedContextRange(
                 question: trimmed,
                 scope: scope,
                 currentTime: currentTime,
@@ -109,19 +145,25 @@ final class LibrarianChatModel: Identifiable {
             try await prepareContext(range: resolvedRange)
             guard isAvailable, !Task.isCancelled else { return }
             sendStatusText = "Thinking"
-            let answer = try await librarianService.answer(
+            let summary = book.mediaType == .audiobook && LibrarianEvidence.wantsSummary(trimmed) && scope != .lastTenMinutes
+            let range = summary ? contextRetriever.contextRange(for: book, scope: scope, currentTime: currentTime) : resolvedRange
+            var answer = try await librarianService.answer(
                 question: trimmed,
                 book: book,
                 scope: scope,
                 currentTime: currentTime,
-                contextRange: resolvedRange,
-                history: history
+                contextRange: range,
+                history: history,
+                historyStore: profileSession.historyStore,
+                progress: { self.sendStatusText = $0 }
             )
             guard isAvailable, !Task.isCancelled else { return }
-            messages.append(LibrarianMessage(role: .assistant, text: answer, scope: scope))
-            conversationStore.saveMessages(messages, bookStableId: book.stableId)
+            if summary, let range, !librarianContextCovers(range: range), answer != EnveLibrarianService.insufficientReadingContext {
+                answer = "I only have part of this transcribed, so this recap may skip events.\n\n" + answer
+            }
+            save(LibrarianMessage(role: .assistant, text: answer, scope: scope, position: currentTime))
         } catch {
-
+            guard isAvailable, !Task.isCancelled else { return }
             alertMessage = error.localizedDescription
         }
     }
@@ -135,13 +177,20 @@ final class LibrarianChatModel: Identifiable {
             isSending = false
             sendStatusText = nil
         }
-        messages.append(LibrarianMessage(role: .user, text: request.question, scope: request.scope))
+        let turn = StoryDialogue.resolve(request, history: conversation)
+        conversation.append(LibrarianMessage(role: .user, text: request.question, scope: request.scope))
+        if let clarification = turn.clarification {
+            conversation.append(LibrarianMessage(role: .assistant, text: clarification, scope: request.scope))
+            return
+        }
         do {
             let answer = try await librarianService.answerReading(
-                request, context: readingContext, approvedServer: approvedServer
+                turn.request, context: readingContext, approvedServer: approvedServer,
+                book: book, historyStore: profileSession.historyStore,
+                progress: { self.sendStatusText = $0 }
             )
             guard isAvailable, !Task.isCancelled else { return }
-            messages.append(LibrarianMessage(
+            conversation.append(LibrarianMessage(
                 role: .assistant,
                 text: answer.text,
                 scope: request.scope,
@@ -155,13 +204,7 @@ final class LibrarianChatModel: Identifiable {
 
     func sendCatchUp(currentTime: TimeInterval) async {
         guard isAvailable else { return }
-        let range = contextRetriever.catchUpRange(for: book, currentTime: currentTime)
-        await send(
-            question: "Catch me up.",
-            scope: .previousChapter,
-            currentTime: currentTime,
-            contextRange: range
-        )
+        await send(question: "Catch me up.", scope: selectedScope, currentTime: currentTime)
     }
 
     private func resolvedContextRange(
@@ -169,8 +212,15 @@ final class LibrarianChatModel: Identifiable {
         scope: BookIntelligenceScope,
         currentTime: TimeInterval,
         contextRange: ClosedRange<TimeInterval>?
-    ) -> ClosedRange<TimeInterval>? {
+    ) async -> ClosedRange<TimeInterval>? {
         guard book.mediaType == .audiobook else { return contextRange }
+        if LibrarianEvidence.intent(question) == .recap, EnveLibrarianService.RecapVisit.requestsLastSession(question) {
+            let visit = await EnveLibrarianService.RecapVisit(
+                book: book, question: question, position: currentTime, history: profileSession.historyStore
+            )
+            guard let range = visit.range else { return nil }
+            return max(range.lowerBound, range.upperBound - 180)...range.upperBound
+        }
         return contextRetriever.librarianRange(
             for: book,
             question: question,
@@ -210,5 +260,6 @@ final class LibrarianChatModel: Identifiable {
         let tolerance: TimeInterval = 45
         return first.startTime <= range.lowerBound + tolerance
             && last.endTime >= range.upperBound - tolerance
+            && zip(selected, selected.dropFirst()).allSatisfy { $1.startTime - $0.endTime <= tolerance }
     }
 }

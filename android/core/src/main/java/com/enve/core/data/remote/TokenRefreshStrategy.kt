@@ -12,6 +12,7 @@ data class TokenRefreshContext(
     val refreshToken: String?,
     val username: String?,
     val password: String?,
+    val rejectedAccessToken: String? = null,
 )
 
 interface TokenRefreshStrategy {

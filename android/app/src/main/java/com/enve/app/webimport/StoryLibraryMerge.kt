@@ -142,6 +142,17 @@ internal object StoryLibraryMerge {
                 check(a.title == before.title || b.title == before.title) { conflict }
                 selected = selected.copy(title = if (a.title == before.title) b.title else a.title)
             }
+            if (a != null && b != null && a.annotations != b.annotations) {
+                val rich = when {
+                    a.annotations.isNullOrEmpty() -> b
+                    b.annotations.isNullOrEmpty() -> a
+                    a.annotations == before?.annotations -> b
+                    b.annotations == before?.annotations -> a
+                    preferOther -> b
+                    else -> a
+                }
+                selected = selected.copy(annotations = StoryVisuals.relocated(rich.text, selected.text, rich.annotations))
+            }
             order += selected
             order += extras[chapter.id].orEmpty()
         }

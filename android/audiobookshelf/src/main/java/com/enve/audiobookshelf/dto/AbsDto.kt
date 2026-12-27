@@ -320,7 +320,11 @@ data class AbsLocalSessionResult(
     val id: String,
     val success: Boolean = false,
     val error: String? = null,
-)
+    val statusCode: Int? = null,
+) {
+    val permanentlyRejected: Boolean
+        get() = !success && statusCode != 403 && error != null
+}
 
 @Serializable
 data class AbsBookmarkDto(

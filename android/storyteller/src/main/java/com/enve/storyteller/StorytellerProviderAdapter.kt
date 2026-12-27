@@ -62,6 +62,15 @@ class StorytellerProviderAdapter @Inject constructor(
     override suspend fun syncEbookProgress(bookId: String, percentage: Float, locator: String?, page: Int?, pageCount: Int?): Result<Unit> =
         repository.syncEbookProgress(bookId, percentage, locator)
 
+    override suspend fun syncEbookProgressAt(
+        bookId: String,
+        percentage: Float,
+        locator: String?,
+        page: Int?,
+        pageCount: Int?,
+        observedAt: Long,
+    ): Result<Unit> = repository.syncEbookProgress(bookId, percentage, locator, observedAt)
+
     override suspend fun fetchAudiobookProgress(book: Book): Result<SyncSnapshot?> = repository.fetchAudiobookProgress(book)
 
     override suspend fun fetchEbookProgress(book: Book): Result<SyncSnapshot?> = repository.fetchEbookProgress(book)

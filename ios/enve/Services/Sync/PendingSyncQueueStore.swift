@@ -13,9 +13,8 @@ struct DownloadedProgressBaseline: Codable, Equatable, Sendable {
         self.isFinished = isFinished
     }
 
-    func conflicts(with remote: ProviderAudiobookProgress, position remotePosition: TimeInterval) -> Bool {
-        let differs = abs(remotePosition - position) >= 1 || remote.readState.isFinished != isFinished
-        return differs && (remote.updatedAt.map { $0 > updatedAt } ?? true)
+    func matches(_ other: DownloadedProgressBaseline) -> Bool {
+        isFinished == other.isFinished && (isFinished || abs(position - other.position) < 1)
     }
 }
 
@@ -139,6 +138,8 @@ final class PendingSyncQueueStore {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let storageKey: String
 
+    @ObservationIgnored var confirmedAudio: [String: DownloadedProgressBaseline] = [:]
+    @ObservationIgnored var conflictingAudio: [String: DownloadedProgressBaseline] = [:]
     @ObservationIgnored private var resolutionRevisions: [String: UUID] = [:]
     private(set) var entries: [String: PendingServerSync] = [:]
 
@@ -163,12 +164,12 @@ final class PendingSyncQueueStore {
         persist()
     }
 
-    func acknowledgeDownloadedProgress(_ sent: PendingServerSync) {
+    func acknowledgeDownloadedProgress(_ sent: PendingServerSync, confirmed: DownloadedProgressBaseline? = nil) {
         guard var latest = entries[sent.stableId], latest.downloadedBaseline == sent.downloadedBaseline else { return }
         if latest == sent {
             remove(stableId: sent.stableId)
         } else {
-            latest.downloadedBaseline = nil
+            latest.downloadedBaseline = confirmed
             entries[sent.stableId] = latest
             persist()
         }
@@ -184,11 +185,14 @@ final class PendingSyncQueueStore {
     }
 
     func remove(stableId: String) {
+        conflictingAudio[stableId] = nil
         guard entries.removeValue(forKey: stableId) != nil else { return }
         persist()
     }
 
     func removeAll() {
+        confirmedAudio.removeAll()
+        conflictingAudio.removeAll()
         guard !entries.isEmpty else { return }
         entries.removeAll()
         persist()

@@ -67,12 +67,14 @@ private final class ProgressSinkSpy: SyncSink {
     let id = "test.progress.\(UUID().uuidString)"
     let displayName = "Progress test"
     private let bookId: String
+    private let snapshot: SyncSnapshot?
     private(set) var pullCount = 0
     private(set) var pushCount = 0
     private(set) var positions: [TimeInterval] = []
 
-    init(bookId: String) {
+    init(bookId: String, snapshot: SyncSnapshot? = nil) {
         self.bookId = bookId
+        self.snapshot = snapshot
     }
 
     func isApplicable(to book: Book, domain: ProgressSyncDomain) -> Bool {
@@ -81,7 +83,7 @@ private final class ProgressSinkSpy: SyncSink {
 
     func pull(book: Book, domain: ProgressSyncDomain) async throws -> SyncSnapshot? {
         pullCount += 1
-        return nil
+        return snapshot
     }
 
     func push(_ update: ProgressUpdate) async throws {
@@ -138,6 +140,24 @@ private final class CoordinatorFixture {
 
 @MainActor
 struct SyncCoordinatorRecentlyPlayedTests {
+    @Test func openingAnEbookDoesNotUploadTheNewerLocalBookmark() async throws {
+        let fixture = try CoordinatorFixture()
+        let date = Date(timeIntervalSince1970: 100)
+        let locator = EpubLocationBridge.readiumLocator(
+            href: nil, epubCFI: "epubcfi(/6/2!/4/8/1:2)", fraction: 0.22, sourceEngine: .foliate
+        )
+        let book = Book(id: "newer-local", title: "Fixture", source: .bookOrbit, mediaType: .ebook,
+            epubLocator: locator, ebookProgress: 0.22, lastUpdate: date.addingTimeInterval(10))
+        let sink = ProgressSinkSpy(bookId: book.stableId, snapshot: SyncSnapshot(
+            progress: 0.07, positionSeconds: 0, locator: nil, lastUpdate: date, isFinished: false, source: "Fixture"
+        ))
+        fixture.session.registry.register(sink: sink)
+        await fixture.coordinator.pullOnOpen(book: book, domain: .ebook)
+        #expect(sink.pullCount == 1)
+        #expect(sink.pushCount == 0)
+        await fixture.tearDown()
+    }
+
     @Test func immediateAudiobookPushCancelsOlderDebounce() async throws {
         let fixture = try CoordinatorFixture()
         let book = Book(id: UUID().uuidString, title: "Debounce", source: .booklore)

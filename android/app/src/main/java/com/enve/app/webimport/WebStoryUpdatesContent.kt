@@ -359,6 +359,7 @@ private const val MAX_ORDER_SHOWN = 300
 
 private fun WebStoryFollowKind.label() = when (this) {
     WebStoryFollowKind.ROYAL_ROAD -> "Royal Road"
+    WebStoryFollowKind.AO3 -> "Archive of Our Own"
     WebStoryFollowKind.FORUM -> "Forum reader"
     WebStoryFollowKind.FEED -> "Site feed"
 }

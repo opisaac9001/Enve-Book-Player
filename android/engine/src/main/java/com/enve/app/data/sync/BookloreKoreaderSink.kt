@@ -1,67 +1,85 @@
 package com.enve.app.data.sync
 
-import com.enve.app.data.offline.ComicOfflineStorage
-import com.enve.app.data.offline.offlineDownloadKey
 import com.enve.core.auth.CredentialVault
 import com.enve.core.data.local.ConnectionRegistry
-import com.enve.core.data.local.PreferencesManager
-import com.enve.core.data.local.ProfileStorageLocations
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
+import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.remote.ConnectionScope
+import com.enve.core.data.sync.KOReaderHubConfig
 import com.enve.core.data.sync.SyncSnapshot
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.enve.core.reader.EpubBridgeCheckpointCodec
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 @Singleton
 class BookloreKoreaderSink @Inject constructor(
     private val kosyncClient: KosyncClient,
-    private val prefs: PreferencesManager,
     private val vault: CredentialVault,
     private val deviceIdentity: DeviceIdentity,
     private val connectionRegistry: ConnectionRegistry,
     private val serverSync: com.enve.core.data.local.ProfileServerSyncStore,
-    private val offlineStorage: ComicOfflineStorage,
-    private val locations: ProfileStorageLocations,
 ) {
-    data class KoreaderCredentials(
-        val username: String,
-        val password: String,
-        val enabled: Boolean,
-    )
+    private data class SentPosition(val connectionId: String, val request: KosyncProgressRequest, val sentAt: Long)
 
-    private data class KoreaderTarget(val serverUrl: String, val connectionId: String?)
+    private val pushLock = Mutex()
+    @Volatile private var lastSent: SentPosition? = null
 
-    fun credentialsForGrimmory(): KoreaderCredentials? {
-        return targetForBook(null)?.let(::credentialsForTarget)
+    internal class Credentials(val username: String, val password: String)
+
+    internal class Destination(
+        val connectionId: String,
+        val serverUrl: String,
+        val credentials: Credentials,
+        val file: File,
+        val hash: String,
+    ) {
+        fun matches(config: KOReaderHubConfig): Boolean =
+            config.baseUrl == "$serverUrl/api/koreader" && config.username == credentials.username &&
+                config.passwordHash == md5Hash(credentials.password)
     }
 
-    fun credentialsForBook(book: Book): KoreaderCredentials? {
-        return targetForBook(book)?.let(::credentialsForTarget)
+    private fun connection(id: String?): ProviderConnection? {
+        val sources = connectionRegistry.getConnectionsSync().filter { it.source == BookSource.GRIMMORY }
+        val source = if (id.isNullOrBlank()) sources.singleOrNull() else sources.find { it.id == id }
+        return source?.takeIf { it.enabled && it.serverUrl.isNotBlank() }
     }
 
-    fun credentialsForConnectionId(connectionId: String): KoreaderCredentials? {
-        val connection = connectionRegistry.getConnectionsSync().firstOrNull { it.id == connectionId }
-            ?: return null
-        return credentialsForTarget(
-            KoreaderTarget(
-                serverUrl = connection.serverUrl.trimEnd('/'),
-                connectionId = connection.id,
-            )
-        )
+    private fun credentials(source: ProviderConnection): Credentials? {
+        val user = vault.get(CredentialVault.kosyncUsernameKeyForConnection(source.id))
+        val password = vault.get(CredentialVault.kosyncPasswordKeyForConnection(source.id))
+        if (user != null || password != null) {
+            if (user.isNullOrBlank() || password.isNullOrEmpty()) return null
+            return Credentials(user, password)
+        }
+        val url = source.serverUrl.trimEnd('/')
+        if (connectionRegistry.getConnectionsSync().any { it.id != source.id && it.serverUrl.trimEnd('/') == url }) return null
+        val legacyUser = vault.get(CredentialVault.kosyncUsernameKey(url))?.takeIf { it.isNotBlank() } ?: return null
+        val legacyPassword = vault.get(CredentialVault.kosyncPasswordKey(url))?.takeIf { it.isNotEmpty() } ?: return null
+        return Credentials(legacyUser, legacyPassword)
     }
 
-    fun saveCredentials(connectionId: String, serverUrl: String, username: String, password: String) {
+    fun savedUsername(connectionId: String): String? = connection(connectionId)?.let(::credentials)?.username
+
+    suspend fun verifyAndSave(connectionId: String, serverUrl: String, username: String, password: String): Boolean {
+        val source = connection(connectionId)?.takeIf { it.serverUrl == serverUrl } ?: return false
+        val secret = password.ifEmpty { credentials(source)?.takeIf { it.username == username }?.password ?: return false }
+        if (username.isBlank() || kosyncClient.authenticate(serverUrl, username, secret).isFailure) return false
+        if (connection(connectionId)?.serverUrl != serverUrl) return false
         vault.put(CredentialVault.kosyncUsernameKeyForConnection(connectionId), username)
-        vault.put(CredentialVault.kosyncPasswordKeyForConnection(connectionId), password)
-        vault.put(CredentialVault.kosyncUsernameKey(serverUrl), username)
-        vault.put(CredentialVault.kosyncPasswordKey(serverUrl), password)
+        vault.put(CredentialVault.kosyncPasswordKeyForConnection(connectionId), secret)
+        lastSent = null
+        return true
     }
 
     fun clearCredentials(connectionId: String, serverUrl: String) {
+        lastSent = null
         vault.remove(CredentialVault.kosyncUsernameKeyForConnection(connectionId))
         vault.remove(CredentialVault.kosyncPasswordKeyForConnection(connectionId))
         val sharedHost = connectionRegistry.getConnectionsSync()
@@ -72,56 +90,55 @@ class BookloreKoreaderSink @Inject constructor(
         }
     }
 
-    suspend fun testAuth(serverUrl: String, username: String, password: String): Result<Unit> {
-        return kosyncClient.authenticate(serverUrl, username, password)
+    internal suspend fun destination(book: Book, file: File?): Destination? {
+        if (!serverSync.isEnabled || book.source != BookSource.GRIMMORY || book.mediaType != AppMediaType.EBOOK || file == null) return null
+        val source = connection(book.connectionId?.takeIf { it.isNotBlank() } ?: ConnectionScope.getConnectionId()) ?: return null
+        val credentials = credentials(source) ?: return null
+        val hash = withContext(Dispatchers.IO) { runCatching { PartialMd5.compute(file) }.getOrNull() } ?: return null
+        return Destination(source.id, source.serverUrl.trimEnd('/'), credentials, file, hash)
     }
 
-    suspend fun push(book: Book, locatorJson: String?, percentage: Float): Result<Unit> {
+    internal suspend fun push(target: Destination, locatorJson: String?, percentage: Float): Result<Unit> {
         val syncStartedAt = System.currentTimeMillis()
-        if (!serverSync.isEnabled) return Result.success(Unit)
-        if (book.mediaType != AppMediaType.EBOOK) return Result.success(Unit)
-        val target = targetForBook(book) ?: return Result.failure(Exception("No server URL"))
-        val creds = credentialsForTarget(target) ?: return Result.success(Unit)
-
-        val file = localEbookFile(book) ?: return Result.success(Unit)
         val positionData = locatorJson
-            ?.let { withContext(Dispatchers.IO) { KOReaderHubXPointerConverter.xpointer(it, file) } }
-            ?: return Result.success(Unit)
-        val hash = partialMd5(file) ?: return Result.success(Unit)
-
-        if (!serverSync.accepts(syncStartedAt)) return Result.success(Unit)
-        return kosyncClient.pushProgress(
-            baseUrl = target.serverUrl,
-            username = creds.username,
-            password = creds.password,
-            request = KosyncProgressRequest(
-                document = hash,
-                positionData = positionData,
-                percentage = percentage,
-                device = deviceIdentity.deviceName,
-                deviceId = deviceIdentity.deviceId,
-            ),
+            ?.let { withContext(Dispatchers.IO) { KOReaderHubXPointerConverter.xpointer(it, target.file) } }
+            ?: return Result.failure(IllegalArgumentException("Missing KOReader position"))
+        val request = KosyncProgressRequest(
+            document = target.hash,
+            positionData = positionData,
+            percentage = percentage,
+            device = deviceIdentity.deviceName,
+            deviceId = deviceIdentity.deviceId,
         )
+        return pushLock.withLock {
+            if (!serverSync.accepts(syncStartedAt)) return@withLock Result.success(Unit)
+            val previous = lastSent
+            if (previous?.connectionId == target.connectionId && previous.request == request &&
+                android.os.SystemClock.elapsedRealtime() - previous.sentAt < 3_000L
+            ) return@withLock Result.success(Unit)
+            kosyncClient.pushProgress(
+                baseUrl = target.serverUrl,
+                username = target.credentials.username,
+                password = target.credentials.password,
+                request = request,
+            ).onSuccess {
+                lastSent = SentPosition(target.connectionId, request, android.os.SystemClock.elapsedRealtime())
+            }
+        }
     }
 
-    suspend fun pull(book: Book): SyncSnapshot? {
+    internal suspend fun pull(target: Destination): SyncSnapshot? {
         val syncStartedAt = System.currentTimeMillis()
         if (!serverSync.isEnabled) return null
-        if (book.mediaType != AppMediaType.EBOOK) return null
-        val target = targetForBook(book) ?: return null
-        val creds = credentialsForTarget(target) ?: return null
-
-        val file = localEbookFile(book) ?: return null
-        val hash = partialMd5(file) ?: return null
-
-        val response = kosyncClient.pullProgress(target.serverUrl, creds.username, creds.password, hash)
-            .getOrNull() ?: return null
-
+        val response = kosyncClient.pullProgress(
+            target.serverUrl, target.credentials.username, target.credentials.password, target.hash,
+        ).getOrNull() ?: return null
+        if (!response.document.isNullOrBlank() && response.document != target.hash) return null
         val pct = response.percentage?.coerceIn(0f, 1f) ?: return null
         if (pct <= 0f) return null
 
         val locatorJson = response.positionData?.let { pos ->
-            withContext(Dispatchers.IO) { KOReaderHubXPointerConverter.locatorJson(pos, pct.toDouble(), file) }
+            withContext(Dispatchers.IO) { KOReaderHubXPointerConverter.locatorJson(pos, pct.toDouble(), target.file) }
                 ?: pos.takeIf { it.startsWith("epubcfi(") }
         }
 
@@ -129,53 +146,10 @@ class BookloreKoreaderSink @Inject constructor(
         return SyncSnapshot(
             percentage = pct,
             locatorJson = locatorJson,
+            epubCfi = EpubBridgeCheckpointCodec.cfi(locatorJson),
+            href = EpubBridgeCheckpointCodec.href(locatorJson),
             source = response.device ?: "KOReader",
+            updatedAt = response.timestamp?.takeIf { it > 0L }?.let { it * 1000L },
         )
-    }
-
-    private fun localEbookFile(book: Book): File? {
-        offlineStorage.getDownloadedFile(book.offlineDownloadKey)?.takeIf { it.isFile && it.length() > 0L }?.let { return it }
-        val safeName = book.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        return File(locations.cacheDirectory, "ebooks").listFiles()
-            ?.filter {
-                it.isFile && it.length() > 0L && it.name.startsWith("$safeName.") &&
-                    !it.name.endsWith(".tmp") && !it.name.startsWith("$safeName.readaloud.")
-            }
-            ?.maxByOrNull(File::lastModified)
-    }
-
-    private suspend fun partialMd5(file: File): String? = withContext(Dispatchers.IO) {
-        runCatching { PartialMd5.compute(file) }.getOrNull()
-    }
-
-    private fun targetForBook(book: Book?): KoreaderTarget? {
-        val connectionId = ConnectionScope.getConnectionId() ?: book?.connectionId
-        if (!connectionId.isNullOrBlank()) {
-            val connection = connectionRegistry.getConnectionsSync().firstOrNull { it.id == connectionId }
-                ?: return null
-            return KoreaderTarget(connection.serverUrl.trimEnd('/'), connection.id)
-        }
-
-        val serverUrl = prefs.getServerUrlSync()?.trimEnd('/')?.takeIf { it.isNotBlank() }
-            ?: return null
-        return KoreaderTarget(serverUrl, prefs.getActiveConnectionIdSync())
-    }
-
-    private fun credentialsForTarget(target: KoreaderTarget): KoreaderCredentials? {
-        val username = target.connectionId?.let { id ->
-            vault.get(CredentialVault.kosyncUsernameKeyForConnection(id))
-        } ?: vault.get(CredentialVault.kosyncUsernameKey(target.serverUrl))
-            ?: return null
-        val password = target.connectionId?.let { id ->
-            vault.get(CredentialVault.kosyncPasswordKeyForConnection(id))
-        } ?: vault.get(CredentialVault.kosyncPasswordKey(target.serverUrl))
-            ?: return null
-        if (username.isBlank() || password.isBlank()) return null
-        return KoreaderCredentials(username = username, password = password, enabled = true)
-    }
-
-    companion object {
-        fun koreaderUsernameKey(connectionId: String) = "koreader_username_$connectionId"
-        fun koreaderPasswordKey(connectionId: String) = "koreader_password_$connectionId"
     }
 }

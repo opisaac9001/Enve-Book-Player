@@ -9,7 +9,7 @@ import com.enve.core.data.local.PreferencesManager
 import com.enve.core.data.local.toBook
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
-import com.enve.core.data.util.FINISHED_PROGRESS_THRESHOLD
+import com.enve.core.data.model.SeriesAutoAdvancePolicy
 import com.enve.engine.playback.PlaybackQueueItem
 import com.enve.engine.playback.PlaybackQueueOrigin
 import kotlinx.coroutines.CancellationException
@@ -45,31 +45,10 @@ internal object PlaybackQueuePolicy {
         return unfinished.ifEmpty { playable }
     }
 
-    fun isFinished(book: Book): Boolean =
-        book.isFinished || book.progress >= FINISHED_PROGRESS_THRESHOLD ||
-            book.serverReadStatus?.uppercase() in setOf("READ", "COMPLETED", "FINISHED")
+    fun isFinished(book: Book): Boolean = SeriesAutoAdvancePolicy.isFinished(book)
 
-    fun seriesAutoAdvanceCandidates(current: Book, books: List<Book>): List<Book> {
-        val series = current.seriesName?.trim()?.takeIf(String::isNotEmpty) ?: return emptyList()
-        val currentSequence = current.seriesNumber?.trim()?.toDoubleOrNull() ?: return emptyList()
-        return books
-            .asSequence()
-            .filter { book ->
-                book.source == current.source &&
-                    book.connectionId == current.connectionId &&
-                    book.libraryId == current.libraryId &&
-                    book.mediaType == AppMediaType.AUDIOBOOK &&
-                    book.seriesName?.trim()?.equals(series, ignoreCase = true) == true
-            }
-            .mapNotNull { book ->
-                book.seriesNumber?.trim()?.toDoubleOrNull()?.let { sequence -> sequence to book }
-            }
-            .filter { (sequence, book) -> sequence > currentSequence && !isFinished(book) }
-            .sortedWith(compareBy<Pair<Double, Book>> { it.first }.thenBy { it.second.title.lowercase() })
-            .map { it.second }
-            .distinctBy(Book::uniqueKey)
-            .toList()
-    }
+    fun seriesAutoAdvanceCandidates(current: Book, books: List<Book>): List<Book> =
+        SeriesAutoAdvancePolicy.candidates(current, books)
 }
 
 @Singleton

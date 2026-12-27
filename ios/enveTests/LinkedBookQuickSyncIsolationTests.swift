@@ -2,10 +2,8 @@ import Foundation
 import Testing
 @testable import enve
 
-/// Two profiles holding the same books under identical stable IDs, one of them with the owner's profile ID.
-/// Quick Sync must never let the other profile read the owner's prepared passages or change its calibration.
 @MainActor
-@Suite(.serialized)
+@Suite(PassageDatabase(), .serialized)
 struct LinkedBookQuickSyncIsolationTests {
     @Test func anotherProfileCannotStartQuickSyncOrTouchOwnerCalibration() async throws {
         let fixture = try await Fixture()
@@ -157,7 +155,7 @@ struct LinkedBookQuickSyncIsolationTests {
                 applicationSupportDirectory: directory.appendingPathComponent("ApplicationSupport"),
                 cachesDirectory: directory.appendingPathComponent("Caches"))
             guard let defaults = UserDefaults(suiteName: domain) else { throw CocoaError(.featureUnsupported) }
-            return try ProfileSession(profile: profile, storage: storage, defaults: defaults, libraryDatabase: Self.sharedDatabase())
+            return try ProfileSession(profile: profile, storage: storage, defaults: defaults, libraryDatabase: PassageDatabase.shared)
         }
 
         func retire() async {
@@ -168,23 +166,6 @@ struct LinkedBookQuickSyncIsolationTests {
         func remove() {
             for domain in domains { UserDefaults.standard.removePersistentDomain(forName: domain) }
             try? FileManager.default.removeItem(at: root)
-        }
-
-        // One long-lived library database for the suite, as in the other passage suites.
-        private static var database: BookStoreManager?
-
-        private static func sharedDatabase() throws -> BookStoreManager {
-            if let database { return database }
-            let id = UUID().uuidString
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LinkedBookQuickSyncIsolationTests-\(id)")
-            let storage = ProfileStorageLocations(profileID: id,
-                documentsDirectory: directory.appendingPathComponent("Documents"),
-                applicationSupportDirectory: directory.appendingPathComponent("ApplicationSupport"),
-                cachesDirectory: directory.appendingPathComponent("Caches"))
-            guard let defaults = UserDefaults(suiteName: "LinkedBookQuickSyncIsolationTests.database.\(id)") else { throw CocoaError(.featureUnsupported) }
-            let created = try BookStoreManager(storage: storage, defaults: defaults)
-            database = created
-            return created
         }
     }
 }

@@ -22,3 +22,7 @@ Then follow the owning tree:
 Agent-lock authorization is platform-local and turn-local. Follow the protected-file protocol in the owning platform's `AGENTS.md`; authorization for one platform does not grant access to protected files in the other.
 
 Do not commit, push, merge, rewrite history, or change branches unless the user explicitly requests it. Review and verify all generated changes before publication.
+
+## Branches
+
+Base ordinary changes and pull requests on `develop`. Reserve `main` for reviewed releases and urgent fixes. Only automation advances `nightly`. Keep credentials, live test configuration, signing assets, and internal notes outside this checkout. See [the release guide](docs/publishing/public-source-release.md).

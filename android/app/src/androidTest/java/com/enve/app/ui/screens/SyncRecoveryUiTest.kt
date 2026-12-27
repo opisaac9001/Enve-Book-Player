@@ -51,7 +51,7 @@ class SyncRecoveryUiTest {
                     onKoreaderUsernameChange = {},
                     onKoreaderPasswordChange = {},
                     onSaveKoreaderCredentials = {},
-                    onTestKoreaderAuth = {},
+                    onSelectKoreaderSource = {},
                     onClearKoreaderCredentials = {},
                     onRetryPending = { retried += it },
                     onDiscardPending = { discarded += it },

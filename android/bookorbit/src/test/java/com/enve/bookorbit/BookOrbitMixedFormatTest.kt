@@ -47,10 +47,10 @@ class BookOrbitMixedFormatTest {
     }
 
     @Test fun untouchedServerProgressDoesNotResetAnExistingReaderPosition() {
-        assertNull(bookOrbitEbookSnapshot(null, 0.0, null))
-        assertNull(bookOrbitEbookSnapshot(null, null, null))
-        assertEquals(0f, bookOrbitEbookSnapshot(null, 0.0, 100L)!!.percentage)
-        assertEquals(0.42f, bookOrbitEbookSnapshot(null, 42.0, null)!!.percentage, 0.0001f)
-        assertNotNull(bookOrbitEbookSnapshot("epubcfi(/6/8!/4/2:10)", 0.0, null))
+        assertNull(bookOrbitEbookSnapshot(null, 0.0, null, 412))
+        assertNull(bookOrbitEbookSnapshot(null, null, null, 412))
+        assertEquals(0f, bookOrbitEbookSnapshot(null, 0.0, 100L, 412)!!.percentage)
+        assertEquals(0.42f, bookOrbitEbookSnapshot(null, 42.0, null, 412)!!.percentage, 0.0001f)
+        assertNotNull(bookOrbitEbookSnapshot("epubcfi(/6/8!/4/2:10)", 0.0, null, 412))
     }
 }

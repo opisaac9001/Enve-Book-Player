@@ -544,7 +544,7 @@ struct ReaderNotebookView: View {
     private func navigate(to entry: ReaderNotebookEntry) {
         switch entry.content {
         case .annotation(let annotation):
-            if let locator = annotation.locator {
+            if let locator = annotation.locator, model.annotationController.markRecovery == nil {
                 model.navigateTo(locatorJSON: locator)
                 dismiss()
             } else {
@@ -565,7 +565,7 @@ struct ReaderNotebookView: View {
         case .clip(let clip):
             playClip(clip)
         case .voiceNote(let note):
-            model.navigateTo(locatorJSON: note.locatorJSON)
+            model.navigateToSavedPlace(note.locatorJSON, selectedText: note.excerpt)
             dismiss()
         }
     }

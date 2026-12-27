@@ -9,9 +9,9 @@ enum ReaderInitialLocationPolicy {
     }
 
     // Allow one second of clock skew before the book record's update.
-    static func bridgeCheckpointIsCurrent(observedAt: Date?, bookLastUpdate: Date, afterReset: Bool = false) -> Bool {
+    static func bridgeCheckpointIsCurrent(observedAt: Date?, bookLastUpdate: Date, requireNewer: Bool = false) -> Bool {
         guard let observedAt else { return false }
-        if afterReset { return observedAt > bookLastUpdate }
+        if requireNewer { return observedAt > bookLastUpdate }
         return observedAt.addingTimeInterval(1) >= bookLastUpdate
     }
 

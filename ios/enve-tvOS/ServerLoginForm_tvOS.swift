@@ -5,6 +5,7 @@ struct ServerLoginForm_tvOS: View {
     private let original: ServerConnection?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.finishServerSetup) private var finishServerSetup
     @Environment(\.hearth) private var hearth
     @Environment(AppState.self) private var appState
 
@@ -23,7 +24,7 @@ struct ServerLoginForm_tvOS: View {
     @State private var isVerifying = false
     @State private var errorMessage: String?
 
-    private let fieldWidth: CGFloat = 1100
+    @State private var showsHeaders = false
 
     init(backend: AddServerView_tvOS.Backend, editing original: ServerConnection? = nil) {
         self.backend = backend
@@ -49,45 +50,44 @@ struct ServerLoginForm_tvOS: View {
     }
 
     var body: some View {
-        ZStack {
-            hearth.bg.ignoresSafeArea()
-
+        HStack(alignment: .top, spacing: 80) {
+            VStack(alignment: .leading, spacing: 24) {
+                Image(systemName: backend.icon).font(.system(size: 62)).foregroundStyle(hearth.ember)
+                Text(capability.displayName)
+                    .font(.hearthDisplay(48))
+                    .foregroundStyle(hearth.text)
+                Text(original == nil
+                     ? "Enter your server details. You can type with your iPhone when the keyboard opens."
+                     : "Leave the password or token blank to keep the saved one.")
+                    .font(.title3)
+                    .foregroundStyle(hearth.textSecondary)
+                if let errorMessage { errorBanner(errorMessage) }
+            }
+            .frame(width: 480, alignment: .leading)
+            .padding(.top, 50)
             ScrollView {
-                VStack(alignment: .leading, spacing: 36) {
-                    header
+                VStack(alignment: .leading, spacing: 32) {
                     if capability.providerType == .webdav, capability.webDAVPresets.count > 1 { webDAVPresetField }
                     if authMethods.count > 1 { authMethodField }
                     serverFields
                     credentialFields
-                    if authMethod != .quickConnect { customHeaderFields }
-                    if let errorMessage { errorBanner(errorMessage) }
                     actionButton
+                    if authMethod != .quickConnect {
+                        Button {
+                            showsHeaders.toggle()
+                        } label: {
+                            Label("Custom header", systemImage: showsHeaders ? "chevron.up" : "chevron.down")
+                        }
+                        if showsHeaders { customHeaderFields }
+                    }
+                    Button("Cancel") { dismiss() }
                 }
-                .frame(maxWidth: fieldWidth)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 70)
+                .padding(40)
             }
         }
-    }
-
-    private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(capability.displayName)
-                    .font(.hearthDisplay(52))
-                    .foregroundStyle(hearth.text)
-                Text(
-                    original == nil
-                        ? "Enter your server details. Use the on-screen keyboard."
-                        : "Edit this server. Leave the password or token blank to keep the saved one."
-                )
-                .font(.title3)
-                .foregroundStyle(hearth.textSecondary)
-            }
-            Spacer()
-            Button("Cancel") { dismiss() }
-                .buttonStyle(.bordered)
-        }
+        .padding(.horizontal, 44)
+        .hearthCanvas()
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var webDAVPresetField: some View {
@@ -486,6 +486,6 @@ struct ServerLoginForm_tvOS: View {
         }
 
         Task { await LibraryCatalogCoordinator.shared.refreshLibrary() }
-        dismiss()
+        if let finishServerSetup { finishServerSetup() } else { dismiss() }
     }
 }

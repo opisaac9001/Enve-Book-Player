@@ -105,7 +105,7 @@ internal object StoryVolumes {
             }
             moved.forEach { relocated[it.id] = it }
             removed += drop.size
-            chapter.copy(text = text)
+            chapter.copy(text = text, annotations = StoryVisuals.relocated(chapter.text, text, chapter.annotations))
         }
         val cleaned = assemble(
             id,
@@ -122,6 +122,9 @@ internal object StoryVolumes {
     fun covers(keeper: PortableStory, copy: PortableStory): Boolean {
         if (keeper.id == copy.id || contentKey(keeper) != contentKey(copy)) return false
         if (copy.follow != null || copy.cover != null && copy.cover != keeper.cover) return false
+        if (copy.chapters.zip(keeper.chapters).any { (source, kept) ->
+                !source.annotations.isNullOrEmpty() && source.annotations != kept.annotations
+            }) return false
         val copyIndex = copy.chapters.withIndex().associate { it.value.id to it.index }
         val keeperIndex = keeper.chapters.withIndex().associate { it.value.id to it.index }
         val rules = keeper.rules.mapTo(hashSetOf()) { it.copy(id = "") }

@@ -105,6 +105,7 @@ final class ReaderLinkedReadAlongController {
     private var contextChangeCount = -1
     private var contextEpoch = -1
     private var followedKey: PassageSentenceKey?
+    private var focus = ReaderNarrationFocus(.init())
     private var lastTime: TimeInterval?
     private var lastPreparation: ContinuousClock.Instant?
     private var lastContextLoad: ContinuousClock.Instant?
@@ -442,7 +443,7 @@ final class ReaderLinkedReadAlongController {
     /// Called only for relocations the reader attributes to the user; following's own page turns are not reported.
     /// Pages are identified by original text: Readium and Foliate report different progressions for the same page.
     func userDidNavigate() {
-        guard isFollowRequested else { return }
+        guard isFollowRequested, focus.follows else { return }
         if status != .browsing { setStatus(.browsing) }
         let session = followSession
         browsedPage = nil
@@ -738,17 +739,31 @@ final class ReaderLinkedReadAlongController {
         return true
     }
 
+    func updateFocus(_ value: ReaderNarrationFocus) {
+        guard value != focus else { return }
+        let previous = focus
+        focus = value
+        if previous.follows != value.follows || previous.unit != value.unit || previous.scrolling != value.scrolling {
+            followedKey = nil
+            if !previous.follows && value.follows && status == .browsing { resumeFollowing() }
+        }
+        guard let highlighted, isFollowRequested else { return }
+        decorate(highlighted.locatorJSON)
+        writeWord(activeWord.flatMap { highlighted.locatorJSON(for: $0) })
+    }
+
     private func show(_ mapping: PassageMapping) async {
         if highlightedSource != mapping {
-            if highlighted?.key != mapping.key { decorate(mapping.locatorJSON) }
+            let changed = highlighted?.key != mapping.key
             var checked = mapping
             checked.words = mapping.words.flatMap { PassageWordTiming.validated($0, in: mapping.text, start: mapping.start, end: mapping.end) }
             highlightedSource = mapping
             highlighted = checked
+            if changed { decorate(mapping.locatorJSON) }
             if status == .browsing { onChange?() }
             setWord(nil)
         }
-        guard status == .following, followedKey != mapping.key, isVisible(since: contextEpoch), let adapter = adapter() else { return }
+        guard focus.follows, status == .following, followedKey != mapping.key, isVisible(since: contextEpoch), let adapter = adapter() else { return }
         followedKey = mapping.key
         isMovingPage = true
         await adapter.followReadAlong(locatorJSON: mapping.locatorJSON)
@@ -774,7 +789,8 @@ final class ReaderLinkedReadAlongController {
 
     /// One word write in flight; while it runs only the newest request is kept. Clears always run.
     private func writeWord(_ locatorJSON: String?) {
-        pendingWord = (locatorJSON, followSession, contextEpoch)
+        let showsWord = focus.highlights && (focus.unit == .auto || focus.unit == .wordOnly)
+        pendingWord = (showsWord ? locatorJSON : nil, followSession, contextEpoch)
         guard wordWrite == nil else { return }
         let color = highlightColor()
         wordWrite = Task { [weak self, adapter] in
@@ -792,14 +808,16 @@ final class ReaderLinkedReadAlongController {
     /// Ordered writes; a queued highlight is dropped once its follow request ended or its passages were switched
     /// off or removed. Clears always run.
     private func decorate(_ locatorJSON: String?) {
+        let showsPassage = focus.highlights && (focus.unit != .wordOnly || highlighted?.words?.isEmpty != false)
+        let target = showsPassage ? locatorJSON : nil
         let previous = decorationWrite
         let color = highlightColor()
         let session = followSession
         let epoch = contextEpoch
         decorationWrite = Task { [weak self, adapter] in
             await previous?.value
-            guard locatorJSON == nil || (session != nil && self?.followSession == session && self?.isVisible(since: epoch) == true) else { return }
-            await adapter()?.applyReadAlongDecoration(locatorJSON: locatorJSON, color: color)
+            guard target == nil || (session != nil && self?.followSession == session && self?.isVisible(since: epoch) == true) else { return }
+            await adapter()?.applyReadAlongDecoration(locatorJSON: target, color: color)
         }
     }
 

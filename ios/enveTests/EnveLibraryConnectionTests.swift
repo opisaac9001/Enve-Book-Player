@@ -846,7 +846,7 @@ extension EnveLibraryConnectionTests {
         let restorable = #"{"href":"chapter.xhtml","type":"application/xhtml+xml","locations":{"progression":0.2,"totalProgression":0.5}}"#
         let coarse = #"{"href":"chapter.xhtml","type":"application/xhtml+xml","locations":{"totalProgression":0.5}}"#
         #expect(!BookOrbitSyncStrategy.serverProgressIsStale(book: book, serverProgress: newer, serverLocator: restorable))
-        #expect(BookOrbitSyncStrategy.serverProgressIsStale(book: book, serverProgress: newer, serverLocator: coarse))
+        #expect(!BookOrbitSyncStrategy.serverProgressIsStale(book: book, serverProgress: newer, serverLocator: coarse))
     }
 
     @Test func ignoresAnUntouchedFileAndRejectsAnUnrelatedEdition() async throws {

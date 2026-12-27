@@ -6,8 +6,8 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct ListenAlongReadingSaveTests {
-    @Test
-    func readingSavesKeepTheListeningPositionWhileListenAlongHasTheAudiobook() async throws {
+    @Test(arguments: [false, true], [ReaderEngineKind.readium, .foliate])
+    func readingSavesKeepTheListeningPositionWhileListenAlongHasTheAudiobook(calibrated: Bool, engine: ReaderEngineKind) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let fixture = try ReaderOfflineOpeningTests.Fixture(mode: .reachable)
         let previousWindow = scene.keyWindow
@@ -24,10 +24,21 @@ struct ListenAlongReadingSaveTests {
             session.appState.libraryCache.ensureBookInMemory(ebook)
             session.appState.libraryCache.ensureBookInMemory(audiobook)
             await session.bookStore.upsertLink(ebookStableId: ebook.stableId, audiobookStableId: audiobook.stableId, chapterOffset: 0)
+            if calibrated {
+                let anchors = (1...5).map { index in
+                    let progress = Double(index) / 10
+                    return LinkedBookCalibrationAnchor(ebookProgress: progress, audioProgress: progress,
+                        quote: "Line \(index)", href: "chapter-1.xhtml", confidence: 0.9)
+                }
+                let decision = session.linkedProgress.installCalibration(
+                    ebookStableId: ebook.stableId, audiobookStableId: audiobook.stableId, anchors: anchors
+                )
+                try #require(decision.isAccepted)
+            }
             session.passageAlignment.sessionBuilderOverride = { _ in throw CancellationError() }
 
             let transport = ReaderLinkedReadAlongControllerTests.RecordingTransport()
-            let model = ClassicReaderModel(book: ebook, providerResolver: fixture,
+            let model = ClassicReaderModel(book: ebook, readerEngineOverride: engine, providerResolver: fixture,
                 profileSession: session, linkedPlayback: transport)
             reader = model
             model.startIfNeeded()
@@ -40,7 +51,7 @@ struct ListenAlongReadingSaveTests {
                     adapter.viewController.view.layoutIfNeeded()
                 }
                 switch model.state {
-                case .readyEPUB: return true
+                case .readyEPUB, .readyFoliate: return true
                 case .failed(let error): throw error
                 default: return false
                 }
@@ -96,11 +107,16 @@ struct ListenAlongReadingSaveTests {
             #expect(await session.bookStore.book(uniqueId: audiobook.uniqueId)?.currentTime == 120)
             #expect(transport.commands == 0)
 
-            // Another book in the player: the same save is ordinary linked reading again and moves the listening position.
+            // Only a calibrated pair can mirror reading once the player switches books.
             transport.load(Book(id: "listen-along-save-other", title: "Other", source: .local, mediaType: .audiobook), position: 3, isPlaying: true)
             await model.seek(toProgress: 0.05)
             try await save("chapter-1.xhtml")
-            try await waitUntil("reading mirrored to the listening position") { listeningTime() != 120 }
+            if calibrated {
+                try await waitUntil("reading mirrored to the listening position") { listeningTime() != 120 }
+            } else {
+                #expect(listeningTime() == 120)
+                #expect(await session.bookStore.book(uniqueId: audiobook.uniqueId)?.currentTime == 120)
+            }
             #expect(transport.commands == 0)
 
             let listeningBeforeClose = try #require(listeningTime())

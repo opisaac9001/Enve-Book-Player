@@ -85,7 +85,18 @@ enum BookloreCatalogMapper {
         if mediaType == .ebook {
             result.ebookFormat = BookloreBookMapper.normalizedEbookFormat(resolvedType)
         }
-        return applyingFormats(legacy, to: result)
+        result = applyingFormats(legacy, to: result)
+        if result.mediaType == .ebook,
+            legacy.epubProgress != nil || legacy.pdfProgress != nil || legacy.cbxProgress != nil,
+            let progress = BookloreProgressClient.ebookProgress(
+                for: result, from: legacy, format: result.ebookFormat ?? resolvedType
+            )
+        {
+            result.ebookProgress = progress.progress
+            result.epubLocator = progress.locator
+            result.isFinished = result.isFinished || progress.progress >= Book.finishedProgressThreshold
+        }
+        return result
     }
 
     static func isEbookType(_ type: String?) -> Bool {
@@ -133,9 +144,7 @@ enum BookloreCatalogMapper {
         result.ebookFormat = BookloreBookMapper.normalizedEbookFormat(resolvedFileType(file: ebookFile))
         result.hasAlternateFormat = true
         // Absent per-file progress falls back to the summary-mapped fraction and finished state.
-        result.ebookProgress =
-            BookloreBookMapper.fraction(fromPercent: legacy.epubProgress?.percentage ?? legacy.pdfProgress?.percentage)
-            ?? book.progressPercentage
+        result.ebookProgress = book.progressPercentage
         result.isFinished =
             book.isFinished || (result.ebookProgress ?? 0) >= Book.finishedProgressThreshold || legacy.readStatus?.uppercased() == "READ"
         return result

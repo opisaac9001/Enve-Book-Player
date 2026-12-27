@@ -41,7 +41,11 @@ nonisolated private final class BookOrbitEpubProtocol: URLProtocol, @unchecked S
                     return
                 }
             }
-            payload = ["percentage": 42, "cfi": Self.cfi, "updatedAt": "2026-09-14T12:00:00.000Z"]
+            if url.host == "coarse.invalid" {
+                payload = ["percentage": 22, "textUpdatedAt": "2026-09-14T12:00:00.000Z"]
+            } else {
+                payload = ["percentage": 42, "cfi": Self.cfi, "updatedAt": "2026-09-14T12:00:00.000Z"]
+            }
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
@@ -63,6 +67,26 @@ nonisolated private final class BookOrbitEpubProtocol: URLProtocol, @unchecked S
 
 @MainActor
 struct BookOrbitEpubProgressTests {
+    @Test func percentageOnlyProgressIsUsableOnOpenAndInContinueReading() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [BookOrbitEpubProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = BookOrbitProvider(connection: ServerConnection(
+            name: "Fixture", url: "https://coarse.invalid", type: .bookOrbit, token: "fixture-token"
+        ), session: session)
+        let book = try await provider.fetchFullBookDetails(bookId: "1", libraryId: "1")
+        let remote = try #require(await provider.fetchEbookProgress(for: book))
+        let entries = try await provider.fetchUserMediaProgress(libraryId: "1")
+        let cached = try #require(entries.first)
+        for locator in [remote.locator, cached.epubLocator] {
+            #expect(EpubLocationBridge.totalProgression(from: locator) == 0.22)
+            #expect(EpubLocationBridge.epubCFI(from: locator) == nil)
+        }
+        #expect(remote.updatedAt != nil)
+        #expect(cached.progress == 0.22)
+    }
+
     @Test func exactPositionSurvivesProviderContinueReadingAndUpload() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [BookOrbitEpubProtocol.self]

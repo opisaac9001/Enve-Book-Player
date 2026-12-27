@@ -33,6 +33,23 @@ struct ServerConnectionCloudKitRecordTests {
         #expect(cleared.changedKeys().contains("selectedLibraryIds"))
     }
 
+    @Test func homeAddressStaysLocalWhenConnectionsSync() throws {
+        let pair = try #require(ServerAddresses(home: "http://books.local", remote: "https://books.example"))
+        var local = connection()
+        local.url = pair.home
+        local.serverAddresses = pair
+        let record = ServerConnectionCloudKitSync.shared.makeRecord(for: local)
+        #expect(record["url"] as? String == pair.remote)
+
+        var remote = connection()
+        remote.id = local.id
+        remote.url = pair.remote
+        let store = ConnectionStore(connections: [local])
+        ServerConnectionCloudKitSync.shared.applyPulledConnections([remote], to: store)
+        #expect(store.connections.first?.url == pair.home)
+        #expect(store.connections.first?.serverAddresses == pair)
+    }
+
     @Test func unchangedCloudPullDoesNotSaveConnectionsAgain() {
         let first = connection()
         let second = connection(libraryIds: ["audiobooks"])

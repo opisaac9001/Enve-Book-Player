@@ -4,11 +4,13 @@ import com.enve.app.playback.audioLocalPercentage
 import com.enve.app.playback.audioLocalStartSeconds
 import com.enve.app.playback.forAudioPlayback
 import com.enve.app.playback.mirrorPlaybackCheckpoint
+import com.enve.app.playback.remoteStartSeconds
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.PendingProgressPushDao
 import com.enve.core.data.local.toBook
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
+import com.enve.core.data.sync.AdoptedRemoteAudioProgress
 import com.enve.core.data.sync.SupersededAudioProgress
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -56,7 +58,13 @@ class AudiobookProgressPushService @Inject constructor(
         if (!canWrite()) return@ordered Result.success(Unit)
         val result = write(checkpoint, position, progress)
         val conflict = result.exceptionOrNull() as? SupersededAudioProgress
-        if (conflict != null && book.source == BookSource.ENVE_LIBRARY && cachedRow != null) {
+        if (conflict is AdoptedRemoteAudioProgress && cachedRow != null && pendingRow != null) {
+            val remote = conflict.progress
+            val start = remoteStartSeconds(remote.positionMs, remote.percentage, cachedRow.duration)
+            mirrorPlaybackCheckpoint(checkpointOrder, book.uniqueKey, cachedRow, sequence, isEnabled = canWrite) {
+                books.acceptListeningPosition(it, pendingRow, start, remote.percentage, remote.finished)
+            }
+        } else if (conflict != null && book.source == BookSource.ENVE_LIBRARY && cachedRow != null) {
             mirrorPlaybackCheckpoint(checkpointOrder, book.uniqueKey, cachedRow, sequence, isEnabled = canWrite) {
                 books.resolveEnveAudioConflict(it, pendingRow, conflict.progress)
             }

@@ -122,12 +122,55 @@ public enum ConnectionAuthMode: String, Codable, CaseIterable {
     }
 }
 
+struct ServerAddresses: Codable, Hashable {
+    let home: String
+    let remote: String
+
+    init?(home: String, remote: String) {
+        guard let local = Self.normalized(home), let away = Self.normalized(remote), local != away else { return nil }
+        self.home = local
+        self.remote = away
+    }
+
+    func contains(_ address: String) -> Bool {
+        guard let value = Self.normalized(address) else { return false }
+        return value == home || value == remote
+    }
+
+    static func supports(_ type: ProviderType) -> Bool {
+        switch type {
+        case .booklore, .storyteller, .audiobookshelf, .jellyfin, .emby, .komga, .kavita, .bookOrbit, .silo, .enveLibrary:
+            true
+        default:
+            false
+        }
+    }
+
+    static func normalized(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var parts = URLComponents(string: trimmed.contains("://") ? trimmed : "https://\(trimmed)"),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = parts.host?.lowercased(), !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil
+        else { return nil }
+        parts.scheme = scheme
+        parts.host = host
+        if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) { parts.port = nil }
+        var path = parts.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        parts.percentEncodedPath = path
+        return parts.url?.absoluteString
+    }
+}
+
 struct ServerConnection: Identifiable, Codable, Hashable {
     static let keychainUserInfoKey = CodingUserInfoKey(rawValue: "enve.connectionKeychain")!
 
     var id = UUID()
     var name: String
     var url: String
+    var serverAddresses: ServerAddresses?
     var type: ProviderType
     var username: String?
     var password: String?
@@ -178,6 +221,7 @@ struct ServerConnection: Identifiable, Codable, Hashable {
         name: String,
         url: String,
         type: ProviderType,
+        serverAddresses: ServerAddresses? = nil,
         username: String? = nil,
         password: String? = nil,
         token: String? = nil,
@@ -203,6 +247,7 @@ struct ServerConnection: Identifiable, Codable, Hashable {
         self.id = id
         self.name = name
         self.url = url
+        self.serverAddresses = serverAddresses
         self.type = type
         self.username = username
         self.password = password
@@ -228,7 +273,7 @@ struct ServerConnection: Identifiable, Codable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, url, type, username, password, token, userId, isConnected, lastVerified, selectedLibraryIds, knownLibraryIds,
+        case id, name, url, serverAddresses, type, username, password, token, userId, isConnected, lastVerified, selectedLibraryIds, knownLibraryIds,
             isArchived, rootPath, customHeaders, secretCustomHeaderNames, authMode, mtlsEnabled
         case grimmoryOIDCRedirectURI, komgaOAuthProviderId
         case plexHomeUserId, plexHomeUserName, plexHomeUserThumb, plexHomeUserToken, plexHomeUserIsManaged, plexOwnerToken
@@ -239,6 +284,7 @@ struct ServerConnection: Identifiable, Codable, Hashable {
         id = try container.decode(UUID.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         url = try container.decode(String.self, forKey: .url)
+        serverAddresses = try container.decodeIfPresent(ServerAddresses.self, forKey: .serverAddresses)
         type = try container.decode(ProviderType.self, forKey: .type)
         username = try container.decodeIfPresent(String.self, forKey: .username)
         password = try container.decodeIfPresent(String.self, forKey: .password)
@@ -291,6 +337,7 @@ struct ServerConnection: Identifiable, Codable, Hashable {
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
         try container.encode(url, forKey: .url)
+        try container.encodeIfPresent(serverAddresses, forKey: .serverAddresses)
         try container.encode(type, forKey: .type)
         try container.encodeIfPresent(username, forKey: .username)
         try container.encodeIfPresent(userId, forKey: .userId)

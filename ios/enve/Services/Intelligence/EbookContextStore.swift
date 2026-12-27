@@ -42,6 +42,7 @@ final class EbookContextStore {
     func saveContext(bookStableId: String, chunks: [EbookContextChunk]) throws {
         let now = Date()
         let manifest = EbookContextManifest(
+            preservesParagraphs: true,
             bookStableId: bookStableId,
             status: .ready,
             createdAt: manifest(bookStableId: bookStableId)?.createdAt ?? now,
@@ -90,6 +91,10 @@ final class EbookContextStore {
         try encoder.encode(manifest).write(to: directory.appendingPathComponent("manifest.json"), options: .atomic)
         try encoder.encode(chunks).write(to: directory.appendingPathComponent("chunks.json"), options: .atomic)
         AppLogger.general.info("Saved \(chunks.count) ebook context chunks for \(bookStableId)")
+    }
+
+    func memoryFile(bookStableId: String) -> URL {
+        contextDirectory(bookStableId: bookStableId).appendingPathComponent("story-memory-v1.json")
     }
 
     private func contextDirectory(bookStableId: String) -> URL {

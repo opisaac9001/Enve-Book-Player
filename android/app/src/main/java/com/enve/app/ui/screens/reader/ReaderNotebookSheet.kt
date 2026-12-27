@@ -131,13 +131,16 @@ internal fun ReaderNotebookSheet(
 
     fun isHidden(id: String, position: Double?): Boolean = id !in revealed && isAhead(position)
 
-    fun go(locatorJson: String?, position: Double?, pin: Boolean, mark: ReaderAnnotation? = null) {
+    fun go(locatorJson: String?, position: Double?, pin: Boolean, mark: ReaderAnnotation? = null, quote: String? = null) {
         scope.launch {
             if (pin) vm.readiumReadingAnchor()?.let(vm::noteInternalLinkJump)
             when {
                 mark != null -> vm.seekToAnnotation(mark)
                 locatorJson != null -> vm.seekToAnnotation(
-                    ReaderAnnotation(id = "notebook-${book.id}", bookId = book.id, locatorJson = locatorJson, totalProgression = position),
+                    ReaderAnnotation(
+                        id = "notebook-${book.id}", bookId = book.id, locatorJson = locatorJson,
+                        totalProgression = position, textQuoteExact = quote,
+                    ),
                 )
                 position != null -> vm.seekToProgress(position.toFloat())
             }
@@ -147,7 +150,11 @@ internal fun ReaderNotebookSheet(
 
     fun open(item: NotebookItem) {
         val source = item.source
-        go(item.locatorJson, item.position, pin = false, mark = (source as? NotebookSource.Mark)?.annotation)
+        go(
+            item.locatorJson, item.position, pin = false,
+            mark = (source as? NotebookSource.Mark)?.annotation,
+            quote = (source as? NotebookSource.Voice)?.note?.quote,
+        )
     }
 
     fun trailEnd(item: NotebookItem) = TrailEnd(

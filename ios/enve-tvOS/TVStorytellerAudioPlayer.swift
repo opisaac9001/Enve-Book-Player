@@ -15,6 +15,10 @@ final class TVStorytellerAudioPlayer: NSObject, ObservableObject {
         timeline.clips.indices.contains(currentClipIndex) ? timeline.clips[currentClipIndex] : nil
     }
     var duration: TimeInterval { timeline.duration }
+    var passageProgress: Double {
+        guard let currentClip, currentClip.duration > 0 else { return 0 }
+        return min(1, max(0, (elapsedTime - timeline.starts[currentClipIndex]) / currentClip.duration))
+    }
 
     private var timeline = TVStorytellerTimeline(clips: [])
     private var audioDir: URL?
@@ -32,6 +36,9 @@ final class TVStorytellerAudioPlayer: NSObject, ObservableObject {
     private var previousIdleTimerSetting: Bool?
     private var bookID: String?
     private var lastSavedAt = Date.distantPast
+    private var savedTime: TimeInterval = 0
+    var onCheckpoint: ((String, Date) -> Void)?
+    var awaitingDecision = false
 
     func load(clips: [TVAudioOverlayClip], audioDir: URL) {
         cleanup()
@@ -47,30 +54,32 @@ final class TVStorytellerAudioPlayer: NSObject, ObservableObject {
 
     func play() { resume() }
 
-    func restorePosition(for book: Book) {
+    func restorePosition(for book: Book, freshLocator: String? = nil, observedAt: Date? = nil) {
         bookID = book.stableId
-        var remoteIndex: Int?
-        if let locator = book.epubLocator?.data(using: .utf8),
-            let json = try? JSONSerialization.jsonObject(with: locator) as? [String: Any],
-            let href = json["href"] as? String,
-            let locations = json["locations"] as? [String: Any],
-            let fragments = locations["fragments"] as? [String]
-        {
-            remoteIndex = timeline.clips.firstIndex(where: {
-                TVStorytellerPaths.normalizeHref($0.textHref) == TVStorytellerPaths.normalizeHref(href)
-                    && fragments.contains($0.fragmentId)
-            })
-        }
+        let fresh = freshLocator.flatMap { timeline.target(for: $0) }
+        let remote = fresh ?? book.epubLocator.flatMap { timeline.target(for: $0) }
+        let date = fresh == nil ? book.lastUpdate : observedAt ?? book.lastUpdate
         if let saved = TVReadAlongProgressStore.shared.position(for: book.stableId),
-            remoteIndex == nil || saved.observedAt >= book.lastUpdate,
+            remote == nil || saved.observedAt >= date,
             let index = timeline.clips.firstIndex(where: {
                 TVStorytellerPaths.normalizeHref($0.textHref) == saved.href && $0.fragmentId == saved.fragmentID
             })
         {
-            seek(toClipAt: index, offset: min(max(saved.offset, 0), max(0, timeline.clips[index].duration - 0.01)))
-            return
+            restore(.init(index: index, offset: saved.offset), observedAt: saved.observedAt)
+        } else if let remote {
+            restore(remote, observedAt: date)
         }
-        if let remoteIndex { seek(toClipAt: remoteIndex) }
+    }
+
+    func target(for locator: String) -> TVStorytellerTimeline.Target? {
+        timeline.target(for: locator)
+    }
+
+    func restore(_ target: TVStorytellerTimeline.Target, observedAt: Date) {
+        guard timeline.clips.indices.contains(target.index) else { return }
+        let offset = min(max(target.offset, 0), max(0, timeline.clips[target.index].duration - 0.01))
+        seek(toClipAt: target.index, offset: offset, restoring: true)
+        saveProgress(observedAt: observedAt)
     }
 
     func pause() {
@@ -151,15 +160,19 @@ final class TVStorytellerAudioPlayer: NSObject, ObservableObject {
         currentClipIndex = 0
         playbackError = nil
         bookID = nil
+        onCheckpoint = nil
+        awaitingDecision = false
+        savedTime = 0
+        lastSavedAt = .distantPast
     }
 
-    private func seek(toClipAt index: Int, offset: TimeInterval) {
+    private func seek(toClipAt index: Int, offset: TimeInterval, restoring: Bool = false) {
         guard timeline.clips.indices.contains(index) else { return }
         playbackError = nil
         let clip = timeline.clips[index]
         currentClipIndex = index
         elapsedTime = timeline.starts[index] + offset
-        saveProgress()
+        if !restoring { saveProgress() }
         isSeeking = true
         let groupIndex = timeline.groupIndices[index]
         if currentGroupIndex != groupIndex || player?.currentItem?.status == .failed || player?.status == .failed {
@@ -255,6 +268,7 @@ final class TVStorytellerAudioPlayer: NSObject, ObservableObject {
         guard let groupIndex = currentGroupIndex else {
             elapsedTime = duration
             currentClipIndex = max(0, timeline.clips.count - 1)
+            saveProgress()
             isPlaying = false
             isSeeking = false
             return
@@ -303,16 +317,28 @@ final class TVStorytellerAudioPlayer: NSObject, ObservableObject {
         if isPlaying, Date().timeIntervalSince(lastSavedAt) >= 15 { saveProgress() }
     }
 
-    private func saveProgress() {
-        guard let bookID, let clip = currentClip else { return }
-        let now = Date()
-        TVReadAlongProgressStore.shared.save(.init(
+    func saveProgress(observedAt: Date? = nil, force: Bool = false) {
+        guard !awaitingDecision, let bookID, let clip = currentClip,
+            force || observedAt != nil || abs(savedTime - elapsedTime) > 0.001
+        else { return }
+        let now = observedAt ?? Date()
+        savedTime = elapsedTime
+        let store = TVReadAlongProgressStore.shared
+        let pending: String?
+        if observedAt != nil {
+            let existing = store.position(for: bookID)
+            pending = existing?.observedAt == now ? existing?.pendingLocator : nil
+        } else {
+            pending = onCheckpoint == nil ? nil : timeline.locator(at: currentClipIndex, elapsed: elapsedTime)?.json
+        }
+        store.save(.init(
             href: TVStorytellerPaths.normalizeHref(clip.textHref),
             fragmentID: clip.fragmentId,
             offset: min(max(elapsedTime - timeline.starts[currentClipIndex], 0), clip.duration),
-            observedAt: now
+            observedAt: now, pendingLocator: pending
         ), for: bookID)
-        lastSavedAt = now
+        lastSavedAt = Date()
+        if observedAt == nil, let pending { onCheckpoint?(pending, now) }
     }
 
     private func applyRate() {
@@ -438,6 +464,15 @@ enum TVStorytellerLoader {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    nonisolated static func removeExtractedBook(_ bookID: String) throws {
+        let base = URL.cachesDirectory.appendingPathComponent("EnveTV/storyteller", isDirectory: true)
+        let directory = base.appendingPathComponent(bookID, isDirectory: true).standardizedFileURL
+        guard directory.deletingLastPathComponent().path == base.standardizedFileURL.path,
+              directory.lastPathComponent == bookID, FileManager.default.fileExists(atPath: directory.path)
+        else { return }
+        try FileManager.default.removeItem(at: directory)
     }
 
     nonisolated private static func unzipIfNeeded(epubURL: URL, bookID: String) async throws -> URL {

@@ -31,6 +31,7 @@ final class ProgressProviderStub: @MainActor LibraryProvider, @MainActor Audiobo
     var connection: ServerConnection
     var audiobookProgress: ProviderAudiobookProgress?
     var pullError: Error?
+    var echoPlaybackUpdates = false
     private(set) var playbackUpdates: [PlaybackUpdate] = []
 
     init(connection: ServerConnection) {
@@ -59,6 +60,12 @@ final class ProgressProviderStub: @MainActor LibraryProvider, @MainActor Audiobo
         isFinished: Bool,
         timeListened: TimeInterval
     ) async throws {
+        if echoPlaybackUpdates {
+            audiobookProgress = ProviderAudiobookProgress(
+                positionSeconds: currentTime, percentage: currentTime / (book.duration ?? 100),
+                trackIndex: nil, updatedAt: Date(), readState: .reading
+            )
+        }
         playbackUpdates.append(
             PlaybackUpdate(
                 bookId: book.id,
@@ -222,6 +229,7 @@ struct ProviderSyncSinkTests {
         let resolver = ProviderResolverStub()
         resolver.providers[connection.id] = provider
         let book = makeBook(providerId: connection.id)
+        provider.echoPlaybackUpdates = true
         let baselineDate = Date(timeIntervalSince1970: 100)
         let entry = PendingServerSync(
             stableId: book.stableId, sourceRaw: book.source.rawValue, backendId: nil, serverItemId: book.id,
@@ -266,6 +274,45 @@ struct ProviderSyncSinkTests {
         if retry { _ = try await transport.push(stableId: book.stableId, entry: entry) }
         else { try await sink.push(update) }
         #expect(provider.playbackUpdates.map(\.currentTime) == [25])
+        #expect(pending.entries[book.stableId] == nil)
+    }
+
+    @Test func shelfRechecksOlderChangesAndRetainsUnconfirmedWrites() async throws {
+        let suite = "check-audio-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pending = PendingSyncQueueStore(defaults: defaults)
+        let connection = ServerConnection(name: "Shelf", url: "https://fixture.invalid", type: .audiobookshelf)
+        let provider = ProgressProviderStub(connection: connection)
+        let resolver = ProviderResolverStub()
+        resolver.providers[connection.id] = provider
+        let book = makeBook(providerId: connection.id)
+        let entry = PendingServerSync(
+            stableId: book.stableId, sourceRaw: book.source.rawValue, backendId: nil, serverItemId: book.id,
+            position: 25, duration: 100, updatedAt: 300,
+            downloadedBaseline: DownloadedProgressBaseline(position: 20, updatedAt: Date(), isFinished: false)
+        )
+        pending.enqueue(entry)
+        let transport = ProviderPendingSyncTransport(
+            providerResolver: resolver, storytellerPositions: { .shared }, bookLookup: { _ in book }, pendingSync: pending
+        )
+        for position in [10.0, 20.0] {
+            provider.audiobookProgress = ProviderAudiobookProgress(
+                positionSeconds: position, percentage: position / 100, trackIndex: nil, updatedAt: .distantPast, readState: .reading
+            )
+            await #expect(throws: DownloadedProgressConflict.self) {
+                _ = try await transport.push(stableId: book.stableId, entry: entry)
+            }
+            #expect(provider.playbackUpdates.count == (position == 10 ? 0 : 1))
+            #expect(pending.entries[book.stableId] == entry)
+        }
+        provider.echoPlaybackUpdates = true
+        _ = try await transport.push(stableId: book.stableId, entry: entry)
+        #expect(pending.entries[book.stableId] == nil)
+        #expect(pending.confirmedAudio[book.stableId]?.position == 25)
+        pending.enqueue(entry)
+        _ = try await transport.push(stableId: book.stableId, entry: entry)
+        #expect(provider.playbackUpdates.count == 2)
         #expect(pending.entries[book.stableId] == nil)
     }
 

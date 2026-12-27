@@ -136,6 +136,7 @@ struct EbookContextChunk: Identifiable, Codable, Equatable, Sendable {
 }
 
 struct EbookContextManifest: Codable, Equatable, Sendable {
+    var preservesParagraphs: Bool?
     let bookStableId: String
     var status: BookTranscriptStatus
     var createdAt: Date
@@ -179,6 +180,7 @@ struct LibrarianMessage: Identifiable, Codable, Equatable, Sendable {
     let text: String
     let scope: BookIntelligenceScope?
     let createdAt: Date
+    let position: Double?
     let readingCitations: [LibrarianReadingCitation]?
 
     init(
@@ -187,6 +189,7 @@ struct LibrarianMessage: Identifiable, Codable, Equatable, Sendable {
         text: String,
         scope: BookIntelligenceScope? = nil,
         createdAt: Date = Date(),
+        position: Double? = nil,
         readingCitations: [LibrarianReadingCitation]? = nil
     ) {
         self.id = id
@@ -194,6 +197,7 @@ struct LibrarianMessage: Identifiable, Codable, Equatable, Sendable {
         self.text = text
         self.scope = scope
         self.createdAt = createdAt
+        self.position = position
         self.readingCitations = readingCitations
     }
 }

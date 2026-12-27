@@ -22,6 +22,7 @@ import com.enve.audiobookshelf.AudiobookshelfRepository
 import com.enve.bookorbit.auth.BookOrbitOidcFlow
 import com.enve.app.data.repository.GrimmoryRepository
 import com.enve.komga.KomgaRepository
+import com.enve.plex.auth.PlexServer
 import com.enve.silo.SiloRepository
 import com.enve.silo.auth.SiloOidcCallback
 import com.enve.silo.auth.SiloOidcFlow
@@ -42,6 +43,8 @@ data class QuickConnectUiState(
     val error: String? = null,
     val result: DetectedServer? = null,
 )
+
+data class PlexServerChoice(val id: String, val name: String, val detail: String)
 
 data class AuthState(
     val serverUrl: String = "",
@@ -65,8 +68,8 @@ data class AuthState(
     val isInitialized: Boolean = false,
     val showDiscordAnnouncement: Boolean = false,
     val error: String? = null,
-    val plexPinId: Long = 0L,
-    val plexPinCode: String = "",
+    val plexServers: List<PlexServerChoice> = emptyList(),
+    val selectedPlexServerId: String? = null,
     val plexPolling: Boolean = false,
     val plexHomeUsers: List<com.enve.plex.auth.PlexHomeUser> = emptyList(),
     val plexHomeUsersLoading: Boolean = false,
@@ -139,7 +142,10 @@ class AuthViewModel @Inject constructor(
     val siloProfiles = siloProfileLogin.state
     fun selectSiloProfile(choice: com.enve.silo.auth.SiloProfileChoice?) { siloProfileLogin.choose(choice) }
 
-    private var plexPollJob: Job? = null
+    private class PlexLogin(val ownerToken: String?, val servers: List<PlexServer>)
+
+    private var plexLogin: PlexLogin? = null
+    private var plexJob: Job? = null
 
     companion object {
         const val PLEX_APP_NAME = "Enve"
@@ -260,6 +266,7 @@ class AuthViewModel @Inject constructor(
     }
 
     fun setSelectedSource(source: BookSource) {
+        if (_state.value.selectedSource == BookSource.PLEX && source != BookSource.PLEX) cancelPlexOAuth()
         val defaultUrl = defaultServerUrlFor(source)
         _state.update { it.copy(
             selectedSource = source,
@@ -287,6 +294,7 @@ class AuthViewModel @Inject constructor(
     }
 
     fun prepareConnectionEdit(connectionId: String) {
+        if (_state.value.selectedSource == BookSource.PLEX) cancelPlexOAuth()
         viewModelScope.launch {
             val connection = connectionRegistry.connections.first()
                 .find { it.id == connectionId } ?: return@launch
@@ -592,31 +600,15 @@ class AuthViewModel @Inject constructor(
             return
         }
 
-        val normalizedUrl = normalizeUrl(current.serverUrl)
+        if (current.selectedSource == BookSource.PLEX) {
+            startPlexLogin(accessToken.trim())
+            return
+        }
 
+        val effectiveServerUrl = normalizeUrl(current.serverUrl).trim()
         viewModelScope.launch(loginContext()) {
-            _state.update { it.copy(isLoading = true, error = null, serverUrl = normalizedUrl) }
-
-            val resolvedServerUrlAndToken = if (current.selectedSource == BookSource.PLEX) {
-                val plexClientId = prefs.getOrCreatePlexClientIdentifier()
-                val resolved = plexPinAuth.resolvePlexServerForToken(
-                    userToken = accessToken,
-                    clientId = plexClientId,
-                    appName = PLEX_APP_NAME,
-                ).getOrNull()
-
-                val preferredUrl = normalizedUrl.trim().takeIf { it.isNotBlank() && !it.contains("plex.tv", ignoreCase = true) }
-                val effectiveUrl = preferredUrl ?: resolved?.url ?: normalizedUrl.trim().takeIf { it.isNotBlank() }
-                val effectiveToken = resolved?.accessToken ?: accessToken
-                effectiveUrl to effectiveToken
-            } else {
-                normalizedUrl.trim().takeIf { it.isNotBlank() } to accessToken
-            }
-
-            val effectiveServerUrl = resolvedServerUrlAndToken.first
-            val effectiveToken = resolvedServerUrlAndToken.second
-
-            if (effectiveServerUrl.isNullOrBlank()) {
+            _state.update { it.copy(isLoading = true, error = null, serverUrl = effectiveServerUrl) }
+            if (effectiveServerUrl.isBlank()) {
                 _state.update { it.copy(isLoading = false, error = "Server URL is required") }
                 return@launch
             }
@@ -635,14 +627,14 @@ class AuthViewModel @Inject constructor(
                 storytellerRepository.loginWithToken(
                     serverUrl = effectiveServerUrl.trimEnd('/'),
                     username = current.username,
-                    accessToken = effectiveToken,
+                    accessToken = accessToken,
                 ).map { Unit }
             } else {
                 repository.loginWithToken(
                     source = current.selectedSource,
                     serverUrl = effectiveServerUrl.trimEnd('/'),
                     username = current.username,
-                    accessToken = effectiveToken,
+                    accessToken = accessToken,
                 )
             }).mapCatching {
                 if (current.selectedSource == BookSource.SILO) {
@@ -1046,6 +1038,11 @@ class AuthViewModel @Inject constructor(
             .mapNotNull { key -> uri.getQueryParameter(key)?.takeIf { it.isNotBlank() } }
             .firstOrNull()
 
+        if (source == BookSource.PLEX && !isStorytellerCallback) {
+            if (!token.isNullOrBlank()) startPlexLogin(token)
+            return
+        }
+
         val callbackServerUrl = listOf("server", "serverUrl", "baseUrl")
             .mapNotNull { key -> uri.getQueryParameter(key)?.takeIf { it.isNotBlank() } }
             .firstOrNull()
@@ -1060,43 +1057,17 @@ class AuthViewModel @Inject constructor(
         if (!token.isNullOrBlank()) {
             viewModelScope.launch(loginContext()) {
                 _state.update { it.copy(isLoading = true, error = null) }
-                val plexAdjusted = if (source == BookSource.PLEX) {
-                    val plexClientId = prefs.getOrCreatePlexClientIdentifier()
-                    val resolved = plexPinAuth.resolvePlexServerForToken(
-                        userToken = token,
-                        clientId = plexClientId,
-                        appName = PLEX_APP_NAME,
-                    ).getOrNull()
-
-                    val currentUrl = _state.value.serverUrl.trim()
-                    val preferredUrl = currentUrl.takeIf { it.isNotBlank() && !it.contains("plex.tv", ignoreCase = true) }
-                    val effectiveUrl = preferredUrl ?: resolved?.url ?: currentUrl
-                    val effectiveToken = resolved?.accessToken ?: token
-                    effectiveUrl to effectiveToken
-                } else {
-                    val stateUrl = _state.value.serverUrl.trim()
-                    val serverUrl = callbackServerUrl?.takeIf { it.isNotBlank() } ?: stateUrl
-                    serverUrl to token
-                }
-
-                val effectiveUrl = plexAdjusted.first
-                val effectiveToken = plexAdjusted.second
-
-                if (effectiveUrl.isNotBlank()) {
-                    _state.update { it.copy(serverUrl = effectiveUrl) }
-                }
-
                 val loginResult = if (source == BookSource.STORYTELLER || isStorytellerCallback) {
                     storytellerRepository.exchangeAppToken(
                         serverUrl = _state.value.serverUrl.trimEnd('/'),
-                        shortToken = effectiveToken,
+                        shortToken = token,
                     ).map { Unit }
                 } else {
                     repository.loginWithToken(
                         source = source,
                         serverUrl = _state.value.serverUrl.trimEnd('/'),
                         username = _state.value.username,
-                        accessToken = effectiveToken,
+                        accessToken = token,
                     )
                 }
 
@@ -1218,6 +1189,7 @@ class AuthViewModel @Inject constructor(
                         selectedSource = BookSource.AUDIOBOOKSHELF,
                         serverUrl = result.serverUrl,
                         username = result.username,
+                        authMode = ConnectionAuthMode.SSO,
                     )
                     _state.update {
                         it.copy(
@@ -1225,8 +1197,10 @@ class AuthViewModel @Inject constructor(
                             serverUrl = result.serverUrl,
                         )
                     }
-                    val connectionId = upsertConnectionForCurrentState(connState)
-                    absOidcFlow.persistTokensForConnection(connectionId, result.username)
+                    val connectionId = upsertConnectionForCurrentState(connState) { id ->
+                        storePerConnectionCredentials(id, result.username, null)
+                        vault.remove(CredentialVault.passwordKey(id))
+                    }
                     prefs.setActiveConnectionId(connectionId)
                     _state.update {
                         it.copy(
@@ -1363,116 +1337,104 @@ class AuthViewModel @Inject constructor(
 
     fun logout() {
         viewModelScope.launch {
-            plexPollJob?.cancel()
-            plexPollJob = null
+            cancelPlexOAuth()
             val onboardingCompleted = _state.value.hasCompletedOnboarding
             repository.logout()
             _state.update { AuthState(hasCompletedOnboarding = onboardingCompleted, isInitialized = true) }
         }
     }
 
-    fun startPlexOAuth() {
-        viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, error = null) }
+    fun startPlexOAuth() = startPlexLogin(null)
 
-            val session = plexPinAuthFlow.createSession(PLEX_APP_NAME).getOrElse { e ->
-                _state.update { it.copy(isLoading = false, error = e.message ?: "Failed to start Plex login") }
+    private fun startPlexLogin(accessToken: String?) {
+        if (plexJob?.isActive == true || plexLogin != null) return
+        plexJob = viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, error = null) }
+            val token = accessToken ?: run {
+                val session = plexPinAuthFlow.createSession(PLEX_APP_NAME).getOrElse {
+                    _state.update { it.copy(isLoading = false, error = "Couldn’t start Plex sign-in. Try again.") }
+                    return@launch
+                }
+                _state.update {
+                    it.copy(isLoading = false, plexPolling = true, browserAuthUrl = session.browserAuthUrl)
+                }
+                plexPinAuthFlow.pollUntilAuthorized(session).getOrElse {
+                    _state.update { it.copy(plexPolling = false, error = "Plex sign-in timed out. Try again.") }
+                    return@launch
+                }
+            }
+            _state.update { it.copy(plexPolling = false, isLoading = true, browserAuthUrl = null) }
+            val servers = plexPinAuth.discoverServers(
+                token, prefs.getOrCreatePlexClientIdentifier(), PLEX_APP_NAME,
+            ).getOrElse {
+                _state.update { it.copy(isLoading = false, error = "Couldn’t load Plex servers. Check your sign-in and connection.") }
                 return@launch
             }
+            if (servers.isEmpty()) {
+                _state.update { it.copy(isLoading = false, error = "No Plex Media Servers are available to this account.") }
+                return@launch
+            }
+            plexLogin = PlexLogin(token.takeIf { accessToken == null }, servers)
+            val choices = servers.map { server ->
+                val ownership = if (server.owned) "Your server" else "Shared with you"
+                val detail = if (servers.count { it.name == server.name } > 1) {
+                    "$ownership · ${server.machineIdentifier.takeLast(6)}"
+                } else ownership
+                PlexServerChoice(server.machineIdentifier, server.name, detail)
+            }
+            _state.update { it.copy(isLoading = false, plexServers = choices) }
+        }
+    }
 
+    fun connectPlexServer(id: String, manualUrl: String?) {
+        val login = plexLogin ?: return
+        val server = login.servers.singleOrNull { it.machineIdentifier == id } ?: return
+        if (plexJob?.isActive == true || _state.value.selectedSource != BookSource.PLEX) return
+        plexJob = viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, selectedPlexServerId = id, error = null) }
+            val resolved = plexPinAuth.resolveServer(
+                server, prefs.getOrCreatePlexClientIdentifier(), PLEX_APP_NAME, manualUrl,
+            ).getOrElse { failure ->
+                _state.update { it.copy(isLoading = false, error = failure.message) }
+                return@launch
+            }
+            val connection = _state.value.copy(
+                serverUrl = resolved.url,
+                urlScheme = if (resolved.url.startsWith("https://")) UrlScheme.HTTPS else UrlScheme.HTTP,
+                username = server.name,
+            )
+            val activeId = upsertConnectionForCurrentState(connection) { connectionId ->
+                vault.put(CredentialVault.usernameKey(connectionId), server.name)
+                vault.put(CredentialVault.accessTokenKey(connectionId), resolved.accessToken)
+            }
+            login.ownerToken?.let { prefs.setPlexOwnerToken(it) }
+            prefs.setActiveBookSource(BookSource.PLEX)
+            prefs.saveServerInfo(resolved.url, server.name)
+            prefs.saveAuth(resolved.accessToken, null)
+            prefs.setActiveConnectionId(activeId)
+            repository.invalidateListCaches()
+            plexLogin = null
             _state.update {
                 it.copy(
-                    isLoading = false,
-                    plexPinId = session.pinId,
-                    plexPinCode = session.pinCode,
-                    plexPolling = true,
-                    browserAuthUrl = session.browserAuthUrl,
+                    isLoading = false, isConnected = true, editingConnectionId = null, password = "",
+                    activeConnectionId = activeId, activeSource = BookSource.PLEX,
+                    serverUrl = resolved.url, username = server.name, urlScheme = connection.urlScheme,
+                    plexServers = emptyList(), selectedPlexServerId = null, loginEpoch = it.loginEpoch + 1,
                 )
-            }
-
-            plexPollJob?.cancel()
-            plexPollJob = launch {
-                val auth = plexPinAuthFlow.pollUntilAuthorized(session, PLEX_APP_NAME).getOrElse { e ->
-                    _state.update { it.copy(plexPolling = false, plexPinId = 0L, plexPinCode = "", error = e.message ?: "Plex login failed") }
-                    plexPollJob = null
-                    return@launch
-                }
-
-                prefs.setPlexOwnerToken(auth.userToken)
-
-                if (auth.allServers.isEmpty()) {
-                    _state.update {
-                        it.copy(
-                            plexPolling = false,
-                            plexPinId = 0L,
-                            plexPinCode = "",
-                            error = "Signed in to Plex but couldn't reach any of your servers. " +
-                                "Check that your Plex Media Server is online and try again.",
-                        )
-                    }
-                    plexPollJob = null
-                    return@launch
-                }
-                val servers = auth.allServers
-
-                var firstConnId: String? = null
-                var firstServer: com.enve.plex.auth.PlexResolvedServer? = null
-                servers.forEachIndexed { index, server ->
-                    val name = server.name?.takeIf { it.isNotBlank() } ?: "Plex"
-                    val connState = _state.value.copy(
-                        selectedSource = BookSource.PLEX,
-                        serverUrl = server.url,
-                        username = name,
-                    )
-                    val connId = upsertConnectionForCurrentState(connState)
-                    storePerConnectionCredentials(connId, name, null)
-                    runCatching {
-                        vault.put(
-                            com.enve.core.auth.CredentialVault.accessTokenKey(connId),
-                            server.accessToken,
-                        )
-                    }
-                    if (index == 0) {
-                        firstConnId = connId
-                        firstServer = server
-                    }
-                }
-
-                val activeId = firstConnId
-                val primary = firstServer
-                if (activeId != null && primary != null) {
-                    prefs.setActiveBookSource(BookSource.PLEX)
-                    prefs.saveServerInfo(
-                        url = primary.url,
-                        username = primary.name?.takeIf { it.isNotBlank() } ?: "Plex",
-                    )
-                    prefs.saveAuth(primary.accessToken, null)
-                    prefs.setActiveConnectionId(activeId)
-                    repository.invalidateListCaches()
-                    _state.update {
-                        it.copy(
-                            plexPolling = false,
-                            isConnected = true,
-                            plexPinId = 0L,
-                            plexPinCode = "",
-                            activeConnectionId = activeId,
-                            activeSource = BookSource.PLEX,
-                            serverUrl = primary.url,
-                            loginEpoch = it.loginEpoch + 1,
-                        )
-                    }
-                } else {
-                    _state.update { it.copy(plexPolling = false, error = "Plex login succeeded but no servers were registered.") }
-                }
-                plexPollJob = null
             }
         }
     }
 
     fun cancelPlexOAuth() {
-        plexPollJob?.cancel()
-        plexPollJob = null
-        _state.update { it.copy(plexPolling = false, plexPinId = 0L, plexPinCode = "", error = null) }
+        plexJob?.cancel()
+        plexJob = null
+        plexLogin = null
+        _state.update {
+            it.copy(
+                isLoading = false, plexPolling = false, browserAuthUrl = null,
+                plexServers = emptyList(), selectedPlexServerId = null, error = null,
+            )
+        }
     }
 
     fun loadPlexHomeUsers() {
@@ -1760,11 +1722,31 @@ class AuthViewModel @Inject constructor(
         val normalizedUrl = state.serverUrl.trim().trimEnd('/')
         val username = state.username.ifBlank { "token-user" }
         val existingConnectionId = state.editingConnectionId
-        val connectionId = existingConnectionId ?: "${state.selectedSource.name}|$normalizedUrl|$username".lowercase()
-        val registeredConnection = if (existingConnectionId != null || storeCredentials != null) {
-            connectionRegistry.getConnectionsSync().find { it.id == connectionId }
-        } else null
-        val existingConnection = registeredConnection.takeIf { existingConnectionId != null }
+        val allConnections = connectionRegistry.getConnectionsSync()
+        val existingConnection = if (existingConnectionId != null) {
+            allConnections.find { it.id == existingConnectionId }
+        } else {
+            allConnections.find {
+                it.source == state.selectedSource && it.username == username &&
+                    (it.serverUrl == normalizedUrl || it.serverAddresses?.contains(normalizedUrl) == true)
+            }
+        }
+        val connectionId = existingConnection?.id ?: existingConnectionId
+            ?: "${state.selectedSource.name}|$normalizedUrl|$username".lowercase()
+        val registeredConnection = existingConnection ?: allConnections.find { it.id == connectionId }
+        val sameAccount = registeredConnection?.let {
+            it.source == state.selectedSource && it.username == username &&
+                (it.serverUrl == normalizedUrl || it.serverAddresses?.contains(normalizedUrl) == true)
+        } == true
+        val awaitingLibrarySelection = if (sameAccount) {
+            registeredConnection.awaitingLibrarySelection
+        } else {
+            state.selectedSource in setOf(
+                BookSource.AUDIOBOOKSHELF, BookSource.BOOKORBIT, BookSource.ENVE_LIBRARY,
+                BookSource.GRIMMORY, BookSource.STORYTELLER, BookSource.SILO,
+                BookSource.JELLYFIN, BookSource.EMBY, BookSource.KOMGA, BookSource.KAVITA,
+            ) && existingConnectionId == null
+        }
 
         if (normalizedUrl.isBlank()) return connectionId
         if (existingConnection != null &&
@@ -1779,10 +1761,7 @@ class AuthViewModel @Inject constructor(
             }
         }
 
-        val canStoreBeforePublishing = registeredConnection == null || (
-            registeredConnection.source == state.selectedSource &&
-                registeredConnection.serverUrl == normalizedUrl && registeredConnection.username == username
-            )
+        val canStoreBeforePublishing = registeredConnection == null || sameAccount
         if (canStoreBeforePublishing) storeCredentials?.invoke(connectionId)
         connectionRegistry.upsert(
             ProviderConnection(
@@ -1802,6 +1781,9 @@ class AuthViewModel @Inject constructor(
                 serviceClientSecret = state.serviceClientSecret,
                 mtlsEnabled = state.mtlsEnabled && mtlsManager.hasCert(connectionId),
                 cloudRootPaths = existingConnection?.cloudRootPaths.orEmpty(),
+                serverAddresses = registeredConnection?.serverAddresses?.takeIf { sameAccount },
+                selectedLibraryIds = registeredConnection?.selectedLibraryIds?.takeIf { sameAccount },
+                awaitingLibrarySelection = awaitingLibrarySelection,
             )
         )
         if (!canStoreBeforePublishing) storeCredentials?.invoke(connectionId)
@@ -1822,7 +1804,7 @@ class AuthViewModel @Inject constructor(
                 }
             }
         }
-        runCatching { libraryCacheRepository.ingestConnectionsInBackground(listOf(connectionId)) }
+        if (!awaitingLibrarySelection) libraryCacheRepository.ingestConnectionsInBackground(listOf(connectionId))
         return connectionId
     }
 

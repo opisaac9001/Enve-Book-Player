@@ -158,10 +158,10 @@ private struct CatalogFixture {
         store = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [configuration]))
         defaultsSuiteName = "LibraryCatalogCoordinatorTests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: defaultsSuiteName)!
-        metadataFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("LibraryCatalogCoordinatorTests-meta-\(UUID().uuidString).json")
-        progressFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("LibraryCatalogCoordinatorTests-progress-\(UUID().uuidString).json")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(defaultsSuiteName)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        metadataFileURL = directory.appendingPathComponent("metadata.json")
+        progressFileURL = directory.appendingPathComponent("progress.json")
     }
 
     func makeCoordinator() -> LibraryCatalogCoordinator {
@@ -186,8 +186,7 @@ private struct CatalogFixture {
     }
 
     func cleanUp() {
-        try? FileManager.default.removeItem(at: metadataFileURL)
-        try? FileManager.default.removeItem(at: progressFileURL)
+        try? FileManager.default.removeItem(at: progressFileURL.deletingLastPathComponent())
         UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
     }
 }

@@ -31,6 +31,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.enve.hearth.design.CoverFlightTarget
 import com.enve.hearth.design.bookCoverFlightKey
+import com.enve.hearth.shell.LocalStoryCompanion
+import com.enve.hearth.shell.StoryRequest
+import com.enve.hearth.shell.needsStoryReminder
 import com.enve.hearth.shell.CalmEntrance
 import com.enve.hearth.shell.profileViewModel
 import com.enve.hearth.shell.rememberHearthMotion
@@ -117,6 +120,11 @@ fun BookDetailScreen(
     val canJumpTo: (ReaderAnnotation) -> Boolean = { readingEnabled || it.opensInPlayer }
     val palette = Hearth.palette
     val b = book ?: initial
+    val copyDestinations by remember(b, vm) { vm.storytellerCopy.destinations(b) }.collectAsStateWithLifecycle(emptyList())
+    var copyShown by rememberSaveable(b.uniqueKey) { mutableStateOf(false) }
+    if (copyShown) {
+        StorytellerCopyDialog(b, copyDestinations, vm.storytellerCopy) { copyShown = false }
+    }
     val uploadServers = key(b.uniqueKey) {
         remember(b, vm) { vm.grimmoryUpload.servers(b) }.collectAsStateWithLifecycle(emptyList()).value
     }
@@ -152,6 +160,9 @@ fun BookDetailScreen(
     var showInsights by remember(b.id) { mutableStateOf(false) }
     val analysisBook = linkedEbook ?: b
     if (showInsights && insights != null) insights(analysisBook) { showInsights = false }
+    val companion = LocalStoryCompanion.current
+    var story by remember(b.uniqueKey) { mutableStateOf<StoryRequest?>(null) }
+    story?.let { companion?.invoke(it) { story = null } }
     val ambientColor = rememberDetailAmbientColor(b.coverUrl, palette.ember)
     val dismissState = rememberHearthDismissState(HearthDismissStyle.Page, onBack)
     val motion = rememberHearthMotion()
@@ -182,6 +193,18 @@ fun BookDetailScreen(
                     onToggleDownload = vm::toggleDownload,
                     onRemoveDownload = vm::removeDownload,
                 )
+            }
+            if (companion != null && b.mediaType != AppMediaType.PODCAST &&
+                (b.mediaType == AppMediaType.EBOOK || b.readAlongAvailable || b.hasEbook || linkedEbook != null || b.chapters.isNotEmpty() || chapters.isNotEmpty())
+            ) {
+                item {
+                    TextButton(onClick = {
+                        story = if (b.mediaType == AppMediaType.EBOOK) StoryRequest(b)
+                            else StoryRequest(b.copy(chapters = chapters.ifEmpty { b.chapters }), b.currentTime * 1000)
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (b.needsStoryReminder(System.currentTimeMillis())) "Where was I? · Review before continuing" else "Story Guide", color = palette.ember)
+                    }
+                }
             }
             if (readingEnabled && b.mediaType == AppMediaType.EBOOK &&
                 b.primaryFileType?.lowercase()?.removePrefix(".") in setOf(null, "epub") &&
@@ -249,6 +272,7 @@ fun BookDetailScreen(
                     isForLater = forLater,
                     onToggleFavorite = { vm.toggleSaved(b, SavedBookList.FAVORITES) },
                     onToggleForLater = { vm.toggleSaved(b, SavedBookList.LATER) },
+                    onCopy = if (copyDestinations.isEmpty()) null else ({ copyShown = true }),
                     onGrimmoryUpload = if (uploadServers.isNotEmpty() && transfer?.active != true && b.uniqueKey == initial.uniqueKey) {
                         { vm.clearGrimmoryResult(); uploadShown = true }
                     } else null,
@@ -259,7 +283,7 @@ fun BookDetailScreen(
             (savedSyncErrors[b.uniqueKey] ?: b.connectionId?.let { savedSyncErrors[it] })?.let { message ->
                 item {
                     Text(
-                        "Saved on this device, but $message",
+                        message,
                         style = HearthText.Caption,
                         color = palette.statusError,
                         modifier = Modifier.padding(horizontal = Hearth.Spacing.XXL, vertical = Hearth.Spacing.S),

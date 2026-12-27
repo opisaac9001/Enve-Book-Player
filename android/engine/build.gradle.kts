@@ -62,6 +62,9 @@ val stagePhonon = tasks.register<Sync>("stagePhonon") {
 
 android {
     namespace = "com.enve.engine.impl"
+    if (rootProject.findProject(":delivery") != null) {
+        androidResources.ignoreAssetsPatterns += "ReadingFrequency-*"
+    }
     compileSdk { version = release(36) { minorApiLevel = 1 } }
     ndkVersion = "27.2.12479018"
 

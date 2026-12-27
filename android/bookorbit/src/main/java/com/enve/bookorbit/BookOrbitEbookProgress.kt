@@ -52,14 +52,14 @@ internal fun bookOrbitEbookSnapshot(
     rawCfi: String?,
     percentagePercent: Double?,
     updatedAt: Long?,
-    fileId: Int? = null,
+    fileId: Int,
 ): SyncSnapshot? {
     if (rawCfi.isNullOrBlank() && (percentagePercent ?: 0.0) == 0.0 && updatedAt == null) return null
     val cfi = rawCfi?.takeIf(EpubBridgeCheckpointCodec::isFullEpubCfi)
     val percentage = ((percentagePercent ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
     return SyncSnapshot(
         percentage = percentage,
-        locatorJson = cfi?.let { bookOrbitEpubLocator(it, percentage, fileId, updatedAt) },
+        locatorJson = bookOrbitEpubLocator(cfi, percentage, fileId, updatedAt),
         epubCfi = cfi,
         updatedAt = updatedAt,
         source = BookSource.BOOKORBIT.displayName,

@@ -20,6 +20,7 @@ class EbookTTSServiceTest {
         scope: CoroutineScope,
         maxInputLength: Int = 4_000,
         holdsSpeech: Boolean = false,
+        startTimeoutMs: Long? = null,
         pronounce: (String) -> SpokenText = { SpokenText(it) },
     ) {
         val spoken = mutableListOf<Pair<String, String>>()
@@ -34,6 +35,7 @@ class EbookTTSServiceTest {
             stopSpeech = { stops++ },
             onNavigate = {},
             onFailure = failures::add,
+            startTimeoutMs = { startTimeoutMs },
             maxInputLength = maxInputLength,
             prepareSpeech = prepared::add,
             pauseSpeech = { holdsSpeech },
@@ -45,6 +47,31 @@ class EbookTTSServiceTest {
             val paragraphs = text.iterator()
             service.start { if (paragraphs.hasNext()) EbookTTSParagraph(paragraphs.next()) else null }
         }
+    }
+
+    @Test
+    fun engineDeathBeforeStartKeepsThePassageForRetry() = runBlocking {
+        val playback = Playback(this, startTimeoutMs = 20)
+        playback.start("Remember this.", "Later.")
+        kotlinx.coroutines.withTimeout(1000) {
+            while (playback.failures.isEmpty()) kotlinx.coroutines.delay(5)
+        }
+        val service = playback.service
+        assertFalse(service.state.value.playing)
+        assertFalse(service.state.value.preparing)
+        assertTrue(service.state.value.active)
+        assertEquals(playback.failures.single(), service.state.value.failure)
+        val previous = playback.spoken.single().second
+        service.resume()
+        assertEquals(null, service.state.value.failure)
+        service.onStart(previous)
+        assertTrue(service.state.value.preparing)
+        service.onStart(playback.spoken.last().second)
+        kotlinx.coroutines.delay(40)
+        assertEquals(1, playback.failures.size)
+        assertEquals(listOf("Remember this.", "Remember this."), playback.spoken.map { it.first })
+        assertTrue(service.state.value.playing)
+        service.stop()
     }
 
     @Test

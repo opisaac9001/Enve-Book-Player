@@ -34,10 +34,10 @@ data class AudioLocatorPosition(
                         ?.takeIf { it.startsWith("t=") }
                         ?.removePrefix("t=")
                         ?.substringBefore(',')
-                        ?.toDoubleOrNull()
+                        ?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
                 }
                 ?.let { (it * 1000.0).roundToLong().coerceAtLeast(0L) }
-            val progression = (locations?.get("totalProgression") as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            val progression = (locations?.get("totalProgression") as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: 0.0
             return AudioLocatorPosition(timeMs, progression.coerceIn(0.0, 1.0))
         }
     }

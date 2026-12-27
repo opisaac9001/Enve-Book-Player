@@ -45,6 +45,9 @@ abstract class FacadeModule {
     abstract fun bindEinkFacade(impl: EinkFacadeImpl): EinkFacade
 
     @Binds @Singleton
+    abstract fun bindStorytellerCopy(impl: StorytellerBookCopyImpl): com.enve.engine.library.StorytellerBookCopy
+
+    @Binds @Singleton
     abstract fun bindGrimmoryUpload(impl: GrimmoryUploadFacadeImpl): com.enve.engine.library.GrimmoryUploadFacade
 
     @Binds @Singleton

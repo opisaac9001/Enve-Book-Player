@@ -51,6 +51,11 @@ nonisolated struct TextBookDraft: Sendable {
     var author: String
     let format: TextBookFormat
     var chapters: [TextBookChapterDraft]
+    var saveImages = false
+
+    var hasImageMarkers: Bool {
+        format == .html && chapters.contains { $0.isIncluded && $0.body.contains("<span data-enve-image=\"") }
+    }
 
     var includedChapters: [TextBookChapterDraft] {
         chapters.filter { $0.isIncluded && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -502,7 +507,8 @@ enum TextBookEPUB {
             let builder = try await WebStoryEPUBBuilder(
                 directory: directory,
                 metadata: WebStoryEPUBMetadata(title: title.isEmpty ? "Untitled" : title, author: author.isEmpty ? nil : author,
-                    sourceURL: nil, description: "", language: language)
+                    sourceURL: nil, description: "", language: language),
+                saveImages: draft.saveImages
             )
             for (index, chapter) in chapters.enumerated() {
                 try Task.checkCancellation()

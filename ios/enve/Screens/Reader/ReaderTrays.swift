@@ -231,7 +231,7 @@ struct ReaderContentsTray: View {
                     Menu {
                         ForEach(places) { place in
                             Button {
-                                model.navigateTo(locatorJSON: place.locator)
+                                model.navigateToSavedPlace(place.locator)
                                 dismiss()
                             } label: {
                                 Text(place.chapter ?? model.book.title)

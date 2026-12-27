@@ -718,7 +718,8 @@ class LibraryServiceProvider: IncrementalCatalogProvider, PlaybackSessionProvide
                 return EpubCFI.jsonString(["href": resource, "type": "application/xhtml+xml", "locations": locations])
             }
             if let textLocator { return textLocator }
-            guard cfi != nil else { return nil }
+            guard cfi != nil || (fraction > 0 && EbookFormat.from(fileExtension: format ?? "epub") == .epub)
+            else { return nil }
             return EpubLocationBridge.readiumLocator(
                 href: nil, epubCFI: EpubLocationBridge.canonicalFullEPUBCFI(cfi),
                 fraction: fraction, sourceEngine: .foliate
@@ -1996,6 +1997,7 @@ class LibraryServiceProvider: IncrementalCatalogProvider, PlaybackSessionProvide
             let response = try Self.decoder.decode(ReadingSessionsPageDTO.self, from: data)
             records.append(
                 contentsOf: response.items.filter { record in
+                    guard record.durationSeconds >= 0 else { return false }
                     guard book.hasAlternateFormat || book.id.contains(Self.ebookSideIDSeparator) else { return true }
                     if let fileID = record.bookFileId {
                         return book.mediaType == .ebook
@@ -2224,7 +2226,7 @@ class LibraryServiceProvider: IncrementalCatalogProvider, PlaybackSessionProvide
         if let cfi = EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: locator)) { return cfi }
         #if !os(tvOS)
         if let file = ebookImporter.cachedEbook(for: book) ?? book.ebookFileURL,
-            file.isFileURL, file.pathExtension.lowercased() == "epub"
+            file.isFileURL, EbookFormat.from(fileExtension: file.pathExtension) == .epub
         {
             let generated = await EpubCFI.providerCFI(forLocatorJSON: locator, epubFileURL: file)
             return EpubLocationBridge.canonicalFullEPUBCFI(generated)

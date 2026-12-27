@@ -4,25 +4,7 @@ import Logging
 
 enum KeepNextOfflinePolicy {
     nonisolated static func seriesCandidates(current: Book, books: [Book]) -> [Book] {
-        guard let series = normalizedSeries(current.series) else { return [] }
-
-        let ordered =
-            books
-            .filter {
-                $0.providerId == current.providerId
-                    && $0.libraryId == current.libraryId
-                    && $0.mediaType == .audiobook
-                    && !$0.isPodcastEpisode
-                    && normalizedSeries($0.series) == series
-            }
-            .sorted { lhs, rhs in
-                let left = BookSortKeys.seriesNumber(lhs.seriesSequence)
-                let right = BookSortKeys.seriesNumber(rhs.seriesSequence)
-                if left != right { return left < right }
-                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-            }
-
-        return candidates(after: current, in: ordered)
+        SeriesAutoAdvancePolicy.candidates(after: current, in: books, allowUnnumbered: true)
     }
 
     nonisolated static func podcastCandidates(
@@ -39,13 +21,28 @@ enum KeepNextOfflinePolicy {
         return candidates(after: current, in: ordered)
     }
 
+    nonisolated static func companion(for audio: Book, ebooks: [Book], manual: [String: String]) -> Book? {
+        let explicit = ebooks.filter { manual[$0.stableId] == audio.stableId }
+        if !explicit.isEmpty { return explicit.count == 1 ? explicit.first : nil }
+        let matches = ebooks.filter { ebook in
+            manual[ebook.stableId] == nil && (ebook.linkedAudiobookStableId == audio.stableId ||
+                (ebook.linkedAudiobookStableId == nil && audio.linkedAudiobookStableId == ebook.stableId))
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     nonisolated static func downloadsNeeded(
         from candidates: [Book],
         targetCount: Int,
+        companions: [String: Book] = [:],
         isKeptOffline: (Book) -> Bool
     ) -> [Book] {
-        let target = max(1, targetCount)
-        return candidates.prefix(target).filter { !isKeptOffline($0) }
+        let window = candidates.prefix(max(1, targetCount))
+        var keys = Set(window.map(\.downloadKey))
+        let ebooks = window.compactMap { companions[$0.stableId] }.filter {
+            $0.mediaType == .ebook && keys.insert($0.downloadKey).inserted
+        }
+        return (Array(window) + ebooks).filter { !isKeptOffline($0) }
     }
 
     nonisolated static func matches(_ lhs: Book, _ rhs: Book) -> Bool {
@@ -58,13 +55,6 @@ enum KeepNextOfflinePolicy {
     nonisolated private static func candidates(after current: Book, in ordered: [Book]) -> [Book] {
         guard let index = ordered.firstIndex(where: { matches($0, current) }) else { return [] }
         return ordered.dropFirst(index + 1).filter { !$0.isCompleted }
-    }
-
-    nonisolated private static func normalizedSeries(_ value: String?) -> String? {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
-            return nil
-        }
-        return value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 }
 
@@ -94,6 +84,11 @@ final class KeepNextOfflineService {
         playback.snapshots
             .map { $0.currentBook?.stableId }
             .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.scheduleReconcile() }
+            .store(in: &cancellables)
+
+        downloads.networkChanges
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.scheduleReconcile() }
             .store(in: &cancellables)
@@ -151,14 +146,27 @@ final class KeepNextOfflineService {
             candidates = await podcastCandidates(for: current)
         } else {
             guard let series = current.series else { return }
-            let books = await appState.bookStore.books(inSeriesNames: [series])
+            let books = await appState.bookStore.books(inSeries: series)
             guard !Task.isCancelled else { return }
             candidates = KeepNextOfflinePolicy.seriesCandidates(current: current, books: books)
         }
 
+        var companions: [String: Book] = [:]
+        if preferences.keepNextOfflineEbookCompanions && !current.isPodcastEpisode && !candidates.isEmpty {
+            let window = Array(candidates.prefix(max(1, preferences.keepNextItemsOfflineCount)))
+            let linked = await appState.bookStore.visibleLinkedEditions(for: window)
+            guard !Task.isCancelled, !isRetired else { return }
+            let ebooks = linked.books.filter { $0.mediaType == .ebook && downloads.canDownload($0) }
+            for audio in window {
+                if let ebook = KeepNextOfflinePolicy.companion(for: audio, ebooks: ebooks, manual: linked.audioByEbook) {
+                    companions[audio.stableId] = ebook
+                }
+            }
+        }
         let missing = KeepNextOfflinePolicy.downloadsNeeded(
             from: candidates,
             targetCount: preferences.keepNextItemsOfflineCount,
+            companions: companions,
             isKeptOffline: isKeptOffline
         )
         guard !missing.isEmpty else { return }
@@ -167,7 +175,9 @@ final class KeepNextOfflineService {
             "Keeping \(missing.count) upcoming item(s) offline after bookDiagnosticID=\(DiagnosticLogSanitizer.identifier(for: current.stableId))"
         )
         for book in missing {
-            guard !Task.isCancelled, !isRetired else { return }
+            guard !Task.isCancelled, !isRetired, downloads.isNetworkAvailable,
+                !downloads.isCellularWithDownloadsDisabled else { return }
+            guard !isKeptOffline(book), downloads.canDownload(book) else { continue }
             await downloads.download(book)
         }
     }
@@ -199,7 +209,10 @@ final class KeepNextOfflineService {
     }
 
     private func isKeptOffline(_ book: Book) -> Bool {
-        downloads.isAudiobookDownloaded(book)
-            || downloads.mostRelevantTask(for: book)?.isActive == true
+        if downloads.isDownloaded(book) { return true }
+        switch downloads.mostRelevantTask(for: book)?.status {
+        case .queued, .downloading, .paused, .cancelled: return true
+        default: return false
+        }
     }
 }

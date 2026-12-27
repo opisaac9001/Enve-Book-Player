@@ -136,6 +136,52 @@ struct StorytellerPositionSyncTests {
         #expect(ledger.authoritative(for: key)?.position.progression == 0.71)
     }
 
+    @Test func livePromptIsScopedToOneVisibleBookAndResolvesOnce() {
+        let live = StorytellerLivePosition()
+        let player = UUID(), reader = UUID()
+        let book = Book(id: "storyalign_book", title: "Book", source: .storyteller,
+                        ebookProgress: 0.6, lastUpdate: Date(timeIntervalSince1970: 2))
+        let key = StorytellerPositionKey(book: book)
+        let remote = position(key: key, progression: 0.25, timestamp: 3_000)
+        live.receive(remote, local: book)
+        #expect(!live.hasOffer(key))
+        live.observe(key, id: player)
+        live.observe(key, id: reader)
+        live.receive(position(key: key, progression: 0.7, timestamp: 2_000), local: book)
+        #expect(!live.hasOffer(key))
+        let other = Book(id: "book", title: "Other", source: .storyteller, lastUpdate: .distantPast)
+        live.receive(remote, local: other)
+        #expect(!live.hasOffer(key))
+        live.receive(remote, local: book)
+        #expect(live.offer(for: key, id: reader) == remote)
+        #expect(live.offer(for: key, id: player) == nil)
+        #expect(!live.resolve(remote, id: player))
+        #expect(live.resolve(remote, id: reader))
+        live.receive(remote, local: book)
+        #expect(!live.hasOffer(key))
+        live.stopObserving(key, id: reader)
+        let newer = position(key: key, progression: 0.9, timestamp: 4_000)
+        live.receive(newer, local: book)
+        #expect(live.offer(for: key, id: player) == newer)
+        live.stopObserving(key, id: player)
+        #expect(!live.hasOffer(key))
+        #expect(!live.isWatching(key))
+    }
+
+    @Test func narrationHydrationDoesNotReplaceNewerOfflineReading() throws {
+        let book = Book(id: "book", title: "Book", source: .storyteller,
+                        ebookProgress: 0.6, lastUpdate: Date(timeIntervalSince1970: 2))
+        let key = StorytellerPositionKey(book: book)
+        #expect(!position(key: key, progression: 0.9, timestamp: 1_000).canResumeReading(over: book))
+        #expect(!position(key: key, progression: 0.8, timestamp: 2_000).canResumeReading(over: book))
+        #expect(position(key: key, progression: 0.3, timestamp: 3_000).canResumeReading(over: book))
+        let audio = try #require(StorytellerSyncedPosition(
+            key: key, locatorJSON: #"{"type":"audio/mp4","href":"book.mp4","locations":{"totalProgression":0.8}}"#,
+            timestampMilliseconds: 4_000
+        ))
+        #expect(!audio.canResumeReading(over: book))
+    }
+
     private func withLedger(
         _ body: (StorytellerPositionLedger, StorytellerPositionKey) -> Void
     ) {

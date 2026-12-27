@@ -16,6 +16,7 @@ data class ReadBackTuning(
     val ellipsisPauseMs: Int = 0,
     val narratorBuffer: Int = 1,
     val preservesPitch: Boolean = true,
+    val speechCues: SpeechCues = SpeechCues(),
 ) {
     val pauses: SpeechPauses get() = SpeechPauses(sentencePauseMs.toLong(), ellipsisPauseMs.toLong())
 
@@ -34,5 +35,6 @@ data class ReadBackTuning(
         ellipsisPauseMs = ellipsisPauseMs.coerceIn(0, MAX_SPEECH_PAUSE_MS),
         narratorBuffer = narratorBuffer.coerceIn(1, MAX_NARRATOR_BUFFER),
         preservesPitch = preservesPitch,
+        speechCues = speechCues.sanitized(),
     )
 }

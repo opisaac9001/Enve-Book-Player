@@ -8,6 +8,22 @@ EPUB Appearance and PDF Appearance include Standard and Page curl. Curl applies 
 
 The text-selection menu includes Translate and Wikipedia. Translation uses Android's translation action when available, with a browser fallback. Lookups send only the explicitly selected text after the user chooses the action.
 
+## Downloading the next book
+
+In Downloads, turn on **Keep next items offline** and choose the number of upcoming audiobooks. **Include ebooks** also saves available companion ebooks for those titles. Enve uses a linked ebook first and otherwise looks for an ebook on the same item. The current audiobook must already be downloaded. The setting is off by default. If the connection is unavailable or metered and cellular downloads are off, Enve checks again when an allowed connection returns while that book is open. Numbered series follow the same volume order as autoplay, including fractional volumes, within the current library and connection.
+
+## Story Guide and returning to a book
+
+Select a name in an EPUB and choose **Story Guide**. Open **Explore people, places and terms** to browse earlier passages by name, alias or category. **When they met** keeps the first meeting with details about the setting, time or activity. Later passages can add a relationship or an action such as a rescue or betrayal without replacing that meeting. Direct dialogue and repeated interactions can also appear with their source passages. A greeting alone does not create a link. Open a connection to check the original wording and chapter. The matching rules currently recognize English phrasing. Enve estimates categories from the language around names, so check the cited text if a label looks wrong. The guide runs locally.
+
+**Where was I?** appears on Home for the featured in-progress book after three days away. It is also available from book details, the player menu and the Librarian. It shows excerpts from the last completed chapter and the text before your position. Audio excerpts require timed text. Without it, the player still offers a 30-second rewind. The guide uses completed sections when it cannot identify a precise page.
+
+**Catch me up** uses the most recent action before your position. **Who was involved?** looks for named participants and what they did, while **Important details** looks for decisions, discoveries and consequences. **Open threads** quotes questions the book raises. The guide cannot guarantee that a question is still open. Asking about a previous book uses that entire book, including its ending.
+
+Basic Local quotes the book directly. In the reader you can open a cited passage to check the wording. If a model returns invalid references or combines unsupported details, Enve can show excerpts instead. The matching rules work best with English text.
+
+Rewinding hides later saved Librarian questions and answers. Older messages without a saved position become visible at the end of the book. Clearing the conversation also clears hidden messages.
+
 ## Imports, Calibre, and shortcuts
 
 Android Open with and Share accept supported book files. Enve displays a review screen before copying selected files into the active profile's offline storage. EPUB and PDF readers use these copies without needing the original file or a server connection.
@@ -18,7 +34,11 @@ The launcher offers Read and Library shortcuts. Read resumes the profile's most 
 
 ## Web stories and updates
 
-Choose **Add a source → Web story** and preview a Royal Road fiction page, SpaceBattles thread or Sufficient Velocity thread. For a complete serial, enable **Follow for new chapters**. For an earlier Enve Royal Road import, use **Find a saved copy** to keep its existing library entry. Partial imports remain snapshots.
+Choose **Add a source → Web story** and preview a public Archive of Our Own (AO3) work or chapter, a Royal Road fiction page, a SpaceBattles thread or a Sufficient Velocity thread. AO3 works that require sign-in or age confirmation are unavailable, even if you can read them in the browser.
+
+An AO3 chapter link selects **This chapter**. To save a complete serial and receive updates, choose **Whole story** and enable **Follow for new chapters**. For an earlier Enve Royal Road import, use **Find a saved copy** to keep its existing library entry. Partial imports remain snapshots.
+
+By default, Enve keeps image descriptions as text. Turn on **Save images offline** for a preview or a queue run to download up to 24 public images from their original sites, with a limit of 24 MB per book.
 
 The **Recently updated** shelf opens Story updates. Use **Unread only** to narrow the list or **First unread** to jump to the earliest unread chapter in reading order. Opening the book normally resumes your saved place. The contents list marks new chapters. Reading one clears its badge without clearing later chapters.
 
@@ -36,7 +56,7 @@ Android 15 and later can extract an existing PDF text layer. Enve can also read 
 
 In web import, search Royal Road by title or open Trending or Rising Stars. Preview a story before importing it. Choose a chapter range to save an independent copy. Only a complete serial can follow future updates.
 
-Use **Queue** for multiple links. Enve checks for duplicates, then imports one link at a time. After closing the app, resume the list to restart the first unfinished item. Finished books stay in the library.
+Use **Queue** for multiple links. Queuing an AO3 chapter imports the whole work. To save one chapter, use the link preview instead. Enve checks for duplicates, then imports one link at a time. After closing the app, resume the list to restart the first unfinished item. Finished books stay in the library.
 
 ## Story library tools
 
@@ -47,9 +67,9 @@ Use **Queue** for multiple links. Enve checks for duplicates, then imports one l
 
 ## Backups and folder sync
 
-Open **Add a source → Web story → Story library**. Close the reader before restoring or syncing. **Export library** writes a plain JSON file containing Enve web stories and text books, chapter text, reading locations, bookmarks, highlights, notes, pronunciation rules and subscriptions attached to those books. The file has a 96 MB limit. Original page layout, inline images, chapter history, audiobooks and the rest of a server library are outside this format.
+Open **Add a source → Web story → Story library**. Close the reader before restoring or syncing. **Export library** writes a plain JSON file containing Enve web stories and text books, chapter text, reading locations, bookmarks, highlights, notes, pronunciation rules and subscriptions attached to those books. The file has a 96 MB limit. The backup includes supported text styles, links and illustration references. Original page layout, downloaded image files, chapter history, audiobooks and the rest of a server library are outside this format.
 
-**Restore library** previews an Enve or Still Reader v1 backup before merging. Use this option for a whole library. The single-story JSON importer only brings in the text and chapters. Still Reader stores watch information separately from its normal export. If a backup includes the optional `watch` object from `still-reader-story-watch-v1`, Enve reconnects supported feeds and serials with matching post IDs. Check the subscription count in the preview.
+**Restore library** previews an Enve or Still Reader v1 backup before merging. Use this option for a whole library. Use **Restore library** even for one story if you want to keep progress and bookmarks. Importing JSON through **Text** creates an editable copy with chapters, supported formatting, links and illustration references. Image downloads are optional. Still Reader stores watch information separately from its normal export. If a backup includes the optional `watch` object from `still-reader-story-watch-v1`, Enve reconnects supported feeds and serials with matching post IDs. Check the subscription count in the preview.
 
 To move between devices, choose the same private folder in each profile. Use a provider that offers a writable folder on both devices. Anyone with access to that folder can read your books and notes. Enve checks the folder on opening and when you choose **Sync now**. Wait for the provider to finish transferring files before switching devices. Each device keeps its two most recent snapshots. Disconnecting leaves those files in place.
 
@@ -94,3 +114,7 @@ Debug and minified release builds, core/engine/Hearth/app unit tests, and the `c
 The instrumented suite checks legacy Kavita cover authentication, replacement artwork and disk-cache reuse, multipage PDF exports, recap PNG generation, Readwise confirmation/cancellation, incoming intent handling, and curl rendering. Readwise uses a fake facade or mock server in tests; no real account highlights were exported. Live Calibre catalog access and custom artwork on a real Kavita server remain integration checks before release.
 
 API references: [Readwise](https://readwise.io/api_deets), [Calibre Content server](https://manual.calibre-ebook.com/server.html), [Google Fonts source](https://github.com/google/fonts), [Android translation action](https://developer.android.com/reference/android/content/Intent#ACTION_TRANSLATE), and [Kavita source](https://github.com/Kareadita/Kavita).
+
+## Credits
+
+The AO3 importer and web story tools adapt ideas from [Still Reader by ZedOud](https://github.com/ZedOud/11reader-PWA).

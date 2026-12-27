@@ -275,7 +275,9 @@ final class BookloreEbookSyncStrategy: ProviderSyncStrategy {
                         localPosition: localProgress,
                         localDate: localDate,
                         serverPosition: serverProgress,
-                        serverDate: serverDate
+                        serverDate: serverDate,
+                        localLocator: book.epubLocator,
+                        serverLocator: serverResult.locator
                     )
 
                     switch direction {

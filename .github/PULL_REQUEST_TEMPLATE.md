@@ -12,6 +12,7 @@ Add screenshots or a short recording for UI changes. Write “Not applicable” 
 
 ## Checklist
 
+- [ ] I targeted `develop` for routine changes or `main` for a release or urgent fix.
 - [ ] The change is focused and contains no unrelated cleanup.
 - [ ] I reviewed the full diff and removed temporary files and private data.
 - [ ] The affected targets build with no new errors or warnings.

@@ -4,22 +4,28 @@ import android.content.Context
 import android.net.Uri
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 object EpubCoverExtractor {
 
     private const val COVERS_DIR = "epub-covers"
 
+    private const val MAX_XML_BYTES = 4 * 1024 * 1024
+    private const val MAX_COVER_BYTES = 16 * 1024 * 1024
+
     data class Metadata(val coverUrl: String? = null, val readAlongAvailable: Boolean = false)
 
     fun extractMetadata(context: Context, epubUri: Uri, cacheDirectory: File = context.cacheDir): Metadata? {
-        val containerBytes = readZipEntry(context, epubUri) { it == "META-INF/container.xml" }
+        val containerBytes = readZipEntry(context, epubUri, "META-INF/container.xml", MAX_XML_BYTES)
             ?: return null
         val opfPath = parseOpfPath(containerBytes) ?: return null
 
-        val opfBytes = readZipEntry(context, epubUri) { it == opfPath } ?: return null
+        val opfBytes = readZipEntry(context, epubUri, opfPath, MAX_XML_BYTES) ?: return null
         val opfBaseDir = opfPath.substringBeforeLast('/', "")
 
         val parsedOpf = parseOpf(opfBytes) ?: return null
@@ -28,7 +34,7 @@ object EpubCoverExtractor {
         val coverHref = pickCoverHref(parsedOpf) ?: return metadata
         val coverEntryPath = if (opfBaseDir.isEmpty()) coverHref else "$opfBaseDir/$coverHref"
 
-        val coverBytes = readZipEntry(context, epubUri) { it == coverEntryPath } ?: return metadata
+        val coverBytes = readZipEntry(context, epubUri, coverEntryPath, MAX_COVER_BYTES) ?: return metadata
 
         val extension = coverHref.substringAfterLast('.', "jpg").lowercase()
             .let { if (it.matches(Regex("[a-z0-9]{1,5}"))) it else "jpg" }
@@ -40,20 +46,30 @@ object EpubCoverExtractor {
         return metadata.copy(coverUrl = Uri.fromFile(coverFile).toString())
     }
 
-    private inline fun readZipEntry(
-        context: Context,
-        epubUri: Uri,
-        match: (String) -> Boolean,
-    ): ByteArray? {
-        return context.contentResolver.openInputStream(epubUri)?.use { stream ->
-            ZipInputStream(stream).use { zip ->
-                generateSequence { zip.nextEntry }.forEach { entry ->
-                    if (!entry.isDirectory && match(entry.name)) {
-                        return@use zip.readBytes()
-                    }
-                }
-                null
+    private fun readZipEntry(context: Context, uri: Uri, path: String, limit: Int): ByteArray? {
+        if (uri.scheme == "file") {
+            ZipFile(uri.path ?: return null).use { zip ->
+                val entry = zip.getEntry(path) ?: return null
+                if (entry.isDirectory || entry.size > limit) return null
+                return zip.getInputStream(entry).use { it.readBounded(limit) }
             }
+        }
+        val input = context.contentResolver.openInputStream(uri) ?: return null
+        ZipInputStream(input).use { zip ->
+            val entry = generateSequence { zip.nextEntry }.firstOrNull { !it.isDirectory && it.name == path }
+                ?: return null
+            return if (entry.size > limit) null else zip.readBounded(limit)
+        }
+    }
+
+    private fun InputStream.readBounded(limit: Int): ByteArray? {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val count = read(buffer)
+            if (count < 0) return output.toByteArray()
+            if (count > limit - output.size()) return null
+            output.write(buffer, 0, count)
         }
     }
 

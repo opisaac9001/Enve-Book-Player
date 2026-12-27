@@ -4,32 +4,21 @@ import Foundation
 
 enum LibrarianReadingRequest: Equatable {
     case question(String, BookIntelligenceScope)
+    case catchUp(BookIntelligenceScope)
     case lookup(String, BookIntelligenceScope)
-    case recap
 
     var question: String {
         switch self {
+        case .catchUp: "Catch me up."
         case .question(let text, _): text
         case .lookup(let name, _): "Who or what is \(name)?"
-        case .recap: "Catch me up."
         }
     }
 
     var scope: BookIntelligenceScope {
         switch self {
-        case .question(_, let scope), .lookup(_, let scope): scope
-        case .recap: .lastTenMinutes
-        }
-    }
-
-    var instruction: String {
-        switch self {
-        case .question:
-            "Answer the reader's question directly, using up to three short sentences."
-        case .lookup:
-            "Use two short sentences. Identify the selected subject and briefly describe the most recent relevant thing that happened."
-        case .recap:
-            "In at most three sentences, tell the reader who is present, what is happening, and where the action leaves off."
+        case .question(let text, let scope): LibrarianEvidence.scope(for: text, selected: scope)
+        case .lookup(_, let scope), .catchUp(let scope): scope
         }
     }
 }
@@ -46,32 +35,81 @@ struct LibrarianReadingContext: Identifiable {
     let selectedName: String?
 
     func passages(for request: LibrarianReadingRequest) async throws -> [Passage] {
+        let groups = try await groups(for: request)
+        if request.scope == .lastTenMinutes { return Array(groups.suffix(2).flatMap { $0 }.suffix(24)) }
+        return groups.flatMap { $0 }
+    }
+
+    func groups(
+        for request: LibrarianReadingRequest, includeEarlier: Bool = false, session: ClosedRange<Double>? = nil
+    ) async throws -> [[Passage]] {
         let order = publication.readingOrder
         let href = locator.href.removingFragment()
         guard let current = order.firstIndex(where: { AnyURL(string: $0.href)?.removingFragment() == href }) else {
             return []
         }
 
-        let indices: ClosedRange<Int>
-        switch request.scope {
-        case .bookSoFar: indices = 0...current
-        case .currentChapterSoFar: indices = current...current
-        case .lastTenMinutes: indices = max(0, current - 1)...current
-        case .previousChapter:
-            guard current > 0 else { return [] }
-            indices = (current - 1)...(current - 1)
-        }
-
-        var result: [Passage] = []
+        let previous = request.scope == .previousChapter
+        let start = request.scope == .bookSoFar || includeEarlier ? 0 : max(0, current - 1)
+        var positions = [[Locator]]()
+        if session != nil { positions = (try? await publication.positionsByReadingOrder().get()) ?? [] }
+        var groups: [[Passage]] = []
+        var onPage = false
+        let indices = previous ? stride(from: current, through: 0, by: -1) : stride(from: start, through: current, by: 1)
         for index in indices {
             try Task.checkCancellation()
-            var section = try await passages(in: order[index])
+            let link = order[index]
+            var section = try await passages(in: link)
+            let length = section.reduce(0) { $0 + $1.text.count + 1 }
             if index == current {
                 section = Self.bounded(section, at: locator, includesSelection: selectedName != nil)
             }
-            result.append(contentsOf: section)
+            if let session {
+                guard positions.indices.contains(index),
+                      let lower = positions[index].first?.locations.totalProgression else { continue }
+                let next = positions.dropFirst(index + 1).first?.first?.locations.totalProgression ?? 1
+                guard lower < next, session.upperBound > lower, session.lowerBound < next else { continue }
+                let begin = Int(ceil(Double(length) * max(0, session.lowerBound - lower) / (next - lower)))
+                let end = Int(Double(length) * min(next - lower, session.upperBound - lower) / (next - lower))
+                var offset = 0
+                section = section.compactMap { passage in
+                    defer { offset += passage.text.count + 1 }
+                    let from = max(0, begin - offset)
+                    let to = min(passage.text.count, end - offset)
+                    guard from < to else { return nil }
+                    let text = String(passage.text.prefix(to).dropFirst(from))
+                    return Passage(text: text, locator: passage.locator)
+                }
+            }
+            let text = section.map(\.text).joined(separator: "\n")
+            var offset = 0
+            var chapters = [[Passage]]()
+            for part in StoryChapters.sections(link.title ?? "", text) {
+                var group: [Passage] = []
+                for paragraph in part.text.components(separatedBy: "\n") where !paragraph.isEmpty {
+                    guard let match = section[offset...].firstIndex(where: { $0.text.contains(paragraph) }) else { continue }
+                    group.append(.init(text: paragraph, locator: section[match].locator))
+                    offset = match + 1
+                }
+                if !group.isEmpty {
+                    chapters.append(group)
+                    if index == current { onPage = true }
+                }
+            }
+            if previous {
+                if index == current && onPage { chapters.removeLast() }
+                if let prior = chapters.last(where: { group in group.contains { StoryChapters.hasNarrative($0.text) } }) {
+                    return [prior]
+                }
+            } else {
+                groups.append(contentsOf: chapters)
+            }
         }
-        return result
+        switch request.scope {
+        case .bookSoFar, .lastTenMinutes: return groups
+        case .currentChapterSoFar: return onPage ? Array(groups.suffix(1)) : []
+        case .previousChapter: return []
+        }
     }
 
     func passages(in link: ReadiumShared.Link) async throws -> [Passage] {

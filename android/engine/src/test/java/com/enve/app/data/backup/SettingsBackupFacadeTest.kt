@@ -23,12 +23,14 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
-import java.nio.file.Files
 
 class SettingsBackupFacadeTest {
-    private val directory: File = Files.createTempDirectory("settings-backup").toFile()
+    @get:Rule val folder = TemporaryFolder.builder().assureDeletion().build()
+    private val directory: File get() = folder.root
 
     private fun facade(prefs: PreferencesFacade) = SettingsBackupFacadeImpl(
         prefs,

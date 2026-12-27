@@ -22,8 +22,8 @@ class PlexConnectionTest {
     private val remote = """{"uri":"https://remote.invalid/plex","local":false}"""
     private val relay = """{"uri":"https://relay.invalid","relay":true}"""
 
-    private fun service(connections: String, reply: (Request) -> Pair<Int, String>): PlexPinAuthService {
-        val resources = """[{"provides":"server","clientIdentifier":"expected","accessToken":"scoped","connections":[$connections]}]"""
+    private fun service(connections: String, extra: String = "", reply: (Request) -> Pair<Int, String>): PlexPinAuthService {
+        val resources = """[{"provides":"server","clientIdentifier":"expected","accessToken":"scoped","connections":[$connections]}$extra]"""
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests.add(request)
@@ -32,6 +32,45 @@ class PlexConnectionTest {
                 .code(code).message("Fixture").body(body.toResponseBody()).build()
         }.build()
         return PlexPinAuthService(client)
+    }
+
+    private suspend fun PlexPinAuthService.resolveOnlyServer() =
+        resolveServer(discoverServers("account", "client", "Enve").getOrThrow().single(), "client", "Enve")
+
+    @Test fun onlySelectedServerIsProbedEvenWhenItsAddressFails() = runBlocking {
+        val second = """,{"name":"Lab","provides":"server","clientIdentifier":"other","accessToken":"other-token","connections":[$remote]}"""
+        val service = service(local, second) { 503 to "" }
+        val servers = service.discoverServers("account", "client", "Enve").getOrThrow()
+        assertEquals(2, servers.size)
+        assertEquals("Lab", servers.last().name)
+        assertEquals(listOf("plex.tv"), requests.map { it.url.host })
+        assertTrue(service.resolveServer(servers.last(), "client", "Enve").isFailure)
+        assertEquals(listOf("plex.tv", "remote.invalid"), requests.map { it.url.host })
+    }
+
+    @Test fun manualAddressMustMatchSelectedIdentityBeforeReceivingCredentials() = runBlocking {
+        val service = service("") {
+            when (it.url.host) {
+                "wrong.invalid" -> 200 to """<MediaContainer machineIdentifier="wrong"/>"""
+                "redirect.invalid" -> 302 to ""
+                else -> 200 to xml
+            }
+        }
+        val server = service.discoverServers("account", "client", "Enve").getOrThrow().single()
+        assertTrue(service.resolveServer(server, "client", "Enve").isFailure)
+        for (url in listOf("file:///bad", "https://u:p@host", "https://host/?token=x", "https://host/#part")) {
+            assertTrue(service.resolveServer(server, "client", "Enve", url).isFailure)
+        }
+        assertEquals(1, requests.size)
+        for (url in listOf("https://wrong.invalid", "http://redirect.invalid")) {
+            assertTrue(service.resolveServer(server, "client", "Enve", url).isFailure)
+        }
+        val base = "http://lan.invalid:32400/plex"
+        val result = service.resolveServer(server, "client", "Enve", " $base/ ").getOrThrow()
+        assertEquals(base, result.url)
+        val authenticated = requests.drop(1).single { it.header("X-Plex-Token") != null }
+        assertEquals("$base/library/sections", authenticated.url.toString())
+        assertEquals("scoped", authenticated.header("X-Plex-Token"))
     }
 
     @Test fun remoteStartsBeforeLocalFailureAndUsesScopedTokenOnlyAfterIdentity() = runBlocking {
@@ -49,7 +88,7 @@ class PlexConnectionTest {
                 }
             }
         }
-        val server = service.resolveAllPlexServers("account", "client", "Enve").getOrThrow().single()
+        val server = service.resolveOnlyServer().getOrThrow()
         assertEquals(0L, overlapped.count)
         assertEquals("https://remote.invalid/plex", server.url)
         val discovery = requests.first()
@@ -63,7 +102,7 @@ class PlexConnectionTest {
 
     @Test fun prefersDirectLocalOverRelayAndRemote() = runBlocking {
         val service = service("$relay,$remote,$local") { 200 to json }
-        assertEquals("https://local.invalid", service.resolvePlexServerForToken("account", "client", "Enve").getOrThrow().url)
+        assertEquals("https://local.invalid", service.resolveOnlyServer().getOrThrow().url)
     }
 
     @Test fun rejectedCredentialsAndInvalidIdentitiesCannotSelectAnUnverifiedAddress() = runBlocking {
@@ -74,7 +113,7 @@ class PlexConnectionTest {
                 else -> if (it.url.encodedPath == "/identity") 200 to json else 401 to ""
             }
         }
-        assertTrue(service.resolvePlexServerForToken("account", "client", "Enve").isFailure)
+        assertTrue(service.resolveOnlyServer().isFailure)
         assertEquals(listOf("relay.invalid"), requests.filter { it.header("X-Plex-Token") == "scoped" }.map { it.url.host })
     }
 
@@ -92,8 +131,8 @@ class PlexConnectionTest {
                 else -> 200 to "{}"
             }
         }
-        val servers = service.resolveAllPlexServers("account", "client", "Enve").getOrThrow()
-        assertEquals("https://relay.invalid", servers.single().url)
+        val server = service.resolveOnlyServer().getOrThrow()
+        assertEquals("https://relay.invalid", server.url)
         assertTrue(requests.none { it.url.host == "local.invalid" && it.header("X-Plex-Token") != null })
     }
 }

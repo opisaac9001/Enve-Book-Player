@@ -18,6 +18,27 @@ struct MediaOverlayTimelineLocatorTests {
         #expect(resolved.source == .fragment)
     }
 
+    @Test func staleFragmentInAnotherChapterUsesChapterProgressInstead() throws {
+        let timeline = gappedTimeline()
+        let locator = #"{"href":"two.xhtml","type":"application/xhtml+xml","locations":{"fragments":["first"],"progression":0.5,"totalProgression":0.1}}"#
+        let target = try #require(timeline.resolveEPUB3Locator(locatorJSON: locator))
+        #expect(target.clipIndex == 1)
+        #expect(target.source == .progression)
+    }
+
+    @Test func narratedPositionFollowsItsChapterWhenTheSpineChanges() throws {
+        let original = gappedTimeline()
+        let locator = try #require(original.textLocatorJSONString(clipIndex: 1, audioTime: 117, isNarration: true))
+        let reordered = MediaOverlayTimeline(clips: [
+            AudioOverlayClip(fragmentId: "second", textHref: "two.xhtml", audioSrc: "second.mp3", clipBegin: 10, clipEnd: 30),
+            AudioOverlayClip(fragmentId: "second", textHref: "one.xhtml", audioSrc: "first.mp3", clipBegin: 10, clipEnd: 20),
+        ])
+        let target = try #require(reordered.resolveEPUB3Locator(locatorJSON: locator))
+        #expect(target.clipIndex == 0)
+        #expect(target.source == .fragment)
+        #expect(reordered.clipIndex(fragmentId: "second", preferredHref: nil) == nil)
+    }
+
     @Test func generatedLocatorRestoresExactTimeWithinFragment() throws {
         let json = try #require(timeline.textLocatorJSONString(clipIndex: 1, audioTime: 14.25))
 

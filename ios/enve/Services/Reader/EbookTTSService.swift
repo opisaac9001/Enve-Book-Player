@@ -5,6 +5,7 @@ import Logging
 import MediaPlayer
 @preconcurrency import ReadiumNavigator
 @preconcurrency import ReadiumShared
+import UIKit
 
 #if !targetEnvironment(macCatalyst)
 import ActivityKit
@@ -15,6 +16,13 @@ private nonisolated struct EbookTTSActivityHandle: @unchecked Sendable {
     let activity: Activity<BookTTSActivityAttributes>
 }
 #endif
+
+// Enve owns the session across synthesizer replacements. Readium's default manager activates it again on the main actor.
+private nonisolated struct AppManagedSpeechSession: ReadiumShared.AudioSessionManaging {
+    func start(with user: ReadiumShared.AudioSessionUser, isPlaying: Bool) {}
+    func end(for user: ReadiumShared.AudioSessionUser) {}
+    func user(_ user: ReadiumShared.AudioSessionUser, didChangePlaying isPlaying: Bool) {}
+}
 
 @preconcurrency @MainActor
 final class EbookTTSService: NSObject, ObservableObject {
@@ -48,6 +56,8 @@ final class EbookTTSService: NSObject, ObservableObject {
     @Published private(set) var phononVoice: PhononVoice = .hugh
     @Published private(set) var kokoroVoice: KokoroTTSVoice = .heart
     @Published private(set) var enhancedVoice: EnhancedTTSVoice = .m1
+    @Published private(set) var speechCues = SpeechCues()
+    private static let speechCuesKey = "ebookTTS.speechCues"
     @Published private(set) var speechPreferences: EbookTTSSpeechPreferences
     @Published private(set) var sleepTimer: EbookTTSSleepTimer?
 
@@ -67,6 +77,8 @@ final class EbookTTSService: NSObject, ObservableObject {
         set { startAnchor.pronunciations = newValue }
     }
     private var playbackGeneration = 0
+    private var interruptedGeneration: Int?
+    private var sessionObservers = Set<AnyCancellable>()
     private var needsInitialStart = false
     private var pendingStartLocator: Locator?
     private var paragraphPrewarmTask: Task<Void, Never>?
@@ -154,11 +166,26 @@ final class EbookTTSService: NSObject, ObservableObject {
         _speechPreferences = Published(initialValue: preferences)
         NeuralTTSAudioPlayer.speechPreferences = preferences
         super.init()
+        if let data = userDefaults.data(forKey: Self.speechCuesKey),
+           let saved = try? JSONDecoder().decode(SpeechCues.self, from: data) {
+            speechCues = saved.validated
+            startAnchor.cueReader.settings = speechCues
+        }
 
         voicesChangeObserver = NotificationCenter.default
             .publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.cachedVoices = nil }
+        NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.handleInterruption($0) }
+            .store(in: &sessionObservers)
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                guard let self, !self.isPlaying else { return }
+                self.deactivateAudioSession()
+            }
+            .store(in: &sessionObservers)
         selectedVoiceIdentifier = userDefaults.string(forKey: Self.voiceDefaultsKey)
         preferredLanguageIdentifier = userDefaults.string(forKey: Self.languageDefaultsKey)
         kokoroVoice =
@@ -198,6 +225,8 @@ final class EbookTTSService: NSObject, ObservableObject {
         contentIdentifier: String? = nil
     ) {
         self.publication = publication
+        startAnchor.cueReader.reset()
+        startAnchor.cueReader.publication = publication
         nowPlayingTitle = title
         nowPlayingAuthor = author
         nowPlayingArtworkURL = artworkURL
@@ -241,6 +270,7 @@ final class EbookTTSService: NSObject, ObservableObject {
         prewarmedUtterance = nil
         isPaused = true
         isPlaying = false
+        if UIApplication.shared.applicationState == .background { deactivateAudioSession() }
         updateNowPlayingInfo()
         updateLiveActivity()
     }
@@ -281,7 +311,7 @@ final class EbookTTSService: NSObject, ObservableObject {
         spokenParagraph = nil
         narrationAnchor = nil
         sleepTimer = nil
-        NowPlayingCoordinator.shared.resignIfActive(self)
+        resignAudioSession()
         NowPlayingCoordinator.shared.clearNowPlaying(if: self)
         endLiveActivity()
     }
@@ -374,6 +404,7 @@ final class EbookTTSService: NSObject, ObservableObject {
     }
 
     func previousParagraph() {
+        startAnchor.cueReader.previous = nil
         synthesizer?.previous()
     }
 
@@ -405,6 +436,15 @@ final class EbookTTSService: NSObject, ObservableObject {
         let stored = userDefaults.object(forKey: Self.rateKey(for: engine)) as? Double
             ?? userDefaults.object(forKey: Self.rateDefaultsKey) as? Double
         return stored.map(Float.init).flatMap(Self.validatedRate) ?? 1
+    }
+
+    func setSpeechCues(_ value: SpeechCues) {
+        let cues = value.validated
+        guard cues != speechCues else { return }
+        speechCues = cues
+        startAnchor.cueReader.settings = cues
+        if !cues.active { startAnchor.cueReader.reset() }
+        userDefaults.set(try? JSONEncoder().encode(cues), forKey: Self.speechCuesKey)
     }
 
     func setSpeechPreferences(_ preferences: EbookTTSSpeechPreferences) {
@@ -611,7 +651,7 @@ final class EbookTTSService: NSObject, ObservableObject {
         nowPlayingAuthor = nil
         nowPlayingArtworkURL = nil
         nowPlayingContentIdentifier = nil
-        NowPlayingCoordinator.shared.resignIfActive(self)
+        resignAudioSession()
         NowPlayingCoordinator.shared.clearNowPlaying(if: self)
         endLiveActivity()
     }
@@ -636,12 +676,7 @@ final class EbookTTSService: NSObject, ObservableObject {
         AudioSessionQueue.perform {
             let session = AVAudioSession.sharedInstance()
             do {
-                try session.setCategory(
-                    .playback,
-                    mode: .spokenAudio,
-                    policy: .longFormAudio,
-                    options: [.allowAirPlay, .allowBluetoothA2DP]
-                )
+                try session.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: [])
                 try session.setActive(true)
             } catch {
                 try session.setCategory(.playback, mode: .spokenAudio)
@@ -654,6 +689,42 @@ final class EbookTTSService: NSObject, ObservableObject {
             }
             start()
         }
+    }
+
+    private func handleInterruption(_ notification: Notification) {
+        guard let value = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
+        switch type {
+        case .began:
+            guard isPlaying, NowPlayingCoordinator.shared.isActive(self) else { return }
+            pause()
+            interruptedGeneration = playbackGeneration
+        case .ended:
+            defer { interruptedGeneration = nil }
+            let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            guard interruptedGeneration == playbackGeneration, isPaused,
+                  NowPlayingCoordinator.shared.isActive(self),
+                  AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) else { return }
+            resume()
+        @unknown default:
+            break
+        }
+    }
+
+    private func deactivateAudioSession() {
+        guard NowPlayingCoordinator.shared.isActive(self) else { return }
+        AudioSessionQueue.shared.async {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            } catch {
+                AppLogger.library.error("Ebook narration session deactivation failed: \(error)")
+            }
+        }
+    }
+
+    private func resignAudioSession() {
+        deactivateAudioSession()
+        NowPlayingCoordinator.shared.resignIfActive(self)
     }
 
     private func cancelPendingStart() {
@@ -834,10 +905,12 @@ final class EbookTTSService: NSObject, ObservableObject {
         }
         synthesizer = PublicationSpeechSynthesizer(
             publication: publication, config: config,
+            audioSession: AppManagedSpeechSession(),
             engineFactory: { @Sendable in prepared },
             tokenizerFactory: Self.paragraphTokenizerFactory, delegate: self
         )
 
+        startAnchor.cueReader.synthesizer = synthesizer
         guard shouldResume else { return }
         if shouldPauseAfterResume {
             needsInitialStart = true
@@ -1005,7 +1078,7 @@ extension EbookTTSService: PublicationSpeechSynthesizerDelegate {
             sleepTimer = nil
             paragraphPrewarmTask?.cancel()
             prewarmedUtterance = nil
-            NowPlayingCoordinator.shared.resignIfActive(self)
+            resignAudioSession()
             NowPlayingCoordinator.shared.clearNowPlaying(if: self)
             endLiveActivity()
         case .paused(let utterance):

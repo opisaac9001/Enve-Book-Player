@@ -316,6 +316,7 @@ internal fun PlayerPracticeBanner(
     bookKey: String?,
     onOpenPractice: () -> Unit,
     onOpenRecovery: () -> Unit,
+    onStory: ((Long) -> Unit)? = null,
     onExitLoop: () -> Unit,
 ) {
     val loop = practice.loop?.takeIf { it.bookKey == bookKey }
@@ -351,6 +352,9 @@ internal fun PlayerPracticeBanner(
             PracticeAction("Edit", enabled = true, onClickLabel = "Edit practice loop", onClick = onOpenPractice)
             PracticeAction("Exit", enabled = true, emphasized = true, onClickLabel = "Exit practice loop", onClick = onExitLoop)
         } else {
+            if (onStory != null && recovery is PlayerRecovery.LongBreak && recovery.awayMs >= 72 * 3_600_000L) {
+                PracticeAction("Recap", enabled = true, onClickLabel = "Where was I?") { onStory(recovery.stoppedMs) }
+            }
             PracticeAction("Review", enabled = true, emphasized = true, onClickLabel = "Review where you stopped", onClick = onOpenRecovery)
         }
     }

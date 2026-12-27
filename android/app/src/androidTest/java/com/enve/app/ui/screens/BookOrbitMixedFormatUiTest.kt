@@ -1,5 +1,6 @@
 package com.enve.app.ui.screens
 
+import com.enve.app.document.ReaderCachedSource
 import android.content.Context
 import android.net.Uri
 import androidx.compose.ui.test.*
@@ -83,6 +84,11 @@ class BookOrbitMixedFormatUiTest {
                     .performSemanticsAction(SemanticsActions.OnClick) { it() }
                 val component = profiles.activeRuntime.value!!.component
                 compose.waitUntil(60_000) { component.connections().getConnectionsSync().any { it.source == BookSource.BOOKORBIT } }
+                if (component.connections().getConnectionsSync().any { it.source == BookSource.BOOKORBIT && it.awaitingLibrarySelection }) {
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("Use all libraries").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("Use all libraries").performClick()
+                    compose.waitUntil(15_000) { component.connections().getConnectionsSync().none { it.awaitingLibrarySelection } }
+                }
                 val connection = component.connections().getConnectionsSync().single { it.source == BookSource.BOOKORBIT }
                 stage = "mixed-format metadata and progress"
                 val narrated = runBlocking {

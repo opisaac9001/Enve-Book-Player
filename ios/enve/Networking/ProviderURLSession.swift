@@ -18,8 +18,12 @@ nonisolated final class ProviderURLSession: Sendable {
     }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await data(for: request, delegate: nil)
+    }
+
+    func data(for request: URLRequest, delegate: (any URLSessionTaskDelegate)?) async throws -> (Data, URLResponse) {
         try await perform { completion in
-            session.dataTask(with: request) { data, response, error in
+            let task = session.dataTask(with: request) { data, response, error in
                 if let error {
                     completion(.failure(error))
                 } else if let data, let response {
@@ -28,6 +32,8 @@ nonisolated final class ProviderURLSession: Sendable {
                     completion(.failure(URLError(.badServerResponse)))
                 }
             }
+            if let delegate { task.delegate = delegate }
+            return task
         }
     }
 

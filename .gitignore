@@ -89,3 +89,23 @@ build_*.log
 *_HANDOFF*.md
 AI_DEBUGGING*.md
 HANDOFF*.md
+
+# Machine-local settings, lab files and signing assets
+.claude/
+.codex/
+*.local.md
+local.properties
+secrets.properties
+Secrets.properties
+Secrets.md
+secrets.md
+TEST_SERVERS.md
+test-servers.md
+*.jks
+*.keystore
+*.pfx
+google-services.json
+DeveloperSettings.plist
+*.xcconfig.local
+*.xcconfig.private
+*.mobileconfig

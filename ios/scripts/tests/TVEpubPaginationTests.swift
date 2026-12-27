@@ -10,6 +10,46 @@ struct TVEpubPaginationTests {
             checks += 1
         }
 
+        let earlier = Date(timeIntervalSince1970: 100)
+        let later = Date(timeIntervalSince1970: 200)
+        let chapters = [
+            TVEpubChapter(id: 0, href: "OPS/one.xhtml", title: "One", pages: ["abcd"]),
+            TVEpubChapter(id: 2, href: "OPS/two words.xhtml", title: "Two", pages: ["abc", "defgh"]),
+        ]
+        let synced = TVResumePosition(
+            locator: #"{"href":"two%20words.xhtml#end","locations":{"progression":0.75,"totalProgression":0.4}}"#,
+            fraction: 0.4, updatedAt: later
+        )
+        let old = TVResumePosition.Anchor(chapter: 0, page: 0, offset: 0, savedAt: earlier)
+        let local = TVResumePosition.Anchor(chapter: 1, page: 1, offset: 1, savedAt: later)
+        expect(synced.anchor(in: chapters, saved: old, sourceChanged: false) == .init(chapter: 1, page: 1, offset: 3),
+               "A newer locator selects the correct chapter and UTF-16 offset")
+        expect(synced.anchor(in: chapters, saved: local, sourceChanged: false) == local, "Keep a precise TV position on equal timestamps")
+        expect(synced.anchor(in: chapters, saved: local, sourceChanged: true)?.offset == 0, "Changed files invalidate offsets")
+        let half = TVResumePosition(locator: nil, fraction: 0.5, updatedAt: earlier)
+        expect(half.anchor(in: chapters, saved: nil, sourceChanged: false) == .init(chapter: 1, page: 0, offset: 2),
+               "Whole-book history is weighted by text length")
+        expect(half.anchor(in: [], saved: old, sourceChanged: false) == nil, "Empty books cannot restore an anchor")
+        expect(half.page(count: 10, saved: nil, savedAt: nil) == 5, "Paged books use synced history on first open")
+        expect(half.page(count: 10, saved: 2, savedAt: later) == 2, "A newer local move backwards wins")
+        expect(half.page(count: 10, saved: 2, savedAt: nil) == 2, "Preserve undated TV progress from earlier versions")
+        let paged = TVResumePosition(locator: #"{"locations":{"position":8}}"#, fraction: 0, updatedAt: later)
+        expect(paged.page(count: 10, saved: 2, savedAt: earlier) == 7, "Readium page numbers are one-based")
+        for locator in [#"{"page":6}"#, "cbz-page:6", "pdf-page:6"] {
+            let syncedPage = TVResumePosition(locator: locator, fraction: 0.7, updatedAt: later)
+            expect(syncedPage.page(count: 10, saved: 2, savedAt: earlier) == 6, "Enve page indices are zero-based")
+            expect(syncedPage.page(count: 10, saved: 2, savedAt: later) == 2, "Keep equally recent local pages")
+        }
+        let empty = TVEpubChapter(id: 0, href: "empty.xhtml", title: "Empty", pages: [""])
+        expect(half.anchor(in: [empty], saved: nil, sourceChanged: false) == nil, "Empty text has no offset")
+        expect(TVResumePosition.audio([(120, earlier), (0, later)], duration: 300)?.seconds == 120,
+               "Empty refreshed metadata preserves catalog history")
+        expect(TVResumePosition.audio([(120, earlier), (75, later)], duration: 300)?.seconds == 75,
+               "A more recent rewind is respected")
+        expect(TVResumePosition.audio([(.nan, later), (500, later), (120, earlier)], duration: 300)?.seconds == 120,
+               "Ignore invalid positions")
+        expect(TVResumePosition.audio([(0, later)], duration: nil) == nil, "Unstarted books do not acquire history")
+
         let sources = [
             String(repeating: "A quiet afternoon by the river. The last line must remain visible.\n\n", count: 60),
             String(repeating: "Short verse.\nAnother line.\n\n", count: 70),

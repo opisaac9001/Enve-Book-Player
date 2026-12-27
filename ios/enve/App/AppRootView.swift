@@ -2277,6 +2277,8 @@ struct AppRootView: View {
                 Chapter(id: "debug-player-chapter-3", start: 18_000, end: 28_800, title: "Home to the Hearth"),
             ],
             source: .local,
+            series: "The Hearth Collection",
+            seriesNumber: 4,
             currentTime: 9_450,
             libraryId: "debug"
         )

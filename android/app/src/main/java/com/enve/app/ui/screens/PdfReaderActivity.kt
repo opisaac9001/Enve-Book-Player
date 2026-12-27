@@ -30,6 +30,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.toAndroidRect
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.enve.app.packs.ReadingPacks
 import com.enve.core.data.local.ReaderPageTurnStyle
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
@@ -1077,24 +1078,26 @@ class PdfReaderActivity : ComponentActivity() {
         val pages = (range.first..range.last).toList()
         updateScan { it.copy(recognizing = true, recognizedCount = 0, recognizeTotal = pages.size, message = null) }
         scanJob = lifecycleScope.launch {
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             try {
-                pages.forEachIndexed { done, index ->
-                    renderJob?.join()
-                    val image = withContext(renderDispatcher) { cleanPage(pdfRenderer, index, range.deskew, trim = false, OCR_RENDER_WIDTH) }
-                    val width = image.width.toFloat()
-                    val height = image.height.toFloat()
-                    val lines = try {
-                        withContext(Dispatchers.Default) {
-                            Tasks.await(recognizer.process(InputImage.fromBitmap(image, 0))).textBlocks.flatMap { it.lines }.mapNotNull { line ->
-                                line.boundingBox?.let { box -> PdfTextLine(line.text, box.left / width, box.top / height, box.right / width, box.bottom / height) }
+                ReadingPacks.recognition(applicationContext)
+                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).use { recognizer ->
+                    pages.forEachIndexed { done, index ->
+                        renderJob?.join()
+                        val image = withContext(renderDispatcher) { cleanPage(pdfRenderer, index, range.deskew, trim = false, OCR_RENDER_WIDTH) }
+                        val width = image.width.toFloat()
+                        val height = image.height.toFloat()
+                        val lines = try {
+                            withContext(Dispatchers.Default) {
+                                Tasks.await(recognizer.process(InputImage.fromBitmap(image, 0))).textBlocks.flatMap { it.lines }.mapNotNull { line ->
+                                    line.boundingBox?.let { box -> PdfTextLine(line.text, box.left / width, box.top / height, box.right / width, box.bottom / height) }
+                                }
                             }
+                        } finally {
+                            image.recycle()
                         }
-                    } finally {
-                        image.recycle()
+                        recognizedPages[index] = PdfReflow.recognized(index, lines)
+                        updateScan { it.copy(recognizedCount = done + 1) }
                     }
-                    recognizedPages[index] = PdfReflow.recognized(index, lines)
-                    updateScan { it.copy(recognizedCount = done + 1) }
                 }
                 storeRecognized()
                 updateScan { it.copy(recognizing = false, message = "Recognized text on ${pages.size} ${if (pages.size == 1) "page" else "pages"}.") }
@@ -1103,8 +1106,6 @@ class PdfReaderActivity : ComponentActivity() {
             } catch (e: Exception) {
                 storeRecognized()
                 updateScan { it.copy(recognizing = false, message = "Text recognition stopped: ${e.message}") }
-            } finally {
-                recognizer.close()
             }
         }
     }

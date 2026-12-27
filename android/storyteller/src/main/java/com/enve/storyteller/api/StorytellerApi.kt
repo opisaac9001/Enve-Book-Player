@@ -20,6 +20,7 @@ import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.HTTP
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -64,6 +65,24 @@ interface StorytellerApi {
     @GET("api/v2/collections")
     suspend fun getCollections(): Response<ResponseBody>
 
+    @GET("api/v2/collections/{uuid}")
+    suspend fun getCollection(@Path("uuid") uuid: String): Response<StorytellerCollectionDto>
+
+    @POST("api/v2/collections")
+    suspend fun createCollection(@Body body: RequestBody): Response<Unit>
+
+    @PUT("api/v2/collections/{uuid}")
+    suspend fun updateCollection(@Path("uuid") uuid: String, @Body body: RequestBody): Response<Unit>
+
+    @DELETE("api/v2/collections/{uuid}")
+    suspend fun deleteCollection(@Path("uuid") uuid: String): Response<Unit>
+
+    @POST("api/v2/collections/books")
+    suspend fun addCollectionBooks(@Body body: RequestBody): Response<Unit>
+
+    @HTTP(method = "DELETE", path = "api/v2/collections/books", hasBody = true)
+    suspend fun removeCollectionBooks(@Body body: RequestBody): Response<Unit>
+
     @GET("api/v2/series")
     suspend fun getSeries(): Response<ResponseBody>
 
@@ -84,6 +103,12 @@ interface StorytellerApi {
 
     @GET("api/v2/books/{bookId}/listen/manifest.json")
     suspend fun getAudioManifest(@Path("bookId") bookId: String): Response<StorytellerAudioManifestDto>
+
+    @GET("api/v3/books/{bookId}/progress")
+    suspend fun getProgress(
+        @Path("bookId") bookId: String,
+        @Query("format") format: String,
+    ): Response<com.enve.storyteller.dto.StorytellerProgressDocument>
 
     @GET("api/v2/books/{bookId}/positions")
     suspend fun getPosition(@Path("bookId") bookId: String): Response<StorytellerPositionResponse>

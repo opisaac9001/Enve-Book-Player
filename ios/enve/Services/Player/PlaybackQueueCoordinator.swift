@@ -12,7 +12,7 @@ enum PlaybackQueuePolicy {
         return unfinished.isEmpty ? playable : unfinished
     }
 
-    static func isFinished(_ book: Book) -> Bool {
+    nonisolated static func isFinished(_ book: Book) -> Bool {
         if book.isCompleted { return true }
         guard let status = book.serverReadStatus?.uppercased() else { return false }
         return status == "READ" || status == "COMPLETED" || status == "FINISHED"
@@ -32,7 +32,7 @@ final class PlaybackQueueCoordinator {
     @ObservationIgnored private var eventSubscription: AnyCancellable?
     @ObservationIgnored private var completedBookID: String?
     @ObservationIgnored private var handledTerminalBookIDs = Set<String>()
-    @ObservationIgnored private var failureAdvanceTask: Task<Void, Never>?
+    @ObservationIgnored private var advanceTask: Task<Void, Never>?
     @ObservationIgnored private var startPlaybackTask: Task<Void, Never>?
     @ObservationIgnored private var startRequestID: UUID?
 
@@ -62,7 +62,7 @@ final class PlaybackQueueCoordinator {
 
     func retire() async {
         eventSubscription = nil
-        let tasks = [failureAdvanceTask, startPlaybackTask]
+        let tasks = [advanceTask, startPlaybackTask]
         startRequestID = nil
         tasks.forEach { $0?.cancel() }
         for task in tasks { await task?.value }
@@ -87,12 +87,13 @@ final class PlaybackQueueCoordinator {
             currentBook?.uniqueId != book.uniqueId
         {
             store.clear()
-            completedBookID = nil
         }
         beginPlayback(book, presentPlayer: presentPlayer, resetIfFinished: false, reconcilingLinkedPosition: reconcilingLinkedPosition, startPosition: startPosition)
     }
 
     func prepareForManualReadAloud(_ book: Book) {
+        advanceTask?.cancel()
+        advanceTask = nil
         startPlaybackTask?.cancel()
         startPlaybackTask = nil
         startRequestID = nil
@@ -190,7 +191,9 @@ final class PlaybackQueueCoordinator {
         guard preferences.continuousPlaybackEnabled else { return }
         if startNextQueued(preservingPlayerPresentation: true) { return }
         guard preferences.autoPlayNextInSeries else { return }
-        Task { @MainActor [weak self] in
+        advanceTask?.cancel()
+        advanceTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             await self?.startNextInSeries(after: book)
         }
     }
@@ -198,7 +201,7 @@ final class PlaybackQueueCoordinator {
     private func startNextInSeries(after book: Book) async {
         guard let seriesName = book.seriesInfo?.name else { return }
         let seriesBooks = await appState.bookStore.books(inSeries: seriesName)
-        guard let next = SeriesAutoAdvancePolicy.nextBook(after: book, in: seriesBooks) else { return }
+        guard !Task.isCancelled, let next = SeriesAutoAdvancePolicy.nextBook(after: book, in: seriesBooks) else { return }
 
         guard currentBook == nil || currentBook?.uniqueId == book.uniqueId else { return }
         AppLogger.player.info("Series auto-advance: playing next in \(seriesName)")
@@ -210,10 +213,10 @@ final class PlaybackQueueCoordinator {
             handledTerminalBookIDs.insert(book.uniqueId).inserted,
             !store.entries.isEmpty
         else { return }
-        failureAdvanceTask?.cancel()
-        failureAdvanceTask = Task { @MainActor [weak self] in
+        advanceTask?.cancel()
+        advanceTask = Task { @MainActor [weak self] in
             await Task.yield()
-            guard let self, self.currentBook?.uniqueId == book.uniqueId else { return }
+            guard !Task.isCancelled, let self, self.currentBook?.uniqueId == book.uniqueId else { return }
             self.startNextQueued(preservingPlayerPresentation: true)
         }
     }
@@ -229,10 +232,6 @@ final class PlaybackQueueCoordinator {
     }
 
     private func start(_ book: Book, presentPlayer: Bool) {
-        failureAdvanceTask?.cancel()
-        failureAdvanceTask = nil
-        completedBookID = nil
-
         beginPlayback(book, presentPlayer: presentPlayer, resetIfFinished: true)
     }
 
@@ -243,6 +242,9 @@ final class PlaybackQueueCoordinator {
         reconcilingLinkedPosition: Bool = true,
         startPosition: TimeInterval? = nil
     ) {
+        advanceTask?.cancel()
+        advanceTask = nil
+        completedBookID = nil
         handledTerminalBookIDs.remove(book.uniqueId)
         startPlaybackTask?.cancel()
         let requestID = UUID()

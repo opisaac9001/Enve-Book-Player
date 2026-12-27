@@ -118,6 +118,7 @@ nonisolated enum StoryVolume {
                 moved[i] = relocated
             }
             guard safe else { protected.append(chapter.title); continue }
+            result.chapters[index].annotations = StoryVisualRange.relocated(chapter.annotations, from: chapter.text, to: text)
             result.chapters[index].text = text
             for (i, mark) in moved { result.marks[i] = mark }
         }
@@ -142,7 +143,8 @@ nonisolated enum StoryVolume {
 
     static func isCovered(_ duplicate: PortableStory, by keeper: PortableStory) -> Bool {
         guard duplicate.id != keeper.id, duplicate.follow == nil, duplicate.cover == nil || duplicate.cover == keeper.cover,
-              contentDigest(duplicate) == contentDigest(keeper) else { return false }
+              contentDigest(duplicate) == contentDigest(keeper),
+              zip(duplicate.chapters, keeper.chapters).allSatisfy({ $0.annotations == nil || $0.annotations == $1.annotations }) else { return false }
         let position = Dictionary(uniqueKeysWithValues: keeper.chapters.enumerated().map { ($1.id, $0) })
         let local = Dictionary(uniqueKeysWithValues: duplicate.chapters.enumerated().map { ($1.id, $0) })
         func key(_ mark: StoryMark, _ chapters: [String: Int]) -> [String] {

@@ -68,6 +68,7 @@ struct ReaderScreen: View {
     @State private var wikipediaRequest: ReaderWikipediaRequest?
     @State private var progressConflict: EbookSyncConflict?
     @State private var linkedAudiobook: Book?
+    @State private var switchToNarration = false
     @State private var storyGuide: LibrarianReadingContext?
     @State private var librarianConversation: LibrarianChatModel?
     @State private var pendingLibrarianPassage: ReaderLibrarianPassage?
@@ -101,6 +102,7 @@ struct ReaderScreen: View {
     @AppStorage(ReaderToolbarOptions.key) private var toolbarOptions = ReaderToolbarOptions()
     @State private var editingToolbar = false
     @State private var showingJourney = false
+    @State private var showingStoryLinks = false
 
     private var tools: ReaderToolbarOptions.Layout { toolbarOptions.layout }
     private var toolSide: Int {
@@ -122,15 +124,24 @@ struct ReaderScreen: View {
     @State private var footnoteFixtureTriggered = false
     @State private var readAloudFixtureTriggered = false
     @State private var ttsPlaybackFixtureTriggered = false
+    @State private var readerFontProbe: String?
     #endif
 
     init(book: Book, providerResolver: any LibraryProviderResolving, profileSession: ProfileSession = .owner) {
         self.profileSession = profileSession
         self.book = book
         _dock = State(initialValue: ReaderDockPolicy(defaults: profileSession.defaults))
+        #if DEBUG
+        let engineOverride = ProcessInfo.processInfo.arguments
+            .first(where: { $0.hasPrefix("--reader-engine=") })
+            .flatMap { ReaderEngineKind(rawValue: String($0.dropFirst("--reader-engine=".count))) }
+        #else
+        let engineOverride: ReaderEngineKind? = nil
+        #endif
         _model = StateObject(
             wrappedValue: ClassicReaderModel(
                 book: book,
+                readerEngineOverride: engineOverride,
                 providerResolver: providerResolver,
                 profileSession: profileSession
             )
@@ -160,6 +171,11 @@ struct ReaderScreen: View {
             }
             .sheet(isPresented: $editingToolbar) {
                 ReaderToolbarEditor(tapEdges: $model.appearance.tapEdgesTurnPages)
+                    .enveEnvironment(session: profileSession)
+            }
+            .sheet(isPresented: $showingStoryLinks) {
+                ReaderStoryLinks(model: model, hideFutureTitles: hideFutureTitles)
+                    .presentationDetents([.medium, .large])
                     .enveEnvironment(session: profileSession)
             }
             .sheet(isPresented: $showingJourney) {
@@ -268,6 +284,16 @@ struct ReaderScreen: View {
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsSpine)
         .accessibilityIdentifier("reader-screen")
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if let readerFontProbe {
+                Text(readerFontProbe)
+                    .font(.caption2)
+                    .opacity(0.01)
+                    .accessibilityIdentifier("reader-font-probe")
+            }
+        }
+        #endif
     }
 
     private var markupDock: some View {
@@ -280,6 +306,12 @@ struct ReaderScreen: View {
 
     private var readerChrome: some View {
         AnyView(readerStage)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Reading page")
+        .accessibilityIdentifier("reader-page-actions")
+        .accessibilityAction(named: Text("Previous page")) { Task { await model.pageBackward() } }
+        .accessibilityAction(named: Text("Next page")) { Task { await model.pageForward() } }
+        .accessibilityAction(named: Text("Show reader controls")) { showReaderControls() }
         .overlay(alignment: .topTrailing) {
             if !chromeVisible, model.annotationController.isPenArmed {
                 markupDock.padding(.trailing, 12)
@@ -492,8 +524,11 @@ struct ReaderScreen: View {
         .sheet(isPresented: $showingListenAlongSettings) {
             NavigationStack {
                 ScrollView {
-                    PassagePreparationCard(passages: profileSession.passageAlignment)
-                        .padding(16)
+                    VStack(alignment: .leading, spacing: 24) {
+                        ReaderNarrationControls(model: model)
+                        PassagePreparationCard(passages: profileSession.passageAlignment)
+                    }
+                    .padding(16)
                 }
                 .navigationTitle("Listen Along")
                 .navigationBarTitleDisplayMode(.inline)
@@ -520,7 +555,7 @@ struct ReaderScreen: View {
                 case .search:
                     ReaderSearchTray(model: model, initialQuery: clubPassageQuery)
                 case .tts:
-                    ReaderTTSSheet(tts: model.ttsService, linked: model.isLinkedReadAlongAvailable,
+                    ReaderTTSSheet(model: model, linked: model.isLinkedReadAlongAvailable,
                                    onListen: { anchor in
                         tray = nil
                         listenFromHereTask?.cancel()
@@ -703,6 +738,10 @@ struct ReaderScreen: View {
         .sheet(item: $bilingualPage) { page in
             bilingualSheet(page)
         }
+        .modifier(StorytellerPositionPrompt(
+            session: profileSession, book: model.state.isReady && !model.isPeeking ? book : nil,
+            keep: keepStorytellerPosition, jump: jumpToStorytellerPosition
+        ))
         .sheet(item: $progressConflict) { conflict in
             ReaderProgressConflictSheet(
                 book: book,
@@ -803,7 +842,7 @@ struct ReaderScreen: View {
         if isListenAlongNarrating { model.stopListenAlong() }
     }
 
-    private var readerLifecycle: some View {
+    private var readerSessionObservers: some View {
         AnyView(readerPlaybackObservers)
         .onAppear(perform: beginSession)
         .onChange(of: model.currentProgress, initial: true, handleReadingProgress)
@@ -861,6 +900,10 @@ struct ReaderScreen: View {
                 showTTSControls(autoHide: true)
             }
         }
+    }
+
+    private var readerControlObservers: some View {
+        readerSessionObservers
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, model.isReadAloudMode {
                 showReadAloudControls(autoHide: model.pendingSelection == nil)
@@ -908,6 +951,9 @@ struct ReaderScreen: View {
                 footnoteFixtureTriggered = true
                 Task { await model.activateFirstFootnoteForTesting() }
             }
+            if readerFontProbe == nil, ProcessInfo.processInfo.arguments.contains("--probe-reader-font") {
+                probeOpenDyslexicFont()
+            }
             if !readAloudFixtureTriggered,
                 ProcessInfo.processInfo.arguments.contains("--exercise-read-aloud")
             {
@@ -923,11 +969,15 @@ struct ReaderScreen: View {
             #endif
             withAnimation(reduceMotion || book.canonicalEbookProgress > 0 ? nil : .smooth) { chromeVisible = !tools.quiet }
         }
+    }
+
+    private var readerLifecycle: some View {
+        readerControlObservers
         .onChange(of: model.linkedReadAlongStatus) {
             guard isListenAlongActive else { return }
             showListenAlongControls(autoHide: model.pendingSelection == nil)
         }
-        .onReceive(profileSession.playback.composition.controller.snapshots) { snapshot in
+        .onReceive(profileSession.playback.composition.controller.snapshots) { (snapshot: PlaybackSnapshot) in
             // The subscription restarts on every render, so only a real change may reach the controls.
             let narrating = snapshot.isPlaying && snapshot.currentBook?.stableId == linkedAudiobook?.stableId
             if narrating != isListenAlongNarrating { isListenAlongNarrating = narrating }
@@ -965,21 +1015,21 @@ struct ReaderScreen: View {
         .task {
             ambient = await AmbientColorStore(imageCache: profileSession.imageCache).resolve(for: book)
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-readerAutoReadTogether") {
-                for _ in 0..<120 {
-                    if case .loading = model.state {
-                        try? await Task.sleep(for: .milliseconds(500))
-                    } else {
-                        break
-                    }
-                }
-                await model.startReadTogether()
-            }
+            await startReadTogetherFixtureIfRequested()
             #endif
         }
     }
 
     #if DEBUG
+    private func startReadTogetherFixtureIfRequested() async {
+        guard ProcessInfo.processInfo.arguments.contains("-readerAutoReadTogether") else { return }
+        for _ in 0..<120 {
+            guard case .loading = model.state else { break }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        await model.startReadTogether()
+    }
+
     private var debugRoute: String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-imagineScreen"),
@@ -998,13 +1048,14 @@ struct ReaderScreen: View {
                 )
             }
 
+            let selection = model.readerEngineSelection
             write([
                 "READ-ALOUD REPRO",
                 "book: \(book.title)",
                 "source: \(book.source.rawValue)",
                 "epub3Features.hasMediaOverlay: \(String(describing: book.epub3Features?.hasMediaOverlay))",
                 "detected media overlay: \(model.hasMediaOverlay)",
-                "engine: \(model.activeReaderEngineKind.rawValue)",
+                "engine preferred/active: \(selection.preferred.rawValue)/\(selection.active.rawValue)",
                 "mode: \(useTTS ? "tts" : "read-aloud")",
                 "server locator: \(book.epubLocator ?? "nil")",
                 "ebookProgress: \(String(describing: book.ebookProgress))",
@@ -1021,6 +1072,7 @@ struct ReaderScreen: View {
                 samples.append("  t+\(tick * 2)s  audio=\(String(format: "%.2f", time))  fragment=\(fragment)")
             }
 
+            let after = model.readerEngineSelection
             write(
                 [
                     "READ-ALOUD REPRO",
@@ -1028,7 +1080,7 @@ struct ReaderScreen: View {
                     "source: \(book.source.rawValue)",
                     "epub3Features.hasMediaOverlay: \(String(describing: book.epub3Features?.hasMediaOverlay))",
                     "detected media overlay: \(model.hasMediaOverlay)",
-                    "engine: \(model.activeReaderEngineKind.rawValue)",
+                    "engine preferred/active: \(after.preferred.rawValue)/\(after.active.rawValue)",
                     "overlayPlayer: \(model.overlayPlayer == nil ? "nil" : "present")",
                     "isReadAloudMode: \(model.isReadAloudMode)",
                     "playing: \(String(describing: model.overlayPlayer?.isPlaying))",
@@ -1082,7 +1134,7 @@ struct ReaderScreen: View {
     @ViewBuilder
     private var readerPages: some View {
         switch model.state {
-        case .loading, .readyEPUB:
+        case .loading, .readyEPUB, .readyFoliate:
             ZStack {
                 if let adapter = model.activeReaderEngineAdapter {
                     ZStack {
@@ -1112,9 +1164,11 @@ struct ReaderScreen: View {
                                 || model.isLinkedReadAlongRequested
                                 || model.ttsService.isPlaying
                                 || model.ttsService.isPaused,
+                            allowsFoliatePageDrag: !model.appearance.scrollEnabled && model.liveCurlConfiguration == nil,
                             isSelectionActive: model.pendingSelection != nil,
                             isPinchResizeEnabled: isPinchResizeEnabled,
-                            onPinchResize: { model.handlePinchResize($0) }
+                            onPinchResize: { model.handlePinchResize($0) },
+                            onPageDrag: { model.setPageDrag($0) }
                         )
                         .id(ObjectIdentifier(adapter.viewController))
                         .allowsHitTesting(model.state.isReady && !model.readerLayoutInProgress)
@@ -1482,7 +1536,7 @@ struct ReaderScreen: View {
                     .padding(.horizontal, 12)
                     .background(hearth.bgElevated.opacity(reduceTransparency ? 1 : tools.opacity), in: Capsule())
                     .overlay(Capsule().stroke(hearth.hairline))
-                    .frame(maxWidth: .infinity, alignment: toolSide == 0 ? .center : toolSide < 0 ? .leading : .trailing)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.horizontal, 12)
             }
         }
@@ -1799,111 +1853,7 @@ struct ReaderScreen: View {
 
     private var moreMenu: some View {
         Menu {
-            if isEPUB, !model.isFixedLayoutBook {
-                Button("Markup settings", systemImage: "paintpalette") { editingMarkup = true }
-                Button(model.annotationController.isPenArmed ? "Put highlighter away" : "Use highlighter", systemImage: "highlighter") {
-                    model.annotationController.isPenArmed.toggle()
-                    if model.annotationController.isPenArmed { chromeVisible = false }
-                }
-            }
-            if isPDF {
-                Button("Reflow PDF", systemImage: "text.alignleft") { showingPDFReflow = true }
-            }
-            if isEPUB, let index = model.currentChapterIndex, !isReaderAtEnd {
-                let estimate = model.minutesLeftInChapter.flatMap { $0 > 0 ? " · \($0) min" : nil } ?? ""
-                Button(chapterGoal == nil ? "Finish this chapter\(estimate)" : "Cancel chapter goal", systemImage: "target") {
-                    chapterGoal = chapterGoal == nil ? index : nil
-                    showBookmarkToast(chapterGoal == nil ? "Chapter goal cleared" : "We’ll check in at the end of this chapter")
-                }
-            }
-            if isReaderAtEnd || profileSession.defaults.object(forKey: "reader.reflection.\(book.stableId)") != nil {
-                Button("Closing thoughts", systemImage: "book.closed") { showingClosingPage = true }
-            }
-            Button("Hold my place", systemImage: "pin") {
-                if let place = model.stripPlace {
-                    heldPlace = place
-                    showBookmarkToast("Place saved in Reading journey")
-                }
-            }
-            .keyboardShortcut("h", modifiers: [.command, .shift])
-            if isEPUB || isPDF || isComicReader {
-                Toggle("Flat reference mode", isOn: $model.appearance.flatReferenceMode)
-            }
-            if isEPUB, !model.isFixedLayoutBook, model.spreadRequested {
-                Toggle("Start chapters on a new spread", isOn: $model.appearance.startChaptersOnSpread)
-            }
-            Button("Practice book", systemImage: "book.pages") { showingPracticeBook = true }
-            Toggle("Hide upcoming chapter titles", isOn: $hideFutureTitles)
-            toolbarMenu
-            Button("Reading journey", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { showingJourney = true }
-            Picker("Reader tools", selection: Binding(
-                get: { toolSide },
-                set: { side in
-                    if tools.hand != .automatic { toolbarOptions.layout.reach(.automatic) }
-                    dock.side = side
-                }
-            )) {
-                Text("Left").tag(-1)
-                Text("Center").tag(0)
-                Text("Right").tag(1)
-            }
             if isEPUB {
-                if ReaderTranslationSupport.current == .bilingual {
-                    Button {
-                        guard !openingBilingual else { return }
-                        openingBilingual = true
-                        Task {
-                            defer { openingBilingual = false }
-                            bilingualSelection = false
-                            bilingualPage = await model.bilingualPage() ?? BilingualPage(text: "")
-                        }
-                    } label: {
-                        Label("Bilingual reading", systemImage: "translate")
-                    }
-                    .disabled(openingBilingual)
-                }
-                Button {
-                    tray = .tts
-                } label: {
-                    Label("Read to me", systemImage: "speaker.wave.2")
-                }
-            }
-            if model.hasMediaOverlay {
-                Button {
-                    model.toggleReadAloud()
-                } label: {
-                    Label(model.isReadAloudMode ? "Stop Read Aloud" : "Read Aloud", systemImage: "waveform")
-                }
-                Button {
-                    tray = .readAloud
-                } label: {
-                    Label("Read Aloud settings", systemImage: "slider.horizontal.3")
-                }
-            }
-            if model.isLinkedReadAlongAvailable {
-                Button {
-                    model.toggleLinkedReadAlong()
-                } label: {
-                    Label(model.isLinkedReadAlongRequested ? "Stop Listen Along" : "Listen Along", systemImage: "headphones")
-                }
-                Button {
-                    listenFromHereTask?.cancel()
-                    listenFromHereTask = Task { await listenFromHere() }
-                } label: {
-                    Label("Listen from here", systemImage: "text.line.first.and.arrowtriangle.forward")
-                }
-                Button("Preview listening time", systemImage: "waveform") {
-                    listenFromHereTask?.cancel()
-                    listenFromHereTask = Task { await listenFromHere(preview: true) }
-                }
-            }
-            if isEPUB {
-                Button {
-                    tray = .export
-                } label: {
-                    Label("Export notes", systemImage: "square.and.arrow.up")
-                }
-                Divider()
                 Button {
                     Task {
                         if model.isReadTogetherActive {
@@ -1918,6 +1868,129 @@ struct ReaderScreen: View {
                         systemImage: model.isReadTogetherActive ? "appletv.fill" : "appletv"
                     )
                 }
+                Divider()
+                Button {
+                    tray = .export
+                } label: {
+                    Label("Export notes", systemImage: "square.and.arrow.up")
+                }
+            }
+            if model.isLinkedReadAlongAvailable {
+                Button("Preview listening time", systemImage: "waveform") {
+                    listenFromHereTask?.cancel()
+                    listenFromHereTask = Task { await listenFromHere(preview: true) }
+                }
+                Button("Listen Along settings", systemImage: "slider.horizontal.3") {
+                    showingListenAlongSettings = true
+                }
+                Button {
+                    listenFromHereTask?.cancel()
+                    listenFromHereTask = Task { await listenFromHere() }
+                } label: {
+                    Label("Listen from here", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+                Button {
+                    model.toggleLinkedReadAlong()
+                } label: {
+                    Label(model.isLinkedReadAlongRequested ? "Stop Listen Along" : "Listen Along", systemImage: "headphones")
+                }
+            }
+            if model.hasMediaOverlay {
+                Button {
+                    tray = .readAloud
+                } label: {
+                    Label("Read Aloud settings", systemImage: "slider.horizontal.3")
+                }
+                Button {
+                    model.toggleReadAloud()
+                } label: {
+                    Label(model.isReadAloudMode ? "Stop Read Aloud" : "Read Aloud", systemImage: "waveform")
+                }
+                if book.isStorytellerReadAloud, !model.isPeeking {
+                    ReaderCloseControl { dismiss in
+                        Button("Switch to listening", systemImage: "headphones") {
+                            Task {
+                                if model.overlayPlayer?.isPlaying == true { model.toggleReadAloudPlayback() }
+                                await model.saveProgressResolvingVisibleOverlay()
+                                guard !profileSession.isRetired, !model.isPeeking else { return }
+                                switchToNarration = true
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+            }
+            if isEPUB {
+                Button {
+                    tray = .tts
+                } label: {
+                    Label("Read to me", systemImage: "speaker.wave.2")
+                }
+                if ReaderTranslationSupport.current == .bilingual {
+                    Button {
+                        guard !openingBilingual else { return }
+                        openingBilingual = true
+                        Task {
+                            defer { openingBilingual = false }
+                            bilingualSelection = false
+                            bilingualPage = await model.bilingualPage() ?? BilingualPage(text: "")
+                        }
+                    } label: {
+                        Label("Bilingual reading", systemImage: "translate")
+                    }
+                    .disabled(openingBilingual)
+                }
+            }
+            Picker("Reader tools", selection: Binding(
+                get: { toolSide },
+                set: { side in
+                    if tools.hand != .automatic { toolbarOptions.layout.reach(.automatic) }
+                    dock.side = side
+                }
+            )) {
+                Text("Right").tag(1)
+                Text("Center").tag(0)
+                Text("Left").tag(-1)
+            }
+            Button("Reading journey", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { showingJourney = true }
+            toolbarMenu
+            Toggle("Hide upcoming chapter titles", isOn: $hideFutureTitles)
+            Button("Practice book", systemImage: "book.pages") { showingPracticeBook = true }
+            if isEPUB, !model.isFixedLayoutBook, model.spreadRequested {
+                Toggle("Start chapters on a new spread", isOn: $model.appearance.startChaptersOnSpread)
+            }
+            if isEPUB || isPDF || isComicReader {
+                Toggle("Flat reference mode", isOn: $model.appearance.flatReferenceMode)
+            }
+            Button("Hold my place", systemImage: "pin") {
+                if let place = model.stripPlace {
+                    heldPlace = place
+                    showBookmarkToast("Place saved in Reading journey")
+                }
+            }
+            .keyboardShortcut("h", modifiers: [.command, .shift])
+            if isReaderAtEnd || profileSession.defaults.object(forKey: "reader.reflection.\(book.stableId)") != nil {
+                Button("Closing thoughts", systemImage: "book.closed") { showingClosingPage = true }
+            }
+            if isEPUB, let index = model.currentChapterIndex, !isReaderAtEnd {
+                let estimate = model.minutesLeftInChapter.flatMap { $0 > 0 ? " · \($0) min" : nil } ?? ""
+                Button(chapterGoal == nil ? "Finish this chapter\(estimate)" : "Cancel chapter goal", systemImage: "target") {
+                    chapterGoal = chapterGoal == nil ? index : nil
+                    showBookmarkToast(chapterGoal == nil ? "Chapter goal cleared" : "We’ll check in at the end of this chapter")
+                }
+            }
+            if isPDF {
+                Button("Reflow PDF", systemImage: "text.alignleft") { showingPDFReflow = true }
+            }
+            if isEPUB, ReaderStoryLinks.index(in: model.readerPublication) != nil {
+                Button("Links and media", systemImage: "link") { showingStoryLinks = true }
+            }
+            if isEPUB, !model.isFixedLayoutBook {
+                Button(model.annotationController.isPenArmed ? "Put highlighter away" : "Use highlighter", systemImage: "highlighter") {
+                    model.annotationController.isPenArmed.toggle()
+                    if model.annotationController.isPenArmed { chromeVisible = false }
+                }
+                Button("Markup settings", systemImage: "paintpalette") { editingMarkup = true }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -1935,12 +2008,13 @@ struct ReaderScreen: View {
                     )
                 }
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("More")
     }
 
     private var isEPUB: Bool {
         switch model.state {
-        case .readyEPUB: true
+        case .readyEPUB, .readyFoliate: true
         default: false
         }
     }
@@ -1956,7 +2030,7 @@ struct ReaderScreen: View {
 
     private var showsAppearance: Bool {
         switch model.state {
-        case .readyEPUB, .readyPDF, .readyComic: return true
+        case .readyEPUB, .readyFoliate, .readyPDF, .readyComic: return true
         default: return false
         }
     }
@@ -2180,6 +2254,50 @@ struct ReaderScreen: View {
         }
     }
 
+    private var storytellerPlace: ClassicReaderModel.HeldPlace? {
+        if model.isReadAloudMode, let timeline = model.narrationTimeline, let player = model.overlayPlayer {
+            let time = player.currentTime
+            if let locator = timeline.textLocatorJSONString(
+                clipIndex: player.currentClipIndex, audioTime: time, isNarration: true
+            ) {
+                return ClassicReaderModel.HeldPlace(locator: locator, progress: timeline.readingProgression(atAudioTime: time))
+            }
+        }
+        return model.stripPlace
+    }
+
+    private func keepStorytellerPosition() {
+        guard !model.isPeeking, let place = storytellerPlace else { return }
+        let now = Date()
+        Task {
+            guard !profileSession.isRetired, profileSession.progress.syncProgressToServer else { return }
+            _ = try? await profileSession.playback.storytellerPositions.submit(
+                book: book, locatorJSON: place.locator, observedAt: now
+            )
+        }
+    }
+
+    private func jumpToStorytellerPosition(_ position: StorytellerSyncedPosition) async -> Bool {
+        guard let place = storytellerPlace, !model.isPeeking else { return false }
+        if model.isReadAloudMode {
+            guard let target = model.narrationTimeline?.resolveEPUB3Locator(locatorJSON: position.locatorJSON)
+            else { return false }
+            heldPlace = place
+            model.seekReadAloud(toTime: target.audioTime)
+            return true
+        }
+        var locator = position.locatorJSON
+        if let timeline = model.narrationTimeline,
+            let target = timeline.resolveEPUB3Locator(locatorJSON: locator),
+            let text = timeline.textLocatorJSONString(clipIndex: target.clipIndex, audioTime: target.audioTime) {
+            locator = text
+        }
+        let target = ClassicReaderModel.HeldPlace(locator: locator, progress: position.progression)
+        guard await model.restoreStripPlace(target) else { return false }
+        heldPlace = place
+        return true
+    }
+
     private var linkReturnPill: some View {
         HStack(spacing: 0) {
             Button {
@@ -2187,6 +2305,11 @@ struct ReaderScreen: View {
                 if let place = heldPlace ?? pdfReturn {
                     Task {
                         if await model.restoreStripPlace(place) {
+                            if book.isStorytellerReadAloud, model.isReadAloudMode,
+                                let target = model.narrationTimeline?.resolveEPUB3Locator(locatorJSON: place.locator)
+                            {
+                                model.seekReadAloud(toTime: target.audioTime)
+                            }
                             heldPlace = nil
                             pdfReturn = nil
                         } else {
@@ -2383,7 +2506,10 @@ struct ReaderScreen: View {
     }
 
     private func withLiveSelection(_ action: @escaping () -> Void) {
-        Task { action() }
+        Task {
+            await model.refreshEngineSelection()
+            action()
+        }
     }
 
     private func annotateLiveSelection(style: ReaderAnnotationStyle, colorHex: String) {
@@ -2541,6 +2667,24 @@ struct ReaderScreen: View {
                 }
             }
     }
+
+    #if DEBUG
+    private func probeOpenDyslexicFont() {
+        readerFontProbe = "pending"
+        let previous = model.appearance.fontFamily
+        model.appearance.fontFamily = .openDyslexic
+        Task { @MainActor in
+            var result: String?
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(250))
+                result = await model.readerFontProbeForTesting()
+                if result?.contains("Enve OpenDyslexic") == true, result?.contains("loaded") == true { break }
+            }
+            readerFontProbe = result ?? "unavailable"
+            model.appearance.fontFamily = previous
+        }
+    }
+    #endif
 
     private func toggleChrome() {
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
@@ -2738,6 +2882,10 @@ struct ReaderScreen: View {
         model.stopAutoSaveTimer()
         model.endServerPageStreamingSession()
         guard !model.isPeeking else { return }
+        if switchToNarration && !profileSession.isRetired {
+            switchToNarration = false
+            engine.playback.playAlignedReadAloud(book)
+        }
         model.saveReadingSpeedRecord()
 
         let progress = model.currentProgress ?? 0
@@ -3078,7 +3226,12 @@ private struct ReaderReadAloudBar: View {
                 Button {
                     model.toggleReadAloudHighlighting()
                 } label: {
-                    ReaderCheckedMenuLabel(title: "Highlight Words", isChecked: model.appearance.readAloudHighlightEnabled)
+                    ReaderCheckedMenuLabel(title: "Highlight Spoken Text", isChecked: model.appearance.readAloudHighlightEnabled)
+                }
+                Button {
+                    model.appearance.readAloudFollowEnabled.toggle()
+                } label: {
+                    ReaderCheckedMenuLabel(title: "Follow Narration", isChecked: model.appearance.readAloudFollowEnabled)
                 }
                 Button {
                     model.toggleReadAloudSkipSkippables()

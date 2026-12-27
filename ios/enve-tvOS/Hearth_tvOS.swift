@@ -84,3 +84,9 @@ extension Color {
         )
     }
 }
+
+struct TVSurfaceButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}

@@ -238,11 +238,13 @@ class AggregatorRepository @Inject constructor(
         )
     }
 
-    suspend fun getLibraries(connectionIds: Set<String>? = null): Result<List<Library>> {
-        val connections = connectionRegistry.connections.first()
-            .filter { it.enabled && (connectionIds == null || it.id in connectionIds) }
+    suspend fun getLibraries(connectionIds: Set<String>? = null, forSelection: Boolean = false): Result<List<Library>> {
+        val registered = connectionRegistry.connections.first()
+        val connections = registered.filter {
+            (it.catalogEnabled || forSelection && it.enabled) && (connectionIds == null || it.id in connectionIds)
+        }
         if (connections.isEmpty()) {
-            return if (connectionIds == null) activeSourceAdapter.getLibraries() else Result.success(emptyList())
+            return if (registered.isEmpty() && connectionIds == null) activeSourceAdapter.getLibraries() else Result.success(emptyList())
         }
 
         val results = coroutineScope {
@@ -262,7 +264,7 @@ class AggregatorRepository @Inject constructor(
         var lastError: Throwable? = null
         for ((connection, result) in results) {
             result.onSuccess { libs ->
-                merged += libs.map {
+                merged += libs.filter { forSelection || connection.includesLibrary(it.id) }.map {
                     it.copy(
                         id = compositeLibraryId(connection.id, it.id),
                         source = connection.source,
@@ -303,8 +305,10 @@ class AggregatorRepository @Inject constructor(
         sort: String = "addedOn",
         dir: String = "desc",
     ): Result<List<Book>> {
-        val connections = connectionRegistry.connections.first().filter { it.enabled }
+        val registered = connectionRegistry.connections.first()
+        val connections = registered.filter { it.catalogEnabled }
         if (connections.isEmpty()) {
+            if (registered.isNotEmpty()) return Result.success(emptyList())
             return activeSourceAdapter.getBooks(
                 libraryId = libraryId,
                 page = page,
@@ -328,6 +332,7 @@ class AggregatorRepository @Inject constructor(
         var lastError: Throwable? = null
 
         for (connection in targetConnections) {
+            if (parsedLibraryId.rawId != null && !connection.includesLibrary(parsedLibraryId.rawId)) continue
             withConnectionContext(connection) {
                 val adapter = getAdapterForSource(connection.source)
                 val adapterLibraryId = when {
@@ -342,12 +347,12 @@ class AggregatorRepository @Inject constructor(
                     sort = sort,
                     dir = dir,
                 ).onSuccess { books ->
-                    allBooks += books.map { book -> book.withConnection(connection) }
+                    allBooks += books.filter { connection.includesLibrary(it.libraryId ?: adapterLibraryId) }.map { it.withConnection(connection) }
                 }.onFailure { err ->
                     if (err is kotlinx.coroutines.CancellationException) throw err
                     lastError = err
                     if (err is CatalogImportException) {
-                        allBooks += err.books.map { book -> book.withConnection(connection) }
+                        allBooks += err.books.filter { connection.includesLibrary(it.libraryId ?: adapterLibraryId) }.map { it.withConnection(connection) }
                         reports += err.reports
                         importIssues += err.reports.map { report -> CatalogImportIssue(
                             catalogImportConnectionKey(connection.id), catalogImportScopeKey(connection.id, adapterLibraryId), report,
@@ -377,7 +382,9 @@ class AggregatorRepository @Inject constructor(
     }
 
     suspend fun getHomeSnapshot(): Result<AggregatedHomeSnapshot> {
-        val connections = connectionRegistry.connections.first().filter { it.enabled }
+        val registered = connectionRegistry.connections.first()
+        val connections = registered.filter { it.catalogEnabled }
+        if (connections.isEmpty() && registered.isNotEmpty()) return Result.success(AggregatedHomeSnapshot())
         val connectionIds = connections.map { it.id }.sorted()
         if (!serverSync.isEnabled) {
             val recent = getBooks(size = 20).getOrElse { return Result.failure(it) }
@@ -404,9 +411,12 @@ class AggregatorRepository @Inject constructor(
         for (conn in connections) {
             withConnectionContext(conn) {
                 val adapter = getAdapterForSource(conn.source)
-                val listeningRaw = adapter.getContinueListening().getOrNull().orEmpty().map { it.withConnection(conn) }
-                val readingRaw = adapter.getContinueReading().getOrNull().orEmpty().map { it.withConnection(conn) }
-                val recentRaw = adapter.getRecentlyAdded().getOrNull().orEmpty().map { it.withConnection(conn) }
+                val listeningRaw = adapter.getContinueListening().getOrNull().orEmpty()
+                    .filter { conn.includesLibrary(it.libraryId) }.map { it.withConnection(conn) }
+                val readingRaw = adapter.getContinueReading().getOrNull().orEmpty()
+                    .filter { conn.includesLibrary(it.libraryId) }.map { it.withConnection(conn) }
+                val recentRaw = adapter.getRecentlyAdded().getOrNull().orEmpty()
+                    .filter { conn.includesLibrary(it.libraryId) }.map { it.withConnection(conn) }
 
                 val listening = if (conn.source == BookSource.GRIMMORY) {
                     legacyRepository.hydrateHomeShelfBooks(listeningRaw)
@@ -814,7 +824,7 @@ class AggregatorRepository @Inject constructor(
 
     suspend fun stageGrimmoryReaderCheckpoint(book: Book, percentage: Float, locator: String?, observedAt: Long) {
         if (!serverSync.accepts(observedAt)) return
-        if (book.source != BookSource.GRIMMORY) {
+        if (book.source != BookSource.GRIMMORY && book.source != BookSource.STORYTELLER) {
             if (enveReadingProgress.supports(book)) {
                 enveReadingProgress.stage(book, percentage, locator, observedAt, queue = true)
             }
@@ -866,7 +876,7 @@ class AggregatorRepository @Inject constructor(
         if (!serverSync.isEnabled) return Result.success(Unit)
         val providerLocator = providerEbookLocator(locator)
         val mirrored = uploadLinks.record(book, percentage, providerLocator, observedAt)
-        val checkpoint = if (persistLocalProgress && source == BookSource.GRIMMORY && connection != null && serverSync.accepts(observedAt)) {
+        val checkpoint = if (persistLocalProgress && (source == BookSource.GRIMMORY || source == BookSource.STORYTELLER) && connection != null && serverSync.accepts(observedAt)) {
             com.enve.core.data.local.PendingProgressPush(bookId = bookId, source = source.name, connectionKey = connection.id,
                 mediaType = AppMediaType.EBOOK.name, percentage = percentage, isFinished = percentage >= 1f, createdAt = observedAt)
         } else null
@@ -889,7 +899,7 @@ class AggregatorRepository @Inject constructor(
                 else -> push()
             }
         }
-        val result = if (source == BookSource.GRIMMORY) {
+        val result = if (source == BookSource.GRIMMORY || source == BookSource.STORYTELLER) {
             val routedBook = book.copy(connectionId = connection?.id ?: connectionId)
             audiobookProgressPush.ordered(routedBook) {
                 val lastReadAt = bookCacheDao.getByCacheKey(routedBook.uniqueKey)?.lastReadTime
@@ -904,7 +914,7 @@ class AggregatorRepository @Inject constructor(
             if (superseded != null) enveReadingProgress.resolve(nativeBook, percentage, locator, observedAt, superseded)
             else if (result.isSuccess) enveReadingProgress.acknowledge(nativeBook, percentage, locator, observedAt)
         }
-        if (result.isSuccess && checkpoint != null) {
+        if (checkpoint != null && (result.isSuccess || (source == BookSource.STORYTELLER && superseded != null))) {
             pendingEbook.deleteIfUnchanged(bookId, source.name, checkpoint.connectionKey, observedAt, percentage, checkpoint.mediaType, checkpoint.isFinished)
         }
         return if (result.isSuccess && mirrored != null) mirrored else result

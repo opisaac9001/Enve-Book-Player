@@ -406,6 +406,9 @@ val ReaderPreferences.paperInk: Int
     get() = studio.ink.colorOn(studio.customTheme?.background ?: backgroundColor, studio.customTheme?.text ?: primaryTextColor, studio.paper)
 
 @Serializable
+enum class NarrationFollow(val label: String) { SENTENCE("Sentence"), PARAGRAPH("Paragraph") }
+
+@Serializable
 data class ReaderStudioSettings(
     val customTheme: ReaderStudioTheme? = null,
     val fontOverrides: ReaderFontOverrides = ReaderFontOverrides(),
@@ -429,9 +432,12 @@ data class ReaderStudioSettings(
     val blendImageBackgrounds: Boolean = false,
     val minimumFontSize: Float = 0f,
     val chrome: ReaderChromeSettings = ReaderChromeSettings(),
+    val narrationFollow: NarrationFollow = NarrationFollow.SENTENCE,
+    val narrationStrength: Int = 40,
 ) {
     fun sanitized(): ReaderStudioSettings = copy(
         chrome = chrome.sanitized(),
+        narrationStrength = narrationStrength.coerceIn(15, 80),
         fontOverrides = fontOverrides.sanitized(),
         highlightOpacity = highlightOpacity.coerceIn(HIGHLIGHT_OPACITY_RANGE),
         maxWidth = maxWidth.coerceIn(MAX_WIDTH_RANGE),
@@ -499,7 +505,11 @@ fun ReaderPreferences.resetAppearance(): ReaderPreferences {
         hyphenate = defaults.hyphenate,
         columns = defaults.columns,
         bionicReading = defaults.bionicReading,
-        studio = ReaderStudioSettings(chrome = studio.chrome),
+        studio = ReaderStudioSettings(
+            chrome = studio.chrome,
+            narrationFollow = studio.narrationFollow,
+            narrationStrength = studio.narrationStrength,
+        ),
     )
 }
 

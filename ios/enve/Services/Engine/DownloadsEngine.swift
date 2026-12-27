@@ -184,11 +184,7 @@ final class DownloadsEngine {
             }
             .store(in: &cancellables)
         // Published values arrive before the property changes, so the check runs once the update has landed.
-        service.$isNetworkAvailable.dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.resumeDeferredSeriesRuns() }
-            .store(in: &cancellables)
-        service.$isOnCellular.dropFirst()
+        networkChanges
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.resumeDeferredSeriesRuns() }
             .store(in: &cancellables)
@@ -248,6 +244,14 @@ final class DownloadsEngine {
     var lastError: String? {
         _ = revision
         return service.lastError
+    }
+
+    var networkChanges: AnyPublisher<Void, Never> {
+        service.$isNetworkAvailable.combineLatest(service.$isOnCellular)
+            .removeDuplicates { $0 == $1 }
+            .dropFirst()
+            .map { _ in () }
+            .eraseToAnyPublisher()
     }
 
     var isCellularWithDownloadsDisabled: Bool {

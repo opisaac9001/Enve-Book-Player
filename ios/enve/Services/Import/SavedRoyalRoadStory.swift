@@ -36,6 +36,30 @@ nonisolated struct SavedRoyalRoadStory: Sendable {
         var expected: Set<String> = ["mimetype", "META-INF/container.xml", "OEBPS/style.css", "OEBPS/content.opf", "OEBPS/nav.xhtml", "OEBPS/toc.ncx"]
         let hasCover = entries.contains { $0.path == "OEBPS/cover.jpg" }
         if hasCover { expected.insert("OEBPS/cover.jpg") }
+        if let index = entries.first(where: { $0.path == "OEBPS/links.xhtml" }) {
+            guard index.uncompressedSize <= WebStoryLinks.maxIndexBytes,
+                  opf.contains(#"id="story-links" href="links.xhtml""#) else {
+                throw WebStoryRevisionError.invalidLocalFile
+            }
+            expected.insert(index.path)
+        }
+        let images = entries.filter { WebStoryEPUBBuilder.isImagePath($0.path) }
+        guard images.count <= WebStoryImage.maxCount,
+              images.reduce(UInt64(0), { $0 + $1.uncompressedSize }) <= WebStoryImage.totalBytes
+        else { throw WebStoryRevisionError.invalidLocalFile }
+        for image in images {
+            try Task.checkCancellation()
+            guard image.uncompressedSize <= WebStoryImage.maxBytes,
+                  opf.contains("href=\"\(image.path.dropFirst(6))\" media-type=\"image/jpeg\"") else {
+                throw WebStoryRevisionError.invalidLocalFile
+            }
+            let data = try await EpubArchive.entryData(image.path, from: zip)
+            guard data.starts(with: [0xff, 0xd8]),
+                  image.path == "OEBPS/media/\(WebStoryRevisionIDMap.sha256(of: data)).jpg" else {
+                throw WebStoryRevisionError.invalidLocalFile
+            }
+            expected.insert(image.path)
+        }
         var chapters: [WebStoryEPUBChapter] = []
         for (index, item) in epub.package.spine.enumerated() {
             try Task.checkCancellation()

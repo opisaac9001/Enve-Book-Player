@@ -14,7 +14,11 @@ internal object TextStoryEditor {
     fun bodyText(bodyXhtml: String): String = blocks(bodyXhtml).joinToString("\n\n") { it.plain() }
 
     fun setBody(draft: TextStoryDraft, index: Int, text: String): TextStoryDraft = replace(draft, index) { section ->
-        if (text == bodyText(section.bodyXhtml)) section else rebuilt(section, paragraphs(text))
+        if (text == bodyText(section.bodyXhtml)) return@replace section
+        val source = StoryBookText.content(section.bodyXhtml)
+        val plain = StoryBookText.normalize(text)
+        val visuals = StoryVisuals.relocated(source.text, plain, source.annotations)
+        rebuilt(section, if (visuals == null) paragraphs(text) else StoryVisuals.xhtml(plain, visuals))
     }
 
     fun split(draft: TextStoryDraft, index: Int, offset: Int): TextStoryDraft {

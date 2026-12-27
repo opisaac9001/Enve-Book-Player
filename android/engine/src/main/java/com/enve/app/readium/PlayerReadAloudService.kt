@@ -120,6 +120,10 @@ class PlayerReadAloudService @Inject constructor(
     private val mutex = Mutex()
     private var embedded: Pair<String, EmbeddedAudio>? = null
 
+    suspend fun storyLines(book: Book): List<ReadAloudLyricLine> = withContext(Dispatchers.IO) {
+        document(book)?.lines(book.audioTracks, book.duration * 1000).orEmpty()
+    }
+
     internal suspend fun document(book: Book): PlayerReadAloudDocument? = withContext(Dispatchers.IO) {
         mutex.withLock {
             embedded?.takeIf { it.first == book.uniqueKey }?.let { return@withLock it.second.document }

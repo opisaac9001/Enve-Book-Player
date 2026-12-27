@@ -3,6 +3,7 @@ package com.enve.storyteller.dto
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -49,6 +50,9 @@ data class StorytellerBookDto(
     val ebook: StorytellerFormatDto? = null,
     val audiobook: StorytellerFormatDto? = null,
     val readaloud: StorytellerReadaloudDto? = null,
+    val releaseDate: String? = null,
+    val pageCount: Int? = null,
+    val creators: List<StorytellerCreatorDto>? = null,
 )
 
 @Serializable
@@ -56,6 +60,7 @@ data class StorytellerCreatorDto(
     val uuid: String = "",
     val name: String = "",
     val fileAs: String? = null,
+    val role: String? = null,
 )
 
 @Serializable
@@ -63,6 +68,7 @@ data class StorytellerSeriesRelationDto(
     val uuid: String = "",
     val name: String = "",
     val position: Double? = null,
+    val featured: JsonElement? = null,
 )
 
 @Serializable
@@ -112,6 +118,13 @@ data class StorytellerReadaloudDto(
 }
 
 @Serializable
+data class StorytellerProgressDocument(
+    val modified: String,
+    val progression: Double,
+    val references: List<String>,
+)
+
+@Serializable
 data class StorytellerPositionResponse(
     val uuid: String? = null,
     val timestamp: Long = 0L,
@@ -130,7 +143,21 @@ data class StorytellerUserDto(
     val name: String? = null,
     val username: String = "",
     val email: String? = null,
+    val permissions: StorytellerPermissions = StorytellerPermissions(),
 )
+
+@Serializable
+data class StorytellerPermissions(
+    val bookList: Boolean = false,
+    val bookRead: Boolean = false,
+    val bookUpdate: Boolean = false,
+    val bookCreate: Boolean = false,
+    val bookDownload: Boolean = false,
+    val collectionCreate: Boolean = false,
+)
+
+@Serializable
+data class StorytellerCollectionUser(val id: String = "")
 
 @Serializable
 data class StorytellerCollectionDto(
@@ -138,7 +165,15 @@ data class StorytellerCollectionDto(
     val name: String = "",
     val description: String? = null,
     val books: List<StorytellerBookRefDto>? = null,
-)
+    @SerialName("public") val visibility: JsonElement? = null,
+    val users: List<StorytellerCollectionUser>? = null,
+) {
+    val isPublic: Boolean? get() = when (visibility) {
+        JsonPrimitive(true), JsonPrimitive(1) -> true
+        JsonPrimitive(false), JsonPrimitive(0) -> false
+        else -> null
+    }
+}
 
 @Serializable
 data class StorytellerBookRefDto(val uuid: String = "")

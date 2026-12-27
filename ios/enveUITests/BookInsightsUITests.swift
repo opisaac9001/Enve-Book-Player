@@ -2,12 +2,13 @@ import XCTest
 
 @MainActor
 final class BookInsightsUITests: XCTestCase {
-    private func launch(_ route: String) throws -> XCUIApplication {
+    private func launch(_ route: String, engine: String = "readium") throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-interaction", withExtension: "epub"))
+        let fixtureName = engine == "foliate" ? "reader-scrolling" : "reader-interaction"
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: fixtureName, withExtension: "epub"))
         app.launchEnvironment["ENVE_READER_FIXTURE_BASE64"] = try Data(contentsOf: fixture).base64EncodedString()
-        app.launchArguments = ["-imagineScreen", route, "-imagineFixture", "insights-test.epub"]
+        app.launchArguments = ["-imagineScreen", route, "-imagineFixture", "insights-test-\(engine).epub", "--reader-engine=\(engine)"]
         app.launch()
         return app
     }
@@ -48,8 +49,11 @@ final class BookInsightsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Words found just once'")).firstMatch.waitForExistence(timeout: 5))
     }
 
-    func testReadingFocus() throws {
-        let app = try launch("footnotefixture")
+    func testReadingFocus() throws { try verifyFocus(engine: "readium") }
+    func testFoliateReadingFocus() throws { try verifyFocus(engine: "foliate") }
+
+    private func verifyFocus(engine: String) throws {
+        let app = try launch("footnotefixture", engine: engine)
         XCTAssertTrue(app.descendants(matching: .any)["reader-screen"].firstMatch.waitForExistence(timeout: 30))
         let appearance = app.buttons["Appearance"].firstMatch
         if !appearance.isHittable {

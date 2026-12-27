@@ -3,7 +3,8 @@ import SwiftUI
 
 struct DetailSeriesRun: View {
     let current: Book
-    let siblings: [Book]
+    let currentEditions: [Book]
+    let groups: [TitleGroup]
     let catalogPhase: RelatedCatalogPhase
     let retryCatalog: () -> Void
 
@@ -30,6 +31,7 @@ struct DetailSeriesRun: View {
         let missing: [Int]
         let next: Book?
         let unavailable: Set<String>
+        let editions: [String: [Book]]
 
         func isAvailable(_ book: Book) -> Bool { !unavailable.contains(book.stableId) }
     }
@@ -51,7 +53,7 @@ struct DetailSeriesRun: View {
                     .transition(.opacity)
             }
             if let next = run.next {
-                nextLink(next)
+                nextLink(next, editions: run.editions[next.uniqueId] ?? [])
                     .padding(.horizontal, 24)
             }
             if catalogPhase != .idle {
@@ -61,9 +63,14 @@ struct DetailSeriesRun: View {
         }
     }
 
-    // The same book can arrive from several sources; keep one copy per stable id, preferring the current book and then reachable copies.
     private func makeRun() -> Run {
-        let ranked = siblings.map { (book: $0, available: engine.isShelfBookAvailable($0)) }
+        var editions = [current.uniqueId: currentEditions]
+        let ranked = groups.map { group in
+            let volume = SeriesShelfSection.volumeBook(of: group)
+            let available = group.members.contains { engine.isShelfBookAvailable($0) }
+            editions[volume.uniqueId] = group.members
+            return (book: volume, available: available)
+        }
         var seen: Set<String> = [current.stableId]
         let kept = (ranked.filter { $0.available } + ranked.filter { !$0.available })
             .filter { seen.insert($0.book.stableId).inserted }
@@ -75,7 +82,8 @@ struct DetailSeriesRun: View {
             slots: Self.slots(for: books, missing: missing),
             missing: missing,
             next: nextUnread(in: books, unavailable: unavailable),
-            unavailable: unavailable
+            unavailable: unavailable,
+            editions: editions
         )
     }
 
@@ -88,7 +96,7 @@ struct DetailSeriesRun: View {
             return volume != currentVolume && !finishedVolumes.contains(volume)
         }
         let start = books.firstIndex { $0.stableId == current.stableId } ?? 0
-        return books[start...].first(where: isCandidate) ?? books.first(where: isCandidate)
+        return books[start...].first(where: isCandidate)
     }
 
     private static func slots(for books: [Book], missing: [Int]) -> [Slot] {
@@ -202,11 +210,12 @@ struct DetailSeriesRun: View {
     }
 
     private func covers(_ run: Run) -> some View {
-        ScrollViewReader { proxy in
+        let ratio = run.books.map(\.hearthCoverRatio).max()
+        return ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .bottom, spacing: 16) {
                     ForEach(run.books, id: \.stableId) { book in
-                        cover(book, in: run)
+                        cover(book, in: run, ratio: ratio)
                             .id(book.stableId)
                     }
                 }
@@ -222,34 +231,42 @@ struct DetailSeriesRun: View {
     }
 
     @ViewBuilder
-    private func cover(_ book: Book, in run: Run) -> some View {
+    private func cover(_ book: Book, in run: Run, ratio: CGFloat?) -> some View {
+        let members = run.editions[book.uniqueId] ?? [book]
+        let formats = Set(members.map(TitleFormat.init)).sorted()
+        let tile = VStack(spacing: 7) {
+            ShelfCoverCell(book: book, width: 104, cellRatio: ratio)
+                .overlay(alignment: .bottom) {
+                    if book.stableId == current.stableId {
+                        marker("This book")
+                    } else if book.stableId == run.next?.stableId {
+                        marker("Next")
+                    } else if !run.isAvailable(book) {
+                        marker("Unavailable", muted: true)
+                    }
+                }
+            TitleFormatBadges(formats: formats)
+        }
         if book.stableId == current.stableId {
-            ShelfCoverCell(book: book, width: 104)
-                .overlay(alignment: .bottom) { marker("This book") }
+            tile
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(book.title), this book")
+                .accessibilityValue(formats.map(\.label).joined(separator: ", "))
         } else {
             NavigationLink {
-                BookDetailScreen(book: book)
+                BookDetailScreen(book: book, titleEditions: members)
             } label: {
-                ShelfCoverCell(book: book, width: 104)
-                    .overlay(alignment: .bottom) {
-                        if book.stableId == run.next?.stableId {
-                            marker("Next")
-                        } else if !run.isAvailable(book) {
-                            marker("Unavailable", muted: true)
-                        }
-                    }
+                tile
             }
             .buttonStyle(CoverLiftStyle())
             .accessibilityLabel(coverLabel(book, in: run))
+            .accessibilityValue(formats.map(\.label).joined(separator: ", "))
         }
     }
 
-    /// Opens details only; the suggestion never starts playback or reading on its own.
-    private func nextLink(_ book: Book) -> some View {
+    private func nextLink(_ book: Book, editions: [Book]) -> some View {
         NavigationLink {
-            BookDetailScreen(book: book)
+            BookDetailScreen(book: book, titleEditions: editions)
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {

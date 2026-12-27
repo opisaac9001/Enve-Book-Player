@@ -29,7 +29,7 @@ The `hearth-ui` to `engine-api` boundary is deliberate. UI code must not import 
 
 ## Initial setup
 
-Open the directory containing `settings.gradle.kts` in Android Studio and let Gradle sync. In the standalone Android repository this is the checkout root; in the combined public repository it is `android/`. Run the setup command from that directory:
+Open the directory containing `settings.gradle.kts` in Android Studio and let Gradle sync. In this repository, open `android/`. Run the setup command from that directory:
 
 ```sh
 git submodule update --init --recursive
@@ -52,6 +52,33 @@ The password is chosen by the user. Only its salted hash is stored in the ignore
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleRelease
 ```
+
+Build the standalone GitHub APK and Google Play bundle in separate Gradle invocations.
+
+```sh
+./gradlew :app:assembleRelease
+./gradlew :app:bundleRelease
+```
+
+The standalone APK includes all six word-frequency tables, language identification, translation and OCR. The Play bundle delivers the tables per language and the two native reading tools on first use. Translation language models still download from ML Kit. For a Play device test, run `:app:bundleDebug` and use bundletool with `--local-testing`, then install with `install-apks`. Use `-Penve.playDelivery=true` when invoking the split configuration through a custom task.
+
+To check offline delivery on a test phone with Google Play and Wi-Fi, use the same debug key for the bundle and test APK. Replace the shell variables with the device serial and the path to the bundletool JAR.
+
+```sh
+./gradlew :app:bundleDebug :app:assembleDebugAndroidTest
+java -jar "$BUNDLETOOL" build-apks --local-testing --connected-device --device-id="$SERIAL" \
+    --bundle=app/build/outputs/bundle/debug/app-debug.aab --output=reading-test.apks
+java -jar "$BUNDLETOOL" install-apks --device-id="$SERIAL" --apks=reading-test.apks
+adb -s "$SERIAL" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+cases=com.enve.app.ui.screens.BilingualSessionTest
+cases="$cases,com.enve.app.imports.WebStoryLibraryImportTest#pdfTextReflowsOnDevice"
+cases="$cases,com.enve.app.imports.WebStoryLibraryImportTest#recognizesRasterOnlyPdf"
+cases="$cases,com.enve.app.ui.screens.PdfPageAdjustVerificationTest#scanCleanupRecognizesTextThroughReaderTools"
+adb -s "$SERIAL" shell am instrument -w -e spanishPack prepare -e class "$cases" \
+    com.enve.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The first pass installs the six word lists, OCR and bilingual tools, and downloads the Spanish translation model. Force-stop the debug app, take it offline and temporarily move the staged APKs out of its `files/local_testing` folder on external storage. Leave the installed packs in place. Repeat the instrumentation command with `-e spanishPack offline`, then restore the network and staging folder. The separate model removal test is opt-in and should stay disabled during this check.
 
 The release task exercises R8, resource shrinking, and release lint. Run connected tests on an authorized device when changing Room migrations, Hilt wiring, or Android integration behavior:
 

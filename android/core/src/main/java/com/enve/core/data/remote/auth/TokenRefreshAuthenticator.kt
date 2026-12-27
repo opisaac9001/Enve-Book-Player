@@ -35,6 +35,9 @@ class TokenRefreshAuthenticator @Inject constructor(
             .find { it.id == activeConnectionId && it.enabled } ?: return null
         if (connection.serverUrl != auth.serverUrl) return null
         val source = connection.source
+        if (source == BookSource.AUDIOBOOKSHELF &&
+            (path.endsWith("/login") || response.request.header("Authorization") == null)
+        ) return null
         val serverUrl = connection.serverUrl
         val strategy = tokenRefreshStrategies[source] ?: return null
 
@@ -60,6 +63,7 @@ class TokenRefreshAuthenticator @Inject constructor(
                         refreshToken = vault.get(CredentialVault.refreshTokenKey(activeConnectionId)),
                         username = vault.get(CredentialVault.usernameKey(activeConnectionId)),
                         password = vault.get(CredentialVault.passwordKey(activeConnectionId)),
+                        rejectedAccessToken = requestToken,
                     ),
                 )
                 if (newToken != null) {

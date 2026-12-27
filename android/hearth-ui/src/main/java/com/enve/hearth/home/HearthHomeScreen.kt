@@ -96,6 +96,9 @@ import com.enve.hearth.design.coverAspectRatio
 import com.enve.hearth.design.EmberButton
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthFormat
+import com.enve.hearth.shell.LocalStoryCompanion
+import com.enve.hearth.shell.StoryRequest
+import com.enve.hearth.shell.needsStoryReminder
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.LocalMantelInset
 import com.enve.hearth.design.Overline
@@ -267,6 +270,9 @@ fun HearthHomeScreen(
     ) {
         val hero = lastOpenedBook?.takeUnless { it.uniqueKey in dismissedKeys }
             ?: visibleContinue.firstOrNull() ?: recent.firstOrNull { it.uniqueKey !in dismissedKeys }
+        val companion = LocalStoryCompanion.current
+        var reminder by remember(hero?.uniqueKey) { mutableStateOf<StoryRequest?>(null) }
+        reminder?.let { companion?.invoke(it) { reminder = null } }
         val heroLinks by produceState<Pair<Book?, Book?>>(null to null, hero?.uniqueKey) {
             value = hero?.let { vm.linkedAudiobook(it) to vm.linkedEbook(it) } ?: (null to null)
         }
@@ -342,6 +348,14 @@ fun HearthHomeScreen(
                             companion = companions[book.uniqueKey],
                             onLongClick = { contextBook = book; contextDismissable = true },
                         )
+                    }
+                    if (!isPlaying && companion != null && book.mediaType != AppMediaType.PODCAST &&
+                        book.needsStoryReminder(System.currentTimeMillis())
+                    ) item {
+                        androidx.compose.material3.TextButton(
+                            onClick = { reminder = StoryRequest(book, book.currentTime.takeIf { book.mediaType == AppMediaType.AUDIOBOOK }?.times(1000)) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Where was I? · Review before continuing", color = Hearth.palette.ember) }
                     }
                     if (showTodayStack) item {
                         LibraryOverview(

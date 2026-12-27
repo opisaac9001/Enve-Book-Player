@@ -44,14 +44,15 @@ internal fun ProgressConflictDialog(
     val remotePct = (prompt.remotePercentage * 100).toInt().coerceIn(0, 100)
     AlertDialog(
         onDismissRequest = onDecideLater,
-        title = { Text("Where do you want to continue?") },
+        title = { Text(if (prompt.live) "New position on Storyteller" else "Where do you want to continue?") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "This device and ${prompt.remoteSource} disagree. Pick which one to use, or dismiss to decide later.",
+                    text = if (prompt.live) "Another device saved a newer position. Jump to it or save your place here."
+                        else "This device and ${prompt.remoteSource} disagree. Pick which one to use, or dismiss to decide later.",
                     fontSize = 14.sp,
                 )
                 ProgressConflictOption(
@@ -70,12 +71,12 @@ internal fun ProgressConflictDialog(
         },
         confirmButton = {
             TextButton(onClick = onChooseRemote) {
-                Text("Use ${prompt.remoteSource} ($remotePct%)")
+                Text(if (prompt.live) "Jump" else "Use ${prompt.remoteSource} ($remotePct%)")
             }
         },
         dismissButton = {
             TextButton(onClick = onChooseLocal) {
-                Text("Use this device ($localPct%)")
+                Text(if (prompt.live) "Continue here" else "Use this device ($localPct%)")
             }
         },
     )

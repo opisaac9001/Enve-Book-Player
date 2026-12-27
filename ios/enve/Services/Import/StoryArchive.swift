@@ -71,6 +71,7 @@ nonisolated struct StorySection: Codable, Equatable, Sendable {
     var text: String
     var url: String?
     var local: Bool
+    var annotations: [StoryVisualRange]? = nil
 }
 
 nonisolated struct StorySubscription: Codable, Equatable, Sendable {

@@ -296,6 +296,16 @@ final class PhononTTSEngine: @preconcurrency TTSEngine, @unchecked Sendable {
         }
         guard let slice = startAnchor.slice(for: utterance.text) else { return .success(()) }
 
+        return await startAnchor.cueReader.play(utterance.text, slice: slice, onSpeakRange: onSpeakRange) { part, report in
+            await self.speak(utterance, slice: part, onSpeakRange: report)
+        }
+    }
+
+    private func speak(
+        _ utterance: TTSUtterance,
+        slice: SpokenTextSlice,
+        onSpeakRange: @escaping (Range<String.Index>) -> Void
+    ) async -> Result<Void, ReadiumNavigator.TTSError> {
         return await withTaskCancellationHandler {
             do {
                 if utterance.delay > 0 {

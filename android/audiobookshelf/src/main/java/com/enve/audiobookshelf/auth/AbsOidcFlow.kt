@@ -3,10 +3,7 @@ package com.enve.audiobookshelf.auth
 
 import android.net.Uri
 import com.enve.core.auth.AbsOidcPkce
-import com.enve.core.auth.CredentialVault
-import com.enve.core.data.local.PreferencesManager
 import com.enve.audiobookshelf.AudiobookshelfRepository
-import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,8 +21,6 @@ sealed class AbsOidcCallback {
 @Singleton
 class AbsOidcFlow @Inject constructor(
     private val absRepository: AudiobookshelfRepository,
-    private val prefs: PreferencesManager,
-    private val vault: CredentialVault,
 ) {
     private data class Pending(
         val serverUrl: String,
@@ -92,20 +87,6 @@ class AbsOidcFlow @Inject constructor(
                 AbsOidcCallback.Failed(e.message ?: "Audiobookshelf SSO token exchange failed")
             },
         )
-    }
-
-    suspend fun persistTokensForConnection(connectionId: String, username: String) {
-        val accessToken = prefs.accessToken.first()
-        val refreshToken = prefs.refreshToken.first()
-        if (!accessToken.isNullOrBlank()) {
-            vault.put(CredentialVault.accessTokenKey(connectionId), accessToken)
-        }
-        if (!refreshToken.isNullOrBlank()) {
-            vault.put(CredentialVault.refreshTokenKey(connectionId), refreshToken)
-        }
-        if (username.isNotBlank()) {
-            vault.put(CredentialVault.usernameKey(connectionId), username)
-        }
     }
 
     fun cancel() {

@@ -75,21 +75,33 @@ enum KOReaderXPointerConverter {
             throw ConversionError.invalidXPointer(locatorJSON)
         }
 
-        guard let href = json["href"] as? String else {
+        guard let rawHref = json["href"] as? String else {
             throw ConversionError.invalidXPointer("missing href")
         }
 
+        let href = String(rawHref.prefix { $0 != "#" })
+        guard !href.isEmpty else { throw ConversionError.invalidXPointer("empty href") }
+
         let locations = json["locations"] as? [String: Any]
         let otherLocations = locations?["otherLocations"] as? [String: Any]
-        guard let partialCfi = otherLocations?["partialCfi"] as? String, !partialCfi.isEmpty else {
+        guard let partialCfi = locations?["partialCfi"] as? String ?? otherLocations?["partialCfi"] as? String,
+            !partialCfi.isEmpty
+        else {
             throw ConversionError.invalidXPointer("no partialCfi")
         }
 
         let archive = try await EpubArchive(url: epubFileURL)
         let spineHrefs = linearSpineHrefs(in: archive.package)
 
-        guard let spineIndex = spineHrefs.firstIndex(where: { $0.hasSuffix(href) || $0 == href }) else {
-            throw ConversionError.spineIndexOutOfBounds(-1, spineHrefs.count)
+        let spineIndex: Int
+        if let exact = spineHrefs.firstIndex(of: href) {
+            spineIndex = exact
+        } else {
+            let matches = spineHrefs.indices.filter { spineHrefs[$0].hasSuffix("/" + href) }
+            guard matches.count == 1, let index = matches.first else {
+                throw ConversionError.invalidXPointer("no unique spine item for href")
+            }
+            spineIndex = index
         }
 
         let html = try await archive.html(at: spineHrefs[spineIndex])

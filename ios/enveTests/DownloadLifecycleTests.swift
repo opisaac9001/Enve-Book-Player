@@ -32,6 +32,54 @@ final class DownloadLifecycleProvider: PlexProvider, @unchecked Sendable {
 @MainActor
 @Suite(.serialized)
 struct DownloadLifecycleTests {
+    @Test func nextBookDownloadKeepsPlaybackAndQueueAndOnlySavesTheAudio() async throws {
+        let fixture = try DownloadLifecycleFixture()
+        let session = fixture.session
+        let server = try DownloadFixtureServer(audio: PlaybackTestAudioFixture.wave(seconds: 8))
+        let port = try await server.start()
+        defer { server.stop() }
+        do {
+            let url = fixture.root.appendingPathComponent("current.wav")
+            try PlaybackTestAudioFixture.wave(seconds: 60).write(to: url)
+            var current = Book(id: "current", title: "Current", duration: 60, source: .local, filePath: url.path)
+            current.series = "Test series"
+            current.seriesNumber = 1
+            let audio = fixture.configure(urls: ["http://127.0.0.1:\(port)/hold-next.mp3"])
+            var text = Book(id: "text", title: "Next", source: .booklore, mediaType: .ebook, ebookProgress: 0.32)
+            text.series = current.series
+            text.seriesNumber = 2
+            text.linkedAudiobookStableId = audio.stableId
+            await session.bookStore.upsertBooks([current, audio, text])
+            try await fixture.startNetwork()
+            let engine = session.engine
+            let manager = session.playback.manager
+            manager.playLocalBook(current, startPosition: 5)
+            try await waitUntil { manager.isPlaying && (manager.livePosition ?? 0) > 5 }
+            let queued = Book(id: "queued", title: "Queued", duration: 60, source: .local, filePath: url.path)
+            engine.playback.queue.addLast(queued)
+            let groups = await engine.library.titleGroups([current, text])
+            let next = try #require(SeriesNextDownloadPolicy.nextBook(after: current, in: groups, canDownload: engine.downloads.canDownload))
+            #expect(next.book.uniqueId == audio.uniqueId)
+            let transfer = Task { await engine.downloads.download(next.book) }
+            try await waitUntil { server.heldCount > 0 }
+            let position = try #require(manager.livePosition)
+            try await waitUntil { (manager.livePosition ?? 0) > position + 0.1 }
+            server.release()
+            await transfer.value
+            #expect(manager.isPlaying)
+            #expect(session.playback.controller.snapshot.currentBook?.uniqueId == current.uniqueId)
+            #expect(engine.playback.queue.entries.map(\.book.uniqueId) == [queued.uniqueId])
+            #expect(session.localStorage.localAudiobookFilesIfExists(for: audio)?.count == 1)
+            #expect(!engine.downloads.isDownloaded(text))
+            #expect(await session.bookStore.book(uniqueId: text.uniqueId)?.ebookProgress == 0.32)
+        } catch {
+            server.release()
+            await fixture.close()
+            throw error
+        }
+        await fixture.close()
+    }
+
     @Test(arguments: [false, true])
     func backgroundCompletionSurvivesProfileRetirement(retireBeforeCallback: Bool) async throws {
         let fixture = try DownloadLifecycleFixture()

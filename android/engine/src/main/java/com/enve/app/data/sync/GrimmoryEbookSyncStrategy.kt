@@ -9,6 +9,9 @@ import com.enve.core.data.model.BookSource
 import com.enve.app.data.repository.AggregatorRepository
 import com.enve.core.data.sync.ProviderSyncStrategy
 import com.enve.core.data.sync.ProviderSyncResult
+import com.enve.core.reader.EpubBridgeCheckpointCodec
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -52,27 +55,45 @@ class GrimmoryEbookSyncStrategy @Inject constructor(
             val localWrite = pending.get(book.id, book.source.name, book.connectionId.orEmpty(), "EBOOK")
             if (localWrite != null && (snapshot.updatedAt ?: 0L) <= localWrite.createdAt) continue
             if (snapshot.updatedAt?.let { it < cachedBook.lastReadTime } == true) continue
-            val localPercentage = cachedBook.readProgress
+            val localPercentage = cachedBook.epubProgress ?: cachedBook.readProgress
             val progressAdvanced = snapshot.percentage > localPercentage + 0.005f
-            if (!snapshot.finished && !progressAdvanced) continue
+            val exactPositionChanged = (snapshot.updatedAt ?: 0L) > cachedBook.lastReadTime &&
+                kotlin.math.abs(snapshot.percentage - localPercentage) <= 0.005f &&
+                snapshot.epubCfi != null && snapshot.epubCfi != EpubBridgeCheckpointCodec.cfi(cachedBook.epubLocator)
+            if (!snapshot.finished && !progressAdvanced && !exactPositionChanged) continue
 
             runSuspendCatching {
-                val readAt = snapshot.updatedAt ?: System.currentTimeMillis()
                 if (snapshot.finished) {
                     bookCacheDao.updateFinishedStatus(
                         bookId = book.id,
                         connectionId = book.connectionId,
                         finished = true,
-                        nowMs = readAt,
+                        nowMs = snapshot.updatedAt ?: System.currentTimeMillis(),
                     )
                 } else {
+                    val locator = snapshot.locatorJson ?: if (
+                        snapshot.epubCfi != null || book.primaryFileType.equals("EPUB", ignoreCase = true) ||
+                        book.primaryFileType.equals("KEPUB", ignoreCase = true)
+                    ) {
+                        buildJsonObject {
+                            put("href", snapshot.href.orEmpty())
+                            put("type", "application/xhtml+xml")
+                            put("locations", buildJsonObject {
+                                put("totalProgression", snapshot.percentage)
+                                snapshot.epubCfi?.let {
+                                    put("cfi", it)
+                                    put("enveSourceEngine", "foliate")
+                                }
+                            })
+                        }.toString()
+                    } else null
                     bookCacheDao.updateUnifiedProgress(
                         bookId = book.id,
                         connectionId = book.connectionId,
                         progress = snapshot.percentage,
                         currentTimeSec = -1L,
-                        locatorJson = snapshot.locatorJson ?: snapshot.epubCfi,
-                        nowMs = readAt,
+                        locatorJson = locator,
+                        nowMs = snapshot.updatedAt ?: cachedBook.lastReadTime,
                     )
                 }
                 pulled += 1

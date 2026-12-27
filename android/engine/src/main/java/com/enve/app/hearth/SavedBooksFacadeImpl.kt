@@ -114,24 +114,40 @@ class SavedBooksFacadeImpl @Inject constructor(
                         persist()
                     }
                     val attempted = pending.filter { it.bookKey.startsWith("$connectionId:") }
+                    val submitted = mutableSetOf<SavedMutation>()
+                    val failed = mutableSetOf<String>()
                     for (mutation in attempted) {
-                        val book = books.firstOrNull { it.uniqueKey == mutation.bookKey } ?: continue
+                        val book = books.firstOrNull { it.uniqueKey == mutation.bookKey }
+                            ?: books.firstOrNull { mutation.bookKey in it.savedKeys() }
+                            ?: continue
                         try {
                             setRemote(book, mutation.list, mutation.saved)
-                            mutableErrors.value = mutableErrors.value - mutation.bookKey
+                            submitted += mutation
+                            if (mutation.bookKey !in failed) mutableErrors.value -= book.savedKeys()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            mutableErrors.value = mutableErrors.value + (mutation.bookKey to (e.message ?: "Couldn't update saved books"))
+                            failed += mutation.bookKey
+                            mutableErrors.value += (mutation.bookKey to "Saved locally. Couldn’t update the server. Enve will retry.")
                         }
                     }
                     val snapshot = remoteSnapshot(connectionId, source, books, libraryIds)
-                    for (list in SavedBookList.entries) {
-                        val remote = snapshot[list].orEmpty()
+                    if (source == BookSource.GRIMMORY) {
+                        for (mutation in submitted) {
+                            val remote = snapshot[mutation.list].orEmpty()
+                            if ((mutation.bookKey in remote) != mutation.saved) {
+                                mutableErrors.value += (mutation.bookKey to "Grimmory didn’t update this shelf. Check your access and try again.")
+                            }
+                        }
+                        pending = pending - submitted
+                    } else {
                         val acknowledged = attempted.filter {
-                            it.list == list && (it.bookKey in remote) == it.saved && it.bookKey !in mutableErrors.value
+                            (it.bookKey in snapshot[it.list].orEmpty()) == it.saved && it.bookKey !in mutableErrors.value
                         }
                         pending = pending - acknowledged.toSet()
+                    }
+                    for (list in SavedBookList.entries) {
+                        val remote = snapshot[list].orEmpty()
                         val visible = remote.toMutableSet()
                         pending.filter { it.list == list && it.bookKey.startsWith("$connectionId:") }.forEach {
                             if (it.saved) visible += it.bookKey else visible -= it.bookKey
@@ -146,7 +162,7 @@ class SavedBooksFacadeImpl @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mutableErrors.value = mutableErrors.value + (connectionId to (e.message ?: "Couldn't sync saved books"))
+                mutableErrors.value += (connectionId to "Couldn’t refresh saved books from the server.")
             }
         }
     }
@@ -210,10 +226,16 @@ class SavedBooksFacadeImpl @Inject constructor(
                 for (list in SavedBookList.entries) {
                     val rawIds = grimmory.savedShelfBookIds(list.remoteName(source)).getOrThrow()
                     val existing = mutableSaved.value[list].orEmpty().toSet()
+                    val pendingKeys = pending.filter { it.list == list }.mapTo(mutableSetOf()) { it.bookKey }
                     for (id in rawIds) {
                         val base = "$connectionId:$id"
                         val companion = "$connectionId:grimmory-ab-$id"
-                        result.getValue(list) += if (companion in existing || base !in available && companion in available) companion else base
+                        result.getValue(list) += when {
+                            companion in pendingKeys -> companion
+                            base in pendingKeys -> base
+                            companion in existing || base !in available && companion in available -> companion
+                            else -> base
+                        }
                     }
                 }
             }

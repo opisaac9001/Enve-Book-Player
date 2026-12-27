@@ -54,6 +54,20 @@ class PdfPageAdjustVerificationTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
+    fun scanCleanupRecognizesTextThroughReaderTools() = withPdf { _, _, _ ->
+        awaitPage(1)
+        compose.onNodeWithContentDescription("Reader tools").performClick()
+        awaitText("Scan cleanup")
+        compose.onNodeWithText("Scan cleanup").performClick()
+        awaitText("Recognize text")
+        compose.onNodeWithText("Recognize text").performScrollTo().performClick()
+        compose.onNodeWithText("Apply to pages 1–1").performScrollTo().performClick()
+        compose.waitUntil(45_000) {
+            compose.onAllNodes(hasText("Recognized text on 1 page.")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
     fun croppedPageEdgesAreReachableAndZoomResetsWithoutTurningPages() = withPdf { book, scenario, store ->
         awaitPage(1)
         assertTrue(capture("pdf-adjust-fit").all { it > 100 })

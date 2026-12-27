@@ -141,7 +141,7 @@ class WebStoryLibraryImportTest {
             } finally {
                 document.close()
             }
-            val result = PdfStoryReader.read(file)
+            val result = runBlocking { PdfStoryReader.read(context, file) }
             assertEquals(1, result.pages)
             assertEquals("The river winds through the orchard.", result.text.trim())
         } finally {
@@ -168,7 +168,7 @@ class WebStoryLibraryImportTest {
             } finally {
                 document.close()
             }
-            val result = PdfStoryReader.read(file)
+            val result = runBlocking { PdfStoryReader.read(context, file) }
             assertEquals(1, result.scannedPages)
             assertTrue(result.text.contains("lantern", ignoreCase = true))
         } finally {

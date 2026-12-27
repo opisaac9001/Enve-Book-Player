@@ -86,6 +86,8 @@ class EbookContextStore @Inject constructor(
         File(directory, "chunks.json").writeText(json.encodeToString(ListSerializer(EbookContextChunk.serializer()), chunks))
     }
 
+    internal fun memoryFile(bookStableId: String) = File(directory(bookStableId), "story-memory-v1.json")
+
     private fun directory(bookStableId: String): File = File(root, safeName(bookStableId))
 }
 

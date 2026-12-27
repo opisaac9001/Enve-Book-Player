@@ -46,10 +46,10 @@ final class EbookContextService {
         statusTextByBook[bookStableId]
     }
 
-    func prepareContext(for book: Book) async throws {
+    func prepareContext(for book: Book, refreshParagraphs: Bool = false) async throws {
         guard book.mediaType == .ebook else { return }
         let stableId = book.stableId
-        if let context = store.loadContext(bookStableId: stableId), !context.chunks.isEmpty {
+        if !refreshParagraphs, let context = store.loadContext(bookStableId: stableId), !context.chunks.isEmpty {
             return
         }
         guard !buildingBookIds.contains(stableId) else { return }
@@ -57,7 +57,7 @@ final class EbookContextService {
         buildingBookIds.insert(stableId)
         progressByBook[stableId] = 0
         statusTextByBook[stableId] = "Preparing ebook text"
-        store.markGenerating(bookStableId: stableId)
+        if !refreshParagraphs { store.markGenerating(bookStableId: stableId) }
 
         do {
             let chunks = try await buildContext(for: book)
@@ -67,7 +67,7 @@ final class EbookContextService {
             statusTextByBook[stableId] = nil
             buildingBookIds.remove(stableId)
         } catch {
-            store.markFailed(bookStableId: stableId, message: error.localizedDescription)
+            if !refreshParagraphs { store.markFailed(bookStableId: stableId, message: error.localizedDescription) }
             statusTextByBook[stableId] = error.localizedDescription
             buildingBookIds.remove(stableId)
             throw error
@@ -289,14 +289,15 @@ final class EbookContextService {
     }
 
     private func plainText(fromHTML html: String) -> String {
-        var text = html
+        var text = html.replacingOccurrences(of: #"[\r\n]+"#, with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?is)<head\b[^>]*>.*?</head>"#, with: "", options: .regularExpression)
         text = text.replacingOccurrences(of: "(?is)<script[^>]*>.*?</script>", with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: "(?is)<style[^>]*>.*?</style>", with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
-        text = text.replacingOccurrences(of: "(?i)</(p|div|section|article|h[1-6]|li|blockquote)>", with: "\n", options: .regularExpression)
-        text = text.replacingOccurrences(of: "(?s)<[^>]+>", with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: "(?i)</(p|div|section|article|h[1-6]|li|blockquote|tr|td|th|figcaption)>", with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(of: "(?s)<[^>]+>", with: "", options: .regularExpression)
         text = decodeHTMLEntities(text)
-        return normalizeWhitespace(text)
+        return text.components(separatedBy: "\n").map(normalizeWhitespace).filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private func decodeHTMLEntities(_ value: String) -> String {

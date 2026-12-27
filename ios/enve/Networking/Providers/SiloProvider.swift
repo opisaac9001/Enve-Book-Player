@@ -1026,7 +1026,9 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         let locator = readiumLocator(
             fromSiloLocation: progress.location,
             progress: progress.progress
-        )
+        ) ?? (ebookFormat(from: selectedVersion).flatMap(EbookFormat.from(fileExtension:)) == .epub
+            ? EpubLocationBridge.readiumLocator(href: nil, fraction: progress.progress)
+            : nil)
         return (progress.progress, locator, progress.updatedAt, progress.progress >= Book.finishedProgressThreshold)
     }
 

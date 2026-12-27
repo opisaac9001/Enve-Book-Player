@@ -27,9 +27,11 @@ fun openInAppBrowser(context: Context, url: String, accent: Color) {
     launchCustomTab(context, url, accent)
 }
 
+fun openSystemAuthBrowser(context: Context, url: String, accent: Color): Boolean =
+    launchCustomTab(context, url, accent, returnToApp = true) || launchExternalBrowser(context, url)
+
 fun openExternalOAuthBrowser(context: Context, url: String, accent: Color) {
-    if (launchCustomTab(context, url, accent, returnToApp = true)) return
-    if (launchExternalBrowser(context, url)) return
+    if (openSystemAuthBrowser(context, url, accent)) return
     runCatching {
         context.startActivity(AuthBrowserActivity.createIntent(context, url, accent.toArgb()))
     }

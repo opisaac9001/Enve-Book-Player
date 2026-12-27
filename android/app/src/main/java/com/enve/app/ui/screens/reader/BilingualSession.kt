@@ -1,10 +1,13 @@
 package com.enve.app.ui.screens.reader
 
+import android.app.Application
+import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
+import com.enve.app.packs.ReadingPacks
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.common.MlKitException
 import com.google.mlkit.nl.languageid.LanguageIdentification
@@ -25,7 +28,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 internal data class PackLanguage(val code: String, val name: String)
 
-internal class BilingualSession(private val preferences: DataStore<Preferences>) : ViewModel() {
+internal class BilingualSession(
+    context: Context,
+    private val preferences: DataStore<Preferences>,
+) : AndroidViewModel(context.applicationContext as Application) {
     private val targetKey = stringPreferencesKey("bilingual_target_language")
     private val models get() = RemoteModelManager.getInstance()
 
@@ -52,6 +58,7 @@ internal class BilingualSession(private val preferences: DataStore<Preferences>)
     suspend fun detectSource(hint: String?, sentences: List<String>): String? {
         supportedCode(hint)?.let { return it }
         if (sentences.isEmpty()) return null
+        ReadingPacks.translation(getApplication())
         val detector = LanguageIdentification.getClient()
         return try {
             val code = detector.identifyLanguage(sentences.take(8).joinToString(" ").take(1000)).awaitResult()
@@ -80,6 +87,7 @@ internal class BilingualSession(private val preferences: DataStore<Preferences>)
 
     suspend fun download(code: String, wifiOnly: Boolean) {
         if (code == TranslateLanguage.ENGLISH) return
+        ReadingPacks.translation(getApplication())
         val conditions = DownloadConditions.Builder().apply {
             if (wifiOnly) requireWifi()
         }.build()
@@ -96,6 +104,7 @@ internal class BilingualSession(private val preferences: DataStore<Preferences>)
         require(source != target)
         val available = installed()
         check(source in available && target in available)
+        ReadingPacks.translation(getApplication())
         val options = TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build()
         val translator = Translation.getClient(options)
         try {

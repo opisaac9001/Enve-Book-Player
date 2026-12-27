@@ -4,7 +4,7 @@ import Testing
 @testable import enve
 
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(PassageDatabase(), .serialized, .timeLimit(.minutes(1)))
 struct PassageAlignmentServiceTests {
     @Test func concurrentRequestsShareOneStartupAndSupersessionReturnsPromptly() async throws {
         let fixture = try await Fixture()
@@ -107,6 +107,20 @@ struct PassageAlignmentServiceTests {
         search.cancel()
         #expect(await search.value == .unprepared)
         #expect(ContinuousClock.now - started < .seconds(1))
+        await fixture.session.retire()
+    }
+
+    @Test func listeningSearchIncludesThePassageJustBeforeItsEstimate() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        fixture.narrateSentence()
+        fixture.startup.open()
+        let result = await fixture.service.findListeningPosition(
+            ebook: fixture.ebook, audiobook: fixture.audiobook, href: Fixture.narratedHref,
+            quote: Fixture.narrated, chapterProgression: 0.1, estimatedBookTime: 38
+        )
+        if case .matched = result {} else { Issue.record("Missed the sentence before the estimated position") }
+        #expect(fixture.engine.analyzedWindows.prefix(3).contains(0))
         await fixture.session.retire()
     }
 
@@ -776,7 +790,7 @@ struct PassageAlignmentServiceTests {
                 applicationSupportDirectory: root.appendingPathComponent("ApplicationSupport"),
                 cachesDirectory: root.appendingPathComponent("Caches"))
             guard let defaults = UserDefaults(suiteName: domain) else { throw CocoaError(.featureUnsupported) }
-            session = try ProfileSession(profile: profile, storage: storage, defaults: defaults, libraryDatabase: Self.sharedDatabase())
+            session = try ProfileSession(profile: profile, storage: storage, defaults: defaults, libraryDatabase: PassageDatabase.shared)
 
             let pair = try makePair("service")
             ebook = pair.ebook
@@ -873,24 +887,6 @@ struct PassageAlignmentServiceTests {
         func remove() {
             UserDefaults.standard.removePersistentDomain(forName: domain)
             try? FileManager.default.removeItem(at: root)
-        }
-
-        // One long-lived library database for the suite: creating and deleting a store per test races the
-        // iOS 17.0 runtime's asynchronous store setup.
-        private static var database: BookStoreManager?
-
-        private static func sharedDatabase() throws -> BookStoreManager {
-            if let database { return database }
-            let id = UUID().uuidString
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PassageAlignmentServiceTests-\(id)")
-            let storage = ProfileStorageLocations(profileID: id,
-                documentsDirectory: directory.appendingPathComponent("Documents"),
-                applicationSupportDirectory: directory.appendingPathComponent("ApplicationSupport"),
-                cachesDirectory: directory.appendingPathComponent("Caches"))
-            guard let defaults = UserDefaults(suiteName: "PassageAlignmentServiceTests.database.\(id)") else { throw CocoaError(.featureUnsupported) }
-            let created = try BookStoreManager(storage: storage, defaults: defaults)
-            database = created
-            return created
         }
     }
 }
