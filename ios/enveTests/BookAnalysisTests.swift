@@ -168,13 +168,21 @@ struct BookAnalysisStatisticsTests {
         #expect(analysis.sentenceLengths.maxWords == 4)
         #expect(analysis.mattr.value == nil)
         #expect(analysis.lemmas.map(\.count).reduce(0, +) == 12)
-        #expect(analysis.lemmatized)
-
-        let cat = analysis.lemmas.first { $0.lemma == "cat" }
-        #expect(cat?.count == 2)
-        #expect(Set(cat?.forms.map(\.form) ?? []) == ["cat", "cats"])
-        let run = analysis.lemmas.first { $0.lemma == "run" }
-        #expect(Set(run?.forms.map(\.form) ?? []) == ["ran", "runs"])
+        let hasLemmas = NLTagger.availableTagSchemes(for: .word, language: .english).contains(.lemma)
+        #expect(analysis.lemmatized == hasLemmas)
+        if hasLemmas {
+            let cat = analysis.lemmas.first { $0.lemma == "cat" }
+            #expect(cat?.count == 2)
+            #expect(Set(cat?.forms.map(\.form) ?? []) == ["cat", "cats"])
+            let run = analysis.lemmas.first { $0.lemma == "run" }
+            #expect(Set(run?.forms.map(\.form) ?? []) == ["ran", "runs"])
+        } else {
+            for word in ["cat", "cats", "ran", "runs"] {
+                let entry = analysis.lemmas.first { $0.lemma == word }
+                #expect(entry?.count == 1)
+                #expect(entry?.forms.map(\.form) == [word])
+            }
+        }
     }
 
     @Test func detectionOverridesWrongMetadataAndDropsEmptyChapters() {

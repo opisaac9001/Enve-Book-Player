@@ -42,4 +42,4 @@ jobs:
         run: |
           xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
             -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
-            -parallel-testing-enabled NO -quiet test
+            -parallel-testing-enabled NO -collect-test-diagnostics never -quiet test
