@@ -47,22 +47,34 @@ jobs:
       - name: Run the simulator test plan
         run: |
           set -eo pipefail
-          result="$RUNNER_TEMP/Enve.xcresult"
-          status=0
-          xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
-            -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
-            -resultBundlePath "$result" -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
-            -retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES \
-            -collect-test-diagnostics never test-without-building 2>&1 |
-            perl -ne '
-              BEGIN { $| = 1 }
-              if (/recorded an issue.*? at (\w+\.swift:\d+)/) { print "::warning::Test issue at $1\n" }
-              if (/Test (\w+)\(.*?\) started .*repetition/) { print "::warning::Retried $1\n" }
-              if (/Test \w+\(.*?\).*?passed after/ && ++$passed % 250 == 0) { print "$passed tests passed\n" }
-            ' || status=$?
-          xcrun xcresulttool get test-results summary --path "$result" |
-            jq -er '"Passed \(.passedTests), skipped \(.skippedTests), failed \(.failedTests)",
-              (.testFailures[] | "Failed test: \(.testIdentifierString)"),
-              (if .passedTests > 0 and .failedTests == 0 and .result == "Passed" then "All tests passed" else false end)'
-          exit "$status"
+          run_tests() {
+            local result="$RUNNER_TEMP/$1.xcresult"
+            echo "Running $1"
+            shift
+            local status=0
+            xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
+              -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
+              -resultBundlePath "$result" -parallel-testing-enabled NO \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
+              -retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES \
+              -collect-test-diagnostics never "$@" test-without-building 2>&1 |
+              perl -ne '
+                BEGIN { $| = 1 }
+                if (/recorded an issue.*? at (\w+\.swift:\d+)/) { print "::warning::Test issue at $1\n" }
+                if (/Test (\w+)\(.*?\) started .*repetition/) { print "::warning::Retried $1\n" }
+                if (/Test \w+\(.*?\).*?passed after/ && ++$passed % 250 == 0) { print "$passed tests passed\n" }
+              ' || status=$?
+            xcrun xcresulttool get test-results summary --path "$result" |
+              jq -er '"Passed \(.passedTests), skipped \(.skippedTests), failed \(.failedTests)",
+                (.testFailures[] | "Failed test: \(.testIdentifierString)"),
+                (if .passedTests > 0 and .failedTests == 0 and .result == "Passed" then "All tests passed" else false end)'
+            return "$status"
+          }
+
+          # Give each speech suite its own app process and audio session.
+          remaining=()
+          for suite in AnchoredAVTTSEngineTests EbookTTSServicePlaybackTests; do
+            run_tests "$suite" "-only-testing:enveTests/$suite"
+            remaining+=("-skip-testing:enveTests/$suite")
+          done
+          run_tests RemainingTests "${remaining[@]}"
