@@ -171,6 +171,7 @@ data class BookContextResult(
 
 @Serializable
 data class LibrarianMessage(
+    val progress: Double? = null,
     val id: String = UUID.randomUUID().toString(),
     val role: LibrarianMessageRole,
     val text: String,
@@ -185,3 +186,6 @@ enum class LibrarianMessageRole {
     USER,
     ASSISTANT,
 }
+
+fun List<LibrarianMessage>.visibleThrough(progress: Double): List<LibrarianMessage> =
+    filter { (it.progress ?: 1.0) <= progress }

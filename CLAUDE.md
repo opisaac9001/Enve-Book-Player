@@ -12,3 +12,7 @@ Shared repository files at the root cover contribution policy, security reportin
 Do not move code between platforms merely to make their trees look identical. Preserve their shared product vocabulary and behavior while using idiomatic platform architecture.
 
 Before accepting generated changes, review the diff and run the affected platform's build, tests, and runtime checks.
+
+## Branches
+
+Base ordinary changes and pull requests on `develop`. Reserve `main` for reviewed releases and urgent fixes. Only automation advances `nightly`. Keep credentials, live test configuration, signing assets, and internal notes outside this checkout. See [the release guide](docs/publishing/public-source-release.md).

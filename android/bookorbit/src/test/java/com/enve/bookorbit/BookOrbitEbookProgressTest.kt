@@ -131,10 +131,10 @@ class BookOrbitEbookProgressTest {
     }
 
     @Test
-    fun aPercentageOnlyPullOffersNoLocatorToReplaceTheLocalOne() {
+    fun aPercentageOnlyPullDoesNotClaimAnExactPosition() {
         for (serverCfi in listOf(null, "", "epubcfi(/4/2:10)", "invalid")) {
-            val snapshot = bookOrbitEbookSnapshot(serverCfi, 42.0, 500L)!!
-            assertNull(snapshot.locatorJson)
+            val snapshot = bookOrbitEbookSnapshot(serverCfi, 42.0, 500L, 42)!!
+            assertNull(bookOrbitFoliateCfi(snapshot.locatorJson))
             assertNull(snapshot.epubCfi)
             assertEquals(0.42f, snapshot.percentage, 0.0001f)
             assertEquals(500L, snapshot.updatedAt!!)
@@ -142,8 +142,23 @@ class BookOrbitEbookProgressTest {
     }
 
     @Test
+    fun percentageOnlyFileProgressRetainsTheEditionAndTimestampWithoutAnExactAnchor() {
+        val saved = transportJson.decodeFromString<BookOrbitFileProgressDto>(
+            """{"bookFileId":42,"percentage":22,"cfi":null,"textUpdatedAt":"2026-12-26T09:30:00Z"}""",
+        ).toEbookSnapshot(42)!!
+
+        assertEquals(0.22f, saved.percentage, 0.0001f)
+        assertEquals(42, bookOrbitActiveEpubFileId(saved.locatorJson))
+        assertEquals(saved.updatedAt, com.enve.core.data.local.readerLocatorTime(saved.locatorJson))
+        assertNull(saved.epubCfi)
+        assertNull(bookOrbitFoliateCfi(saved.locatorJson))
+        val checkpoint = EpubBridgeCheckpointCodec.fromReadiumLocator(saved.locatorJson!!, "publication", "42", 1L, 0L, 0L)!!
+        assertEquals(0.22, checkpoint.totalProgression!!, 0.0001)
+    }
+
+    @Test
     fun anExactServerCfiBecomesTheSnapshotLocator() {
-        val snapshot = bookOrbitEbookSnapshot("epubcfi(/6/8!/4/2:10)", 42.0, 500L)!!
+        val snapshot = bookOrbitEbookSnapshot("epubcfi(/6/8!/4/2:10)", 42.0, 500L, 42)!!
 
         assertEquals("epubcfi(/6/8!/4/2:10)", snapshot.epubCfi)
         assertEquals("epubcfi(/6/8!/4/2:10)", bookOrbitFoliateCfi(snapshot.locatorJson))

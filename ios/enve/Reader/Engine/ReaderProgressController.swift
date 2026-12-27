@@ -23,6 +23,7 @@ protocol ReaderProgressHosting: AnyObject {
     var progressPDFController: PDFReaderController? { get }
     func progressLocatorAtOrBefore(progression: Double) -> Locator?
     func progressRestorePDFPage(_ index: Int)
+    func progressRestoreComicPage(_ index: Int)
 }
 
 // A checkpoint may only be written once a user interaction has been rendered.
@@ -259,7 +260,7 @@ final class ReaderProgressController {
             let fileURL = host?.progressPublicationFileURL,
             fileURL.isFileURL, FileManager.default.fileExists(atPath: fileURL.path) {
             switch state {
-            case .readyEPUB: completeInitialHydration()
+            case .readyEPUB, .readyFoliate: completeInitialHydration()
             default: break
             }
         }
@@ -350,8 +351,7 @@ final class ReaderProgressController {
         }
         guard let local else { return nil }
 
-        if local.direction == .push,
-            target.uniqueId != book.uniqueId || (local.book.source == .storyteller && provider is StorytellerProvider)
+        if local.direction == .push, local.book.source == .storyteller, provider is StorytellerProvider
         {
             var syncBook = syncSourceBook(for: local.book)
             syncBook.ebookProgress = local.progress
@@ -408,9 +408,14 @@ final class ReaderProgressController {
             let authoritative = await profileSession.playback.storytellerPositions.authoritativePosition(
                 for: book,
                 through: provider
-            )
+            ),
+            let position = await profileSession.playback.mediaOverlay.readingPosition(authoritative.position, for: book)
         else { return nil }
-        let position = authoritative.position
+        let current = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
+        guard profileSession.serverSyncEnabled, !Task.isCancelled, !hasReaderActivitySinceOpen,
+            profileSession.pendingSync.entries[book.stableId]?.domainRaw != "ebook",
+            position.canResumeReading(over: current)
+        else { return nil }
         let updatedBook = libraryCache.mutateBook(uniqueId: book.uniqueId) { updated in
             updated.ebookProgress = position.progression
             updated.epubLocator = position.locatorJSON
@@ -467,6 +472,13 @@ final class ReaderProgressController {
             host.progressRestorePDFPage(page)
             return
         }
+        if case .readyComic = state {
+            guard book.source == .booklore, !hasReaderActivitySinceOpen, let serverLocatorJSON,
+                let page = ReaderLocatorProgress.parseComicLocator(serverLocatorJSON)
+            else { return }
+            host?.progressRestoreComicPage(page)
+            return
+        }
         if let hydratedResetAt, let start = await host?.progressPublication?.locate(progression: 0) {
             guard !hasReaderActivitySinceOpen, let current = libraryCache.bookInMemory(uniqueId: book.uniqueId),
                 current.lastUpdate == hydratedResetAt, current.epubLocator == nil, current.canonicalEbookProgress == 0
@@ -488,42 +500,57 @@ final class ReaderProgressController {
             return
         }
 
+        let targetJSON: String?
         var fallbackProgression = EpubLocationBridge.totalProgression(from: serverLocatorJSON)
-        let serverLocator = try? Locator(jsonString: serverLocatorJSON)
-        let targetLocator: Locator
-        if usesMediaOverlayPosition {
-            guard let publication = host?.progressPublication,
-                let resolved = await readAloud.resolvedInitialLocation(
-                    rawLocator: serverLocatorJSON,
-                    parsed: serverLocator,
-                    publication: publication
-                )
-            else {
-                AppLogger.sync.warning(
-                    "Rejected hydrated EPUB3 media-overlay position bookDiagnosticID=\(bookDiagnosticID)"
-                )
-                return
-            }
-            targetLocator = resolved
-            fallbackProgression = nil
-        } else if book.source == .enveLibrary,
-            let resolved = await ReaderInitialLocationResolver.libraryReadiumLocator(
-                serverLocatorJSON, progress: fallbackProgression ?? book.canonicalEbookProgress,
-                publication: host?.progressPublication
-            )
+        if !usesMediaOverlayPosition,
+            adapter.kind == .foliate,
+            EpubLocationBridge.canStoreAlongsidePercentageSync(serverLocatorJSON)
         {
-            targetLocator = resolved
-        } else if let serverLocator, EpubLocationBridge.canRestoreDirectly(serverLocatorJSON) {
-            targetLocator = serverLocator
+            targetJSON = serverLocatorJSON
         } else {
-            let serverProgression = EpubLocationBridge.totalProgression(from: serverLocatorJSON)
-                ?? serverLocator?.locations.progression ?? 0
-            guard let location = host?.progressLocatorAtOrBefore(progression: serverProgression) ?? serverLocator else { return }
-            targetLocator = location
-            fallbackProgression = serverProgression
+            let serverLocator = try? Locator(jsonString: serverLocatorJSON)
+            let targetLocator: Locator
+            if usesMediaOverlayPosition {
+                guard let publication = host?.progressPublication,
+                    let resolved = await readAloud.resolvedInitialLocation(
+                        rawLocator: serverLocatorJSON,
+                        parsed: serverLocator,
+                        publication: publication
+                    )
+                else {
+                    AppLogger.sync.warning(
+                        "Rejected hydrated EPUB3 media-overlay position bookDiagnosticID=\(bookDiagnosticID)"
+                    )
+                    return
+                }
+                targetLocator = resolved
+                fallbackProgression = nil
+            } else if book.source == .bookOrbit, adapter.kind == .readium,
+                let resolved = await ReaderInitialLocationResolver.bookOrbitReadiumLocator(
+                    serverLocatorJSON, epubFileURL: host?.progressPublicationFileURL,
+                    publication: host?.progressPublication
+                )
+            {
+                targetLocator = resolved
+            } else if book.source == .enveLibrary, adapter.kind == .readium,
+                let resolved = await ReaderInitialLocationResolver.libraryReadiumLocator(
+                    serverLocatorJSON, progress: fallbackProgression ?? book.canonicalEbookProgress,
+                    publication: host?.progressPublication
+                )
+            {
+                targetLocator = resolved
+            } else if let serverLocator, EpubLocationBridge.canRestoreDirectly(serverLocatorJSON) {
+                targetLocator = serverLocator
+            } else {
+                let serverProgression = EpubLocationBridge.totalProgression(from: serverLocatorJSON)
+                    ?? serverLocator?.locations.progression ?? 0
+                guard let location = host?.progressLocatorAtOrBefore(progression: serverProgression) ?? serverLocator else { return }
+                targetLocator = location
+                fallbackProgression = serverProgression
+            }
+            targetJSON = try? targetLocator.jsonString()
         }
-        let targetJSON = try? targetLocator.jsonString()
-        // Resolving a media-overlay target awaits; the reader may have been paged meanwhile.
+        // The reader may have moved while the server location was resolving.
         guard profileSession.serverSyncEnabled, !readerMovedSinceOpen() else { return }
         bridgeSession?.setRestoreTarget(
             locatorJSON: targetJSON,
@@ -583,7 +610,7 @@ final class ReaderProgressController {
 
     private var awaitsReaderActivity: Bool {
         switch state {
-        case .readyEPUB: !hasReaderActivitySinceOpen
+        case .readyEPUB, .readyFoliate: !hasReaderActivitySinceOpen
         default: false
         }
     }
@@ -777,6 +804,8 @@ final class ReaderProgressController {
             guard !Task.isCancelled, let self, self.hasResolvedInitialHydration else { return }
             if case .readyEPUB(let navigator) = self.state {
                 _ = await self.readAloud.captureVisibleOverlayPosition(in: navigator)
+            } else if case .readyFoliate = self.state {
+                _ = await self.engineAdapter?.flushPosition()
             }
             self.saveProgress()
         }
@@ -796,7 +825,15 @@ final class ReaderProgressController {
         }
         await readAloud.waitForOverlayTimelineIfPreparing()
         if case .readyEPUB(let navigator) = state {
-            _ = await readAloud.captureVisibleOverlayPosition(in: navigator)
+            let capturedOverlay = await readAloud.captureVisibleOverlayPosition(in: navigator)
+            if !capturedOverlay, book.source == .bookOrbit, let locator = navigator.currentLocation {
+                let generation = locatorProgress.measurementGeneration
+                if let exact = await Self.locatorWithMiddlePageAnchor(locator: locator, navigator: navigator) {
+                    locatorProgress.acceptMeasurement(exact, generation: generation)
+                }
+            }
+        } else if case .readyFoliate = state {
+            _ = await engineAdapter?.flushPosition()
         }
         saveProgress()
     }
@@ -914,7 +951,7 @@ final class ReaderProgressController {
         let capturedProgression = progression
         let capturedLocator = locatorJSON
         let capturedBook = book
-        let capturedSourceEngine = sourceEngine
+        let capturedSourceEngine = sourceEngine ?? EpubLocationBridge.sourceEngine(from: capturedLocator)
         #if os(iOS)
         if let clubs = profileSession.clubs, clubs.sharesProgress(for: capturedBook) {
             let chapters = libraryCache.bookInMemory(uniqueId: capturedBook.uniqueId)?.chapters ?? capturedBook.chapters ?? []

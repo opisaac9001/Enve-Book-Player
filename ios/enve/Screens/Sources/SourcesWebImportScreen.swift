@@ -65,13 +65,20 @@ private struct SourcesWebImportForm: View {
                             previewCard(preview)
                                 .id("web-preview")
                         }
+                        if let message = model.retryMessage {
+                            Text(message)
+                                .font(.hearthCaption)
+                                .foregroundStyle(hearth.textSecondary)
+                        }
                         if let error = model.errorMessage {
                             VStack(alignment: .leading, spacing: 6) {
                                 SourcesErrorText(message: error)
-                                Text("If the site asks you to sign in or verify access, open it in the browser, then import the page you’re viewing.")
-                                    .font(.hearthCaption)
-                                    .foregroundStyle(hearth.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                if let url = try? WebStoryImportService.validatedURL(from: model.urlText), AO3Source(url: url) == nil {
+                                    Text("If the site asks you to sign in or verify access, open it in the browser, then import the page you’re viewing.")
+                                        .font(.hearthCaption)
+                                        .foregroundStyle(hearth.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                             .id("web-error")
                         }
@@ -179,7 +186,7 @@ private struct SourcesWebImportForm: View {
                         .accessibilityAddTraits(.isHeader)
                 }
             }
-            Text("Save articles and web stories to read or listen offline.")
+            Text("Save articles and stories for offline reading or listening. For Archive of Our Own (AO3), paste a public work or chapter link that opens without sign-in or age confirmation.")
                 .font(.hearthBody)
                 .foregroundStyle(hearth.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -318,6 +325,15 @@ private struct SourcesWebImportForm: View {
                 Text("Saves readable text, formatting, and chapter navigation for offline reading.")
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.textSecondary)
+            }
+            if !preview.isDirectFile {
+                SourcesToggleRow(
+                    title: "Save images offline",
+                    subtitle: "Download up to 24 public images from their original sites. Up to 24 MB per book.",
+                    isOn: $model.saveImages
+                )
+                .disabled(model.phase != .idle)
+                .accessibilityIdentifier("web-import-images")
             }
             if !preview.isDirectFile && preview.chapters.count > 1 {
                 scopePicker(preview)
@@ -622,11 +638,15 @@ final class SourcesWebImportModel {
 
     let service = WebStoryImportService()
     let queue: WebStoryQueueRunner
+    private let pageRoot: URL
+    private var pages: WebStoryPageCache?
+    private(set) var retryMessage: String?
     private(set) var phase: Phase = .idle
     private(set) var preview: WebStoryPreview?
     var scope: Scope = .whole
     var selection = WebStoryChapterSelection(first: 0, last: 0)
     var followsUpdates = true
+    var saveImages = false
     var errorMessage: String?
     var isBrowserPresented = false
     var editableCopy: SourcesWebEditableCopy?
@@ -634,7 +654,10 @@ final class SourcesWebImportModel {
     @ObservationIgnored var savedSourceKeys: () -> Set<String> = { [] }
 
     init(storage: ProfileStorageLocations) {
-        queue = WebStoryQueueRunner(store: WebStoryQueueStore(storage: storage))
+        let store = WebStoryQueueStore(storage: storage)
+        queue = WebStoryQueueRunner(store: store)
+        pageRoot = store.pageRoot
+        Task { await WebStoryPageCache(root: store.pageRoot, source: "").prune() }
     }
 
     var canFollow: Bool {
@@ -671,6 +694,7 @@ final class SourcesWebImportModel {
     var importTitle: String {
         guard let preview else { return "Import" }
         if preview.isDirectFile { return "Import book" }
+        if preview.chapters.count == 1, case .ao3 = preview.followSource { return "Import 1 chapter" }
         guard preview.chapters.count > 1 else { return "Import page" }
         let count = chapters(for: scope).count
         return "Import \(count) chapter\(count == 1 ? "" : "s")"
@@ -730,10 +754,13 @@ final class SourcesWebImportModel {
             return
         }
         let id = begin(.previewing)
+        pages = WebStoryPageCache(root: pageRoot, source: "single:" + url.absoluteString)
         preview = nil
         task = Task {
             do {
-                let preview = try await service.preview(url: url)
+                let preview = try await WebImportRun.$current.withValue(importRun(id)) {
+                    try await service.preview(url: url)
+                }
                 guard id == request else { return }
                 show(preview)
             } catch {
@@ -747,6 +774,7 @@ final class SourcesWebImportModel {
         do {
             let url = try WebStoryImportService.validatedURL(from: urlText)
             begin(.idle)
+            pages = nil
             service.openInBrowser(url)
             isBrowserPresented = true
         } catch {
@@ -756,6 +784,7 @@ final class SourcesWebImportModel {
 
     func accept(_ preview: WebStoryPreview) {
         begin(.idle)
+        pages = nil
         urlText = preview.sourceURL.absoluteString
         show(preview)
     }
@@ -767,7 +796,9 @@ final class SourcesWebImportModel {
         let id = begin(.staging)
         task = Task {
             do {
-                let staging = try await service.stage(preview: preview, chapters: chapters)
+                let staging = try await WebImportRun.$current.withValue(importRun(id)) {
+                    try await service.stage(preview: preview, chapters: chapters, saveImages: saveImages)
+                }
                 defer { staging.remove() }
                 guard id == request else { return }
                 phase = .adding
@@ -787,6 +818,7 @@ final class SourcesWebImportModel {
                     }
                 }
                 phase = .finished(count: books.count)
+                if let pages { Task { await pages.clear() } }
                 PlatformHaptics.notification(.success)
             } catch {
                 finish(id, with: error)
@@ -835,7 +867,15 @@ final class SourcesWebImportModel {
         task?.cancel()
         task = nil
         request += 1
+        retryMessage = nil
         service.cancel()
+    }
+
+    private func importRun(_ id: Int) -> WebImportRun {
+        WebImportRun(pages: pages) { [weak self] message in
+            guard let self, request == id else { return }
+            retryMessage = message
+        }
     }
 
     @discardableResult
@@ -847,6 +887,7 @@ final class SourcesWebImportModel {
     }
 
     private func show(_ preview: WebStoryPreview) {
+        saveImages = false
         self.preview = preview
         scope = preview.isStoryIndex ? .whole : .chapter
         selection = WebStoryChapterSelection(first: preview.currentChapterIndex, last: max(0, preview.chapters.count - 1))
@@ -860,6 +901,7 @@ final class SourcesWebImportModel {
         task = nil
         phase = .idle
         if !Self.isCancellation(error) {
+            if let pages, !WebImportRun.canResume(after: error) { Task { await pages.clear() } }
             errorMessage = error.localizedDescription
         }
     }

@@ -706,12 +706,11 @@ private extension AudioService {
         playbackGeneration &+= 1
         let generation = playbackGeneration
         let mode = basicVoiceMode.audioSessionMode
-        let options: AVAudioSession.CategoryOptions = basicVoiceMode == .strong ? [.allowBluetoothA2DP] : [.allowAirPlay, .allowBluetoothA2DP]
         let policy: AVAudioSession.RouteSharingPolicy = mode == .spokenAudio ? .longFormAudio : .default
         AudioSessionQueue.perform {
             let session = AVAudioSession.sharedInstance()
             do {
-                try session.setCategory(.playback, mode: mode, policy: policy, options: options)
+                try session.setCategory(.playback, mode: mode, policy: policy, options: [])
                 try session.setActive(true)
                 AppLogger.player.info("Audio session configured (mode: \(mode.rawValue))")
             } catch {
@@ -742,7 +741,7 @@ private extension AudioService {
         let policy: AVAudioSession.RouteSharingPolicy = mode == .spokenAudio ? .longFormAudio : .default
         AudioSessionQueue.shared.async {
             do {
-                try AVAudioSession.sharedInstance().setCategory(.playback, mode: mode, policy: policy, options: [.allowAirPlay, .allowBluetoothA2DP])
+                try AVAudioSession.sharedInstance().setCategory(.playback, mode: mode, policy: policy, options: [])
                 AppLogger.player.info("[AudioService] Voice mode: \(name)")
             } catch {
                 AppLogger.player.error("Failed to set voice mode: \(error)")

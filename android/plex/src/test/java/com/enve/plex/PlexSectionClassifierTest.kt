@@ -53,4 +53,19 @@ class PlexSectionClassifierTest {
             ),
         )
     }
+
+    @Test
+    fun prefixedAndSeparatedAudiobookNamesAreRecognized() {
+        for (title in listOf("FamilyAudiobooks", "MyAudiobook", "AUDIO_BOOKS", "Kids-Audio Books", "Books")) {
+            assertTrue(title, isLikelyPlexAudiobookSection("artist", title, null, null))
+        }
+    }
+
+    @Test
+    fun unrelatedBookSubstringsDoNotImportMusicOrVideo() {
+        for (title in listOf("Songbooks", "Bookends", "AudioBookkeeping", "AudioBookstore")) {
+            assertFalse(title, isLikelyPlexAudiobookSection("artist", title, null, null))
+        }
+        assertFalse(isLikelyPlexAudiobookSection("movie", "FamilyAudiobooks", null, null))
+    }
 }

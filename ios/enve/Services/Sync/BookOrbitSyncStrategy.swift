@@ -216,7 +216,12 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
             clears.append((cleared, book, false, nil, "UNREAD"))
         }
         let changes = updates.map { remote, book in
-            (remote, book, book.hideFromContinue, remote.epubLocator ?? book.epubLocator, book.serverReadStatus)
+            let locator = remote.epubLocator ?? (
+                book.source == .bookOrbit && book.mediaType == .ebook
+                    ? Self.ebookLocator(serverCFI: nil, fraction: remote.progress, book: book)
+                    : book.epubLocator
+            )
+            return (remote, book, book.hideFromContinue, locator, book.serverReadStatus)
         }
         await progressStore().applyAuthoritativeServerActivity(clears + changes)
         return updates.count + clears.count
@@ -416,7 +421,11 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
                 sourceEngine: .foliate
             )
         }
-        if let localLocator = book.epubLocator { return localLocator }
+        if book.source != .bookOrbit || abs(fraction - book.canonicalEbookProgress) < 0.005,
+            let localLocator = book.epubLocator
+        {
+            return localLocator
+        }
         return EpubLocationBridge.readiumLocator(href: nil, fraction: fraction, sourceEngine: .foliate)
     }
 
@@ -435,7 +444,8 @@ final class BookOrbitSyncStrategy: ProviderSyncStrategy {
             // A restorable Readium server locator must not lose to a legacy local CFI.
             !EpubLocationBridge.canRestoreDirectly(serverLocator)
         {
-            return true
+            return serverProgress.lastUpdate <= book.lastUpdate
+                || serverProgress.progress - book.canonicalEbookProgress < 0.005
         }
         guard serverProgress.lastUpdate < book.lastUpdate else { return false }
         let usesSeconds = book.mediaType == .audiobook && serverProgress.duration > 0

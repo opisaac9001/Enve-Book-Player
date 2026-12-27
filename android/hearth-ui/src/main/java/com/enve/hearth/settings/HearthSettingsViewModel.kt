@@ -28,7 +28,7 @@ import javax.inject.Inject
 class HearthSettingsViewModel @Inject constructor(
     private val prefs: PreferencesFacade,
     private val eink: EinkFacade,
-    private val sources: com.enve.engine.sources.SourcesFacade,
+    internal val sources: com.enve.engine.sources.SourcesFacade,
     private val library: LibraryFacade,
 ) : ViewModel() {
 

@@ -99,6 +99,22 @@ class PassageTimelineTest {
     }
 
     @Test
+    fun shortIntroDoesNotStealTheFirstNarrationWindow() {
+        val timeline = timeline(10.0, 110.0)
+        assertEquals(1 to 0, timeline.nextWindow(10.0, 60.0))
+        assertEquals(1 to 0, timeline.nextWindow(20.0, 60.0))
+        timeline.beginHandoff(sentences[1])
+        assertEquals(1 to 0, timeline.takeHandoffWindow())
+    }
+
+    @Test
+    fun exactWindowBoundaryPrefersTheFollowingAudio() {
+        val timeline = timeline(180.0)
+        timeline.beginHandoff(sentences[1])
+        assertEquals(0 to 1, timeline.takeHandoffWindow())
+    }
+
+    @Test
     fun handoffSearchesOutwardFromTheInterpolatedSentence() {
         val timeline = timeline(600.0, windows = listOf(
             PassageWindow(0, 3, listOf(match(1, 100.0, 110.0))),

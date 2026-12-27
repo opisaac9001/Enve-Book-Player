@@ -127,13 +127,9 @@ class PlayerViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            combine(
-                _state.map { it.currentBook }.distinctUntilChangedBy { it?.uniqueKey },
-                keepNextOffline.settings,
-                offlineDownloadManager.downloadedKeys,
-            ) { currentBook, _, _ -> currentBook }
-                .filterNotNull()
-                .collectLatest(keepNextOffline::reconcile)
+            _state.map { it.currentBook }
+                .distinctUntilChangedBy { it?.uniqueKey }
+                .collectLatest { current -> if (current != null) keepNextOffline.monitor(current) }
         }
 
         viewModelScope.launch {

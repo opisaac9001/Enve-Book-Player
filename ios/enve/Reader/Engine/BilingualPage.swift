@@ -40,20 +40,25 @@ extension ClassicReaderModel {
         if forward { await pageForward() } else { await pageBackward() }
 
         var last: String?
-        for attempt in 0..<28 {
+        let attempts = 0..<28
+        for attempt in attempts {
             try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled, adapter === activeReaderEngineAdapter else { return nil }
             guard let text = await adapter.currentPageText() else {
                 last = nil
                 continue
             }
-            // Readium can report an empty viewport for several frames during a turn.
-            let newText = text != initial && text.contains { !$0.isWhitespace }
+            guard text == last else {
+                last = text
+                continue
+            }
+            // Readium can advance the locator before the next page paints.
+            let hasText = text.contains { !$0.isWhitespace }
+            guard hasText || attempt == attempts.last else { continue }
             let moved = attempt >= 6 && adapter.currentLocatorJSON != origin
-            if text == last, newText || moved {
+            if (hasText && text != initial) || moved {
                 return BilingualPage(text: text)
             }
-            last = text
         }
         return nil
     }

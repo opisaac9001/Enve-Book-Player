@@ -103,10 +103,10 @@ private final class RecoveryFixture {
         store = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [configuration]))
         defaultsSuiteName = "LibraryRecoveryCoordinatorTests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: defaultsSuiteName)!
-        metadataFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("LibraryRecoveryCoordinatorTests-meta-\(UUID().uuidString).json")
-        progressFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("LibraryRecoveryCoordinatorTests-progress-\(UUID().uuidString).json")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LibraryRecoveryCoordinatorTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        metadataFileURL = directory.appendingPathComponent("metadata.json")
+        progressFileURL = directory.appendingPathComponent("progress.json")
 
         progressCache = BookProgressStore(defaults: defaults)
         readerArtifacts = ReaderArtifactsStore(defaults: defaults)
@@ -168,8 +168,7 @@ private final class RecoveryFixture {
     }
 
     func cleanUp() {
-        try? FileManager.default.removeItem(at: metadataFileURL)
-        try? FileManager.default.removeItem(at: progressFileURL)
+        try? FileManager.default.removeItem(at: progressFileURL.deletingLastPathComponent())
         UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
     }
 }

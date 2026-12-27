@@ -1,10 +1,5 @@
 import Foundation
 
-struct StorytellerPermissions {
-    let canListBooks: Bool
-    let canProcessBooks: Bool
-}
-
 struct StorytellerShelfBook: Codable {
     let bookUuid: String
     let position: Int?
@@ -55,6 +50,7 @@ struct StorytellerManagementBook: Identifiable, Hashable {
     let id: String
     let title: String
     let author: String?
+    var collectionIDs: Set<String> = []
 
     var searchText: String {
         "\(title) \(author ?? "")"

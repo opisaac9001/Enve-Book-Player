@@ -162,6 +162,33 @@ struct ReaderReadingFocusTests {
         #expect(!script.contains("innerHTML"))
     }
 
+    @Test func foliatePayloadKeepsItsExactSchema() throws {
+        var appearance = ClassicReaderAppearance()
+        appearance.readingRuler.isEnabled = true
+        appearance.dialogueTint = true
+        appearance.darkImageFilter = .invert
+        appearance.minimumFontSize = 14
+        appearance.studio.customTheme = ReaderStudioTheme(name: "Ink", text: 0xCCCCCC, background: 0x111111, accent: 0xFFAACC)
+        appearance.readAloudHighlightStyle = .underline
+        appearance.readAloudGranularityMode = .paragraph
+        appearance.readAloudHighlightStrength = 0.65
+
+        let payload = try FoliateReaderPreferences(appearance: appearance).jsonObject
+        let baseline = try FoliateReaderPreferences(appearance: ClassicReaderAppearance()).jsonObject
+
+        #expect(Set(payload.keys) == Set(baseline.keys))
+        let colors = try #require(payload["colors"] as? [String: String])
+        #expect(colors["background"] == "#111111")
+        #expect(colors["foreground"] == "#CCCCCC")
+        #expect(colors["link"] == "#FFAACC")
+        #expect(payload["narrationStyle"] as? String == "underline")
+        #expect(payload["narrationStrength"] as? Double == 0.65)
+        #expect(payload["narrationUnit"] as? String == "paragraph")
+        #expect(payload["dialogue"] as? String != nil)
+        #expect(baseline["dialogue"] is NSNull)
+        #expect(payload["filter"] as? String == "invert")
+    }
+
     @Test func dialogueSpansInlineFormattingAndCanBeRemoved() async throws {
         guard #available(iOS 17.2, *) else { return }
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 360, height: 640))

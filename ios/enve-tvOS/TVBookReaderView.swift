@@ -6,6 +6,8 @@ struct TVBookReaderView: View {
     @Environment(\.hearth) private var hearth
     let book: Book
     var textOnly = false
+    var startingChapter: Int?
+    var preparedText: TVEpubLoader.TextContent?
 
     @Environment(\.dismiss) private var dismiss
     @State private var publication: TVPublication?
@@ -20,10 +22,10 @@ struct TVBookReaderView: View {
                     if narrated && !textOnly {
                         StorytellerReaderView_tvOS(book: prepared)
                     } else {
-                        EbookReaderView_tvOS(book: prepared)
+                        EbookReaderView_tvOS(book: prepared, startingChapter: startingChapter, preparedText: preparedText)
                     }
-                case .pages(let document):
-                    TVPagedDocumentView(book: book, document: document)
+                case .pages(let document, let resume):
+                    TVPagedDocumentView(book: book, document: document, resume: resume)
                 }
             } else {
                 ZStack {
@@ -49,6 +51,10 @@ struct TVBookReaderView: View {
             guard publication == nil else { return }
             error = nil
             do {
+                if preparedText != nil {
+                    publication = .epub(book, narrated: false)
+                    return
+                }
                 let loaded = try await TVPublication.prepare(book: book)
                 try Task.checkCancellation()
                 publication = loaded
@@ -63,7 +69,7 @@ struct TVBookReaderView: View {
 
 enum TVPublication {
     case epub(Book, narrated: Bool)
-    case pages(TVPagedDocument)
+    case pages(TVPagedDocument, TVResumePosition)
 
     static func prepare(book: Book) async throws -> TVPublication {
         let url = try await UnifiedDownloadService.shared.prepareReaderAsset(for: book)
@@ -76,7 +82,7 @@ enum TVPublication {
             guard let pdf = CGPDFDocument(url as CFURL), !pdf.isEncrypted || pdf.isUnlocked, pdf.numberOfPages > 0 else {
                 throw TVPublicationError("The PDF is damaged or password protected. Unlock it before adding it to your library.")
             }
-            return .pages(.pdf(url, pageCount: pdf.numberOfPages))
+            return .pages(.pdf(url, pageCount: pdf.numberOfPages), await book.tvReadingPosition())
         }
         if header.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07]) {
             return try await comic(url: url, book: book)
@@ -106,7 +112,7 @@ enum TVPublication {
         let pages = try await ComicArchiveService.shared.extractedPages(from: url, bookId: book.stableId)
         let direction = await ComicArchiveService.shared.readingDirection(from: url)
         try Task.checkCancellation()
-        return .pages(.comic(pages, rightToLeft: direction == .rightToLeft))
+        return .pages(.comic(pages, rightToLeft: direction == .rightToLeft), await book.tvReadingPosition())
     }
 
     private static func data(for entry: Entry, in archive: Archive) async throws -> Data {
@@ -114,5 +120,21 @@ enum TVPublication {
         defer { try? FileManager.default.removeItem(at: temporary) }
         _ = try await archive.extract(entry, to: temporary)
         return try Data(contentsOf: temporary)
+    }
+}
+
+extension Book {
+    func tvReadingPosition() async -> TVResumePosition {
+        let local = TVResumePosition(locator: epubLocator, fraction: ebookProgress ?? 0, updatedAt: lastUpdate)
+        guard ProfileSession.owner.serverSyncEnabled, ProfileSession.owner.progress.syncProgressToServer,
+              let provider = AppState.shared.providerConnections.capability(EbookProgressPulling.self, for: self),
+              let remote = try? await PlaybackStartupDeadline.run(seconds: 3, operation: {
+                  try await provider.fetchEbookProgressState(for: self)
+              }),
+              remote.progress > 0 || remote.locator != nil else { return local }
+        if (epubLocator != nil || canonicalEbookProgress > 0), let date = remote.updatedAt, date < lastUpdate {
+            return local
+        }
+        return TVResumePosition(locator: remote.locator, fraction: remote.progress, updatedAt: remote.updatedAt)
     }
 }

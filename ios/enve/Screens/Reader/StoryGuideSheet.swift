@@ -10,6 +10,7 @@ struct StoryGuideSheet: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
     @State private var guide: StoryGuide?
+    @State private var exploring = false
     @State private var loading = true
 
     var body: some View {
@@ -24,6 +25,10 @@ struct StoryGuideSheet: View {
                     Text(context.selectedName ?? "")
                         .font(.hearthDisplay(26, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
+                    if let guide, !guide.sections.isEmpty {
+                        Button("Explore the encyclopedia") { exploring = true }
+                            .foregroundStyle(hearth.ember)
+                    }
                     if loading {
                         ProgressView("Checking earlier passages on this device…")
                     } else if let guide, guide.count > 0 {
@@ -62,6 +67,9 @@ struct StoryGuideSheet: View {
         .foregroundStyle(hearth.text)
         .padding(.horizontal, 24)
         .padding(.top, 20)
+        .sheet(isPresented: $exploring) {
+            if let guide { StoryEncyclopediaSheet(sections: guide.sections, initialQuery: context.selectedName ?? "") }
+        }
         .task {
             guide = try? await context.storyGuide(chapters: chapters)
             loading = false

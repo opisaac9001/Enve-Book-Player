@@ -349,7 +349,7 @@ internal fun ReaderVoiceNotePanel(
                         createdAt = System.currentTimeMillis(),
                         position = anchor.position,
                         chapter = anchor.chapter,
-                        locatorJson = anchor.locatorJson,
+                        locatorJson = vm.voiceNoteLocator(anchor.locatorJson),
                         quote = anchor.quote,
                         audioBookId = held?.audiobookId,
                         audioPositionMs = held?.audiobookPositionMs,

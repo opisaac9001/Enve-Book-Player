@@ -4,8 +4,27 @@ import Testing
 @testable import enve
 
 @MainActor
-@Suite(.serialized)
+@Suite(PassageDatabase(), .serialized)
 struct LinkedBookPassageSyncTests {
+    @Test func anEditionLinkAloneKeepsBothPositionsIndependent() async throws {
+        let fixture = try await Fixture(prepare: false)
+        defer { fixture.remove() }
+        let sync = fixture.session.linkedProgress
+        let cache = fixture.session.appState.libraryCache
+        let observedAt = Date().addingTimeInterval(60)
+        #expect(await sync.pairedStableId(for: fixture.ebook, requiringAlignment: true) == nil)
+        await sync.recordAudiobookProgress(book: fixture.audiobook, currentTime: 240, isFinished: false, observedAt: observedAt, authoritative: true)
+        await sync.recordEbookProgress(book: fixture.ebook, progression: 0.6, observedAt: observedAt, authoritative: true)
+        await sync.reconcilePair(for: fixture.ebook)
+        #expect(cache.bookInMemory(stableId: fixture.ebook.stableId)?.ebookProgress == fixture.ebook.ebookProgress)
+        #expect(cache.bookInMemory(stableId: fixture.audiobook.stableId)?.currentTime == fixture.audiobook.currentTime)
+        await sync.setPairFinished(from: fixture.audiobook, finished: true, observedAt: observedAt)
+        #expect(cache.bookInMemory(stableId: fixture.ebook.stableId)?.isFinished == false)
+        await sync.resetPair(from: fixture.ebook, observedAt: observedAt.addingTimeInterval(1))
+        #expect(cache.bookInMemory(stableId: fixture.audiobook.stableId)?.currentTime == fixture.audiobook.currentTime)
+        await fixture.session.retire()
+    }
+
     @Test func listeningInsideCoverageSavesThePreciseOriginalLocator() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -174,7 +193,7 @@ struct LinkedBookPassageSyncTests {
         private(set) var identity: PassageMediaIdentity!
         private(set) var mappings: [PassageMapping] = []
 
-        init() async throws {
+        init(prepare: Bool = true) async throws {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             session = try makeSession(name: "Passage")
 
@@ -188,6 +207,10 @@ struct LinkedBookPassageSyncTests {
             try Data("fixture epub".utf8).write(to: epub)
             ebook.ebookFileURL = epub
             ebook.linkedAudiobookStableId = audiobook.stableId
+            if !prepare {
+                ebook.ebookProgress = 0.15
+                audiobook.currentTime = 90
+            }
             let audioDirectory = session.localStorage.bookAudioDirectory(for: audiobook.downloadKey)
             try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
             let audio = audioDirectory.appendingPathComponent("track.mp3")
@@ -201,6 +224,7 @@ struct LinkedBookPassageSyncTests {
             identity = try await session.passageAlignment.identities.identity(
                 ebookStableId: ebook.stableId, audiobookStableId: audiobook.stableId, epubURL: epub, audioURLs: [audio]
             )
+            guard prepare else { return }
             mappings = [mapping(0, start: 100, end: 106), mapping(1, start: 106.5, end: 114.8), mapping(2, start: 116, end: 121), mapping(3, start: 121.4, end: 128)]
             _ = try await session.passageAlignment.store.commit(
                 PassageWindowUpdate(trackIndex: 0, windowIndex: 3, ownedEnds: 97.75..<127.75, engine: "test-engine", mappings: mappings),
@@ -228,25 +252,7 @@ struct LinkedBookPassageSyncTests {
                 applicationSupportDirectory: directory.appendingPathComponent("ApplicationSupport"),
                 cachesDirectory: directory.appendingPathComponent("Caches"))
             guard let defaults = UserDefaults(suiteName: domain) else { throw CocoaError(.featureUnsupported) }
-            return try ProfileSession(profile: profile, storage: storage, defaults: defaults, libraryDatabase: Self.sharedDatabase())
-        }
-
-        // One long-lived library database for the suite: on iOS 17.0 the runtime still begins CloudKit mirroring
-        // setup for each new store, and tearing stores down during that setup crashes the test host.
-        private static var database: BookStoreManager?
-
-        private static func sharedDatabase() throws -> BookStoreManager {
-            if let database { return database }
-            let id = UUID().uuidString
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LinkedBookPassageSyncTests-\(id)")
-            let storage = ProfileStorageLocations(profileID: id,
-                documentsDirectory: directory.appendingPathComponent("Documents"),
-                applicationSupportDirectory: directory.appendingPathComponent("ApplicationSupport"),
-                cachesDirectory: directory.appendingPathComponent("Caches"))
-            guard let defaults = UserDefaults(suiteName: "LinkedBookPassageSyncTests.database.\(id)") else { throw CocoaError(.featureUnsupported) }
-            let created = try BookStoreManager(storage: storage, defaults: defaults)
-            database = created
-            return created
+            return try ProfileSession(profile: profile, storage: storage, defaults: defaults, libraryDatabase: PassageDatabase.shared)
         }
 
         func remove() {

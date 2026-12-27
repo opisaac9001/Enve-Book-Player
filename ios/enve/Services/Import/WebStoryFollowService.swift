@@ -266,7 +266,7 @@ final class WebStoryFollowService {
                     follow.recordPublicationDates(feed.items.compactMap { $0.publishedAt?.timeIntervalSince1970 })
                 }
                 recordSuccess(id, message: record(id)?.pending.isEmpty == false ? "Posts are waiting for review." : "Up to date.")
-            case .royalRoad, .forum:
+            case .ao3, .royalRoad, .forum:
                 let (additions, pages) = try await discover(follow)
                 guard !additions.isEmpty else {
                     mutate(id) { $0.pending = [] }
@@ -286,6 +286,8 @@ final class WebStoryFollowService {
         let saved = book.manifest.chapters.filter { !$0.isLocal }.map(\.sourceID)
         let trusted: (URL) -> Bool = { WebStorySourceTrust.isTrusted($0, for: follow.source) }
         switch follow.source {
+        case .ao3(let workURL):
+            return try await ao3Changes(follow, workURL: workURL, deep: false)
         case .royalRoad(let fictionURL):
             guard case .page(let index) = try await fetcher.load(fictionURL),
                 WebStorySourceTrust.royalRoadFictionID(index.url) == WebStorySourceTrust.royalRoadFictionID(fictionURL)
@@ -310,6 +312,44 @@ final class WebStoryFollowService {
         case .feed:
             return ([], [:])
         }
+    }
+
+    private func ao3Changes(
+        _ follow: WebStoryFollow, workURL: URL, deep: Bool
+    ) async throws -> ([WebStoryChapter], [String: WebStoryPage]) {
+        guard let source = AO3Source(url: workURL), source.workURL == workURL, let book = follow.book else {
+            throw WebStoryUpdateRejection.untrustedChapter
+        }
+        let saved = book.manifest.chapters.filter { !$0.isLocal }
+        let indexData = try await fetcher.ao3Document(source.indexURL)
+        let index = try source.index(indexData)
+        let standalone = follow.ao3StandaloneChapter ?? (saved.first?.sourceID == workURL.absoluteString ? index.first?.url : nil)
+        let chapters = index.map { chapter in
+            chapter.url == standalone
+                ? WebStoryChapter(title: chapter.title, url: workURL, publicationTime: chapter.publicationTime)
+                : chapter
+        }
+        let needed: [WebStoryChapter]
+        if deep {
+            needed = chapters
+        } else {
+            needed = try WebStoryChapterReconciler.newChapters(
+                saved: saved.map(\.sourceID), remote: chapters,
+                isTrusted: { WebStorySourceTrust.isTrusted($0, for: follow.source) }
+            )
+            guard zip(saved, chapters).allSatisfy({ $0.title == $1.title }) else { throw AO3Source.Failure.changed }
+        }
+        mutate(follow.id) {
+            $0.ao3StandaloneChapter = standalone
+            $0.recordPublicationDates(index.compactMap(\.publicationTime))
+        }
+        guard !needed.isEmpty else { return ([], [:]) }
+        let single = !deep && needed.count == 1 && chapters.count > 1 ? saved.count : nil
+        try await Task.sleep(for: WebStoryImportService.chapterDelay)
+        let data = try await fetcher.ao3Document(single.map { index[$0].url } ?? workURL)
+        let content = try source.content(data, index: index, single: single, standaloneChapter: standalone)
+        guard needed.allSatisfy({ content.pages[$0.id] != nil }) else { throw AO3Source.Failure.changed }
+        return (needed, content.pages)
     }
 
     private func append(_ chapters: [WebStoryChapter], to id: UUID, cachedPages: [String: WebStoryPage]) async throws {
@@ -428,13 +468,16 @@ final class WebStoryFollowService {
         }
     }
 
-    private func commit(to id: UUID, local: Bool = false, appending: (WebStoryEPUBBuilder) async throws -> Void) async throws {
+    private func commit(
+        to id: UUID, local: Bool = false, saveImages: Bool = false, appending: (WebStoryEPUBBuilder) async throws -> Void
+    ) async throws {
         guard let follow = record(id), let book = follow.book else { throw WebStoryRevisionError.invalidLocalFile }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("WebRevision-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let builder = try await WebStoryEPUBBuilder(
-            directory: directory, metadata: metadata(for: follow, language: book.manifest.language), identifier: book.manifest.identifier
+            directory: directory, metadata: metadata(for: follow, language: book.manifest.language),
+            identifier: book.manifest.identifier, saveImages: saveImages
         )
         try await builder.carry(from: try committer.revisionIDs.fileURL(forRelativePath: book.relativePath), manifest: book.manifest)
         try await appending(builder)
@@ -494,7 +537,7 @@ final class WebStoryFollowService {
         activity[id] = .updating(completed: 0, total: chapters.count)
         defer { activity[id] = nil }
         try await serialized(bookID: book.bookID) { [self] in
-            try await commit(to: id, local: true) { builder in
+            try await commit(to: id, local: true, saveImages: draft.saveImages) { builder in
                 for chapter in chapters {
                     try Task.checkCancellation()
                     let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -593,6 +636,8 @@ final class WebStoryFollowService {
         let chapters: [WebStoryChapter]
         var pages: [String: WebStoryPage] = [:]
         switch follow.source {
+        case .ao3(let workURL):
+            return try await ao3Changes(follow, workURL: workURL, deep: true)
         case .royalRoad(let fictionURL):
             guard case .page(let index) = try await fetcher.load(fictionURL),
                 WebStorySourceTrust.royalRoadFictionID(index.url) == WebStorySourceTrust.royalRoadFictionID(fictionURL)

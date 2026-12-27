@@ -53,10 +53,7 @@ final class ReaderOpenCoordinator {
             if book.source == .webdav {
                 await profileSession.webDAVActivity.refresh(book)
             }
-            guard profileSession.isOwner, profileSession.serverSyncEnabled, !profileSession.isRetired,
-                KOReaderSyncService.shared.config.autoSyncEnabled
-            else { return }
-            await KOReaderSyncService.shared.pullAndMerge(book: book)
+            await KOReaderSyncService.shared.pullBeforeOpening(book, profileSession: profileSession)
         }
         self.present =
             present ?? { [lastOpened = profileSession.lastOpened, defaults = profileSession.defaults] book in

@@ -38,17 +38,20 @@ struct ReaderEngineRelocation: Equatable {
     let locator: Locator
     let locatorJSON: String
     let visiblePageRange: ClosedRange<Int>?
+    let visibleStart: Double?
     let isUserInitiated: Bool
 
     init(
         locator: Locator,
         locatorJSON: String,
         visiblePageRange: ClosedRange<Int>?,
+        visibleStart: Double? = nil,
         isUserInitiated: Bool = false
     ) {
         self.locator = locator
         self.locatorJSON = locatorJSON
         self.visiblePageRange = visiblePageRange
+        self.visibleStart = visibleStart
         self.isUserInitiated = isUserInitiated
     }
 }
@@ -325,7 +328,9 @@ enum ReadiumTTSLocatorScript {
                             const character = document.createRange();
                             character.setStart(node, offset);
                             character.setEnd(node, offset + 1);
-                            if (Array.from(character.getClientRects()).some(isVisible)) return { node, offset };
+                            if (!Array.from(character.getClientRects()).some(isVisible)) continue;
+                            if (!/[\\p{L}\\p{N}]/u.test(node.data.slice(offset))) break;
+                            return { node, offset };
                         }
                     }
                     return null;
@@ -436,6 +441,7 @@ final class ReadiumReaderEngineAdapter: ReaderEngineAdapter {
     private let keyboardNavigation = DirectionalNavigationAdapter(pointerPolicy: .init(types: []))
     private var interactionToken: InputObservableToken?
     var onUserInteraction: (() -> Void)?
+    var narrationFocus = ReaderNarrationFocus(.init())
 
     private struct InteractionObserver: InputObserving {
         let onInteraction: () -> Void
@@ -722,8 +728,17 @@ final class ReadiumReaderEngineAdapter: ReaderEngineAdapter {
             navigator.apply(decorations: [], in: "linked-readalong")
             return
         }
+        let focus = narrationFocus
+        var target = locator
+        if focus.unit == .paragraph, navigator.currentLocation?.href.isEquivalentTo(locator.href) == true,
+            let viewport = await ReaderNarrationViewport.measure(speech: locator, sentence: nil, in: navigator),
+            let paragraph = viewport.paragraphLocator(from: locator)
+        {
+            target = paragraph
+        }
+        guard !Task.isCancelled, focus == narrationFocus else { return }
         navigator.apply(
-            decorations: [Decoration(id: "readalong-current", locator: locator, style: .highlight(tint: color.uiColor, isActive: true))],
+            decorations: [Decoration(id: "readalong-current", locator: target, style: focus.decoration)],
             in: "linked-readalong"
         )
     }
@@ -733,15 +748,26 @@ final class ReadiumReaderEngineAdapter: ReaderEngineAdapter {
             navigator.apply(decorations: [], in: "linked-readalong-word")
             return
         }
+        let style = narrationFocus.unit == .wordOnly
+            ? narrationFocus.decoration
+            : Decoration.Style.underline(tint: color.uiColor.withAlphaComponent(narrationFocus.strength), isActive: false)
         navigator.apply(
-            decorations: [Decoration(id: "readalong-word", locator: locator, style: .underline(tint: color.uiColor, isActive: true))],
+            decorations: [Decoration(id: "readalong-word", locator: locator, style: style)],
             in: "linked-readalong-word"
         )
     }
 
     func followReadAlong(locatorJSON: String) async {
-        guard let locator = try? Locator(jsonString: locatorJSON) else { return }
-        _ = await navigator.go(to: locator, options: NavigatorGoOptions(animated: false))
+        guard narrationFocus.follows, let locator = try? Locator(jsonString: locatorJSON), currentSelection == nil else { return }
+        if narrationFocus.scrolling, navigator.currentLocation?.href.isEquivalentTo(locator.href) == true,
+            let viewport = await ReaderNarrationViewport.measure(speech: locator, sentence: nil, in: navigator)
+        {
+            let delta = viewport.scrollDelta(byParagraph: narrationFocus.unit == .paragraph)
+            guard !Task.isCancelled, narrationFocus.follows, currentSelection == nil, delta != 0 else { return }
+            _ = await navigator.evaluateJavaScript("window.scrollBy({ top: \(delta), behavior: 'auto' })")
+        } else if !Task.isCancelled, narrationFocus.follows, currentSelection == nil {
+            _ = await navigator.go(to: locator, options: NavigatorGoOptions(animated: false))
+        }
     }
 
     func tearDown() {

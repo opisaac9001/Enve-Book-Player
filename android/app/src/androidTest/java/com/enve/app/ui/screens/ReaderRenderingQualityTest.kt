@@ -394,7 +394,12 @@ class ReaderRenderingQualityTest {
     }
 
     @Test
-    fun readiumRestoresBionicReadingOnReopen() = runBlocking {
+    fun readiumRestoresBionicReadingOnReopen() = verifyBionicReopen(ReaderEngineKind.READIUM)
+
+    @Test
+    fun foliateRestoresBionicReadingOnReopen() = verifyBionicReopen(ReaderEngineKind.FOLIATE)
+
+    private fun verifyBionicReopen(engine: ReaderEngineKind) = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val profiles = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -412,12 +417,21 @@ class ReaderRenderingQualityTest {
         val book = Book(id = id, title = "Bionic reading fixture", source = BookSource.LOCAL, mediaType = AppMediaType.EBOOK, primaryFileType = "EPUB")
         component.bookCacheDao().upsert(listOf(book.toCachedBook()))
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL, title = book.title, author = "Enve tests",
-            bookFormat = "EPUB", epubLocator = null, epubProgress = 0f)
+            bookFormat = "EPUB", epubLocator = null, epubProgress = 0f, readerEngine = engine)
         fun open() = ActivityScenario.launch<EbookReaderActivity>(intent)
         suspend fun assertRendered(scenario: ActivityScenario<EbookReaderActivity>, enabled: Boolean) {
             await("Bionic Reading rendered=$enabled") {
                 val result = dom(scenario, """
                     (() => {
+                        const view = document.querySelector('foliate-view');
+                        if ('$engine' === 'FOLIATE') {
+                            for (const {doc} of view?.renderer?.getContents?.() ?? []) {
+                                if (!doc.querySelector('#small-table td')) continue;
+                                const active = !!doc.defaultView.CSS.highlights.get('enve-bionic')?.size;
+                                return { active, plain: !active };
+                            }
+                            return null;
+                        }
                         const cell = document.querySelector('#small-table td');
                         if (cell?.textContent !== 'Small') return null;
                         const prefix = cell.querySelector('.br-bionic-focus');

@@ -43,6 +43,14 @@ struct KOReaderScreen: View {
                     Spacer(minLength: 0)
                 }
 
+                SourcesCard {
+                    Overline("Using Grimmory?")
+                    Text("For Grimmory books, go to Settings → Sources, choose your server and open KOReader sync. If you’ve set it up there, you’re done. Use this screen for a separate KOSync server or books from other sources.")
+                        .font(.hearthBody)
+                        .foregroundStyle(hearth.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if service.config.isConfigured {
                     connectedCard
                     matchingCard

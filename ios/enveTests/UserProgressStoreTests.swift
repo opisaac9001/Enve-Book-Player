@@ -57,8 +57,9 @@ private struct ProgressFixture {
             cloudKitDatabase: .none
         )
         store = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [configuration]))
-        progressFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("UserProgressStoreTests-\(UUID().uuidString).json")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("UserProgressStoreTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        progressFileURL = directory.appendingPathComponent("progress.json")
         defaultsSuiteName = "UserProgressStoreTests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: defaultsSuiteName)!
     }
@@ -76,7 +77,7 @@ private struct ProgressFixture {
     }
 
     func cleanUp() {
-        try? FileManager.default.removeItem(at: progressFileURL)
+        try? FileManager.default.removeItem(at: progressFileURL.deletingLastPathComponent())
         UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
     }
 }

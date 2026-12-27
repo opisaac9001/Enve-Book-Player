@@ -64,6 +64,7 @@ class HearthDetailViewModel @Inject constructor(
     private val markUnreadAction: MarkUnreadAction,
     private val bookEdits: PendingBookMutationsFacade,
     preferences: PreferencesFacade,
+    internal val storytellerCopy: com.enve.engine.library.StorytellerBookCopy,
     val grimmoryUpload: GrimmoryUploadFacade,
     internal val playback: com.enve.engine.playback.PlaybackFacade,
 ) : ViewModel() {

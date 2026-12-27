@@ -196,7 +196,7 @@ final class ReaderTTSControlsUITests: XCTestCase {
 
     @MainActor
     private func launchSpeakingReader() throws -> XCUIApplication {
-        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-interaction", withExtension: "epub"))
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-scrolling", withExtension: "epub"))
         let app = XCUIApplication()
         app.launchEnvironment["ENVE_READER_FIXTURE_BASE64"] = try Data(contentsOf: fixture).base64EncodedString()
         app.launchArguments = [
@@ -204,6 +204,9 @@ final class ReaderTTSControlsUITests: XCTestCase {
             "-imagineFixture", "reader-tts-controls-\(UUID().uuidString).epub",
             "--exercise-tts-play", "-ebookTTS.engine", "apple", "-ebookTTS.rate", "1",
         ]
+        if let renderer = ProcessInfo.processInfo.environment["ENVE_READER_ENGINE"] {
+            app.launchArguments.append("--reader-engine=\(renderer)")
+        }
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["reader-screen"].waitForExistence(timeout: 30))
         let pause = app.buttons["Pause reading aloud"].firstMatch

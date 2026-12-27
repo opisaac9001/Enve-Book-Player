@@ -7,6 +7,17 @@ body:
   - type: markdown
     attributes:
       value: Thanks for taking the time to report a problem. Remove credentials, tokens, private server addresses, and personal library details before submitting.
+  - type: dropdown
+    id: channel
+    attributes:
+      label: Build channel
+      options:
+        - Store or stable GitHub release
+        - TestFlight or Play testing
+        - Nightly
+        - Local build
+    validations:
+      required: true
   - type: input
     id: version
     attributes:

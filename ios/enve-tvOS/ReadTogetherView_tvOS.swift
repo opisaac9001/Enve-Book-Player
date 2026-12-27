@@ -2,70 +2,49 @@ import AVFoundation
 import SwiftUI
 
 struct ReadTogetherView_tvOS: View {
+    @Binding var showingCompanion: Bool
     @Environment(\.hearth) private var hearth
     @State private var receiver = CompanionReceiverService_tvOS.shared
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .top) {
-                hearth.bgSunken.ignoresSafeArea()
-
-                switch receiver.state {
-                case .idle, .discovering, .connected:
-
-                    pairingPlaceholder
-                case .error(let error):
-                    errorView(error)
+        Group {
+            if case .error(let error) = receiver.state {
+                errorView(error)
+            } else {
+                HStack(spacing: 88) {
+                    VStack(spacing: 28) {
+                        Image(systemName: "iphone.and.arrow.forward")
+                            .font(.system(size: 100))
+                            .foregroundStyle(hearth.ember)
+                        Text("Read Together")
+                            .font(.hearthDisplay(50))
+                            .foregroundStyle(hearth.text)
+                        statusRow
+                    }
+                    .multilineTextAlignment(.center)
+                    .frame(width: 570)
+                    TVPairingSteps()
+                        .padding(60)
+                        .background(hearth.bgElevated, in: RoundedRectangle(cornerRadius: 30))
+                        .frame(maxWidth: 850)
                 }
             }
-            .hearthCanvas()
-            .navigationTitle("Read together")
-            .task {
-                await receiver.startDiscovering()
-            }
         }
-    }
-
-    private var pairingPlaceholder: some View {
-
-        HStack(alignment: .top, spacing: 48) {
-            VStack(spacing: 14) {
-                Image(systemName: "iphone.and.arrow.forward")
-                    .font(.system(size: 90))
-                    .foregroundStyle(.tint)
-                Text("Read together\nwith iPhone")
-                    .font(.system(size: 36, weight: .bold))
-                    .foregroundStyle(hearth.text)
-                    .multilineTextAlignment(.center)
-            }
-            .frame(width: 360)
-
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Books and comics are rendered on your iPhone and mirrored here. Keep your iPhone nearby with enve open.")
-                    .font(.body)
-                    .foregroundStyle(hearth.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                stepRow(number: 1, text: "On your iPhone, open enve and join the same Wi-Fi as this Apple TV.")
-                stepRow(number: 2, text: "Open a book or comic, tap the ••• menu, then tap \"Read together on Apple TV.\"")
-                stepRow(number: 3, text: "The page appears here. Swipe the Apple TV remote left or right to turn pages.")
-                stepRow(number: 4, text: "Keep the iPhone unlocked with enve open - closing the book ends the session.")
-                statusRow
-            }
-            .frame(maxWidth: 760, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.horizontal, 80)
-        .padding(.top, 160)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .hearthCanvas()
+        .task { await receiver.startDiscovering() }
     }
 
     @ViewBuilder
     private var statusRow: some View {
         switch receiver.state {
+        case .connected:
+            Button("Return to session") { showingCompanion = true }
+                .buttonStyle(.borderedProminent)
         case .discovering:
             HStack(spacing: 12) {
                 ProgressView().controlSize(.small)
-                Text("Looking for your iPhone on this Wi-Fi network…")
+                Text("Looking for your iPhone…")
                     .font(.body)
                     .foregroundStyle(hearth.textSecondary)
             }
@@ -81,24 +60,6 @@ struct ReadTogetherView_tvOS: View {
             .padding(.top, 12)
         default:
             EmptyView()
-        }
-    }
-
-    private func stepRow(number: Int, text: String) -> some View {
-        HStack(alignment: .top, spacing: 16) {
-            ZStack {
-                Circle()
-                    .fill(hearth.ember.opacity(0.2))
-                    .frame(width: 36, height: 36)
-                Text("\(number)")
-                    .font(.body.weight(.bold))
-                    .foregroundStyle(.tint)
-            }
-            Text(text)
-                .font(.body)
-                .foregroundStyle(hearth.text)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -127,12 +88,15 @@ struct ReadTogetherView_tvOS: View {
 struct CompanionSessionView_tvOS: View {
     @Environment(\.hearth) private var hearth
 
+    @Environment(\.dismiss) private var dismiss
+
     private enum FocusTarget: Hashable {
         case page, play, previous, next, speed
     }
 
     @State private var receiver = CompanionReceiverService_tvOS.shared
     @FocusState private var focus: FocusTarget?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var infoBarVisible = false
     @State private var infoBarHideToken = 0
 
@@ -143,7 +107,6 @@ struct CompanionSessionView_tvOS: View {
             if case .connected(let session) = receiver.state {
                 sessionContent(session: session)
             } else {
-
                 ProgressView()
                     .progressViewStyle(.circular)
                     .scaleEffect(2)
@@ -169,54 +132,56 @@ struct CompanionSessionView_tvOS: View {
                             x: imageRect.minX + (highlight.midX * imageRect.width),
                             y: imageRect.minY + (highlight.midY * imageRect.height)
                         )
-                        .animation(.easeInOut(duration: 0.2), value: highlight)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: highlight)
                 }
                 .allowsHitTesting(false)
             }
 
-            Color.clear
-                .contentShape(Rectangle())
-                .focusable()
-                .focused($focus, equals: .page)
-                .onMoveCommand { direction in
-                    switch direction {
-                    case .left:
-                        receiver.sendPageCommand(.previous)
-                    case .right:
-                        receiver.sendPageCommand(.next)
-                    case .down:
-                        if session.hasMediaOverlay {
-                            focus = .play
-                        } else {
+            VStack(spacing: 0) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .focusable()
+                    .focused($focus, equals: .page)
+                    .onMoveCommand { direction in
+                        switch direction {
+                        case .left:
+                            receiver.sendPageCommand(.previous)
+                        case .right:
+                            receiver.sendPageCommand(.next)
+                        case .down:
+                            revealInfoBar()
+                            if session.hasMediaOverlay { focus = .play }
+                        default:
                             revealInfoBar()
                         }
-                    default:
-                        revealInfoBar()
                     }
-                }
-                .onTapGesture {
-                    revealInfoBar()
-                }
+                    .onTapGesture {
+                        revealInfoBar()
+                        if session.hasMediaOverlay { focus = .play }
+                    }
 
-            VStack {
-                Spacer()
                 bottomBar(session: session)
                     .padding(.horizontal, 60)
                     .padding(.bottom, 50)
-            }
-            .opacity(infoBarVisible ? 1 : 0)
-            .onMoveCommand { direction in
-                if direction == .up {
-                    focus = .page
-                }
+                    .opacity(infoBarVisible ? 1 : 0)
+                    .accessibilityHidden(!infoBarVisible)
+                    .focusSection()
+                    .onMoveCommand { direction in
+                        if direction == .up { focus = .page }
+                    }
             }
         }
-        .onAppear {
-            revealInfoBar()
-            claimInitialFocus()
-        }
+        .defaultFocus($focus, .page)
+        .onAppear { revealInfoBar() }
         .onChange(of: focus) { _, _ in
             revealInfoBar()
+        }
+        .onExitCommand {
+            if focus == .page {
+                dismiss()
+            } else {
+                focus = .page
+            }
         }
         .onPlayPauseCommand {
             guard session.hasMediaOverlay else { return }
@@ -247,20 +212,12 @@ struct CompanionSessionView_tvOS: View {
         }
     }
 
-    private func claimInitialFocus() {
-        focus = .page
-        for delayMs in [50, 200, 500, 900] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
-                if focus == nil { focus = .page }
-            }
-        }
-    }
-
     @ViewBuilder
     private func bottomBar(session: CompanionSession) -> some View {
         HStack(alignment: .center, spacing: 24) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.bookTitle)
+                    .lineLimit(1)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(hearth.text)
                 Text("Reading on \(session.deviceName)")
@@ -329,11 +286,11 @@ struct CompanionSessionView_tvOS: View {
     private func revealInfoBar() {
         infoBarHideToken &+= 1
         let token = infoBarHideToken
-        withAnimation(.easeInOut(duration: 0.25)) { infoBarVisible = true }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { infoBarVisible = true }
         Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard token == infoBarHideToken else { return }
-            withAnimation(.easeInOut(duration: 0.4)) { infoBarVisible = false }
+            guard token == infoBarHideToken, focus == .page else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { infoBarVisible = false }
         }
     }
 
@@ -357,52 +314,46 @@ struct CompanionReadingPromptSheet_tvOS: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 28) {
-            Image(systemName: "iphone.and.arrow.forward")
-                .font(.system(size: 110))
-                .foregroundStyle(.tint)
-
-            Text("Read \(book.title) with iPhone")
-                .font(.system(size: 40, weight: .bold))
-                .foregroundStyle(hearth.text)
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
-
-            Text("Apple TV can't render ebooks or comics on its own. Your iPhone renders each page and sends it here.")
-                .font(.title3)
-                .foregroundStyle(hearth.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 760)
-
-            VStack(alignment: .leading, spacing: 16) {
-                instructionRow(number: 1, text: "Put your iPhone on the same Wi-Fi as this Apple TV.")
-                instructionRow(number: 2, text: "Open this book in enve on your iPhone.")
-                instructionRow(number: 3, text: "Tap the ••• menu, then \"Read together on Apple TV.\"")
-                instructionRow(number: 4, text: "Open the \"Read together\" tab here, then swipe the remote to turn pages.")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) {
+                Text(book.title)
+                    .font(.hearthDisplay(36))
+                    .foregroundStyle(hearth.text)
+                    .lineLimit(2)
+                TVPairingSteps()
+                Button("Done") { dismiss() }
             }
-            .frame(maxWidth: 760)
-
-            Button("Got it") { dismiss() }
-                .buttonStyle(.borderedProminent)
-                .padding(.top, 12)
+            .padding(40)
         }
-        .padding(60)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(hearth.bg.ignoresSafeArea())
+        .hearthCanvas()
+        .task { await CompanionReceiverService_tvOS.shared.startDiscovering() }
+    }
+}
+
+private struct TVPairingSteps: View {
+    @Environment(\.hearth) private var hearth
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            stepRow(number: 1, text: "Connect your iPhone to the same Wi-Fi as this Apple TV.")
+            stepRow(number: 2, text: "Open your book in Enve on iPhone. Tap ••• and choose “Read together on Apple TV”.")
+            stepRow(number: 3, text: "Keep Enve open on your iPhone. Swipe left or right on the remote to turn pages.")
+        }
     }
 
-    private func instructionRow(number: Int, text: String) -> some View {
+    private func stepRow(number: Int, text: String) -> some View {
         HStack(alignment: .top, spacing: 16) {
             ZStack {
                 Circle()
                     .fill(hearth.ember.opacity(0.2))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                 Text("\(number)")
                     .font(.body.weight(.bold))
                     .foregroundStyle(.tint)
             }
             Text(text)
                 .font(.body)
+                .foregroundStyle(hearth.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

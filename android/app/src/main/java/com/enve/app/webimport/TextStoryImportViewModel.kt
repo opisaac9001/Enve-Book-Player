@@ -163,7 +163,7 @@ class TextStoryImportViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun import(onImport: suspend (File) -> String) {
+    fun import(onImport: suspend (File) -> String, saveImages: Boolean = false) {
         val editing = _state.value as? TextImportUiState.Editing ?: return
         val draft = editing.draft
         if (draft.chapterCount == 0) {
@@ -174,7 +174,16 @@ class TextStoryImportViewModel(application: Application) : AndroidViewModel(appl
         _state.value = TextImportUiState.Saving(draft.title)
         job = viewModelScope.launch {
             val file = try {
-                withContext(Dispatchers.IO) { draft.writeEpub(workDir, limits.maxEpubBytes) }
+                withContext(Dispatchers.IO) {
+                    val images = linkedMapOf<okhttp3.HttpUrl, ByteArray>()
+                    if (saveImages) {
+                        val collector = StoryImageCollector()
+                        for (section in draft.sections) {
+                            if (section.included) collector.collect(section.bodyXhtml) { url, data -> images[url] = data }
+                        }
+                    }
+                    draft.writeEpub(workDir, limits.maxEpubBytes, images)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: WebStoryImportException) {
@@ -237,7 +246,7 @@ class TextStoryImportViewModel(application: Application) : AndroidViewModel(appl
             getApplication<Application>().contentResolver.openInputStream(uri)?.use { PdfStoryReader.copyChecked(it, copy) }
                 ?: throw IOException("The file couldn't be opened.")
             val context = currentCoroutineContext()
-            val pdf = PdfStoryReader.read(copy) { context.ensureActive() }
+            val pdf = PdfStoryReader.read(getApplication(), copy) { context.ensureActive() }
             val notice = when (pdf.blankPages) {
                 0 -> if (pdf.scannedPages > 0) "Text was recognized on this device. Check the preview for OCR mistakes." else null
                 1 -> "1 page had no text, probably a scanned image, and was skipped."

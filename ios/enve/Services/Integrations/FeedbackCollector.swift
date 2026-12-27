@@ -10,8 +10,10 @@ import UIKit
 final class FeedbackCollector {
     static let shared = FeedbackCollector()
     private let store: LoggerStore
+    private let diagnostics: RuntimeDiagnosticsStore
 
-    init(store: LoggerStore = .shared) {
+    init(store: LoggerStore = .shared, diagnostics: RuntimeDiagnosticsStore = .shared) {
+        self.diagnostics = diagnostics
         self.store = store
     }
 
@@ -82,6 +84,7 @@ final class FeedbackCollector {
         let types = Set(backends.map { $0.type.rawValue })
         report += "Types: \(types.sorted().joined(separator: ", "))\n"
 
+        report += "\n" + diagnostics.snapshot.feedbackSummary
         report += "\n=== Recent Logs (sanitized) ===\n"
         do {
             report += try recentLogs(limit: 200)

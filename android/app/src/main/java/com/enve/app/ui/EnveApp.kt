@@ -114,6 +114,7 @@ fun EnveApp(
     epdRefreshManager: EpdRefreshManager? = null,
     initialRoute: String? = null,
     onExitInitialRoute: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
     serviceLoginRoute: String? = null,
     onServiceLoginRouteConsumed: () -> Unit = {},
     onOpenDownloadedBook: (Book) -> Unit = {},
@@ -481,10 +482,11 @@ fun EnveApp(
 
                 LaunchedEffect(authState.loginEpoch) {
                     if (loginAttempted && authState.loginEpoch > epochAtOpen) {
-                        if (source == com.enve.core.data.model.BookSource.LOCAL) {
-                            onExitInitialRoute()
-                        } else {
-                            navController.popBackStack()
+                        when {
+                            source == com.enve.core.data.model.BookSource.LOCAL -> onExitInitialRoute()
+                            source == com.enve.core.data.model.BookSource.PLEX && connectionId == null &&
+                                initialRoute == Routes.QUICK_CONNECT -> onOpenLibrary()
+                            else -> navController.popBackStack()
                         }
                     }
                 }
@@ -521,6 +523,11 @@ fun EnveApp(
                         authViewModel.startPlexOAuth()
                     },
                     onCancelPlexOAuth = { authViewModel.cancelPlexOAuth() },
+                    onConnectPlexServer = { id, address ->
+                        epochAtOpen = authState.loginEpoch
+                        loginAttempted = true
+                        authViewModel.connectPlexServer(id, address)
+                    },
                     onConsumeBrowserAuthUrl = { authViewModel.consumeBrowserAuthUrl() },
                     onLogout = { authViewModel.logout() },
                     onAddLocalLibrary = { uri, name ->
@@ -595,11 +602,13 @@ fun EnveApp(
                     seriesPreDownloadCount = downloadsHubState.seriesPreDownloadCount,
                     keepNextOfflineEnabled = downloadsHubState.keepNextOfflineEnabled,
                     keepNextOfflineCount = downloadsHubState.keepNextOfflineCount,
+                    keepNextOfflineEbookCompanions = downloadsHubState.keepNextOfflineEbookCompanions,
                     onAutoDeleteFinishedBooksChange = { downloadsHubViewModel.setAutoDeleteFinishedBooks(it) },
                     onAutoDeleteFailedDownloadsChange = { downloadsHubViewModel.setAutoDeleteFailedDownloads(it) },
                     onSeriesPreDownloadCountChange = { downloadsHubViewModel.setSeriesPreDownloadCount(it) },
                     onKeepNextOfflineEnabledChange = { downloadsHubViewModel.setKeepNextOfflineEnabled(it) },
                     onKeepNextOfflineCountChange = { downloadsHubViewModel.setKeepNextOfflineCount(it) },
+                    onKeepNextOfflineEbookCompanionsChange = { downloadsHubViewModel.setKeepNextOfflineEbookCompanions(it) },
                     onDownloadOnCellularChange = { downloadsHubViewModel.setDownloadOnCellular(it) },
                 )
             }
@@ -626,7 +635,7 @@ fun EnveApp(
                     onKoreaderUsernameChange = { syncCenterViewModel.setKoreaderUsername(it) },
                     onKoreaderPasswordChange = { syncCenterViewModel.setKoreaderPassword(it) },
                     onSaveKoreaderCredentials = { syncCenterViewModel.saveKoreaderCredentials() },
-                    onTestKoreaderAuth = { syncCenterViewModel.testKoreaderAuth() },
+                    onSelectKoreaderSource = syncCenterViewModel::selectKoreaderSource,
                     onClearKoreaderCredentials = { syncCenterViewModel.clearKoreaderCredentials() },
                     onRetryPending = { syncCenterViewModel.retryPending(it) },
                     onDiscardPending = { syncCenterViewModel.discardPending(it) },

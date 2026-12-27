@@ -63,6 +63,7 @@ sealed interface WebStoryPreview {
         val currentIndex: Int?,
         val currentPage: WebStoryPage?,
         val series: WebStorySeries? = null,
+        val collectedPages: Map<String, WebStoryPage> = emptyMap(),
     ) : WebStoryPreview {
         val scopes: List<WebStoryScope>
             get() = if (currentIndex == null) {
@@ -126,6 +127,7 @@ class WebStoryImportException(
         OFF_ORIGIN("The site sent Enve to a different website, so the import stopped."),
         UNSUPPORTED("That link isn't a web page, plain text or a supported ebook file."),
         TOO_LARGE("The page or file is larger than Enve imports."),
+        AO3_RESTRICTED("Only public AO3 works available without signing in or confirming age can be imported."),
         NO_CONTENT("No readable text was found."),
         NO_CHAPTERS("No chapters were found for this story."),
         INTERACTIVE_INDEX("Open this story in the browser to read its interactive chapter list."),

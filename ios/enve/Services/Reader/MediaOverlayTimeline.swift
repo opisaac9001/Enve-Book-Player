@@ -143,12 +143,16 @@ struct MediaOverlayTimeline: Sendable {
         guard let candidates = clipIndicesByFragment[fragmentId], !candidates.isEmpty else {
             return nil
         }
-        if let preferredHref,
-            let match = candidates.first(where: { Self.hrefMatches(clips[$0].textHref, preferredHref) })
-        {
-            return match
+        guard let preferredHref, !preferredHref.isEmpty else {
+            return candidates.count == 1 ? candidates.first : nil
         }
-        return candidates[0]
+        let target = Self.normalizedHref(preferredHref)
+        if let exact = candidates.first(where: { Self.normalizedHref(clips[$0].textHref) == target }) {
+            return exact
+        }
+        let matches = candidates.filter { Self.hrefMatches(clips[$0].textHref, preferredHref) }
+        if matches.count == 1 { return matches[0] }
+        return nil
     }
 
     func clipIndex(atAudioTime time: TimeInterval) -> Int? {

@@ -644,6 +644,7 @@ struct DownloadLinkRecoveryTests {
         func provider(for book: Book) -> LibraryProvider? { provider(for: book.providerId) }
     }
     final class GatedEbookProvider: LibraryProvider, EbookDownloadProvider {
+        private let downloads = TestDirectory()
         var connection = ServerConnection(name: "Synthetic gated fixture", url: "https://example.invalid", type: .kavita)
         var capabilities: ProviderCapabilities { [.downloads] }
         var gate: PassageAlignmentServiceTests.Gate?
@@ -661,7 +662,7 @@ struct DownloadLinkRecoveryTests {
         func downloadEbook(for book: Book, onProgress: (@Sendable (Double) -> Void)?) async throws -> URL {
             requests += 1
             await gate?.waitIgnoringCancellation()
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let folder = downloads.url.appendingPathComponent(UUID().uuidString)
             let contents = folder.appendingPathComponent("contents")
             try FileManager.default.createDirectory(at: contents.appendingPathComponent("META-INF"), withIntermediateDirectories: true)
             let files = [

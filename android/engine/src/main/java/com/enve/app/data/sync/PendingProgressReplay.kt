@@ -11,9 +11,13 @@ import com.enve.core.data.local.toBook
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.provider.ProviderAdapter
+import com.enve.core.data.sync.AdoptedRemoteAudioProgress
+import com.enve.core.data.sync.AudiobookProgressBaselineStore
+import com.enve.core.data.sync.AudiobookProgressKey
 import com.enve.core.data.sync.SupersededAudioProgress
 import com.enve.core.data.sync.SupersededReadingProgress
 import com.enve.core.data.sync.SyncCapabilityFlag
+import com.enve.core.data.sync.UnresolvedAudioProgressConflict
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,6 +28,7 @@ import javax.inject.Singleton
 
 @Singleton
 class PendingProgressReplay @Inject constructor(
+    private val baselines: AudiobookProgressBaselineStore,
     private val uploadLinks: GrimmoryUploadLinks,
     private val pending: PendingProgressPushDao,
     private val books: BookCacheDao,
@@ -72,17 +77,24 @@ class PendingProgressReplay @Inject constructor(
             }
             if (adapters.none { it.source == source && it.syncCapability.supports(SyncCapabilityFlag.PUSH_PROGRESS) }) continue
             val book = cached.toBook().copy(mediaType = media)
-            if (source == BookSource.ENVE_LIBRARY &&
+            if ((source == BookSource.ENVE_LIBRARY || source == BookSource.STORYTELLER) &&
                 pending.get(entry.bookId, entry.source, entry.connectionKey, entry.mediaType) != entry
             ) continue
             try {
-                if (source == BookSource.GRIMMORY && media == AppMediaType.EBOOK) {
+                if (source == BookSource.STORYTELLER || (source == BookSource.GRIMMORY && media == AppMediaType.EBOOK)) {
                     val remote = aggregator.fetchEbookProgress(book).getOrThrow()
-                    if ((remote?.updatedAt ?: 0L) > entry.createdAt) {
+                    if (source == BookSource.STORYTELLER && (
+                            books.getByCacheKey(cacheKey) != cached ||
+                            pending.get(entry.bookId, entry.source, entry.connectionKey, entry.mediaType) != entry
+                        )) continue
+                    if ((remote?.updatedAt ?: 0L) > entry.createdAt ||
+                        (source == BookSource.STORYTELLER && cached.lastReadTime > entry.createdAt)
+                    ) {
                         completed += pending.deleteIfUnchanged(entry.bookId, entry.source, entry.connectionKey, entry.createdAt, entry.percentage, entry.mediaType, entry.isFinished)
                         continue
                     }
                 }
+                if (media == AppMediaType.AUDIOBOOK) baselines.unverify(AudiobookProgressKey.of(book))
                 val result = when (media) {
                     AppMediaType.AUDIOBOOK -> aggregator.syncAudiobookProgress(book, cached.currentTime, cached.readProgress, acknowledgePending = false)
                     AppMediaType.EBOOK -> aggregator.syncEbookProgress(
@@ -90,13 +102,23 @@ class PendingProgressReplay @Inject constructor(
                         cached.epubProgress ?: if (cached.hasSeparateListeningPosition) entry.percentage else cached.readProgress,
                         cached.epubLocator,
                         connectionId = connectionId,
-                        observedAt = if (source == BookSource.ENVE_LIBRARY) entry.createdAt
+                        observedAt = if (source == BookSource.ENVE_LIBRARY || source == BookSource.STORYTELLER) entry.createdAt
                             else cached.readerUpdatedAt.takeIf { it > 0 } ?: entry.createdAt,
                         persistLocalProgress = false,
                     )
                     else -> continue
                 }
-                result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                when (val error = result.exceptionOrNull()) {
+                    is CancellationException -> throw error
+                    is UnresolvedAudioProgressConflict -> {
+                        recordFailure(entry, "Choose which listening position to keep before this update is sent.")
+                        continue
+                    }
+                    is AdoptedRemoteAudioProgress -> {
+                        if (pending.get(entry.bookId, entry.source, entry.connectionKey, entry.mediaType) == null) completed++
+                        continue
+                    }
+                }
                 val resolved = when (media) {
                     AppMediaType.AUDIOBOOK -> result.exceptionOrNull() is SupersededAudioProgress
                     AppMediaType.EBOOK -> result.isSuccess || result.exceptionOrNull() is SupersededReadingProgress
@@ -107,7 +129,7 @@ class PendingProgressReplay @Inject constructor(
                 }
                 val acknowledged = result.isSuccess && books.getByCacheKey(book.uniqueKey)
                     ?.copy(lastReadTime = cached.lastReadTime, inProgress = cached.inProgress) == cached
-                if (acknowledged) {
+                if (acknowledged || (source == BookSource.STORYTELLER && result.isFailure && resolved)) {
                     completed += pending.deleteIfUnchanged(entry.bookId, entry.source, entry.connectionKey, entry.createdAt, entry.percentage, entry.mediaType, entry.isFinished)
                 } else if (result.isFailure) {
                     recordFailure(entry, "The server could not accept the update. Check the connection and retry.")

@@ -2,11 +2,13 @@ version: 2
 updates:
   - package-ecosystem: swift
     directory: /ios
+    target-branch: develop
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
   - package-ecosystem: gradle
     directory: /android
+    target-branch: develop
     schedule:
       interval: monthly
     open-pull-requests-limit: 5

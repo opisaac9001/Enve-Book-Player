@@ -52,6 +52,11 @@ nonisolated struct TVStorytellerTimeline {
         self.groupIndices = groupIndices
     }
 
+    static func sliceCount(height: Double, viewport: Double) -> Int {
+        guard viewport > 0, height > viewport * 0.72 else { return 1 }
+        return min(2048, Int(ceil(height / (viewport * 0.60))))
+    }
+
     func clipIndex(at elapsedTime: TimeInterval) -> Int? {
         guard !clips.isEmpty else { return nil }
         var lower = 0
@@ -223,6 +228,7 @@ nonisolated struct TVStorytellerTextSegment: Hashable, Identifiable, Sendable {
     let id: Int
     let fragmentId: String?
     let text: String
+    let paragraph: Int
 }
 
 nonisolated struct TVStorytellerChapter: Hashable, Identifiable, Sendable {
@@ -278,6 +284,7 @@ nonisolated final class TVStorytellerTextParser: NSObject, XMLParserDelegate {
     private var anchors: [(depth: Int, id: String)] = []
     private var buffer = ""
     private var titleCapture: (depth: Int, rank: Int, text: String)?
+    private var paragraph = 0
     private var titleRank = Int.max
     private(set) var title: String?
     private(set) var segments: [TVStorytellerTextSegment] = []
@@ -331,7 +338,12 @@ nonisolated final class TVStorytellerTextParser: NSObject, XMLParserDelegate {
         }
         guard bodyDepth != nil else { return }
         if Self.blockElements.contains(name) {
-            if anchors.isEmpty { flush() } else { buffer.append(" ") }
+            if anchors.isEmpty {
+                flush()
+                paragraph += 1
+            } else {
+                buffer.append(" ")
+            }
         }
         if let id = attributes["id"] ?? attributes["xml:id"], fragments.contains(id) {
             flush()
@@ -371,7 +383,12 @@ nonisolated final class TVStorytellerTextParser: NSObject, XMLParserDelegate {
             anchors.removeLast()
         }
         if Self.blockElements.contains(name) {
-            if anchors.isEmpty { flush() } else { buffer.append(" ") }
+            if anchors.isEmpty {
+                flush()
+                paragraph += 1
+            } else {
+                buffer.append(" ")
+            }
         }
         if bodyDepth == depth { flush(); bodyDepth = nil }
     }
@@ -383,7 +400,8 @@ nonisolated final class TVStorytellerTextParser: NSObject, XMLParserDelegate {
         segments.append(TVStorytellerTextSegment(
             id: counterStart + segments.count,
             fragmentId: anchors.last?.id,
-            text: text
+            text: text,
+            paragraph: paragraph
         ))
     }
 

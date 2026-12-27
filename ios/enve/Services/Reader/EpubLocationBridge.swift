@@ -152,6 +152,36 @@ enum EpubLocationBridge {
         return false
     }
 
+    static func canStoreAlongsidePercentageSync(_ readiumLocator: String?) -> Bool {
+        guard let json = locatorJSON(readiumLocator) else { return false }
+
+        if let text = json["text"] as? [String: Any],
+            let highlight = text["highlight"] as? String,
+            highlight.trimmingCharacters(in: .whitespacesAndNewlines).count >= 8
+        {
+            return true
+        }
+
+        guard let locations = json["locations"] as? [String: Any] else { return false }
+        if let cssSelector = locations["cssSelector"] as? String, !cssSelector.isEmpty {
+            return true
+        }
+        if locations["domRange"] as? [String: Any] != nil {
+            return true
+        }
+        if let fragments = locations["fragments"] as? [Any],
+            fragments.compactMap({ $0 as? String }).contains(where: {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            })
+        {
+            return true
+        }
+        if epubCFI(from: readiumLocator) != nil {
+            return true
+        }
+
+        return false
+    }
 
     nonisolated static func epubCFI(from locator: String?) -> String? {
         guard let locator else { return nil }

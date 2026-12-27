@@ -58,6 +58,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.enve.app.R
+import com.enve.app.packs.PackUnavailable
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.hearthDisplay
@@ -121,6 +122,8 @@ internal fun BilingualReader(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: PackUnavailable) {
+                if (gen == generation) status = e.message
             } catch (e: Exception) {
                 if (gen == generation) status = "Translation failed. Try again."
             } finally {
@@ -185,6 +188,8 @@ internal fun BilingualReader(
                 if (autoTranslate) startTranslation()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: PackUnavailable) {
+                status = e.message
             } catch (e: Exception) {
                 status = "Download didn't finish. It may still be running in the background."
             } finally {

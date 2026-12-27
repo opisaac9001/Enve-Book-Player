@@ -1,11 +1,10 @@
-package com.enve.app.ui.screens
+package com.enve.app.document
 
-import com.enve.app.document.EbookSourceFormat
+import com.enve.core.data.model.BookSource
 import java.io.File
 import java.security.MessageDigest
-import com.enve.core.data.model.BookSource
 
-internal object ReaderCachedSource {
+object ReaderCachedSource {
     fun directory(cache: File, source: BookSource, connectionId: String?): File {
         val root = File(cache, "ebooks")
         if (source == BookSource.LOCAL) return root
@@ -14,10 +13,6 @@ internal object ReaderCachedSource {
             .joinToString("") { "%02x".format(it) }
         return File(root, digest)
     }
-
-    fun matches(file: File, sha256: String): Boolean = try {
-        file.sha256().equals(sha256, ignoreCase = true)
-    } catch (_: java.io.IOException) { false }
 
     private fun safePart(value: String) = value.replace(Regex("[^a-zA-Z0-9_-]"), "_")
 

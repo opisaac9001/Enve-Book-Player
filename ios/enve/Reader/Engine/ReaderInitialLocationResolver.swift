@@ -20,6 +20,7 @@ final class ReaderInitialLocationResolver {
         let publication: Publication
         let pendingSelection: EbookReaderInitialSelection?
         let bridge: BridgeCheckpoint?
+        let engineKind: ReaderEngineKind
         let usesMediaOverlayPosition: Bool
         var epubFileURL: URL? = nil
     }
@@ -54,6 +55,17 @@ final class ReaderInitialLocationResolver {
         }
         let restored = await restoredLocation(request)
         let target = Self.validating(restored, readingOrderHrefs: hrefs)
+        if book.source == .storyteller, target.locator == nil {
+            let current = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
+            let publication = request.publication
+            if let recovered = await ReaderMarkRecovery.resolve(locatorJSON: current.epubLocator, in: publication) {
+                return ReaderInitialLocation(locator: recovered, locatorJSON: nil)
+            }
+            if current.canonicalEbookProgress > 0,
+                let locator = await publication.locate(progression: current.canonicalEbookProgress) {
+                return ReaderInitialLocation(locator: locator, locatorJSON: nil)
+            }
+        }
         guard book.source == .bookOrbit else { return target }
         let current = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
         return await Self.bookOrbitResume(target, progress: current.canonicalEbookProgress, in: request.publication)
@@ -63,6 +75,9 @@ final class ReaderInitialLocationResolver {
         _ target: ReaderInitialLocation, progress: Double, in publication: Publication
     ) async -> ReaderInitialLocation {
         guard progress.isFinite, progress > 0, progress <= 1 else { return target }
+        if EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: target.locatorJSON)) != nil {
+            return target
+        }
         if let saved = target.locator {
             let isStart = saved.href.string == publication.readingOrder.first?.href
                 && (saved.locations.totalProgression ?? 0) == 0
@@ -88,7 +103,14 @@ final class ReaderInitialLocationResolver {
         _ location: ReaderInitialLocation,
         readingOrderHrefs: [String]
     ) -> ReaderInitialLocation {
-        guard let locator = location.locator else { return .unresolved }
+        guard let locator = location.locator else {
+            guard EpubLocationBridge.sourceEngine(from: location.locatorJSON) == .foliate,
+                EpubLocationBridge.canonicalFullEPUBCFI(
+                    EpubLocationBridge.epubCFI(from: location.locatorJSON)
+                ) != nil
+            else { return .unresolved }
+            return location
+        }
 
         let targetHref = ReaderLocationController.normalizedHref(locator.href.string)
         if !targetHref.isEmpty,
@@ -135,11 +157,12 @@ final class ReaderInitialLocationResolver {
         }
         let freshlyReset = (freshestBook.source == .booklore || freshestBook.source == .enveLibrary) && freshestBook.serverReadStatus == "UNREAD"
             && freshestBook.canonicalEbookProgress == 0 && freshestBook.epubLocator == nil
-        if !(freshlyReset && freshestBook.source == .enveLibrary), ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
-            observedAt: request.bridge?.observedAt,
-            bookLastUpdate: freshestBook.lastUpdate,
-            afterReset: freshlyReset
-        ),
+        if !(freshlyReset && freshestBook.source == .enveLibrary),
+            ReaderInitialLocationPolicy.bridgeCheckpointIsCurrent(
+                observedAt: request.bridge?.observedAt,
+                bookLastUpdate: freshestBook.lastUpdate,
+                requireNewer: freshlyReset || (freshestBook.isStorytellerReadAloud && freshestBook.epubLocator != nil)
+            ),
             let bridgeLocatorJSON = request.bridge?.locatorJSON,
             let bridgeLocator = try? Locator(jsonString: bridgeLocatorJSON)
         {
@@ -147,7 +170,14 @@ final class ReaderInitialLocationResolver {
         }
 
         if freshlyReset, freshestBook.source == .booklore { return .unresolved }
-        if freshestBook.source == .enveLibrary, !request.usesMediaOverlayPosition,
+        if freshestBook.source == .bookOrbit, request.engineKind == .readium, !request.usesMediaOverlayPosition,
+            let locator = await Self.bookOrbitReadiumLocator(
+                freshestBook.epubLocator, epubFileURL: request.epubFileURL, publication: request.publication
+            )
+        {
+            return ReaderInitialLocation(locator: locator, locatorJSON: nil)
+        }
+        if freshestBook.source == .enveLibrary, request.engineKind == .readium, !request.usesMediaOverlayPosition,
             let locator = await Self.libraryReadiumLocator(
                 freshestBook.epubLocator, progress: freshestBook.canonicalEbookProgress,
                 publication: request.publication
@@ -156,7 +186,45 @@ final class ReaderInitialLocationResolver {
             return ReaderInitialLocation(locator: locator, locatorJSON: nil)
         }
         let preferred = await preferredLocation(in: request.publication, epubFileURL: request.epubFileURL)
-        return ReaderInitialLocation(locator: preferred, locatorJSON: nil)
+        let latestBook = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
+        guard !request.usesMediaOverlayPosition,
+            request.engineKind == .foliate,
+            let rawLocatorJSON = latestBook.epubLocator,
+            !rawLocatorJSON.isEmpty,
+            EpubLocationBridge.canStoreAlongsidePercentageSync(rawLocatorJSON)
+        else {
+            return ReaderInitialLocation(locator: preferred, locatorJSON: nil)
+        }
+
+        let rawLocator = try? Locator(jsonString: rawLocatorJSON)
+        let rawProgress =
+            EpubLocationBridge.totalProgression(from: rawLocatorJSON)
+            ?? rawLocator?.locations.progression
+            ?? 0
+        guard ReaderInitialLocationPolicy.acceptsRawEngineLocator(
+            canonicalProgress: latestBook.canonicalEbookProgress,
+            rawProgress: rawProgress
+        ) else {
+            return ReaderInitialLocation(locator: preferred, locatorJSON: nil)
+        }
+        return ReaderInitialLocation(locator: rawLocator ?? preferred, locatorJSON: rawLocatorJSON)
+    }
+
+    static func bookOrbitReadiumLocator(_ raw: String?, epubFileURL: URL?, publication: Publication?) async -> Locator? {
+        guard let raw, let epubFileURL, let publication,
+            let cfi = EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: raw)),
+            let converted = await EpubCFI.readiumLocatorJSON(
+                forCFI: cfi,
+                totalProgression: EpubLocationBridge.totalProgression(from: raw) ?? 0,
+                preferTextAnchor: true,
+                epubFileURL: epubFileURL
+            ),
+            let locator = try? Locator(jsonString: converted)
+        else { return nil }
+        return validating(
+            ReaderInitialLocation(locator: locator, locatorJSON: converted),
+            readingOrderHrefs: publication.readingOrder.map(\.href)
+        ).locator
     }
 
     static func libraryReadiumLocator(
@@ -245,6 +313,12 @@ final class ReaderInitialLocationResolver {
         let isReadAloudLike = freshestBook.hasEPUB3MediaOverlay || readAloud.hasMediaOverlay
         let rawLocator = freshestBook.epubLocator.flatMap { $0.isEmpty ? nil : $0 }
         var parsed = rawLocator.flatMap { try? Locator(jsonString: $0) }
+        if !isReadAloudLike, freshestBook.source == .storyteller, let parsed, !freshestBook.epubLocatorIsAudio {
+            if let recovered = await ReaderMarkRecovery.resolve(locatorJSON: rawLocator, in: publication) {
+                return recovered
+            }
+            return ReaderLocationController.strippingCFIFragments(parsed)
+        }
         if !isReadAloudLike, freshestBook.source == .booklore, freshestBook.isFinished, let saved = parsed {
             let validated = Self.validating(
                 ReaderInitialLocation(locator: saved, locatorJSON: rawLocator),

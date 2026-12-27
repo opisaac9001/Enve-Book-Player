@@ -498,8 +498,8 @@ final class PassageAlignmentService {
         let total = session.tracks.reduce(0) { $0 + $1.duration }
         var radius: TimeInterval = 0
         while owns(request, until: deadline), radius <= total {
-            await enqueue(session: session, around: estimatedBookTime + radius, reason: .handoff, ahead: 30, behind: 0, generation: request)
-            if radius > 0 { await enqueue(session: session, around: max(0, estimatedBookTime - radius), reason: .handoff, ahead: 30, behind: 0, generation: request) }
+            await enqueue(session: session, around: estimatedBookTime + radius, reason: .handoff, ahead: 30, behind: 30, generation: request)
+            if radius > 0 { await enqueue(session: session, around: max(0, estimatedBookTime - radius), reason: .handoff, ahead: 30, behind: 30, generation: request) }
             while owns(request, until: deadline), hasHandoffJobs(of: request) || worker != nil {
                 guard let resolution = await resolve() else { return .unprepared(nil) }
                 switch resolution {

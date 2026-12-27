@@ -1,63 +1,28 @@
-# Public Source Release Runbook
+# Branches and releases
 
-This repository receives reviewed snapshots from two private development repositories:
+## Everyday changes
 
-- iOS development: `opisaac9001/Enve-Book-Player-iOS`
-- Android development: `opisaac9001/Enve-Book-Player-Android`
-- Public source: `opisaac9001/Enve-Book-Player`
+Start from the latest `develop` and open a focused pull request back to it. Both apps live here, so a change that crosses platforms can ship in one review. Use the [contribution guide](../../CONTRIBUTING.md) for setup. Squash routine feature and fix branches after the checks pass.
 
-The private repositories remain the working copies. Their Git metadata and histories must never be copied into this repository. A public release is a file export into `ios/` or `android/`, followed by a new commit in the public repository's own history.
+Keep real server accounts, developer settings, signing material, diagnostics and internal notes outside Git. Public tests use synthetic data. Pull request workflows have read-only repository access. Never run contributor code in a job that holds production credentials.
 
-## Before exporting
+## Nightly
 
-1. Confirm the private source is on its intended stable revision and has no accidental local changes.
-2. Build, test, and run the platform from the private repository.
-3. Review ignored and untracked files. Remove credentials, signing material, private URLs, personal media, build output, diagnostic exports, and editor state.
-4. Confirm third-party code and assets may be redistributed and that their notices are current.
-5. Update the platform changelog and documentation before copying the snapshot.
+At 08:23 UTC, the [nightly workflow](../../.github/workflows/nightly.yml) checks the latest push to `develop`. It advances `nightly` only when that exact commit passed the iOS, Android and public source workflows. It leaves the previous build in place when checks fail or are incomplete. A maintainer can rerun the workflow from `main`. Never push to `nightly` manually.
 
-The snapshot is allowed to lag while a release is being prepared. It must not lag the production release: every feature in the shipped binary must be represented in the corresponding public source snapshot. For Android, this expressly includes Android Auto support and its manifest declarations, media-library code, artwork provider, resources, and tests.
+To test Android, open [Android CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml?query=branch%3Adevelop), match the commit to `nightly` and download the debug APK artifact. Artifacts expire after 14 days. Use a test device or emulator. The debug package can coexist with the stable app, but runner-generated signing keys can change between builds. Removing a debug installation erases its local data.
 
-## Exporting a platform
+For iOS, check out `nightly` with its submodules and use the [simulator instructions](../../ios/DEVELOPMENT.md). The nightly workflow does not upload builds to TestFlight or Google Play.
 
-Copy source files into the matching public directory while excluding at least:
+## Stable release
 
-- `.git/` and all private Git metadata
-- build output and dependency caches
-- IDE user state
-- local environment files and signing configuration
-- keystores, certificates, provisioning profiles, and secrets
-- downloaded media, databases, logs, and diagnostic archives
+1. Review the changes since the previous platform tag, including migrations, notices, submodule pins and version numbers. Resolve any release blockers in `develop`.
+2. Open a pull request from `develop` to `main`. For a stabilization period, cut a temporary `release/<version>` branch at the reviewed commit. Bring any stabilization fixes back to `develop` too.
+3. Wait for all required checks, review the diff, and test upgrades on the affected platforms. Merge the release only after maintainer approval. Keep `develop` and `nightly` protected from deletion.
+4. Build from a clean recursive checkout of the merged `main` commit. Match the commit, version and build number to the signed artifact. Keep the existing app identifiers, entitlements, signing identities and update channels.
+5. Tag the tested commit, never the tip of a branch that has moved since testing. Keep the existing Android convention, for example `v1.2.73`. Use a distinct iOS tag such as `ios-v1.2.91-build-123`. Never move an existing release tag.
+6. Publish release notes, checksums, matching source including pinned dependencies, and required license and relinking material. Keep signing files, raw build logs and debug symbols in restricted storage. Verify the download and update path.
 
-Do not replace shared root files with platform copies. Repository-wide GitHub configuration, contributor guidance, legal files, screenshots, and publishing documentation are maintained at the public root. Keep platform-specific guidance inside its platform directory.
+For urgent fixes, branch from `main`, review the fix there and bring it back to `develop` immediately. After each release, sync `main` back into `develop` through a merge pull request to preserve ancestry. Never force-reset a shared branch.
 
-If a vendored dependency is represented by a public submodule, export the submodule pointer rather than a nested private checkout. Verify every submodule URL and pinned revision before staging.
-
-## Sanitization review
-
-Review the full diff and check untracked files with `git status --short --untracked-files=all`.
-
-- Check for credentials, authorization headers, signing identifiers, local paths, internal repository names, and private issue references.
-- Exclude session transcripts, prompts, scratch notes, and temporary reports.
-- Check that ignore rules exclude local files and still allow all required source files.
-- Remove placeholders, unused abstractions, and redundant comments or banners. Keep comments that explain constraints and check the documentation against the exported code.
-
-## Verification
-
-Run the affected platform's provenance check and complete documented build/test gate from its public directory. Install and exercise user-facing changes on a simulator or device. Shared root, CI, submodule, legal, or build-system changes require verification of both platforms.
-
-Before committing, confirm:
-
-- both platform directories are independently buildable
-- every feature shipped in the release is present in the exported platform source; Android releases include Android Auto
-- root and platform links resolve after the directory split
-- GitHub Actions use `ios/` and `android/` as their working directories
-- no nested private repository or private history is present
-- the staged diff contains only the intended public snapshot
-- the public repository still points to `opisaac9001/Enve-Book-Player`
-
-## Publishing
-
-Create one clearly named commit in the public repository. Push its `main` branch normally; never force-push private history into the public remote. Watch the iOS and Android workflows through completion, then verify the rendered README, submodules, release links, Issues, Discussions, funding link, and security reporting on GitHub.
-
-If a public snapshot must be corrected, publish a normal follow-up commit unless the repository owner explicitly decides to rewrite the public repository before a release. Rewriting public history does not sanitize a secret; rotate any exposed credential first and follow GitHub's sensitive-data removal guidance.
+If a secret is exposed, revoke or rotate it immediately. Follow [GitHub’s removal process](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository) and check workflow logs, artifacts, tags and forks.

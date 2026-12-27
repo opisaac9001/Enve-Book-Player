@@ -395,6 +395,23 @@ struct KOReaderCrossPointInteropTests {
         )
     }
 
+    @Test func resolvesOnlyAnExactOrUnambiguousChapterPath() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epubURL = try await makeEPUB(in: root)
+        func resolve(_ href: String) async -> String? {
+            let locator = """
+                {"href":"\(href)","type":"application/xhtml+xml","locations":{"partialCfi":"/4/2/4/1:4"}}
+                """
+            return await KOReaderXPointerConverter.xpointer(forLocatorJSON: locator, epubFileURL: epubURL)
+        }
+
+        #expect(await resolve("OEBPS/two.xhtml#start") == "/body/DocFragment[2]/body/div[1]/p[2]/text().4")
+        #expect(await resolve("nested/OEBPS/two.xhtml") == "/body/DocFragment[1]/body/div[1]/p[2]/text().4")
+        #expect(await resolve("two.xhtml") == nil)
+        #expect(await resolve("wo.xhtml") == nil)
+    }
+
     // MARK: - Live server
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ENVE_CROSSPOINT_LIVE_URL"] != nil))
@@ -548,14 +565,14 @@ struct KOReaderCrossPointInteropTests {
             <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
               <metadata/>
               <manifest>
-                <item id="c1" href="one.xhtml" media-type="application/xhtml+xml"/>
+                <item id="c1" href="nested/OEBPS/two.xhtml" media-type="application/xhtml+xml"/>
                 <item id="c2" href="two.xhtml" media-type="application/xhtml+xml"/>
               </manifest>
               <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
             </package>
             """
         )
-        try write("OEBPS/one.xhtml", "<html><body><p>first</p></body></html>")
+        try write("OEBPS/nested/OEBPS/two.xhtml", "<html><body><div><p>first</p><p>second</p></div></body></html>")
         try write("OEBPS/two.xhtml", "<html><body><div><p>alpha</p><p>beta gamma</p></div></body></html>")
 
         let epubURL = root.appendingPathComponent("book.epub")

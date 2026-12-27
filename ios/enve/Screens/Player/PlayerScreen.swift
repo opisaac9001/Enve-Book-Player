@@ -34,7 +34,7 @@ struct PlayerScreen: View {
     @State private var activeSheet: PlayerSheet?
     @State private var sleepChapterLabel: String?
     @State private var linkedEbook: Book?
-    @State private var nextInSeries: Book?
+    @State private var nextInSeries: SeriesNextDownloadPolicy.Selection?
     @AppStorage("player.showPercentRemaining") private var showPercentRemaining = false
     @AppStorage("player.scrubScope") private var scrubScopeRaw = PlayerScrubScope.book.rawValue
 
@@ -58,16 +58,20 @@ struct PlayerScreen: View {
         }
         .task(id: engine.playback.currentBook?.uniqueId) {
             nextInSeries = nil
+            linkedEbook = nil
             guard let book = engine.playback.currentBook else { return }
             refreshReadAloudAvailability()
             ambient = await AmbientColorStore.shared.resolve(for: book)
-            linkedEbook = book.mediaType == .audiobook ? await EbookAudiobookLinker.shared.linkedEbookAsync(for: book) : nil
+            let linked = book.mediaType == .audiobook ? await profileSession.ebookLinker.linkedEbookAsync(for: book) : nil
+            guard !Task.isCancelled else { return }
+            linkedEbook = linked
             if let series = book.seriesInfo?.name, !book.isPodcastEpisode {
                 let stored = await engine.library.detailBooks(series: series)
                 let remote = await engine.library.relatedCatalogBooks(.series, named: series)
                 let seriesBooks = LibraryEngine.mergingRelatedBooks(stored, remote: remote)
+                let groups = await engine.library.titleGroups(seriesBooks)
                 guard !Task.isCancelled else { return }
-                nextInSeries = SeriesNextDownloadPolicy.nextBook(after: book, in: seriesBooks) { engine.library.canDownload($0) }
+                nextInSeries = SeriesNextDownloadPolicy.nextBook(after: book, in: groups, canDownload: engine.downloads.canDownload)
             }
         }
         .onAppear {
@@ -106,6 +110,10 @@ struct PlayerScreen: View {
 
     private var observedPlayer: some View {
         playerSurface
+        .modifier(StorytellerPositionPrompt(
+            session: profileSession, book: playerVM.isPlaybackLoaded ? engine.playback.currentBook : nil,
+            keep: keepStorytellerPosition, jump: jumpToStorytellerPosition
+        ))
         .onChange(of: engine.playback.currentBook?.stableId) {
             scrubTime = nil
             playerVM.refreshFromCurrentPlayback()
@@ -157,6 +165,10 @@ struct PlayerScreen: View {
                 case .ambient:
                     PlayerAmbientSheet(tint: ambient)
                         .presentationDetents([.medium, .large])
+                case .story:
+                    if let book = engine.playback.currentBook {
+                        StoryCompanionSheet(book: book, session: profileSession)
+                    }
                 case .librarian:
                     if let book = engine.playback.currentBook {
                         LibrarianChatScreen(book: book)
@@ -554,17 +566,21 @@ struct PlayerScreen: View {
                 topRow
                     .padding(.horizontal, 20)
             }
-            Spacer(minLength: 12)
-            artwork(book: book, coverWidth: coverWidth)
-            Spacer(minLength: 22)
+            Spacer(minLength: 12).layoutPriority(-2)
+            if dynamicTypeSize.isAccessibilitySize {
+                artwork(book: book, coverWidth: coverWidth)
+            } else {
+                flexibleArtwork(book: book, maxWidth: coverWidth)
+            }
+            Spacer(minLength: 16).layoutPriority(-2)
             titleBlock(book: book)
-            Spacer(minLength: 22)
+            Spacer(minLength: 8).layoutPriority(-2)
             ribbonSection
                 .padding(.horizontal, 28)
-            Spacer(minLength: 20)
+            Spacer(minLength: 18).layoutPriority(-2)
             transportRow(book: book)
             errorNotice(book: book)
-            Spacer(minLength: 18)
+            Spacer(minLength: 16).layoutPriority(-2)
             utilityRow(book: book)
                 .padding(.horizontal, 20)
         }
@@ -580,7 +596,7 @@ struct PlayerScreen: View {
             }
             HStack(alignment: .center, spacing: 28) {
                 VStack(spacing: 18) {
-                    artwork(book: book, coverWidth: coverWidth)
+                    flexibleArtwork(book: book, maxWidth: coverWidth)
                     titleBlock(book: book)
                 }
                 .frame(maxWidth: .infinity)
@@ -601,6 +617,18 @@ struct PlayerScreen: View {
         }
         .padding(.top, 8)
         .padding(.bottom, 14)
+    }
+
+    private func flexibleArtwork(book: Book, maxWidth: CGFloat) -> some View {
+        let ratio = book.hearthCoverRatio
+        let minimum = min(96, maxWidth) * ratio
+        return GeometryReader { bounds in
+            let width = min(bounds.size.width, bounds.size.height / ratio)
+            artwork(book: book, coverWidth: width)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minHeight: minimum, idealHeight: minimum, maxHeight: maxWidth * ratio)
+        .layoutPriority(-1)
     }
 
     private func artwork(book: Book, coverWidth: CGFloat) -> some View {
@@ -707,7 +735,19 @@ struct PlayerScreen: View {
 
     @ViewBuilder
     private var readingOptionsMenu: some View {
-        if engine.playback.currentBook?.mediaType == .audiobook, profileSession.preferences.readingEnabled {
+        if let book = engine.playback.currentBook, book.isStorytellerReadAloud, profileSession.preferences.readingEnabled {
+            GlyphButton(systemImage: "book", label: "Switch to reading") {
+                let playback = profileSession.playback
+                guard playback.controller.snapshot.currentBook?.uniqueId == book.uniqueId else { return }
+                let position = playback.controller.snapshot.position
+                if playerVM.heldPosition == nil { playerVM.holdPlace() }
+                playback.controller.pause()
+                playback.mediaOverlay.syncEbookPositionFromAudio(audioTime: position, book: book, authoritative: true)
+                let target = book.readAloudSourceStableId.flatMap { profileSession.appState.bookInMemory(stableId: $0) }
+                    ?? profileSession.appState.bookInMemory(uniqueId: book.uniqueId) ?? book
+                engine.playback.presentReaderAfterDismissingPlayer(for: target, at: target.epubLocator)
+            }
+        } else if engine.playback.currentBook?.mediaType == .audiobook, profileSession.preferences.readingEnabled {
             Menu {
                 if linkedEbook != nil {
                     Button("Switch to reading", systemImage: "book", action: switchToReading)
@@ -754,8 +794,9 @@ struct PlayerScreen: View {
     }
 
     @ViewBuilder
-    private func nextDownloadItem(_ next: Book) -> some View {
-        let label = SeriesNextDownloadPolicy.label(for: next)
+    private func nextDownloadItem(_ selection: SeriesNextDownloadPolicy.Selection) -> some View {
+        let next = selection.book
+        let label = selection.label
         if engine.downloads.isDownloaded(next) {
             Button("Next downloaded · \(label)", systemImage: "checkmark.circle") {}
                 .disabled(true)
@@ -763,16 +804,65 @@ struct PlayerScreen: View {
             Button("Downloading next · \(label)", systemImage: "arrow.down.circle.dotted") {}
                 .disabled(true)
         } else {
-            Button("Download next · \(label)", systemImage: "arrow.down.circle") {
+            Button("Download next book · \(label)", systemImage: "arrow.down.circle") {
                 PlatformHaptics.impact(.light)
                 Task { await engine.downloads.download(next) }
             }
         }
     }
 
+    private func keepStorytellerPosition() {
+        let playback = profileSession.playback
+        let snapshot = playback.controller.snapshot
+        guard let current = snapshot.currentBook, current.source == .storyteller else { return }
+        if snapshot.isOverlayPlaybackActive {
+            playback.mediaOverlay.syncEbookPositionFromAudio(audioTime: snapshot.position, book: current, authoritative: true)
+        } else {
+            let now = Date()
+            Task {
+                guard !profileSession.isRetired, profileSession.progress.syncProgressToServer else { return }
+                _ = try? await playback.storytellerPositions.submitAudioPosition(
+                    book: current, currentTime: snapshot.position, observedAt: now
+                )
+            }
+        }
+    }
+
+    private func jumpToStorytellerPosition(_ position: StorytellerSyncedPosition) async -> Bool {
+        let session = profileSession
+        let playback = session.playback
+        guard let book = playback.controller.snapshot.currentBook,
+            StorytellerPositionKey(book: book) == position.key else { return false }
+        if playback.controller.snapshot.isOverlayPlaybackActive {
+            guard let timeline = playback.mediaOverlay.narrationTimeline(for: book),
+                let target = timeline.resolveEPUB3Locator(locatorJSON: position.locatorJSON)
+            else { return false }
+            if playerVM.heldPosition == nil { playerVM.holdPlace() }
+            playback.manager.positionHistory.recordJump(
+                from: playback.controller.snapshot.position, reason: .seek, key: PositionHistoryKey(book: book)
+            )
+            playback.controller.seek(to: target.audioTime)
+            playback.mediaOverlay.syncEbookPositionFromAudio(audioTime: target.audioTime, book: book, authoritative: true)
+        } else {
+            guard let provider = session.providerConnections.provider(for: book.providerId) as? StorytellerProvider,
+                let target = try? await provider.pipelineAudiobookProgress(from: position, for: book),
+                !session.isRetired, session.serverSyncEnabled, session.progress.syncProgressToServer,
+                playback.controller.snapshot.currentBook?.uniqueId == book.uniqueId,
+                playback.storytellerPositions.live.hasOffer(position.key)
+            else { return false }
+            if playerVM.heldPosition == nil { playerVM.holdPlace() }
+            playerVM.seek(to: target.positionSeconds)
+        }
+        return true
+    }
+
     private func switchToReading() {
         guard let ebook = linkedEbook else { return }
         PlatformHaptics.impact(.light)
+        if engine.playback.currentBook?.source == .storyteller {
+            if playerVM.heldPosition == nil { playerVM.holdPlace() }
+            profileSession.playback.controller.pause()
+        }
         engine.playback.presentReaderAfterDismissingPlayer(for: ebook)
     }
 
@@ -830,9 +920,12 @@ struct PlayerScreen: View {
     }
 
     private var ribbonSection: some View {
-        VStack(spacing: 6) {
+        let controls = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(spacing: 6) {
             scrubber
-            HStack(spacing: 8) {
+            controls {
                 PlayerScrubScopeToggle(
                     selection: Binding(
                         get: { activeScrubScope },
@@ -1090,6 +1183,13 @@ struct PlayerScreen: View {
                 } label: {
                     Label("Playback & sync history", systemImage: "list.bullet.rectangle")
                 }
+                if profileSession.isOwner && !profileSession.isRetired && !book.isPodcastEpisode {
+                    Button {
+                        activeSheet = .story
+                    } label: {
+                        Label("Where was I?", systemImage: "book.pages")
+                    }
+                }
                 if profileSession.isOwner && !profileSession.isRetired && BookIntelligenceSettingsStore.shared.showPlayerButton && !book.isPodcastEpisode {
                     Button {
                         activeSheet = .librarian
@@ -1318,7 +1418,7 @@ struct PlayerScreen: View {
 }
 
 private enum PlayerSheet: String, Identifiable {
-    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, passage, practice, history, positions, author, series
+    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, story, passage, practice, history, positions, author, series
     var id: String { rawValue }
 }
 
@@ -1340,6 +1440,7 @@ private struct PlayerScrubScopeToggle: View {
                     Text(scope.title)
                         .font(.hearthUI(12, weight: selection == scope ? .semibold : .medium))
                         .foregroundStyle(foreground(for: scope))
+                        .padding(.horizontal, 8)
                         .frame(minWidth: 76, minHeight: 36)
                         .background {
                             Capsule()

@@ -243,6 +243,14 @@ final class AudiobookPlaybackCoordinator: BookPlaybackStarting {
             }
             guard !Task.isCancelled, !isRetired else { return }
 
+            #if os(tvOS)
+            // A details response can have a new metadata timestamp and no playback position.
+            let candidates = [book, freshestCachedBook, bookToPlay].filter { $0.stableId == bookToPlay.stableId }
+            if let position = TVResumePosition.audio(candidates.map { ($0.currentTime, $0.lastUpdate) }, duration: bookToPlay.duration) {
+                bookToPlay.currentTime = position.seconds
+                bookToPlay.lastUpdate = position.date
+            }
+            #endif
             appState.currentBook = bookToPlay
             _ = appState.libraryCache.replaceExisting(bookToPlay)
 

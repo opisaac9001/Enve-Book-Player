@@ -98,6 +98,9 @@ nonisolated enum WebStorySourceTrust {
 
     static func isTrusted(_ url: URL, for source: WebStoryFollowSource) -> Bool {
         switch source {
+        case .ao3(let workURL):
+            guard let work = AO3Source(url: workURL), work.workURL == workURL else { return false }
+            return url == workURL || work.chapterURL(url) == url
         case .royalRoad(let fictionURL):
             guard let fictionID = royalRoadFictionID(fictionURL) else { return false }
             return isRoyalRoadChapter(url, fictionID: fictionID)

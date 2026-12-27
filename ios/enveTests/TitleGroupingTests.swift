@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import Testing
 
 @testable import enve
@@ -39,6 +40,75 @@ struct TitleGroupingTests {
         #expect(TitleGrouping.groups([anonymousA, anonymousB]).count == 2)
         #expect(TitleGrouping.groups([anonymousA, ebook("e5", author: "Unknown Author")]).count == 2)
         #expect(TitleGrouping.groups([ebook("e4", author: "Someone Else", provider: shelf), read]).count == 2)
+    }
+
+    @Test func narratorResultsIncludeLinkedFormatsWithoutAddingOtherTitles() throws {
+        var listen = audio("audio")
+        listen.narrator = "Ada North"
+        listen.currentTime = 420
+        var read = ebook("text")
+        read.ebookProgress = 0.4
+        read.linkedAudiobookStableId = listen.stableId
+        var narrated = ebook("narrated", provider: UUID())
+        narrated.readAloudSourceStableId = read.stableId
+        narrated.linkedAudiobookStableId = listen.stableId
+        let links = [(read.stableId, read.linkedAudiobookStableId, read.readAloudSourceStableId),
+                     (narrated.stableId, narrated.linkedAudiobookStableId, narrated.readAloudSourceStableId)]
+        let ids = TitleGrouping.linkedIDs(for: [listen], links: links)
+        #expect(ids == [listen.stableId, read.stableId, narrated.stableId])
+        let groups = TitleGrouping.groups([listen], linked: LinkedEditions(books: [read, narrated, ebook("other", title: "Elsewhere")]))
+        #expect(groups.count == 1)
+        let title = try #require(groups.first)
+        #expect(title.representative.uniqueId == listen.uniqueId)
+        #expect(title.formats == [.audiobook, .ebook, .readAloud])
+        #expect(title.members.first { $0.uniqueId == read.uniqueId }?.ebookProgress == 0.4)
+        #expect(title.members.first { $0.uniqueId == listen.uniqueId }?.currentTime == 420)
+    }
+
+    @Test func persistedLinksExpandAFilteredTitleAcrossThreeServices() async throws {
+        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let store = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [configuration]))
+        let listen = audio("listen")
+        let text = Book(id: "read", title: "A retail title", source: .booklore, mediaType: .ebook, providerId: other)
+        var narration = Book(id: "aligned", title: "Narrated", source: .storyteller, mediaType: .ebook, providerId: UUID())
+        narration.readAloudSourceStableId = text.stableId
+        await store.upsertBooks([listen, text, narration, ebook("unrelated")])
+        await store.upsertLink(ebookStableId: text.stableId, audiobookStableId: listen.stableId, chapterOffset: 2)
+        for match in [listen, text, narration] {
+            let linked = await store.visibleLinkedEditions(for: [match])
+            let groups = TitleGrouping.groups([match], linked: linked)
+            #expect(groups.count == 1)
+            let group = try #require(groups.first)
+            #expect(group.formats == [.audiobook, .ebook, .readAloud])
+            #expect(group.representative.uniqueId == match.uniqueId)
+            #expect(group.members.count == 3)
+            #expect(group.members.first { $0.uniqueId == text.uniqueId }?.linkedAudiobookStableId == nil)
+        }
+        #expect(await store.book(stableId: text.stableId)?.linkedAudiobookStableId == nil)
+    }
+
+    @Test func aNarratedEPUBAndPlainTextCanBothLinkToOneAudiobook() {
+        let listen = audio("audio")
+        var text = ebook("text")
+        var narrated = ebook("sync", provider: UUID())
+        narrated.epub3Features = EPUB3Features(hasMediaOverlay: true, smilFileCount: 1)
+        text.linkedAudiobookStableId = listen.stableId
+        narrated.linkedAudiobookStableId = listen.stableId
+        let groups = TitleGrouping.groups([listen, text, narrated])
+        #expect(groups.count == 1)
+        #expect(groups.first?.formats == [.audiobook, .ebook, .readAloud])
+    }
+
+    @Test func ambiguousPartnersOutsideTheFilterDoNotBecomeResults() {
+        let listen = audio("audio")
+        var one = ebook("one")
+        var two = ebook("two")
+        one.linkedAudiobookStableId = listen.stableId
+        two.linkedAudiobookStableId = listen.stableId
+        let titles = TitleGrouping.groups([listen], linked: LinkedEditions(books: [one, two]))
+        #expect(titles.count == 1)
+        #expect(titles.first?.formats == [.audiobook])
     }
 
     @Test func theSameEditionOnDifferentConnectionsCollapses() {
@@ -122,12 +192,16 @@ struct SeriesNextDownloadPolicyTests {
         return book
     }
 
+    private func nextBook(after current: Book, in series: [Book], canDownload: (Book) -> Bool) -> Book? {
+        SeriesNextDownloadPolicy.nextBook(after: current, in: TitleGrouping.groups(series), canDownload: canDownload)?.book
+    }
+
     @Test func picksTheNextAudiobookWithoutSkippingFinishedOnes() {
         let current = book("one", sequence: "1")
         let series = [book("three", sequence: "3"), current, book("two", sequence: "2", isFinished: true),
-                      book("ebook", sequence: "1.5", mediaType: .ebook)]
+                      book("ebook", sequence: "2", mediaType: .ebook)]
 
-        #expect(SeriesNextDownloadPolicy.nextBook(after: current, in: series) { _ in true }?.id == "two")
+        #expect(nextBook(after: current, in: series) { _ in true }?.id == "two")
     }
 
     @Test func prefersTheSameLibraryWhenTheNextBookIsOnSeveralServers() {
@@ -135,21 +209,37 @@ struct SeriesNextDownloadPolicyTests {
         let mine = book("two", sequence: "2")
         let elsewhere = book("two-elsewhere", sequence: "2", provider: UUID())
 
-        #expect(SeriesNextDownloadPolicy.nextBook(after: current, in: [elsewhere, current, mine]) { _ in true }?.id == "two")
+        #expect(nextBook(after: current, in: [elsewhere, current, mine]) { _ in true }?.id == "two")
+    }
+
+    @Test func cannotSkipAnEbookOnlyVolumeOrLoseItsLinkedAudio() {
+        let current = book("one", sequence: "1")
+        var text = book("text", sequence: "1½", mediaType: .ebook)
+        let audio = book("audio", sequence: nil)
+        let later = book("two", sequence: "2")
+        #expect(nextBook(after: current, in: [text, later]) { _ in true } == nil)
+        text.linkedAudiobookStableId = audio.stableId
+        let groups = TitleGrouping.groups([text, later], linked: LinkedEditions(books: [audio]))
+        let selection = SeriesNextDownloadPolicy.nextBook(after: current, in: groups) { _ in true }
+        #expect(selection?.book.uniqueId == audio.uniqueId)
+        #expect(selection?.label == "Book 1½ · Title audio")
     }
 
     @Test func ambiguousOrUndownloadableNextBooksOfferNothing() {
         let current = book("one", sequence: "1")
         let twins = [book("two-a", sequence: "2"), book("two-b", sequence: "2")]
-        #expect(SeriesNextDownloadPolicy.nextBook(after: current, in: [current] + twins) { _ in true } == nil)
+        #expect(nextBook(after: current, in: [current] + twins) { _ in true } == nil)
 
         let next = book("two", sequence: "2")
         let afterThat = book("three", sequence: "3")
-        #expect(SeriesNextDownloadPolicy.nextBook(after: current, in: [current, next, afterThat]) { $0.id != "two" } == nil)
+        #expect(nextBook(after: current, in: [current, next, afterThat]) { $0.id != "two" } == nil)
     }
 
     @Test func requiresASequenceAndLabelsWithTheNumber() {
-        #expect(SeriesNextDownloadPolicy.nextBook(after: book("one", sequence: nil), in: [book("two", sequence: "2")]) { _ in true } == nil)
-        #expect(SeriesNextDownloadPolicy.label(for: book("two", sequence: "2")).hasPrefix("Book 2 · "))
+        #expect(nextBook(after: book("one", sequence: nil), in: [book("two", sequence: "2")]) { _ in true } == nil)
+        let current = book("one", sequence: "1")
+        let next = book("two", sequence: "2")
+        let selection = SeriesNextDownloadPolicy.nextBook(after: current, in: TitleGrouping.groups([next])) { _ in true }
+        #expect(selection?.label == "Book 2 · Title two")
     }
 }

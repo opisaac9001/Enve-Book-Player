@@ -91,6 +91,9 @@ struct SourcesTextImportScreen: View {
                 isPickingFile = true
             }
             .disabled(model.isWorking)
+            Text("To keep your Still Reader progress and bookmarks, use Story library → Restore library.")
+                .font(.hearthCaption)
+                .foregroundStyle(hearth.textSecondary)
         }
     }
 
@@ -115,6 +118,17 @@ struct SourcesTextImportScreen: View {
                     .disabled(model.isWorking)
             }
             .disabled(model.isFinished || model.isWorking)
+            if draft.hasImageMarkers {
+                SourcesCard {
+                    SourcesToggleRow(
+                        title: "Save images offline",
+                        subtitle: "Download up to 24 public images from their original sites. Up to 24 MB per book.",
+                        isOn: Binding(get: { model.draft?.saveImages ?? false }, set: { model.draft?.saveImages = $0 })
+                    )
+                    .disabled(model.isFinished || model.isWorking)
+                    .accessibilityIdentifier("text-import-images")
+                }
+            }
             destinationCard
             importArea
         }

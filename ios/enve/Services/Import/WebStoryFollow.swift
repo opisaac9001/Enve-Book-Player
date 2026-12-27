@@ -2,13 +2,14 @@
 import Foundation
 
 nonisolated enum WebStoryFollowSource: Codable, Hashable, Sendable {
+    case ao3(workURL: URL)
     case royalRoad(fictionURL: URL)
     case forum(WebForumThread, pageSize: Int?)
     case feed(URL)
 
     var url: URL {
         switch self {
-        case .royalRoad(let url), .feed(let url): url
+        case .ao3(let url), .royalRoad(let url), .feed(let url): url
         case .forum(let thread, _): thread.threadURL
         }
     }
@@ -73,6 +74,7 @@ nonisolated struct WebStoryFollow: Codable, Hashable, Identifiable, Sendable {
     var coverURL: URL?
     var excerpt = ""
     var book: WebStoryFollowBook?
+    var ao3StandaloneChapter: URL?
     var seenSourceIDs: [String] = []
     var pending: [WebStoryFollowItem] = []
     var unreadHrefs: [String] = []

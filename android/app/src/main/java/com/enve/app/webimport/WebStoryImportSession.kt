@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -26,6 +27,7 @@ internal class WebStoryImportSession(
     private val importer: WebStoryImporter,
     private val workDir: File,
     private val onFollow: suspend (String, WebStoryFollowSeed) -> Unit = { _, _ -> },
+    private val pageRoot: File? = null,
 ) {
     private val _state = MutableStateFlow<WebStoryImportUiState>(WebStoryImportUiState.Entry())
     val state: StateFlow<WebStoryImportUiState> = _state.asStateFlow()
@@ -35,18 +37,21 @@ internal class WebStoryImportSession(
     private var job: Job? = null
     private var operationDir: File? = null
 
-    fun preview(input: String) = startPreview { dir -> importer.preview(input, dir) }
+    private var pages: WebStoryPageCache? = null
+
+    fun preview(input: String) = startPreview(input) { dir -> importer.preview(input, dir) }
 
     fun previewCaptured(url: String, html: String) = startPreview { importer.previewCaptured(url, html) }
 
-    fun import(scopeChoice: WebStoryScope, follow: Boolean = false, range: IntRange? = null, onImport: suspend (File) -> String) {
+    fun import(scopeChoice: WebStoryScope, follow: Boolean = false, range: IntRange? = null, saveImages: Boolean = false, onImport: suspend (File) -> String) {
         val ready = _state.value as? WebStoryImportUiState.Ready ?: return
         val dir = operationDir ?: return
         val token = supersede()
+        val cache = pages
         _state.value = WebStoryImportUiState.Importing(ready.preview, null)
-        job = scope.launch {
+        job = scope.launch(WebImportRun(cache)) {
             val result = try {
-                importer.import(ready.preview, scopeChoice, dir, follow, range) { progress ->
+                importer.import(ready.preview, scopeChoice, dir, follow, range, saveImages) { progress ->
                     if (token == generation) {
                         _state.update { current ->
                             if (current is WebStoryImportUiState.Importing) current.copy(progress = progress) else current
@@ -56,6 +61,7 @@ internal class WebStoryImportSession(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: WebStoryImportException) {
+                if (e.reason !in retryable) cache?.clear()
                 publish(token, ready.copy(error = e.displayMessage))
                 return@launch
             } catch (_: IOException) {
@@ -86,6 +92,8 @@ internal class WebStoryImportSession(
             }
             if (token != generation) return@launch
             if (bookId != null) {
+                cache?.clear()
+                if (token != generation) return@launch
                 discardOperation()
                 publish(
                     token,
@@ -121,12 +129,14 @@ internal class WebStoryImportSession(
         workDir.deleteRecursively()
     }
 
-    private fun startPreview(load: suspend (File) -> WebStoryPreview) {
+    private fun startPreview(input: String? = null, load: suspend (File) -> WebStoryPreview) {
         val token = supersede()
         discardOperation()
         val dir = File(workDir, UUID.randomUUID().toString()).also { operationDir = it }
+        val cache = if (pageRoot != null && input != null) WebStoryPageCache(pageRoot, "single:${input.trim()}") else null
+        pages = cache
         _state.value = WebStoryImportUiState.Loading
-        job = scope.launch {
+        job = scope.launch(WebImportRun(cache)) {
             val next = try {
                 WebStoryImportUiState.Ready(load(dir))
             } catch (e: CancellationException) {
@@ -134,6 +144,7 @@ internal class WebStoryImportSession(
                 throw e
             } catch (e: WebStoryImportException) {
                 dir.deleteRecursively()
+                if (e.reason !in retryable) cache?.clear()
                 WebStoryImportUiState.Entry(e.displayMessage)
             } catch (_: IOException) {
                 dir.deleteRecursively()
@@ -159,6 +170,7 @@ internal class WebStoryImportSession(
     }
 
     private companion object {
+        val retryable = setOf(WebStoryImportException.Reason.RATE_LIMITED, WebStoryImportException.Reason.NETWORK)
         const val FILE_FAILED = "Enve couldn’t save the temporary file. Check the available storage and try again."
         const val COMMIT_FAILED = "Enve couldn't add the book to the library. Try again."
         const val FOLLOW_FAILED = "The book was added, but Enve couldn't follow it for updates."

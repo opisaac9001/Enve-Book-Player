@@ -92,7 +92,7 @@ internal fun siloNavigatorLocator(location: String?, progress: Double): String? 
     val raw = location?.trim()?.takeIf { it.isNotBlank() } ?: return null
     if (!EpubBridgeCheckpointCodec.isFullEpubCfi(raw)) return null
     val bounded = progress.coerceIn(0.0, 1.0)
-    return """{"href":"","type":"application/xhtml+xml","locations":{"cfi":"$raw","progression":$bounded,"totalProgression":$bounded}}"""
+    return """{"href":"","type":"application/xhtml+xml","locations":{"cfi":"$raw","enveSourceEngine":"foliate","progression":$bounded,"totalProgression":$bounded}}"""
 }
 
 internal fun SiloPlaybackStartResponse.audioPlan(): Pair<String, SiloPlaybackPlan> {
@@ -245,7 +245,10 @@ class SiloRepository @Inject constructor(
 
     suspend fun getContinueListening(): Result<List<Book>> = getContinue(AppMediaType.AUDIOBOOK)
 
-    suspend fun getContinueReading(): Result<List<Book>> = getContinue(AppMediaType.EBOOK)
+    suspend fun getContinueReading(): Result<List<Book>> =
+        getContinue(AppMediaType.EBOOK).map { books ->
+            books.filter { !it.isFinished && it.readProgress in 0.001f..0.999f }
+        }
 
     internal suspend fun getContinue(mediaType: AppMediaType? = null): Result<List<Book>> = runSuspendCatching {
         val profileId = ensureProfile()
@@ -263,18 +266,32 @@ class SiloRepository @Inject constructor(
                 }
                 (inProgress + newest).map { book -> recency[book.id]?.let { book.copy(lastReadTime = it) } ?: book }
             }
-            .filter { (mediaType == null || it.mediaType == mediaType) && it.readProgress in 0.001f..0.999f }
-            .distinctBy { it.id }
-            .sortedByDescending { it.lastReadTime }
-            .map { summary ->
-                getBook(summary.id, summary.libraryId).getOrThrow().let { detail ->
-                    detail.copy(
-                        language = detail.language ?: summary.language,
-                        categories = detail.categories.ifEmpty { summary.categories },
-                        lastReadTime = summary.lastReadTime,
-                    )
-                }
+            .filter { book ->
+                (mediaType == null || book.mediaType == mediaType) &&
+                    (book.readProgress in 0.001f..0.999f || book.mediaType == AppMediaType.EBOOK && book.lastReadTime > 0L)
             }
+            .distinctBy { it.id }
+            .mapNotNull { summary ->
+                val detail = getBook(summary.id, summary.libraryId).getOrThrow()
+                val book = detail.copy(
+                    language = detail.language ?: summary.language,
+                    categories = detail.categories.ifEmpty { summary.categories },
+                    lastReadTime = summary.lastReadTime,
+                )
+                if (book.mediaType != AppMediaType.EBOOK ||
+                    book.primaryFileType?.trim()?.removePrefix(".")?.lowercase() !in SILO_READER_FORMATS
+                ) return@mapNotNull book.takeIf { summary.readProgress in 0.001f..0.999f }
+                val progress = fetchEbookProgress(book).getOrNull() ?: return@mapNotNull null
+                val observedAt = progress.updatedAt ?: return@mapNotNull null
+                book.copy(
+                    readProgress = progress.percentage,
+                    epubProgress = progress.percentage,
+                    epubLocator = progress.locatorJson,
+                    lastReadTime = observedAt,
+                    isFinished = progress.finished,
+                )
+            }
+            .sortedByDescending { it.lastReadTime }
     }
 
     private suspend fun newestItems(profileId: String, libraryId: String, count: Int): List<SiloCatalogItemDto> =
@@ -582,11 +599,12 @@ class SiloRepository @Inject constructor(
             versions = itemDetail(book.id).versions,
             savedProgressFileId = progress.fileId,
         )?.fileId
-        val location = progress.location.takeIf { selectedFileId == progress.fileId }
+        if (selectedFileId != progress.fileId) return@runSuspendCatching null
+        val location = progress.location
         SyncSnapshot(
             percentage = progress.progress.toFloat().coerceIn(0f, 1f),
-            locatorJson = location?.let { siloNavigatorLocator(it, progress.progress) },
-            epubCfi = location?.takeIf(EpubBridgeCheckpointCodec::isFullEpubCfi),
+            locatorJson = siloNavigatorLocator(location, progress.progress),
+            epubCfi = location.takeIf(EpubBridgeCheckpointCodec::isFullEpubCfi),
             source = BookSource.SILO.displayName,
             updatedAt = siloInstantMillis(progress.updatedAt),
             finished = progress.progress.reachesFinishedThreshold(),

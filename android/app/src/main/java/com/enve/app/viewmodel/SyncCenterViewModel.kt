@@ -2,26 +2,27 @@ package com.enve.app.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.enve.core.data.local.ConnectionRegistry
-import com.enve.core.data.local.PreferencesManager
-import com.enve.core.data.model.BookSource
-import com.enve.core.data.model.ProviderConnection
 import com.enve.app.data.repository.GrimmoryRepository
 import com.enve.app.data.sync.BookloreKoreaderSink
-import com.enve.core.data.local.PendingProgressPushDao
-import com.enve.core.data.local.PendingProgressPush
-import com.enve.core.data.local.BookCacheDao
-import com.enve.core.data.local.ProfileServerSyncStore
 import com.enve.app.data.sync.PendingProgressReplay
-import kotlinx.coroutines.flow.combine
+import com.enve.core.data.local.BookCacheDao
+import com.enve.core.data.local.ConnectionRegistry
+import com.enve.core.data.local.PendingProgressPush
+import com.enve.core.data.local.PendingProgressPushDao
+import com.enve.core.data.local.PreferencesManager
+import com.enve.core.data.local.ProfileServerSyncStore
+import com.enve.core.data.model.BookSource
+import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.util.runSuspendCatching
 import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 
 data class ProviderSyncStatus(
     val connectionId: String,
@@ -52,6 +53,7 @@ data class SyncCenterState(
     val syncOnCellular: Boolean = false,
     val error: String? = null,
 
+    val koreaderSourceId: String? = null,
     val koreaderUsername: String = "",
     val koreaderPassword: String = "",
     val koreaderEnabled: Boolean = false,
@@ -72,6 +74,7 @@ class SyncCenterViewModel @Inject constructor(
     private val serverSync: ProfileServerSyncStore,
 ) : ViewModel() {
 
+    private var verification: Job? = null
     private val _state = MutableStateFlow(SyncCenterState())
     val state: StateFlow<SyncCenterState> = _state.asStateFlow()
 
@@ -79,7 +82,14 @@ class SyncCenterViewModel @Inject constructor(
         viewModelScope.launch {
             registry.connections.collect { connections ->
                 val statuses = buildProviderStatuses(connections)
+                val current = _state.value
+                val previous = current.providers.find { it.connectionId == current.koreaderSourceId }
+                val sources = connections.filter { it.enabled && it.source == BookSource.GRIMMORY }
+                val selected = sources.find { it.id == previous?.connectionId } ?: sources.firstOrNull()
                 _state.update { it.copy(providers = statuses) }
+                if (selected?.id != previous?.connectionId || selected?.serverUrl != previous?.serverUrl) {
+                    loadKoreaderCredentials(selected?.id)
+                }
             }
         }
         viewModelScope.launch {
@@ -111,14 +121,15 @@ class SyncCenterViewModel @Inject constructor(
                 _state.update { it.copy(pendingCount = rows.size, pendingUpdates = rows, serverSyncEnabled = enabled) }
             }
         }
-        loadKoreaderCredentials()
     }
 
     private fun buildProviderStatuses(connections: List<ProviderConnection>): List<ProviderSyncStatus> {
         val statuses = connections.filter { it.enabled }.map { conn ->
             ProviderSyncStatus(
                 connectionId = conn.id,
-                name = conn.name,
+                name = if (conn.source == BookSource.GRIMMORY && conn.username.isNotBlank() &&
+                    connections.any { it.id != conn.id && it.enabled && it.source == conn.source && it.name == conn.name }
+                ) "${conn.name} (${conn.username})" else conn.name,
                 source = conn.source,
                 serverUrl = conn.serverUrl,
                 lastSyncedAt = conn.lastSyncedAt,
@@ -195,13 +206,21 @@ class SyncCenterViewModel @Inject constructor(
         viewModelScope.launch { prefs.setSyncOnCellular(enabled) }
     }
 
-    fun loadKoreaderCredentials() {
-        val creds = koreaderSink.credentialsForGrimmory()
+    fun selectKoreaderSource(id: String) {
+        if (_state.value.koreaderSourceId != id) loadKoreaderCredentials(id)
+    }
+
+    private fun loadKoreaderCredentials(id: String?) {
+        verification?.cancel()
+        val username = id?.let(koreaderSink::savedUsername)
         _state.update {
             it.copy(
-                koreaderUsername = creds?.username ?: "",
-                koreaderPassword = creds?.password ?: "",
-                koreaderEnabled = creds != null,
+                koreaderSourceId = id,
+                koreaderUsername = username.orEmpty(),
+                koreaderPassword = "",
+                koreaderEnabled = username != null,
+                koreaderTesting = false,
+                koreaderTestResult = null,
             )
         }
     }
@@ -215,39 +234,37 @@ class SyncCenterViewModel @Inject constructor(
     }
 
     fun saveKoreaderCredentials() {
-        val serverUrl = prefs.getServerUrlSync() ?: return
-        val connectionId = prefs.getActiveConnectionIdSync() ?: return
-        val username = _state.value.koreaderUsername.trim()
-        val password = _state.value.koreaderPassword.trim()
-        if (username.isBlank() || password.isBlank()) {
-            koreaderSink.clearCredentials(connectionId, serverUrl)
-            _state.update { it.copy(koreaderEnabled = false) }
-        } else {
-            koreaderSink.saveCredentials(connectionId, serverUrl, username, password)
-            _state.update { it.copy(koreaderEnabled = true) }
+        val current = _state.value
+        if (current.koreaderTesting) return
+        val source = current.providers.find { it.connectionId == current.koreaderSourceId } ?: return
+        val username = current.koreaderUsername.trim()
+        val needsPassword = current.koreaderPassword.isEmpty() && username != koreaderSink.savedUsername(source.connectionId)
+        if (username.isBlank() || needsPassword) {
+            _state.update { it.copy(koreaderTestResult = "Enter your KOReader username and password.") }
+            return
         }
-    }
-
-    fun testKoreaderAuth() {
-        viewModelScope.launch {
-            val serverUrl = prefs.getServerUrlSync() ?: return@launch
-            val username = _state.value.koreaderUsername.trim()
-            val password = _state.value.koreaderPassword.trim()
+        verification = viewModelScope.launch {
             _state.update { it.copy(koreaderTesting = true, koreaderTestResult = null) }
-            val result = koreaderSink.testAuth(serverUrl, username, password)
+            val saved = runSuspendCatching {
+                koreaderSink.verifyAndSave(source.connectionId, source.serverUrl, username, current.koreaderPassword)
+            }.getOrDefault(false)
             _state.update {
                 it.copy(
                     koreaderTesting = false,
-                    koreaderTestResult = if (result.isSuccess) "Connected" else "Failed: ${result.exceptionOrNull()?.message}",
+                    koreaderUsername = username,
+                    koreaderPassword = if (saved) "" else current.koreaderPassword,
+                    koreaderEnabled = saved || current.koreaderEnabled,
+                    koreaderTestResult = if (saved) "Verified and saved" else "Couldn’t verify with Grimmory. Nothing was changed.",
                 )
             }
         }
     }
 
     fun clearKoreaderCredentials() {
-        val serverUrl = prefs.getServerUrlSync() ?: return
-        val connectionId = prefs.getActiveConnectionIdSync() ?: return
-        koreaderSink.clearCredentials(connectionId, serverUrl)
-        _state.update { it.copy(koreaderUsername = "", koreaderPassword = "", koreaderEnabled = false, koreaderTestResult = null) }
+        val current = _state.value
+        val source = current.providers.find { it.connectionId == current.koreaderSourceId } ?: return
+        verification?.cancel()
+        koreaderSink.clearCredentials(source.connectionId, source.serverUrl)
+        loadKoreaderCredentials(source.connectionId)
     }
 }

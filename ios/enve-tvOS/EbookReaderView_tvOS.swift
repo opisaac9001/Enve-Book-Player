@@ -5,8 +5,11 @@ import UIKit
 struct EbookReaderView_tvOS: View {
     @Environment(\.hearth) private var hearth
     let book: Book
+    var startingChapter: Int?
+    var preparedText: TVEpubLoader.TextContent?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var chapters: [TVEpubChapter] = []
     @State private var chapterIndex = 0
@@ -15,7 +18,13 @@ struct EbookReaderView_tvOS: View {
     @State private var fittedPages: [TVEpubPage] = []
     @State private var readingSize: CGSize = .zero
     @State private var loadState: LoadState = .loading
-    @State private var fontSize: CGFloat = 32
+    @State private var controlsVisible = false
+    @AppStorage("enveTV.epubReader.fontSize") private var fontSize = 32.0
+    @AppStorage("enveTV.epubReader.page") private var pageColor = TVReadingPage.book
+    @AppStorage("enveTV.epubReader.narrow") private var narrow = false
+    @FocusState private var surfaceFocused: Bool
+
+    private static let fontSizes = 24.0...56.0
 
     enum LoadState: Equatable {
         case loading
@@ -28,23 +37,20 @@ struct EbookReaderView_tvOS: View {
             hearth.bgSunken.ignoresSafeArea()
             content
         }
-        .focusable()
-        .onMoveCommand { dir in
-            guard loadState == .ready else { return }
-            switch dir {
-            case .left: turnBack()
-            case .right: turnForward()
-            default: break
-            }
-        }
+        .onExitCommand { dismiss() }
         .task { await load() }
         .onChange(of: chapterIndex) { _, _ in fitPages() }
-        .onDisappear { saveProgress() }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Done") { dismiss() }
-            }
+        .onChange(of: fontSize) { _, _ in fitPages() }
+        .sheet(isPresented: $controlsVisible, onDismiss: { surfaceFocused = true }) {
+            TVEpubReaderControls(
+                chapters: chapters,
+                chapterIndex: chapterIndex,
+                fontSize: $fontSize,
+                fontSizes: Self.fontSizes,
+                selectChapter: selectChapter
+            )
         }
+        .preferredColorScheme(.dark)
     }
 
     @ViewBuilder
@@ -59,6 +65,8 @@ struct EbookReaderView_tvOS: View {
             failedState(message: message)
         case .ready:
             readerBody
+                .background(pageColor.background.ignoresSafeArea())
+                .environment(\.hearth, readingPalette)
         }
     }
 
@@ -67,8 +75,9 @@ struct EbookReaderView_tvOS: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 80))
                 .foregroundStyle(hearth.ember)
+                .accessibilityHidden(true)
             Text("Can't open this book")
-                .font(.title.weight(.bold))
+                .font(.hearthDisplay(44))
                 .foregroundStyle(hearth.text)
             Text(message)
                 .font(.title3)
@@ -81,49 +90,121 @@ struct EbookReaderView_tvOS: View {
         }
     }
 
+    private var currentFittedIndex: Int {
+        TVEpubPagination.pageIndex(in: fittedPages, sourcePage: pageIndex, offset: pageOffset)
+    }
+
+    private var currentPage: TVEpubPage? {
+        fittedPages.indices.contains(currentFittedIndex) ? fittedPages[currentFittedIndex] : nil
+    }
+
+    private var pageKey: String? {
+        currentPage.map { "\(chapterIndex).\($0.sourcePage).\($0.range.location)" }
+    }
+
+    private var pageStatus: String {
+        "Chapter \(chapterIndex + 1) of \(chapters.count), page \(currentFittedIndex + 1) of \(max(fittedPages.count, 1))"
+    }
+
+    private var readingPalette: HearthPalette {
+        guard pageColor != .book else { return hearth }
+        var palette = hearth
+        palette.text = pageColor.light ? .black : .white
+        palette.textSecondary = palette.text.opacity(0.78)
+        palette.hairline = palette.text.opacity(0.24)
+        palette.ember = TVReadingInk.amber.tint(on: pageColor)
+        return palette
+    }
+
     private var readerBody: some View {
-        let chapter = chapters[chapterIndex]
-        let fittedIndex = TVEpubPagination.pageIndex(in: fittedPages, sourcePage: pageIndex, offset: pageOffset)
+        VStack(spacing: 32) {
+            header
+            readingSurface
+            footer
+        }
+        .padding(.horizontal, narrow ? 320 : 120)
+        .padding(.vertical, 60)
+    }
 
-        return VStack(alignment: .leading, spacing: 28) {
-            Text(chapter.title)
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(hearth.textSecondary)
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 40) {
+            Text(chapters[chapterIndex].title)
+                .font(.hearthDisplay(34, weight: .semibold))
+                .foregroundStyle(readingPalette.text)
                 .lineLimit(1)
+            Spacer(minLength: 0)
+            Text(book.title)
+                .font(.callout)
+                .foregroundStyle(readingPalette.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.bottom, 20)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(readingPalette.hairline).frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+    }
 
+    private var readingSurface: some View {
+        Button { controlsVisible = true } label: {
             GeometryReader { geometry in
-                TVEpubPageSurface(page: fittedPages.indices.contains(fittedIndex) ? fittedPages[fittedIndex] : nil)
+                TVEpubPageSurface(page: currentPage)
+                    .id(pageKey)
+                    .transition(reduceMotion ? .identity : .opacity)
                     .onChange(of: geometry.size, initial: true) { _, size in
                         readingSize = size
                         fitPages()
                     }
             }
-
-            HStack {
-                Text("Chapter \(chapterIndex + 1) of \(chapters.count)  ·  Page \(fittedIndex + 1) of \(max(fittedPages.count, 1))")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(hearth.textSecondary)
-                Spacer()
-                Text("◂ / ▸ to turn pages")
-                    .font(.callout)
-                    .foregroundStyle(hearth.textSecondary)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: pageKey)
+        }
+        .buttonStyle(TVSurfaceButtonStyle())
+        .focused($surfaceFocused)
+        .onAppear { surfaceFocused = true }
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: turnBack()
+            case .right: turnForward()
+            default: break
             }
         }
-        .padding(80)
+        .accessibilityLabel(currentPage?.text ?? "")
+        .accessibilityValue(pageStatus)
+        .accessibilityHint("Swipe left or right to turn pages. Select for chapters and text size.")
+    }
+
+    private var footer: some View {
+        let pageCount = max(fittedPages.count, 1)
+        return VStack(spacing: 14) {
+            ProgressView(value: Double(currentFittedIndex + 1), total: Double(pageCount))
+                .tint(readingPalette.ember)
+            HStack {
+                Text("Chapter \(chapterIndex + 1) of \(chapters.count)")
+                Spacer()
+                Text("Select for options")
+                Spacer()
+                Text("Page \(currentFittedIndex + 1) of \(pageCount)")
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(readingPalette.textSecondary)
+        }
+        .accessibilityHidden(true)
     }
 
     private func fitPages() {
         guard chapters.indices.contains(chapterIndex) else { return }
-        let descriptor = UIFont.systemFont(ofSize: fontSize).fontDescriptor.withDesign(.serif)!
-        let font = UIFont(descriptor: descriptor, size: fontSize)
+        let size = CGFloat(fontSize)
+        let descriptor = UIFont.systemFont(ofSize: size).fontDescriptor.withDesign(.serif)!
+        let font = UIFont(descriptor: descriptor, size: size)
         fittedPages = TVEpubPagination.pages(
             chapters[chapterIndex].pages,
             size: readingSize,
-            font: CTFontCreateWithName(font.fontName as CFString, fontSize, nil),
-            lineSpacing: 14
+            font: CTFontCreateWithName(font.fontName as CFString, size, nil),
+            lineSpacing: (size * 0.44).rounded()
         )
-        let index = TVEpubPagination.pageIndex(in: fittedPages, sourcePage: pageIndex, offset: pageOffset)
-        if fittedPages.indices.contains(index) { selectPage(fittedPages[index]) }
+        // Preserve the character anchor across repeated font changes.
+        guard let page = currentPage else { return }
+        if page.sourcePage != pageIndex || pageOffset >= NSMaxRange(page.range) { selectPage(page) }
     }
 
     private func selectPage(_ page: TVEpubPage) {
@@ -131,9 +212,17 @@ struct EbookReaderView_tvOS: View {
         pageOffset = page.range.location
     }
 
+    private func selectChapter(_ index: Int) {
+        controlsVisible = false
+        pageIndex = 0
+        pageOffset = 0
+        chapterIndex = index
+        saveProgress()
+    }
+
     private func turnForward() {
         guard !fittedPages.isEmpty else { return }
-        let index = TVEpubPagination.pageIndex(in: fittedPages, sourcePage: pageIndex, offset: pageOffset)
+        let index = currentFittedIndex
         if index + 1 < fittedPages.count {
             selectPage(fittedPages[index + 1])
         } else if chapterIndex + 1 < chapters.count {
@@ -146,7 +235,7 @@ struct EbookReaderView_tvOS: View {
 
     private func turnBack() {
         guard !fittedPages.isEmpty else { return }
-        let index = TVEpubPagination.pageIndex(in: fittedPages, sourcePage: pageIndex, offset: pageOffset)
+        let index = currentFittedIndex
         if index > 0 {
             selectPage(fittedPages[index - 1])
         } else if chapterIndex > 0 {
@@ -160,21 +249,32 @@ struct EbookReaderView_tvOS: View {
 
     private func load() async {
         do {
-            let (loaded, sourceChanged) = try await TVEpubLoader.load(book: book)
-            await MainActor.run {
-                self.chapters = loaded
-                if let saved = TVEpubProgressStore.load(bookId: book.stableId),
-                    loaded.indices.contains(saved.chapter)
-                {
-                    self.chapterIndex = saved.chapter
-                    // Page and character offsets index the previous revision's text.
-                    if !sourceChanged {
-                        self.pageIndex = min(saved.page, max(0, loaded[saved.chapter].pages.count - 1))
-                        self.pageOffset = saved.offset ?? 0
-                    }
-                }
-                self.loadState = loaded.isEmpty ? .failed("This book has no readable text.") : .ready
+            let text: TVEpubLoader.TextContent
+            if let preparedText {
+                text = preparedText
+            } else {
+                text = try await TVEpubLoader.load(book: book)
             }
+            try Task.checkCancellation()
+            chapters = text.chapters
+            guard !chapters.isEmpty else {
+                loadState = .failed("This book has no readable text.")
+                return
+            }
+            if let startingChapter, chapters.indices.contains(startingChapter) {
+                chapterIndex = startingChapter
+                loadState = .ready
+                saveProgress()
+                return
+            }
+            let resume = await book.tvReadingPosition()
+            try Task.checkCancellation()
+            if let saved = text.anchor(for: book, resume: resume) {
+                chapterIndex = saved.chapter
+                pageIndex = min(saved.page, chapters[chapterIndex].pages.count - 1)
+                pageOffset = saved.offset ?? 0
+            }
+            loadState = .ready
         } catch let error as TVEpubLoader.LoadError {
             await MainActor.run { self.loadState = .failed(error.message) }
         } catch {
@@ -185,6 +285,78 @@ struct EbookReaderView_tvOS: View {
     private func saveProgress() {
         guard loadState == .ready, !chapters.isEmpty else { return }
         TVEpubProgressStore.save(bookId: book.stableId, chapter: chapterIndex, page: pageIndex, offset: pageOffset)
+        TVRecentReading.record(book.stableId)
+    }
+}
+
+private struct TVEpubReaderControls: View {
+    let chapters: [TVEpubChapter]
+    let chapterIndex: Int
+    @Binding var fontSize: Double
+    let fontSizes: ClosedRange<Double>
+    let selectChapter: (Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                NavigationLink {
+                    TVEpubChapterList(chapters: chapters, currentIndex: chapterIndex, select: selectChapter)
+                } label: {
+                    LabeledContent {
+                        Text(chapters[chapterIndex].title).lineLimit(1)
+                    } label: {
+                        Label("Chapters", systemImage: "list.bullet")
+                    }
+                }
+                Section("Text Size · \(Int(fontSize)) pt") {
+                    Button("Larger", systemImage: "textformat.size.larger") { step(by: 4) }
+                        .disabled(fontSize >= fontSizes.upperBound)
+                    Button("Smaller", systemImage: "textformat.size.smaller") { step(by: -4) }
+                        .disabled(fontSize <= fontSizes.lowerBound)
+                }
+                Button("Resume Reading", systemImage: "book") { dismiss() }
+            }
+            .hearthCanvas()
+            .navigationTitle("Reader Options")
+        }
+    }
+
+    private func step(by delta: Double) {
+        fontSize = min(max(fontSize + delta, fontSizes.lowerBound), fontSizes.upperBound)
+    }
+}
+
+struct TVEpubChapterList: View {
+    let chapters: [TVEpubChapter]
+    let currentIndex: Int
+    let select: (Int) -> Void
+
+    @FocusState private var focused: Int?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List(chapters.indices, id: \.self) { index in
+                Button { select(index) } label: {
+                    HStack(spacing: 24) {
+                        Image(systemName: "checkmark")
+                            .opacity(index == currentIndex ? 1 : 0)
+                            .accessibilityHidden(true)
+                        Text(chapters[index].title).lineLimit(2)
+                    }
+                }
+                .focused($focused, equals: index)
+                .accessibilityAddTraits(index == currentIndex ? .isSelected : [])
+            }
+            .hearthCanvas()
+            .onAppear {
+                proxy.scrollTo(currentIndex, anchor: .center)
+                focused = currentIndex
+            }
+        }
+        .defaultFocus($focused, currentIndex)
+        .navigationTitle("Chapters")
     }
 }
 
@@ -236,19 +408,24 @@ private final class TVEpubTextSurface: UIView {
     }
 }
 
-struct TVEpubChapter: Hashable, Identifiable {
-    let id: Int
-    let title: String
-    let pages: [String]
-}
-
 enum TVEpubLoader {
+    nonisolated struct TextContent {
+        let chapters: [TVEpubChapter]
+        let sourceChanged: Bool
+        let package: Data
+
+        @MainActor
+        func anchor(for book: Book, resume: TVResumePosition) -> TVResumePosition.Anchor? {
+            resume.anchor(in: chapters, saved: TVEpubProgressStore.load(bookId: book.stableId), sourceChanged: sourceChanged)
+        }
+    }
+
     struct LoadError: Error {
         let message: String
     }
 
     @MainActor
-    static func load(book: Book, pageCharSize: Int = 1800) async throws -> (chapters: [TVEpubChapter], sourceChanged: Bool) {
+    static func load(book: Book, pageCharSize: Int = 1800) async throws -> TextContent {
         let epubURL: URL
         if let local = book.ebookFileURL, FileManager.default.fileExists(atPath: local.path) {
             epubURL = local
@@ -263,7 +440,7 @@ enum TVEpubLoader {
 
         return try await Task.detached(priority: .userInitiated) {
             let (root, sourceChanged) = try await unzipIfNeeded(epubURL: epubURL, bookId: bookId)
-            return (try parseChapters(in: root, pageCharSize: pageCharSize), sourceChanged)
+            return try parseChapters(in: root, pageCharSize: pageCharSize, sourceChanged: sourceChanged)
         }.value
     }
 
@@ -287,7 +464,7 @@ enum TVEpubLoader {
         return (bookDir, cachedFingerprint != nil)
     }
 
-    nonisolated private static func parseChapters(in root: URL, pageCharSize: Int) throws -> [TVEpubChapter] {
+    nonisolated private static func parseChapters(in root: URL, pageCharSize: Int, sourceChanged: Bool) throws -> TextContent {
         let container = TVStorytellerPackageParser()
         guard container.parse(try Data(contentsOf: root.appendingPathComponent("META-INF/container.xml"))),
             let rootfile = container.rootfile, !rootfile.isEmpty
@@ -296,22 +473,24 @@ enum TVEpubLoader {
         }
         let opfHref = TVStorytellerPaths.normalizeHref(rootfile)
         let package = TVStorytellerPackageParser()
-        guard package.parse(try Data(contentsOf: root.appendingPathComponent(opfHref))) else {
+        let data = try Data(contentsOf: root.appendingPathComponent(opfHref))
+        guard package.parse(data) else {
             throw LoadError(message: "This book's package document could not be read.")
         }
 
         var chapters: [TVEpubChapter] = []
         for (i, idref) in package.spine.enumerated() {
             guard let item = package.items[idref] else { continue }
-            let chapterURL = root.appendingPathComponent(TVStorytellerPaths.resolve(item.href, relativeTo: opfHref))
+            let href = TVStorytellerPaths.resolve(item.href, relativeTo: opfHref)
+            let chapterURL = root.appendingPathComponent(href)
             guard let html = try? String(contentsOf: chapterURL, encoding: .utf8) else { continue }
             let title = extractTitle(from: html, fallback: "Chapter \(chapters.count + 1)")
             let bodyText = extractPlainText(from: html)
             let pages = paginate(text: bodyText, pageCharSize: pageCharSize)
             guard !pages.isEmpty else { continue }
-            chapters.append(TVEpubChapter(id: i, title: title, pages: pages))
+            chapters.append(TVEpubChapter(id: i, href: href, title: title, pages: pages))
         }
-        return chapters
+        return TextContent(chapters: chapters, sourceChanged: sourceChanged, package: data)
     }
 
     nonisolated private static func extractTitle(from html: String, fallback: String) -> String {
@@ -325,7 +504,7 @@ enum TVEpubLoader {
     }
 
     nonisolated private static func extractPlainText(from html: String) -> String {
-        var s = html
+        var s = firstRegexCapture(in: html, pattern: #"<body\b[^>]*>([\s\S]*?)</body>"#) ?? html
 
         s = regexReplace(in: s, pattern: #"<script\b[^>]*>[\s\S]*?</script>"#, with: " ")
         s = regexReplace(in: s, pattern: #"<style\b[^>]*>[\s\S]*?</style>"#, with: " ")
@@ -443,11 +622,7 @@ enum TVEpubLoader {
 enum TVEpubProgressStore {
     private static let keyPrefix = "enveTV.epubReader.progress."
 
-    struct Position: Codable {
-        let chapter: Int
-        let page: Int
-        let offset: Int?
-    }
+    typealias Position = TVResumePosition.Anchor
 
     static func load(bookId: String) -> Position? {
         guard let data = UserDefaults.standard.data(forKey: keyPrefix + bookId) else { return nil }
@@ -455,7 +630,7 @@ enum TVEpubProgressStore {
     }
 
     static func save(bookId: String, chapter: Int, page: Int, offset: Int) {
-        let pos = Position(chapter: chapter, page: page, offset: offset)
+        let pos = Position(chapter: chapter, page: page, offset: offset, savedAt: Date())
         guard let data = try? JSONEncoder().encode(pos) else { return }
         UserDefaults.standard.set(data, forKey: keyPrefix + bookId)
     }

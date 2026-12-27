@@ -139,7 +139,7 @@ struct ReportIssueScreen: View {
         SourcesCard {
             SourcesToggleRow(
                 title: "Include debug information",
-                subtitle: "Device details, app version, and recent logs",
+                subtitle: "Device details, crash and performance summaries, and recent logs",
                 isOn: $includeDebugInfo
             )
             if includeDebugInfo {

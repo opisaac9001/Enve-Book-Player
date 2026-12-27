@@ -719,6 +719,19 @@ final class UnifiedDownloadService: NSObject, ObservableObject {
         }
     }
 
+    #if os(tvOS)
+    func removeTVReadAlong(for book: Book) async throws {
+        guard !isRetired, book.source == .storyteller, book.epub3Features?.hasMediaOverlay == true,
+              !tasks.contains(where: { $0.bookId == book.downloadKey && $0.isActive }),
+              storytellerReadaloudCacheTasks[book.uniqueId] == nil,
+              let file = ebookImporter.cachedReadaloudEpub(forBookId: book.ebookStorageID)
+        else { throw ProfileDownloadImportError.missingMedia }
+        try FileManager.default.removeItem(at: file)
+        await bookWriting.updateEbookFileURL(uniqueId: book.uniqueId, url: nil)
+        libraryCache.applyStored(uniqueId: book.uniqueId) { $0.ebookFileURL = nil }
+    }
+    #endif
+
     func cancelReaderAssetPreparation(for book: Book) {
         readerAssetOperations[book.uniqueId]?.task.cancel()
         if !tasks.contains(where: { $0.bookId == book.downloadKey && $0.isActive }) {

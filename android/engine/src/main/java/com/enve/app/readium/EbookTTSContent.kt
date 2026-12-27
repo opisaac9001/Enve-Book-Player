@@ -14,7 +14,11 @@ class EbookTTSContent(private val publication: Publication, private val anchor: 
     private var iterator: Content.Iterator? = null
     private val pending = ArrayDeque<EbookTTSParagraph>()
 
-    suspend fun next(): EbookTTSParagraph? {
+    private var markupHref: String? = null
+    private var markup: SpeechMarkup? = null
+
+    suspend fun next(cuesEnabled: Boolean = false): EbookTTSParagraph? {
+        var initial: EbookTTSParagraph? = null
         if (iterator == null) {
             val content = publication.content(anchor.copy(locations = Locator.Locations(), text = Locator.Text()))
                 ?.iterator() ?: error("No text content")
@@ -31,6 +35,7 @@ class EbookTTSContent(private val publication: Publication, private val anchor: 
             }
             val (index, offset) = speechStart(chapter, anchor)
             val first = chapter[index]
+            initial = first
             val text = first.text.substring(offset)
             val locator = checkNotNull(first.locator)
             val remaining = chapter.drop(index + 1) + listOfNotNull(following)
@@ -39,11 +44,27 @@ class EbookTTSContent(private val publication: Publication, private val anchor: 
                 before = anchor.text.before ?: (locator.text.before.orEmpty() + first.text.take(offset)).takeLast(80).ifEmpty { null },
                 highlight = text,
                 after = locator.text.after,
-            ))))
+            )), selector = first.selector))
             pending.addAll(remaining)
             iterator = content
         }
-        return pending.removeFirstOrNull() ?: checkNotNull(iterator).nextParagraph()
+        val current = pending.removeFirstOrNull() ?: checkNotNull(iterator).nextParagraph() ?: return null
+        if (!cuesEnabled) return current
+        val original = initial ?: current
+        val locator = original.locator ?: return current
+        val href = locator.href.toString()
+        if (markupHref != href) {
+            markup = SpeechMarkup.read(publication, locator.href)
+            markupHref = href
+        }
+        val line = markup?.match(original.text, locator.locations.progression)
+        if (line != null) {
+            return current.copy(box = line.box?.toString(), endsBox = line.closes, singleBreak = line.single)
+        }
+        if (current.box == null) return current
+        if (pending.isEmpty()) checkNotNull(iterator).nextParagraph()?.let(pending::add)
+        val following = pending.firstOrNull()
+        return current.copy(endsBox = following?.box != current.box || following.locator?.href != locator.href)
     }
 }
 

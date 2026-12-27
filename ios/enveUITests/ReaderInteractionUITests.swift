@@ -7,7 +7,17 @@ final class ReaderInteractionUITests: XCTestCase {
 
     @MainActor
     func testSearchOpensAtReadingPosition() throws {
-        let app = try launchReader(startNarration: false)
+        try verifySearchPlacement(engine: "readium")
+    }
+
+    @MainActor
+    func testFoliateSearchOpensAtReadingPosition() throws {
+        try verifySearchPlacement(engine: "foliate")
+    }
+
+    @MainActor
+    private func verifySearchPlacement(engine: String) throws {
+        let app = try launchReader(startNarration: false, fixtureName: "reader-scrolling", arguments: ["--reader-engine=\(engine)"])
         let search = app.buttons["Search"].firstMatch
         if !search.isHittable {
             app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -134,6 +144,19 @@ final class ReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(guidance.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Language packs"].firstMatch.exists)
         attachScreenshot(app, name: "bilingual-version-requirement")
+    }
+
+    @MainActor
+    func testMoreMenuOpensAtTheTop() throws {
+        for engine in ["foliate", "readium"] {
+            let app = try launchReader(startNarration: false, fixtureName: "reader-footnotes", arguments: ["--reader-engine=\(engine)"])
+            defer { app.terminate() }
+            openReaderMenu(app)
+            let first = app.buttons["Read together on Apple TV"].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            attachScreenshot(app, name: "reader-more-\(engine)")
+            XCTAssertTrue(first.isHittable, "More should open at the top in \(engine)")
+        }
     }
 
     @MainActor
@@ -505,6 +528,40 @@ final class ReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(paged.isHittable)
         paged.tap()
         app.terminate()
+    }
+
+    @MainActor
+    func testPagedSwipesLeaveControlsHiddenUntilDeliberateTap() throws {
+        for engine in ["readium", "foliate"] {
+            let appearance = Data(#"{"pageTurnAnimation":"standard","scrollEnabled":false}"#.utf8)
+            let hex = appearance.map { String(format: "%02x", $0) }.joined()
+            let app = try launchReader(startNarration: false, fixtureName: "reader-scrolling",
+                arguments: ["--reader-engine=\(engine)", "-enve.ebookReaderAppearance.v2", "<\(hex)>"])
+            defer { app.terminate() }
+            let window = app.windows.firstMatch
+            let controls = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
+            let center = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            if !controls.exists { center.tap() }
+            XCTAssertTrue(controls.waitForExistence(timeout: 5), engine)
+            let initial = try XCTUnwrap(controls.value as? String)
+            for forward in [true, false] {
+                dismissReaderControls(app)
+                let start = window.coordinate(withNormalizedOffset: CGVector(dx: forward ? 0.66 : 0.34, dy: 0.45))
+                let end = window.coordinate(withNormalizedOffset: CGVector(dx: forward ? 0.34 : 0.66, dy: 0.49))
+                for _ in 0..<2 {
+                    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+                    XCTAssertFalse(controls.waitForExistence(timeout: 0.8), engine)
+                }
+                center.tap()
+                XCTAssertTrue(controls.waitForExistence(timeout: 5), engine)
+                let position = try XCTUnwrap(controls.value as? String)
+                if forward {
+                    XCTAssertNotEqual(position, initial, engine)
+                } else {
+                    XCTAssertEqual(position, initial, engine)
+                }
+            }
+        }
     }
 
     @MainActor
@@ -1054,6 +1111,29 @@ final class ReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testReaderToolbarStaysCenteredForEitherHand() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for side in ["1", "-1"] {
+            let app = try launchReader(startNarration: false, arguments: ["-reader.dockSide", side])
+            defer { app.terminate() }
+            let window = app.windows.firstMatch
+            for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+                XCUIDevice.shared.orientation = orientation
+                let more = app.buttons["More"].firstMatch
+                if !more.exists {
+                    window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+                }
+                XCTAssertTrue(more.waitForExistence(timeout: 5))
+                let frames = ["Contents", "Appearance", "Search", "Reader.Librarian", "More"].map {
+                    app.buttons[$0].firstMatch.frame
+                }
+                let toolbar = frames.reduce(CGRect.null) { $0.union($1) }
+                XCTAssertEqual(toolbar.midX, window.frame.midX, accuracy: 1)
+            }
+        }
+    }
+
+    @MainActor
     func testLibrarianSetupIsReachableFromReaderControls() throws {
         let app = try launchReader(startNarration: false, arguments: [
             "-bookIntelligence.librarianBackend", "server",
@@ -1151,10 +1231,10 @@ final class ReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchCurlReader() throws -> XCUIApplication {
+    private func launchCurlReader(engine: String = "readium") throws -> XCUIApplication {
         let appearance = Data(#"{"pageTurnAnimation":"curl","scrollEnabled":false}"#.utf8)
         let hex = appearance.map { String(format: "%02x", $0) }.joined()
-        return try launchReader(startNarration: false, arguments: ["-enve.ebookReaderAppearance.v2", "<\(hex)>"])
+        return try launchReader(startNarration: false, fixtureName: "reader-scrolling", arguments: ["--reader-engine=\(engine)", "-enve.ebookReaderAppearance.v2", "<\(hex)>"])
     }
 
     @MainActor
@@ -1191,16 +1271,28 @@ final class ReaderInteractionUITests: XCTestCase {
 
     @MainActor
     func testEpubCurlReturnsToTheOriginalPage() throws {
-        let app = try launchCurlReader()
+        try verifyCurlReturn(engine: "readium")
+    }
+
+    @MainActor
+    func testFoliateCurlReturnsToTheOriginalPage() throws {
+        try verifyCurlReturn(engine: "foliate")
+    }
+
+    @MainActor
+    private func verifyCurlReturn(engine: String) throws {
+        let app = try launchCurlReader(engine: engine)
         defer { app.terminate() }
         let progress = app.descendants(matching: .any)["reader-progress-slider"].firstMatch
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         let window = app.windows.firstMatch
         let right = window.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.69))
         let left = window.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.61))
-        // The time remaining can appear after the first turn, even at the original position.
-        let atStart = NSPredicate(format: "value ENDSWITH %@", " · 0%")
-        XCTAssertTrue(atStart.evaluate(with: progress))
+        // Foliate reports the end of the visible spread, including on the first page.
+        let summary = try XCTUnwrap(progress.value as? String)
+        let initialPercent = try XCTUnwrap(summary.components(separatedBy: " · ").last)
+        XCTAssertTrue(initialPercent.hasSuffix("%"), summary)
+        let atStart = NSPredicate(format: "value ENDSWITH %@", " · " + initialPercent)
         right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0.1)
         let changed = XCTNSPredicateExpectation(predicate: NSCompoundPredicate(notPredicateWithSubpredicate: atStart), object: progress)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
@@ -1507,6 +1599,48 @@ final class ReaderInteractionUITests: XCTestCase {
         second.swipeRight()
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertTrue(curl.exists)
+    }
+
+    @MainActor
+    func testFoliateNoteReferenceAndInternalLinkKeepAWayBack() throws {
+        let app = try launchReader(startNarration: false, fixtureName: "reader-footnotes", arguments: ["--reader-engine=foliate"])
+        dismissReaderControls(app)
+        let link = app.webViews.links["[1]"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.tap()
+        let close = app.webViews.buttons["Close footnote"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "The note popup needs an accessible close button")
+        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
+        XCTAssertFalse(
+            app.descendants(matching: .any)["reader-progress-slider"].waitForExistence(timeout: 1.5),
+            "Tapping a note reference must not also toggle the reader chrome"
+        )
+        attachScreenshot(app, name: "foliate-footnote")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        app.terminate()
+        try verifyInternalLinkReturn(arguments: ["--reader-engine=foliate"])
+    }
+
+    @MainActor
+    func testFoliateOpenDyslexicOverridesPublisherFonts() throws {
+        let app = try launchReader(
+            startNarration: false,
+            fixtureName: "reader-footnotes",
+            arguments: ["--reader-engine=foliate", "--probe-reader-font"]
+        )
+        let probe = app.descendants(matching: .any)["reader-font-probe"].firstMatch
+        let finished = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND NOT (label == %@)", "pending"),
+            object: probe
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 20), .completed)
+        let result = probe.label
+        let components = result.split(separator: "|", omittingEmptySubsequences: false)
+        XCTAssertEqual(components.count, 2, result)
+        let family = components.first.map { $0.replacingOccurrences(of: "\"", with: "") }
+        XCTAssertTrue(family?.hasPrefix("Enve OpenDyslexic,") == true, "Publisher inline font won: \(result)")
+        XCTAssertTrue(components.last?.contains("loaded") == true, "The bundled OpenDyslexic face did not load: \(result)")
     }
 
     @MainActor

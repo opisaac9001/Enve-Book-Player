@@ -7,7 +7,6 @@ import com.enve.core.data.local.PreferencesManager
 import com.enve.core.data.model.BookSource
 import com.enve.audiobookshelf.api.AudiobookshelfApi
 import com.enve.core.data.remote.dto.AbsLoginRequest
-import com.enve.core.data.remote.dto.AbsLoginResponse
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,8 +26,8 @@ class AbsPasswordLogin @Inject constructor(
             error("Login failed: ${response.code()} ${response.message()}")
         }
         val auth = response.body() ?: error("Missing auth response")
-        val accessToken = auth.user?.accessToken ?: auth.user?.token ?: auth.accessToken
-        val refreshToken = auth.user?.refreshToken ?: auth.refreshToken
+        val accessToken = auth.sessionAccessToken
+        val refreshToken = auth.sessionRefreshToken
         if (accessToken.isNullOrBlank()) {
             error("Login succeeded but no token was returned")
         }

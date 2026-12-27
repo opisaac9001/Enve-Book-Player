@@ -1,4 +1,6 @@
 import Foundation
+import ReadiumZIPFoundation
+import os
 
 enum EPUBOPFCoverExtractor {
 
@@ -7,51 +9,46 @@ enum EPUBOPFCoverExtractor {
         let pathExtension: String
     }
 
-    nonisolated static func extractCover(epubURL: URL) async -> CoverData? {
-        await Task.detached(priority: .utility) {
-            try? await extractCoverPayload(epubURL: epubURL)
-        }.value
+    @concurrent nonisolated static func extractCover(epubURL: URL) async -> CoverData? {
+        try? await extractCoverPayload(epubURL: epubURL)
     }
 
     private nonisolated static func extractCoverPayload(epubURL: URL) async throws -> CoverData? {
-        try ImportLimits.validateArchiveFile(epubURL)
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("enve-cover-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let root = FileManager.default.temporaryDirectory
+        let (archive, entries) = try await ImportLimits.validatedArchive(epubURL, destinationRoot: root)
 
-        try await ImportLimits.extractArchive(epubURL, to: tempDir)
-
-        let containerURL = tempDir.appendingPathComponent("META-INF/container.xml")
-        try ImportLimits.validateWholeFileRead(containerURL)
-        let containerData = try Data(contentsOf: containerURL)
-        guard let opfRelativePath = parseOPFPath(containerData: containerData) else {
-            return nil
+        func read(_ path: String, limit: Int64) async throws -> Data {
+            let url = try ImportLimits.validateArchiveEntryPath(path, destinationRoot: root)
+            guard let entry = entries.first(where: { $0.destination == url })?.entry,
+                  entry.type == .file, entry.uncompressedSize <= limit else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let buffer = OSAllocatedUnfairLock(initialState: Data())
+            let checksum = try await archive.extract(entry) { chunk in
+                try Task.checkCancellation()
+                try buffer.withLock { data in
+                    guard data.count + chunk.count <= entry.uncompressedSize else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    data.append(chunk)
+                }
+            }
+            let data = buffer.withLock { $0 }
+            guard checksum == entry.checksum, data.count == entry.uncompressedSize else {
+                throw Archive.ArchiveError.invalidCRC32
+            }
+            return data
         }
 
-        let opfURL = tempDir.appendingPathComponent(opfRelativePath)
-        _ = try ImportLimits.validateArchiveEntryPath(opfRelativePath, destinationRoot: tempDir)
-        try ImportLimits.validateWholeFileRead(opfURL)
-        let opfData = try Data(contentsOf: opfURL)
-        let opfBaseDir = (opfRelativePath as NSString).deletingLastPathComponent
-
-        guard let parsedOPF = parseOPF(opfData: opfData) else {
-            return nil
-        }
-
-        guard let coverHref = pickCoverHref(opf: parsedOPF) else {
-            return nil
-        }
-
-        let resolvedPath =
-            opfBaseDir.isEmpty
-            ? coverHref
-            : "\(opfBaseDir)/\(coverHref)"
-        let coverFileURL = tempDir.appendingPathComponent(resolvedPath)
-        _ = try ImportLimits.validateArchiveEntryPath(resolvedPath, destinationRoot: tempDir)
-
-        try ImportLimits.validateWholeFileRead(coverFileURL)
-        let bytes = try Data(contentsOf: coverFileURL)
-        let ext = (coverHref as NSString).pathExtension.lowercased()
+        let xmlLimit: Int64 = 4 * 1024 * 1024
+        let container = try await read("META-INF/container.xml", limit: xmlLimit)
+        guard let opfPath = parseOPFPath(containerData: container) else { return nil }
+        let opf = try await read(opfPath, limit: xmlLimit)
+        guard let manifest = parseOPF(opfData: opf), let href = pickCoverHref(opf: manifest) else { return nil }
+        let base = (opfPath as NSString).deletingLastPathComponent
+        let path = base.isEmpty ? href : "\(base)/\(href)"
+        let bytes = try await read(path, limit: 16 * 1024 * 1024)
+        let ext = (path as NSString).pathExtension.lowercased()
         return CoverData(bytes: bytes, pathExtension: ext.isEmpty ? "jpg" : ext)
     }
 

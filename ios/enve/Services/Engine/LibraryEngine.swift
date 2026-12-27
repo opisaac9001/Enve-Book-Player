@@ -746,7 +746,7 @@ final class LibraryEngine {
             forgetRestoredBook: { session.playback.player.forgetRestoredBook(stableId: $0) },
             pairedStableId: { [self] book in
                 guard !usesGrimmoryReadStatus(for: book) else { return nil }
-                return await session.linkedProgress.pairedStableId(for: book)
+                return await session.linkedProgress.pairedStableId(for: book, requiringAlignment: true)
             },
             resetProgress: { [self] in resetProgressToBeginning(for: $0) }
         )
@@ -2535,9 +2535,10 @@ final class LibraryEngine {
         return books.filter { matches($0.genres) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    func titleGroups(_ books: [Book]) -> [TitleGroup] {
+    func titleGroups(_ books: [Book]) async -> [TitleGroup] {
+        let linked = await appState.bookStore.visibleLinkedEditions(for: books)
         let overrides = profileSession?.workOverrides ?? WorkOverrideStore.shared
-        return TitleGrouping.groups(books) { book in
+        return TitleGrouping.groups(books, linked: linked) { book in
             let computed = WorkIdentity.workKey(for: book)
             let effective = overrides.effectiveWorkKey(stableId: book.stableId, computed: computed)
             return effective == computed ? nil : effective

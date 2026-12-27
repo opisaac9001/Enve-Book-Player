@@ -92,6 +92,11 @@ class SiloConnectionLabUiTest {
                 compose.onNodeWithText(if (pin.isNotBlank()) "Unlock" else "Continue").performClick()
                 val component = profiles.activeRuntime.value!!.component
                 compose.waitUntil(60_000) { component.connections().getConnectionsSync().any { it.source == BookSource.SILO } }
+                if (component.connections().getConnectionsSync().any { it.source == BookSource.SILO && it.awaitingLibrarySelection }) {
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("Use all libraries").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("Use all libraries").performClick()
+                    compose.waitUntil(15_000) { component.connections().getConnectionsSync().none { it.awaitingLibrarySelection } }
+                }
                 val connection = component.connections().getConnectionsSync().single { it.source == BookSource.SILO }
                 stage = "catalog loading"
                 val books = runBlocking {

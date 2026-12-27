@@ -32,8 +32,8 @@ class KosyncClient @Inject constructor(
                 .build()
 
             okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    error("Kosync auth failed: ${response.code}")
+                check(response.isSuccessful && response.body?.contentType()?.subtype != "html") {
+                    "Kosync auth failed: ${response.code}"
                 }
             }
         }

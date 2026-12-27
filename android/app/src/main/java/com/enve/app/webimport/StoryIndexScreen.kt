@@ -55,6 +55,9 @@ internal fun StoryIndexScreen(transfer: StoryTransfer, onBack: () -> Unit) {
     var reveal by remember(selected) { mutableStateOf(false) }
     var terms by remember(selected, reveal) { mutableStateOf<List<StoryIndexTerm>>(emptyList()) }
     var kind by remember { mutableStateOf(StoryIndexTerm.Kind.NAME) }
+    var showingLinks by remember(selected) { mutableStateOf(false) }
+    var links by remember(selected, reveal) { mutableStateOf<List<Pair<String, StoryLink>>>(emptyList()) }
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     var expanded by remember(selected, reveal) { mutableStateOf<String?>(null) }
     var speaking by remember { mutableStateOf<String?>(null) }
     var replacement by remember { mutableStateOf("") }
@@ -71,14 +74,20 @@ internal fun StoryIndexScreen(transfer: StoryTransfer, onBack: () -> Unit) {
         }
     }
     val story = selected
-    LaunchedEffect(story, reveal) {
+    LaunchedEffect(story, reveal, showingLinks) {
         if (story == null) return@LaunchedEffect
         loading = true
         val full = reveal
-        terms = withContext(Dispatchers.Default) { StoryIndex.terms(story, full) }
+        if (showingLinks) links = withContext(Dispatchers.Default) { StoryLinks.index(story, full) }
+        else terms = withContext(Dispatchers.Default) { StoryIndex.terms(story, full) }
         loading = false
     }
     val matches = remember(terms, kind, query) { terms.filter { it.kind == kind && it.word.contains(query, true) } }
+    val matchingLinks = remember(links, query) {
+        links.filter { (chapter, entry) ->
+            chapter.contains(query, true) || entry.label.contains(query, true) || entry.url.host.contains(query, true)
+        }
+    }
     val back: () -> Unit = {
         if (story == null) onBack() else {
             selected = null
@@ -90,7 +99,7 @@ internal fun StoryIndexScreen(transfer: StoryTransfer, onBack: () -> Unit) {
     BackHandler(onBack = back)
     StoryReferencePage("Story index", back) {
         item {
-            ImportTextField(null, query, { query = it }, placeholder = if (story == null) "Find a story" else "Find a name, place or term")
+            ImportTextField(null, query, { query = it }, placeholder = if (story == null) "Find a story" else if (showingLinks) "Find links by chapter, title or site" else "Find a name, place or term")
             notice?.let {
                 Text(it, style = HearthText.Caption, color = Hearth.palette.textSecondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
@@ -113,14 +122,33 @@ internal fun StoryIndexScreen(transfer: StoryTransfer, onBack: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
                     ) {
                         StoryIndexTerm.Kind.entries.forEach { option ->
-                            HearthChip(label = option.label, selected = option == kind, onClick = { kind = option })
+                            HearthChip(label = option.label, selected = !showingLinks && option == kind, onClick = { kind = option; showingLinks = false })
                         }
+                        HearthChip(label = "Links & media", selected = showingLinks, onClick = { showingLinks = true })
                     }
-                    if (!loading && matches.isEmpty()) Text("No recurring matches here. Read further or include unread text.",
+                    if (!loading && showingLinks && matchingLinks.isEmpty()) Text("No links here. Read further or include unread text.",
+                        style = HearthText.Body, color = Hearth.palette.textSecondary)
+                    if (!loading && !showingLinks && matches.isEmpty()) Text("No recurring matches here. Read further or include unread text.",
                         style = HearthText.Body, color = Hearth.palette.textSecondary)
                 }
             }
-            items(matches, key = { it.word }) { term ->
+            if (showingLinks) items(matchingLinks) { (chapter, entry) ->
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "Open link in browser") {
+                            try {
+                                uriHandler.openUri(entry.url.toString())
+                            } catch (_: IllegalArgumentException) {
+                                notice = "No app could open that link."
+                            }
+                        }.padding(vertical = Hearth.Spacing.S),
+                ) {
+                    Text(chapter, style = HearthText.Caption, color = Hearth.palette.textSecondary)
+                    Text(entry.label, style = HearthText.Body, color = Hearth.palette.text)
+                    Text("${entry.kind.replaceFirstChar { it.uppercase() }} · ${entry.url.host}",
+                        style = HearthText.Caption, color = Hearth.palette.textSecondary)
+                }
+            } else items(matches, key = { it.word }) { term ->
                 val open = term.word == expanded
                 Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
                     Row(

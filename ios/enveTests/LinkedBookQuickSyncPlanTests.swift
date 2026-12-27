@@ -4,7 +4,7 @@ import Testing
 @testable import enve
 
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(PassageDatabase(), .serialized, .timeLimit(.minutes(1)))
 struct LinkedBookQuickSyncPlanTests {
     private static func anchor(_ progress: Double) -> LinkedBookCalibrationAnchor {
         LinkedBookCalibrationAnchor(ebookProgress: progress, audioProgress: progress, quote: "line \(progress)", href: "c.xhtml", confidence: 0.9)

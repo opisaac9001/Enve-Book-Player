@@ -5,6 +5,7 @@ import com.enve.storyteller.api.StorytellerApi
 import com.enve.storyteller.dto.StorytellerAlignmentFacetsDto
 import com.enve.storyteller.dto.StorytellerAlignmentReportDto
 import com.enve.storyteller.dto.StorytellerBookDto
+import com.enve.storyteller.dto.StorytellerCollectionDto
 import com.enve.storyteller.dto.StorytellerReadaloudDto
 import com.enve.storyteller.dto.StorytellerShelfDto
 import kotlinx.coroutines.CancellationException
@@ -30,11 +31,80 @@ enum class StorytellerProcessRestart(val value: String) {
 @Singleton
 class StorytellerHubRepository @Inject constructor(
     private val api: StorytellerApi,
+    val uploader: StorytellerUploader,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
+    }
+
+    suspend fun getAccess(): Result<StorytellerAccess> = hubResult { api.access() }
+
+    suspend fun getCollections(): Result<List<StorytellerCollectionDto>> = hubResult {
+        val response = api.getCollections()
+        if (!response.isSuccessful) error(hubError("Storyteller collections", response))
+        decodeLenientStorytellerArray<StorytellerCollectionDto>(
+            json, response.body()?.string() ?: error("Storyteller collections response was empty"),
+        ).values.filter { it.uuid.isNotBlank() && it.name.isNotBlank() }
+    }
+
+    private suspend fun collectionSnapshot(collection: StorytellerCollectionDto): StorytellerCollectionDto {
+        val response = api.getCollection(collection.uuid)
+        if (!response.isSuccessful) error(hubError("Storyteller collection", response))
+        val current = response.body()
+        check(current != null && current.uuid == collection.uuid && current.name == collection.name &&
+            current.description == collection.description && current.isPublic == collection.isPublic &&
+            current.isPublic != null
+        ) { "The collection changed. Refresh before trying again." }
+        return current
+    }
+
+    suspend fun saveCollection(
+        userId: String,
+        collection: StorytellerCollectionDto?,
+        name: String,
+        description: String,
+        isPublic: Boolean,
+    ): Result<Unit> = hubResult {
+        val current = collection?.let { collectionSnapshot(it) }
+        val body = collectionDetails(name, description, isPublic, userId, current).asJsonRequestBody()
+        api.access().checkWrite(userId, create = current == null)
+        val response = if (current == null) api.createCollection(body) else api.updateCollection(current.uuid, body)
+        if (!response.isSuccessful) error(hubError("Saving the collection", response))
+    }
+
+    suspend fun deleteCollection(userId: String, collection: StorytellerCollectionDto): Result<Unit> = hubResult {
+        collectionSnapshot(collection)
+        api.access().checkWrite(userId)
+        val response = api.deleteCollection(collection.uuid)
+        if (!response.isSuccessful) error(hubError("Deleting the collection", response))
+    }
+
+    suspend fun changeMembership(
+        userId: String,
+        collection: StorytellerCollectionDto,
+        bookId: String,
+        add: Boolean,
+    ): Result<Unit> = hubResult {
+        collectionSnapshot(collection)
+        val body = collectionMembership(collection.uuid, bookId).asJsonRequestBody()
+        api.access().checkWrite(userId)
+        val response = if (add) api.addCollectionBooks(body) else api.removeCollectionBooks(body)
+        if (!response.isSuccessful) error(hubError("Updating collection books", response))
+    }
+
+    suspend fun saveBook(userId: String, book: StorytellerBookDto, edit: StorytellerBookEdit): Result<Unit> = hubResult {
+        val response = api.getBook(book.uuid)
+        if (!response.isSuccessful) error(hubError("Reading the book", response))
+        val latest = response.body()
+        check(latest != null && latest.uuid == book.uuid) { "Storyteller could not verify this book." }
+        val changes = edit.changes(StorytellerBookEdit(book), StorytellerBookEdit(latest))
+        val access = api.access()
+        access.checkWrite(userId)
+        check(access.editBooks) { "Storyteller no longer allows you to read this book." }
+        val saved = api.updateBook(book.uuid, changes)
+        if (!saved.isSuccessful) error(hubError("Saving book details", saved))
     }
 
     suspend fun getShelves(): Result<List<StorytellerShelfDto>> = hubResult {

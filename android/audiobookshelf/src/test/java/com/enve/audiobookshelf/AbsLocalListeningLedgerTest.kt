@@ -1,8 +1,10 @@
 package com.enve.audiobookshelf
 
+import com.enve.audiobookshelf.dto.AbsLocalSessionsResponse
 import com.enve.audiobookshelf.listening.AbsListeningEntry
 import com.enve.audiobookshelf.listening.AbsLocalListeningLedger
 import com.enve.audiobookshelf.listening.AbsLocalListeningSession
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -68,6 +70,26 @@ class AbsLocalListeningLedgerTest {
 
         sessions = AbsLocalListeningLedger.markUploaded(sessions, sessions, rejectedIds = emptySet())
         assertFalse(sessions.single().needsUpload)
+    }
+
+    @Test
+    fun mixedBatchKeepsForbiddenListeningUntilAccessReturns() {
+        val results = Json.decodeFromString<AbsLocalSessionsResponse>(
+            """{"results":[{"id":"ok","success":true},{"id":"gone","success":false,"error":"Media item not found"},
+               {"id":"held","success":false,"statusCode":403,"error":"User does not have access to this library item"}]}""",
+        ).results
+        val sessions = results.map { result ->
+            val entry = entry(12_000, result.id).copy(recordedAccountId = "reader")
+            AbsLocalListeningLedger.record(emptyList(), entry, 100_000, day) { result.id }.single()
+        }
+        val uploaded = sessions.filter { session -> results.any { it.id == session.id && it.success } }
+        val rejected = results.filter { it.permanentlyRejected }.mapTo(mutableSetOf()) { it.id }
+        val remaining = AbsLocalListeningLedger.markUploaded(sessions, uploaded, rejected)
+        assertEquals(listOf("ok", "held"), remaining.map { it.id })
+        assertTrue(AbsLocalListeningLedger.pendingFor(remaining, "conn", "other").isEmpty())
+        val retry = AbsLocalListeningLedger.pendingFor(remaining, "conn", "reader")
+        assertEquals(sessions.last(), retry.single())
+        assertTrue(AbsLocalListeningLedger.markUploaded(remaining, retry, emptySet()).none { it.needsUpload })
     }
 
     @Test

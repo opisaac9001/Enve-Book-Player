@@ -63,18 +63,19 @@ class StorytellerSyncStrategy @Inject constructor(
                 }
             } ?: continue
 
-            val localPercentage = cachedBook.readProgress
-            if (snapshot.percentage <= localPercentage + 0.005f) continue
+            val observedAt = snapshot.updatedAt ?: continue
+            if (observedAt <= cachedBook.lastReadTime || snapshot.percentage <= cachedBook.readProgress + 0.005f) continue
 
             runSuspendCatching {
-                bookCacheDao.updateUnifiedProgress(
+                val changed = bookCacheDao.updateUnifiedProgress(
                     bookId = book.id,
                     connectionId = book.connectionId,
                     progress = snapshot.percentage,
                     currentTimeSec = snapshot.positionMs?.let { it / 1000 } ?: -1L,
                     locatorJson = snapshot.locatorJson?.takeUnless(AudioLocatorPosition::isAudioLocator),
-                    nowMs = System.currentTimeMillis(),
+                    nowMs = observedAt,
                 )
+                if (changed == 0) return@runSuspendCatching
                 pulled += 1
                 Log.i(TAG, "Received reading progress")
             }

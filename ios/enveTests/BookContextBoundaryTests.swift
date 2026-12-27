@@ -35,6 +35,23 @@ struct BookContextBoundaryTests {
         }
     }
 
+    @Test func cachedRecapSkipsIllustrationsAndStopsBeforeTheCurrentChapter() async throws {
+        let book = Book(id: UUID().uuidString, title: "Illustrated story", mediaType: .ebook)
+        let store = EbookContextStore.shared
+        defer { store.clear(bookStableId: book.stableId) }
+        try store.saveContext(bookStableId: book.stableId, chunks: [
+            chunk(book, end: 0.4, text: "Mara boarded the ferry."),
+            chunk(book, index: 1, start: 0.4, end: 0.5, text: "Map of the island"),
+            chunk(book, index: 2, start: 0.5, text: "Mara arrived at the harbor. She lost the key.")
+        ])
+        for progress in [0.5, 0.9] {
+            let prior = try await BookContextRetriever.shared.recapGroups(
+                for: book, scope: .previousChapter, position: progress, preferred: nil, session: nil
+            )
+            #expect(prior == [["Mara boarded the ferry."]])
+        }
+    }
+
     @Test func readingBeforeTheFirstIndexedChapterHasNoContext() throws {
         try withEbook { book, store in
             try store.saveContext(bookStableId: book.stableId, chunks: [chunk(book, start: 0.2, text: "Future content")])

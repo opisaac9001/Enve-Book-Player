@@ -15,20 +15,32 @@ final class ReaderResumeController {
     private var restoreTask: Task<Void, Never>?
     private let quietMotion: () -> Bool
     private let isLayoutInProgress: () -> Bool
+    private var preferredLocation: (() -> Locator?)?
+    private var interactionStart: Locator?
     private let captureDelay: Duration
     private let emphasisColor = ReaderFocusTint.gold.cssRGBA(alpha: 0.24)
 
     init(
         quietMotion: @escaping () -> Bool,
         isLayoutInProgress: @escaping () -> Bool,
+        preferredLocation: @escaping () -> Locator?,
         captureDelay: Duration = .milliseconds(220)
     ) {
         self.quietMotion = quietMotion
         self.isLayoutInProgress = isLayoutInProgress
+        self.preferredLocation = preferredLocation
         self.captureDelay = captureDelay
     }
 
-    func userDidNavigate() {
+    func userDidNavigate(interactingAt location: Locator? = nil) {
+        // Readium also reports a pointer down when the reader just opens the controls.
+        if let location, preferredLocation?() != nil {
+            interactionStart = location
+            restoreTask?.cancel()
+            return
+        }
+        preferredLocation = nil
+        interactionStart = nil
         generation += 1
         isPinned = false
         captureTask?.cancel()
@@ -52,8 +64,10 @@ final class ReaderResumeController {
         isEligible: Bool
     ) {
         guard isEligible else { return invalidate() }
-        if isUserInitiated { userDidNavigate() }
         if !isUserInitiated, restoreIfResized(in: navigator) { return }
+        if isUserInitiated || ReaderLocationController.locationsDiffer(interactionStart, locator) {
+            userDidNavigate()
+        }
         guard !isPinned else { return }
         scheduleCapture(of: locator, in: navigator)
     }
@@ -68,6 +82,8 @@ final class ReaderResumeController {
     func layoutAnchor(current: Locator?) -> Locator? {
         restoreTask?.cancel()
         captureTask?.cancel()
+        interactionStart = nil
+        if let preferred = preferredLocation?() { return preferred }
         guard let anchor, let current, anchorGeneration == generation,
             anchor.isUsable(at: current, pinned: isPinned),
             let locator = anchor.locator
@@ -127,10 +143,11 @@ final class ReaderResumeController {
         guard let anchor, anchor.needsRestore(for: size), size.width > 0, size.height > 0 else { return false }
         captureTask?.cancel()
         restoreTask?.cancel()
-        guard anchorGeneration == generation, let target = anchor.locator else {
+        guard anchorGeneration == generation, let target = preferredLocation?() ?? anchor.locator else {
             self.anchor = nil
             return false
         }
+        interactionStart = nil
         self.anchor = anchor.resized(to: size)
         isPinned = true
         let generation = generation

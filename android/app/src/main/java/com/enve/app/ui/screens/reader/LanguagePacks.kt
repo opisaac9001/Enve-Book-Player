@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.enve.app.packs.PackUnavailable
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthText
 import kotlinx.coroutines.CancellationException
@@ -94,6 +95,8 @@ internal fun LanguagePacks(session: BilingualSession, close: () -> Unit) {
                 installed = session.installed()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: PackUnavailable) {
+                status = e.message
             } catch (e: Exception) {
                 status = "Download didn't finish. It may still be running in the background."
             } finally {

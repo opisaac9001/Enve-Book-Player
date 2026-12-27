@@ -50,11 +50,12 @@ nonisolated struct WebStoryPage: Codable, Sendable {
 nonisolated enum WebStoryExtraction {
     static let prelude = #"""
         const enveClean = value => (value || '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/\s+/g, ' ').trim();
-        const enveAbsolute = value => {
+        const enveAbsolute = (value, preserveFragment = false) => {
+            if (!value) return null;
             try {
                 const url = new URL(value, document.baseURI);
                 if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
-                url.hash = '';
+                if (!preserveFragment) url.hash = '';
                 return url;
             } catch { return null; }
         };
@@ -68,7 +69,7 @@ nonisolated enum WebStoryExtraction {
             enveStyles.set(element, value);
             return value;
         };
-        const enveSanitize = (source, title) => {
+        const enveSanitize = (source, title, minimumLength = 40) => {
             const excluded = /(^|[\s_-])(comments?|advertisements?|ads|social|related|recommendations?|sidebar|cookie|newsletter|menu|modal|navigation)([\s_-]|$)/i;
             const drop = new Set(['script', 'style', 'noscript', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'select', 'textarea', 'svg', 'canvas', 'video', 'audio', 'template', 'link', 'meta', 'nav', 'aside', 'footer']);
             const keep = new Set(['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'code', 'em', 'strong', 'b', 'i', 'u', 's', 'sub', 'sup', 'small', 'a', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'figure', 'figcaption', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'abbr', 'cite', 'q', 'span', 'div', 'section']);
@@ -82,11 +83,33 @@ nonisolated enum WebStoryExtraction {
                 }
                 if (node.nodeType !== Node.ELEMENT_NODE) return;
                 const tag = node.localName.toLowerCase();
+                if ((tag === 'audio' || tag === 'video') && !enveHidden(node)) {
+                    const source = node.getAttribute('src') || node.querySelector('source[src]')?.getAttribute('src');
+                    const url = source && enveAbsolute(source);
+                    if (url) {
+                        const marker = document.createElementNS(namespace, 'span');
+                        marker.setAttribute('data-enve-media', url.href);
+                        marker.setAttribute('data-kind', tag);
+                        marker.setAttribute('aria-label', enveClean(node.getAttribute('title')));
+                        parent.appendChild(marker);
+                    }
+                    return;
+                }
                 if (drop.has(tag) || enveHidden(node) || excluded.test(`${node.id} ${typeof node.className === 'string' ? node.className : ''}`)) return;
                 if (tag === 'h1' && enveClean(node.textContent) === title) return;
                 if (tag === 'img') {
                     const alt = enveClean(node.getAttribute('alt'));
-                    if (alt) parent.appendChild(document.createTextNode(alt));
+                    const source = node.getAttribute('data-src') || node.getAttribute('data-original') || node.currentSrc || node.getAttribute('src');
+                    const url = source && enveAbsolute(source);
+                    const broken = node.isConnected && node.complete && !node.naturalWidth && !node.hasAttribute('data-src') && node.loading !== 'lazy';
+                    if (url && !broken && url.href.length <= 2048) {
+                        const marker = document.createElementNS(namespace, 'span');
+                        marker.setAttribute('data-enve-image', url.href);
+                        marker.textContent = alt;
+                        parent.appendChild(marker);
+                    } else if (alt) {
+                        parent.appendChild(document.createTextNode(alt));
+                    }
                     return;
                 }
                 let destination = parent;
@@ -94,7 +117,7 @@ nonisolated enum WebStoryExtraction {
                     destination = document.createElementNS(namespace, tag === 'section' ? 'div' : tag);
                     if (node.id) destination.setAttribute('id', node.id);
                     if (tag === 'a') {
-                        const href = enveAbsolute(node.getAttribute('href'));
+                        const href = enveAbsolute(node.getAttribute('href'), true);
                         if (href) destination.setAttribute('href', href.href);
                     }
                     for (const attribute of ['colspan', 'rowspan', 'start']) {
@@ -108,7 +131,7 @@ nonisolated enum WebStoryExtraction {
             const result = document.createElementNS(namespace, 'div');
             if (source) copy(source, result);
             const readable = enveClean(result.textContent);
-            return { html: readable.length >= 40 ? new XMLSerializer().serializeToString(result) : '', readable };
+            return { html: readable.length >= minimumLength ? new XMLSerializer().serializeToString(result) : '', readable };
         };
     """#
 

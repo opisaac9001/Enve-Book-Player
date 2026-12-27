@@ -362,10 +362,10 @@ private struct EPUBFixture {
         <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>
         """
 
-    let root: URL
+    private let files = TestDirectory()
+    var root: URL { files.url }
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("book-analysis-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 

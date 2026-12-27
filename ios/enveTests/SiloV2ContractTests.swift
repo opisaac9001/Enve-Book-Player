@@ -905,11 +905,12 @@ struct SiloV2ContractTests {
         #expect(!succeeded.contains("missing"))
     }
 
-    @Test func ebookProgressUsesEventTimeEnvelopeAndGuardsUnorderedResets() async throws {
+    @Test(arguments: ["epubcfi(/6/4!/4/2)", "fraction:0.4"])
+    func ebookProgressUsesEventTimeEnvelopeAndGuardsUnorderedResets(_ location: String) async throws {
         SiloV2Fixture.install { request, _ in
             switch (request.method, request.path) {
             case ("GET", "/api/v2/ebooks/ebook:b/progress"):
-                return (200, ["progress": ["content_id": "ebook:b", "file_id": "120", "location": "epubcfi(/6/4!/4/2)",
+                return (200, ["progress": ["content_id": "ebook:b", "file_id": "120", "location": location,
                                            "progress": 0.4, "updated_at": "2026-01-10T00:00:00.000Z"]])
             case ("PUT", "/api/v2/ebooks/ebook:b/progress"):
                 return (200, ["progress": ["content_id": "ebook:b", "file_id": "120", "location": "epubcfi(/6/4!/4/2)",
@@ -928,10 +929,13 @@ struct SiloV2ContractTests {
 
         let fetched = try #require(try await provider.fetchEbookProgress(for: book))
         #expect(fetched.progress == 0.4)
+        #expect(EpubLocationBridge.totalProgression(from: fetched.locator) == 0.4)
+        #expect(EpubLocationBridge.epubCFI(from: fetched.locator) == (location.hasPrefix("epubcfi(") ? location : nil))
 
-        try await provider.updateEbookProgress(for: book, progress: 0.25, epubLocator: nil)
+        try await provider.updateEbookProgress(for: book, progress: 0.4, epubLocator: fetched.locator)
         let put = try #require(SiloV2Fixture.requests().first { $0.method == "PUT" })
         #expect(put.body["file_id"] as? String == "120")
+        #expect(put.body["location"] as? String == (location.hasPrefix("epubcfi(") ? location : "fraction:0.400000"))
         #expect(put.body["updated_at"] as? String == "2026-01-05T00:00:00.000Z")
 
         try await provider.updateEbookProgress(for: book, progress: 0, epubLocator: nil)

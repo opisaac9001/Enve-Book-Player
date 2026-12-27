@@ -100,6 +100,7 @@ internal fun DetailSecondaryActions(
     isForLater: Boolean,
     onToggleFavorite: () -> Unit,
     onToggleForLater: () -> Unit,
+    onCopy: (() -> Unit)?,
     onGrimmoryUpload: (() -> Unit)?,
     onDelete: () -> Unit,
     onSharePosition: () -> Unit,
@@ -213,6 +214,12 @@ internal fun DetailSecondaryActions(
                     DropdownMenuItem(text = { Text("Server collections") }, onClick = {
                         menu = false
                         onBookOrbitCollections()
+                    })
+                }
+                if (onCopy != null) {
+                    DropdownMenuItem(text = { Text("Copy to another source") }, onClick = {
+                        menu = false
+                        onCopy()
                     })
                 }
                 if (onGrimmoryUpload != null) {

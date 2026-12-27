@@ -95,6 +95,7 @@ final class RecentlyPlayedSyncService: RecentlyPlayedSyncing {
 
         AppLogger.sync.info("Fetching server progress from \(attemptedBackendCount) backend(s) [\(trigger.rawValue)]...")
 
+        defer { AppLogger.sync.info("Server progress sync ended [\(trigger.rawValue)]") }
         let absorbedStableIds = await bookQuerying.absorbedStableIds()
 
         var pullCount = 0
@@ -104,6 +105,7 @@ final class RecentlyPlayedSyncService: RecentlyPlayedSyncing {
 
         for backend in progressBackends {
             do {
+                AppLogger.sync.info("Syncing Audiobookshelf progress")
                 let allProgress = try await progressAPI.allProgress(backend: backend)
 
                 let sorted = allProgress.sorted { lhs, rhs in
@@ -309,6 +311,7 @@ final class RecentlyPlayedSyncService: RecentlyPlayedSyncing {
                     wasCancelled = true
                     break
                 }
+                AppLogger.sync.info("Running progress sync strategy \(strategy.id)")
                 let result = await strategy.sync(force: force, launchOptimized: launchOptimized)
                 pullCount += result.pulled
                 pushCount += result.pushed

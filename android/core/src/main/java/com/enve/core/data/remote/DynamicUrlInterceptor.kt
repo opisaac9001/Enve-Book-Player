@@ -37,7 +37,13 @@ class DynamicUrlInterceptor @Inject constructor(
             return chain.proceed(original)
         }
         if (!isPlaceholder) {
-            return chain.proceed(original)
+            val addresses = matchingConnection?.serverAddresses ?: return chain.proceed(original)
+            if (serverUrl !in addresses) return chain.proceed(original)
+            val alternate = if (newBaseUrl == addresses.home.toHttpUrlOrNull()) addresses.remote else addresses.home
+            val rewritten = alternate.toHttpUrlOrNull()?.let {
+                DynamicUrlRewriter.replaceBase(originalUrl, it, newBaseUrl)
+            } ?: return chain.proceed(original)
+            return chain.proceed(original.newBuilder().url(rewritten).build())
         }
 
         val newRequest = original.newBuilder()
@@ -69,6 +75,18 @@ internal object DynamicUrlRewriter {
         }
         originalUrl.query?.let { newUrlBuilder.encodedQuery(it) }
         return newUrlBuilder.build()
+    }
+
+    fun replaceBase(url: HttpUrl, from: HttpUrl, to: HttpUrl): HttpUrl? {
+        if (url.scheme != from.scheme || url.host != from.host || url.port != from.port) return null
+        if (from.scheme == to.scheme && from.host == to.host && from.port == to.port) return null
+        val prefix = from.encodedPath.trimEnd('/')
+        if (url.encodedPath != prefix && !url.encodedPath.startsWith("$prefix/")) return null
+        val suffix = url.encodedPath.removePrefix(prefix)
+        return to.newBuilder()
+            .encodedPath((to.encodedPath.trimEnd('/') + suffix).ifEmpty { "/" })
+            .encodedQuery(url.encodedQuery)
+            .build()
     }
 
     private fun cleanServerUrl(rawServerUrl: String): String {

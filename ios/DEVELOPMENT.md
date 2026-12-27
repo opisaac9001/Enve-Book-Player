@@ -14,7 +14,7 @@ enve/
   Networking/          backend contracts, models, and providers
   Persistence/         SwiftData records, queries, and migrations
   Plugins/             provider, sync, and playback plugin contracts
-  Reader/Engine/       Readium navigation, PDF, comics and saved locations
+  Reader/Engine/       Readium and Foliate navigation, PDF, comics and saved locations
   Screens/             feature screens and their local view models
   Services/            focused domain services and state stores
   Utilities/           small cross-cutting helpers
@@ -191,6 +191,6 @@ Before submitting a change:
 
 ## Source control
 
-Use a focused branch only when the maintainer asks for one. Do not rewrite published history. Pull requests should explain the user-visible outcome, notable design decisions, and verification performed.
+Start focused changes from `develop` and open the pull request against `develop`. Do not rewrite published history. Pull requests should explain the user-visible outcome, notable design decisions, and verification performed.
 
 Release archives must retain `LICENSE.md`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`, third-party license files, and the compiled provenance keys. Resolve every blocking item in `docs/legal/THIRD_PARTY_AUDIT.md` before public distribution. The repository license does not replace any third-party license.

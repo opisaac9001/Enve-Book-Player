@@ -591,7 +591,7 @@ struct SettingsSearchItem: Identifiable {
         item(.playbackHistory, "Playback & sync history", "Recent listening, sync results, and problems", "clock.arrow.circlepath", "activity log events errors conflicts progress resume failed"),
         item(.downloads, "Downloads", "Active, failed, and finished", "arrow.down.circle.fill", "offline queue"),
         item(.narratorModels, "Narrator models", "Offline voices, downloads, and storage", "waveform", "tts kokoro supertonic pocket speech narration"),
-        item(.storage, "Storage", "Files on this phone and cleanup rules", "internaldrive.fill", "disk cache space auto-download automatic downloads keep next items offline auto download"),
+        item(.storage, "Storage", "Files on this phone and cleanup rules", "internaldrive.fill", "disk cache space auto-download automatic downloads keep next items offline auto download include ebooks companion ebooks series"),
         item(.dataManagement, "Data management", "Clear caches, metadata, or downloads", "trash.circle.fill", "erase reset cleanup"),
         item(.settingsBackup, "Backup & transfer", "Move settings between devices or save a backup", "arrow.left.arrow.right", "import export restore qr code six digits sign-in migration sources"),
         item(.sync, "iCloud sync", "iCloud across your devices", "icloud.and.arrow.up.fill", "cloud backup progress apple tv servers connections device progress"),

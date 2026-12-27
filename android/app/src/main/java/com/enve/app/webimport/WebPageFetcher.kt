@@ -7,6 +7,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Authenticator
+import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.MediaType
 import okhttp3.OkHttpClient
@@ -105,11 +107,23 @@ internal class WebPageFetcher(
             WebImage(format, bytes)
         }
 
-    private suspend fun fetch(start: HttpUrl, budget: WebFetchBudget, origin: HttpUrl?, downloadDir: File?): WebFetched =
-        follow(start, budget, origin, emptyMap()) { response ->
-            ensureSuccess(response)
-            read(response, budget, downloadDir)
+    private suspend fun fetch(start: HttpUrl, budget: WebFetchBudget, origin: HttpUrl?, downloadDir: File?): WebFetched {
+        if (origin != null && !WebStoryUrls.sameOrigin(origin, start)) throw WebStoryImportException(Reason.OFF_ORIGIN)
+        val pages = coroutineContext[WebImportRun]?.pages?.takeIf {
+            client.cookieJar === CookieJar.NO_COOKIES && client.authenticator === Authenticator.NONE &&
+                client.interceptors.isEmpty() && client.networkInterceptors.isEmpty()
         }
+        pages?.load(start, limits.maxPageBytes)?.let { bytes ->
+            coroutineContext.ensureActive()
+            budget.countResponse()
+            budget.countBytes(bytes.size)
+            return WebFetched.Html(start, Jsoup.parse(ByteArrayInputStream(bytes), null, start.toString()))
+        }
+        return follow(start, budget, origin, emptyMap()) { response ->
+            ensureSuccess(response)
+            read(response, budget, downloadDir, pages?.takeIf { response.request.url == start })
+        }
+    }
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T : Any> follow(
@@ -120,11 +134,18 @@ internal class WebPageFetcher(
         handle: suspend (Response) -> T,
     ): T {
         var url = start
-        repeat(limits.maxRedirects + 1) {
+        var redirects = 0
+        var retries = 0
+        val run = coroutineContext[WebImportRun]?.takeIf { headers.isEmpty() }
+        while (redirects <= limits.maxRedirects) {
             if (origin != null && !WebStoryUrls.sameOrigin(origin, url)) throw WebStoryImportException(Reason.OFF_ORIGIN)
             budget.countResponse()
             val outcome: Any = execute(url, headers) { response ->
-                if (response.isRedirect) {
+                if (response.code == 429 && run != null && !response.header("cf-mitigated").equals("challenge", true)) {
+                    run.retrySeconds(url, response.header("Retry-After"), retries++)
+                        ?: throw WebStoryImportException(Reason.RATE_LIMITED)
+                } else if (response.isRedirect) {
+                    if (url.host == "archiveofourown.org") throw WebStoryImportException(Reason.ACCESS_DENIED)
                     response.header("Location")?.let { response.request.url.resolve(it) }
                         ?.let(WebStoryUrls::withoutFragment)
                         ?: throw WebStoryImportException(Reason.UNSUPPORTED)
@@ -134,7 +155,11 @@ internal class WebPageFetcher(
             }
             when (outcome) {
                 is Handled<*> -> return outcome.value as T
-                is HttpUrl -> url = outcome
+                is HttpUrl -> {
+                    redirects++
+                    url = outcome
+                }
+                is Int -> checkNotNull(run).pause(outcome)
             }
         }
         throw WebStoryImportException(Reason.SERVER_ERROR)
@@ -142,7 +167,12 @@ internal class WebPageFetcher(
 
     private class Handled<T>(val value: T)
 
-    private suspend fun read(response: Response, budget: WebFetchBudget, downloadDir: File?): WebFetched {
+    private suspend fun read(
+        response: Response,
+        budget: WebFetchBudget,
+        downloadDir: File?,
+        pages: WebStoryPageCache?,
+    ): WebFetched {
         val body = response.body ?: throw WebStoryImportException(Reason.NO_CONTENT)
         val url = response.request.url
         val type = body.contentType()
@@ -151,7 +181,10 @@ internal class WebPageFetcher(
             format != null && downloadDir != null -> WebFetched.Ebook(url, download(body, url, budget, downloadDir, format), format)
             type == null || type.isHtml() -> {
                 val bytes = readBounded(body, budget)
-                WebFetched.Html(url, Jsoup.parse(ByteArrayInputStream(bytes), type?.charset()?.name(), url.toString()))
+                val charset = type?.charset()
+                val document = Jsoup.parse(ByteArrayInputStream(bytes), charset?.name(), url.toString())
+                if (charset == null || charset == Charsets.UTF_8) pages?.save(url, response, bytes)
+                WebFetched.Html(url, document)
             }
             type.isFeed() && downloadDir != null ->
                 WebFetched.Feed(url, readBounded(body, budget).toString(type.charset() ?: Charsets.UTF_8))

@@ -4,67 +4,11 @@ struct ReaderReadAloudTray: View {
     @ObservedObject var model: ClassicReaderModel
 
     @Environment(\.hearth) private var hearth
-    private var highlightEnabled: Bool { model.appearance.readAloudHighlightEnabled }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Overline("Highlight")
-                    readerToggleRow(
-                        title: "Follow the words",
-                        caption: "Lights the text as it is read. Turn off to hear the audio while you read at your own pace.",
-                        isOn: Binding(
-                            get: { highlightEnabled },
-                            set: { enabled in
-                                guard enabled != highlightEnabled else { return }
-                                model.toggleReadAloudHighlighting()
-                            }
-                        )
-                    )
-
-                    HStack(spacing: 8) {
-                        ForEach(ReadAloudGranularityMode.allCases) { mode in
-                            HearthChip(title: mode.label, isSelected: model.appearance.readAloudGranularityMode == mode) {
-                                PlatformHaptics.selection()
-                                model.appearance.readAloudGranularityMode = mode
-                            }
-                        }
-                    }
-                    .disabled(!highlightEnabled)
-                    .opacity(highlightEnabled ? 1 : 0.45)
-                    Text(model.appearance.readAloudGranularityMode.description)
-                        .font(.hearthCaption)
-                        .foregroundStyle(hearth.textSecondary)
-                        .opacity(highlightEnabled ? 1 : 0.45)
-
-                    HStack(spacing: 12) {
-                        ForEach(ReadAloudHighlightColor.allCases) { color in
-                            Button {
-                                PlatformHaptics.selection()
-                                model.appearance.readAloudHighlightColor = color
-                            } label: {
-                                Circle()
-                                    .fill(color.swiftUIColor.opacity(0.55))
-                                    .frame(width: 34, height: 34)
-                                    .overlay {
-                                        Circle()
-                                            .strokeBorder(
-                                                model.appearance.readAloudHighlightColor == color ? hearth.text : .clear,
-                                                lineWidth: 2.5
-                                            )
-                                    }
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(PressableStyle())
-                            .accessibilityLabel("\(color.label) highlight")
-                        }
-                    }
-                    .padding(.top, 2)
-                    .disabled(!highlightEnabled)
-                    .opacity(highlightEnabled ? 1 : 0.45)
-                }
+                ReaderNarrationControls(model: model)
 
                 VStack(alignment: .leading, spacing: 14) {
                     Overline("Timing")
@@ -116,8 +60,8 @@ struct ReaderReadAloudTray: View {
                             .font(.hearthCaption)
                             .foregroundStyle(hearth.textSecondary)
                     }
-
-                    readerToggleRow(
+                    .disabled(!model.appearance.readAloudFollowEnabled)
+                    ReaderNarrationToggle(
                         title: "Skip audio on page turn",
                         caption: "When you turn the page yourself, Read Aloud moves to match.",
                         isOn: Binding(
@@ -136,10 +80,103 @@ struct ReaderReadAloudTray: View {
         .background(hearth.bg)
         .hearthPresentationBackground()
     }
+}
 
-    private func readerToggleRow(title: String, caption: String, isOn: Binding<Bool>) -> some View {
+struct ReaderNarrationControls: View {
+    @ObservedObject var model: ClassicReaderModel
+    @Environment(\.hearth) private var hearth
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Overline("Narration")
+            ReaderNarrationToggle(
+                title: "Follow narration",
+                caption: "Scroll or turn pages automatically as the narrator reads.",
+                isOn: $model.appearance.readAloudFollowEnabled
+            )
+            ReaderNarrationToggle(
+                title: "Highlight spoken text",
+                caption: "Mark the spoken passage even when you turn pages yourself.",
+                isOn: $model.appearance.readAloudHighlightEnabled
+            )
+            if model.appearance.readAloudFollowEnabled || model.appearance.readAloudHighlightEnabled {
+                HStack {
+                    Text("Follow by")
+                        .font(.hearthUI(15, weight: .medium))
+                        .foregroundStyle(hearth.text)
+                    Spacer()
+                    Picker("Follow by", selection: $model.appearance.readAloudGranularityMode) {
+                        ForEach(ReadAloudGranularityMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .tint(hearth.ember)
+                    .accessibilityIdentifier("reader-narration-unit")
+                }
+                Text(model.appearance.readAloudGranularityMode.description)
+                    .font(.hearthCaption)
+                    .foregroundStyle(hearth.textSecondary)
+            }
+            if model.appearance.readAloudHighlightEnabled {
+                Picker("Highlight style", selection: $model.appearance.readAloudHighlightStyle) {
+                    Text("Fill").tag(ReadAloudHighlightStyle.fill)
+                    Text("Underline").tag(ReadAloudHighlightStyle.underline)
+                }
+                .pickerStyle(.segmented)
+                HStack(spacing: 8) {
+                    ForEach(ReadAloudHighlightColor.allCases) { color in
+                        let selected = model.appearance.readAloudHighlightColor == color
+                        Button {
+                            PlatformHaptics.selection()
+                            model.appearance.readAloudHighlightColor = color
+                        } label: {
+                            Circle()
+                                .fill(color.swiftUIColor.opacity(0.65))
+                                .frame(width: 34, height: 34)
+                                .overlay {
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.hearthUI(15, weight: .bold))
+                                            .foregroundStyle(hearth.text)
+                                    }
+                                }
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityLabel("\(color.label) highlight")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                let strength = model.appearance.readAloudHighlightStrength
+                HStack {
+                    Text("Strength")
+                    Spacer()
+                    Text(strength, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                }
+                .font(.hearthUI(15, weight: .medium))
+                .foregroundStyle(hearth.text)
+                Slider(value: $model.appearance.readAloudHighlightStrength, in: 0.15...0.8, step: 0.05)
+                    .tint(hearth.ember)
+                    .accessibilityLabel("Highlight strength")
+                    .accessibilityValue(Text(strength, format: .percent.precision(.fractionLength(0))))
+            }
+        }
+    }
+}
+
+private struct ReaderNarrationToggle: View {
+    let title: String
+    let caption: String
+    @Binding var isOn: Bool
+    @Environment(\.hearth) private var hearth
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: isOn) {
+            Toggle(isOn: $isOn) {
                 Text(title)
                     .font(.hearthUI(15, weight: .medium))
                     .foregroundStyle(hearth.text)

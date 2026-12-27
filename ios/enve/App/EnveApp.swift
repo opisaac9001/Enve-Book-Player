@@ -1,4 +1,5 @@
 import Logging
+import StoryAlignCore
 import SwiftUI
 
 #if os(iOS)
@@ -32,8 +33,30 @@ struct EnveApp: App {
         }
     }
 
+    nonisolated static func removeAbandonedFiles(in directory: URL, before launch: Date) {
+        let manager = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        guard let items = try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else { return }
+        for item in items {
+            let name = item.lastPathComponent
+            let cover = name.hasPrefix("enve-cover-") && UUID(uuidString: String(name.dropFirst("enve-cover-".count))) != nil
+            let model = name.hasPrefix("onnxruntime-") && ["mlmodel", "mlmodelc"].contains(item.pathExtension)
+            guard cover || model,
+                  let values = try? item.resourceValues(forKeys: keys),
+                  values.isSymbolicLink == false,
+                  values.isDirectory == (cover || item.pathExtension == "mlmodelc"),
+                  let modified = values.contentModificationDate, modified < launch else { continue }
+            try? manager.removeItem(at: item)
+        }
+    }
+
     init() {
         Self.disableCoreDataDebugLogging()
+        let launch = Date()
+        Task.detached(priority: .background) {
+            _ = QuartzNetModelPackage.compiledModelDirectory
+            Self.removeAbandonedFiles(in: FileManager.default.temporaryDirectory, before: launch)
+        }
 
         StorageMigrationHelper.migrateIfNeeded()
         SyncMigrationManager.runIfNeeded()

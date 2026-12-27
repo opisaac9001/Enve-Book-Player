@@ -21,6 +21,7 @@ import com.enve.core.reader.EpubBridgeCheckpoint
 import com.enve.core.reader.ReaderCheckpointIdentity
 import com.enve.core.reader.ReaderEngineKind
 import com.enve.engine.library.BookEditOutcome
+import com.enve.engine.library.SavedBookList
 import com.enve.hearth.MarkUnreadAction
 import java.time.Instant
 import java.util.UUID
@@ -65,6 +66,12 @@ class GrimmoryReadStatusTest {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse =
                     when (request.requestUrl?.encodedPath) {
+                        "/api/v1/shelves" -> MockResponse().setBody("""[{"id":1,"name":"Favorites"}]""")
+                        "/api/v1/shelves/1/books" -> MockResponse().setBody("[]")
+                        "/api/v1/books/shelves" -> {
+                            writes += checkNotNull(request.path)
+                            MockResponse().setResponseCode(204)
+                        }
                         "/api/v1/books/42" -> MockResponse().setBody(detailBody())
                         "/api/v1/books/progress" -> {
                             val body = request.body.readUtf8()
@@ -128,6 +135,21 @@ class GrimmoryReadStatusTest {
     private fun ProfileRuntimeComponent.markUnreadAction() = MarkUnreadAction(
         library(), playback(), lastOpenedBookStore(), hearthDismissedShelfStore(),
     )
+
+    @Test
+    fun unconfirmedFavoriteIsRevertedWithoutRepeatedWrites() {
+        val backend = GrimmoryBackend()
+        runWithProfile(backend) { component, connectionId ->
+            val book = soleFileBook(connectionId)
+            component.bookCacheDao().upsert(listOf(book.toCachedBook()))
+            val saved = component.savedBooks()
+            saved.toggle(book, SavedBookList.FAVORITES)
+            assertFalse(saved.contains(book, SavedBookList.FAVORITES))
+            assertTrue(book.uniqueKey in saved.syncErrors.value)
+            saved.refresh()
+            assertEquals(listOf("/api/v1/books/shelves"), backend.writes.toList())
+        }
+    }
 
     @Test
     fun resetOnlyClearsOlderCheckpointsForTheSelectedFileAfterClockRollback() {

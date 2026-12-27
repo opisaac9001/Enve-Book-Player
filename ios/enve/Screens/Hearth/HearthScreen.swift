@@ -91,6 +91,10 @@ struct HearthScreen: View {
                                 .contextMenu { markUnreadButton(for: hero) }
                                 .padding(.horizontal, 24)
                         }
+                        if hero.needsStoryReminder {
+                            StoryCompanionButton(book: hero, session: profileSession)
+                                .padding(.horizontal, 24)
+                        }
                         if let readingGoal {
                             HearthGoalRing(progress: readingGoal, tint: heroTint)
                                 .padding(.horizontal, 24)

@@ -76,6 +76,7 @@ private final class UnreadPlaybackStub: PlaybackControlling {
 
 @MainActor
 private final class UnreadFixture {
+    let files = TestDirectory()
     let suiteName = "BookUnreadMarkerTests-\(UUID().uuidString)"
     let defaults: UserDefaults
     let lastOpened: LastOpenedBookStore
@@ -227,15 +228,10 @@ struct BookUnreadMarkerTests {
             cloudKitDatabase: .none
         )
         let bookStore = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [configuration]))
-        let progressFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("BookUnreadMarkerTests-\(UUID().uuidString).json")
-        let downloadURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("BookUnreadMarkerTests-\(UUID().uuidString).epub")
+        try FileManager.default.createDirectory(at: fixture.files.url, withIntermediateDirectories: true)
+        let progressFileURL = fixture.files.url.appendingPathComponent("progress.json")
+        let downloadURL = fixture.files.url.appendingPathComponent("download.epub")
         try Data("epub".utf8).write(to: downloadURL)
-        defer {
-            try? FileManager.default.removeItem(at: progressFileURL)
-            try? FileManager.default.removeItem(at: downloadURL)
-        }
 
         var book = makeEbook("downloaded", progress: 0.42)
         book.ebookFileURL = downloadURL
@@ -281,9 +277,8 @@ struct BookUnreadMarkerTests {
             cloudKitDatabase: .none
         )
         let bookStore = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [configuration]))
-        let progressFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("BookUnreadMarkerTests-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: progressFileURL) }
+        try FileManager.default.createDirectory(at: fixture.files.url, withIntermediateDirectories: true)
+        let progressFileURL = fixture.files.url.appendingPathComponent("progress.json")
 
         let book = makeEbook("paged", progress: 0.2)
         await bookStore.upsertBooks([book])

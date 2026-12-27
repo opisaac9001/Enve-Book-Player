@@ -17,6 +17,8 @@ struct SourceDetailScreen: View {
 
     @State private var name = ""
     @State private var url = ""
+    @State private var homeAddress = ""
+    @State private var remoteAddress = ""
     @State private var username = ""
     @State private var secret = ""
     @State private var cloudflareClientId = ""
@@ -61,7 +63,7 @@ struct SourceDetailScreen: View {
     @State private var koreaderAuthState: SourceKOReaderAuthState = .unknown
     @State private var isTestingKoreaderAuth = false
 
-    private enum SourceKOReaderAuthState { case unknown, ok, failed }
+    private enum SourceKOReaderAuthState { case unknown, saved, ok, failed, incomplete }
 
     private var connection: ServerConnection? {
         appState.providerConnections.connections.first { $0.id == connectionId }
@@ -76,6 +78,9 @@ struct SourceDetailScreen: View {
                         reauthBanner
                     }
                     connectionCard(connection)
+                    if ServerAddresses.supports(connection.type) {
+                        serverAddressesCard(connection)
+                    }
                     if connection.type == .opds, let provider = appState.getProvider(connection.id) as? OPDSProvider,
                        let account = CalibreReadingPosition.accountKey(feedURL: provider.feedURL(), username: connection.username) {
                         SourcesCard {
@@ -235,8 +240,10 @@ struct SourceDetailScreen: View {
                         .foregroundStyle(hearth.text)
                 }
             } else {
-                SourcesField(label: "Address", text: $url, keyboard: .URL)
-                    .disabled(connection.type == .enveLibrary)
+                if connection.serverAddresses == nil {
+                    SourcesField(label: "Address", text: $url, keyboard: .URL)
+                        .disabled(connection.type == .enveLibrary)
+                }
                 if !isTorBoxConnection(connection) {
                     SourcesField(label: "Username", text: $username)
                         .disabled(connection.type == .enveLibrary)
@@ -268,7 +275,6 @@ struct SourceDetailScreen: View {
                     .disabled(isVerifying)
                 EmberButton(title: "Save", systemImage: nil, tint: nil) {
                     saveChanges()
-                    PlatformHaptics.notification(.success)
                 }
             }
         }
@@ -364,44 +370,52 @@ struct SourceDetailScreen: View {
             Overline("KOReader sync")
             SourcesToggleRow(
                 title: "Sync with KOReader",
-                subtitle: "Through this server's built-in KOReader endpoint. No separate sync server.",
+                subtitle: "For books from this Grimmory server. Use the KOReader account from your e-reader. You only need to set it up here.",
                 isOn: Binding(
                     get: { koreaderEnabled },
                     set: { value in
+                        guard (try? profiles.authorizeChanges(in: profileSession)) != nil else { return }
                         koreaderEnabled = value
-                        saveKoreaderCredentials()
+                        koreaderAuthState = .unknown
+                        if !value, var saved = profileSession.koreaderSink.credentials(for: connectionId) {
+                            saved.enabled = false
+                            profileSession.koreaderSink.setCredentials(saved, for: connectionId)
+                        }
                     }
                 )
             )
             if koreaderEnabled {
-                SourcesField(label: "KOReader username", text: $koreaderUsername)
+                SourcesField(label: "KOReader username", text: $koreaderUsername, placeholder: "KOReader username")
                     .onChange(of: koreaderUsername) { _, _ in koreaderAuthState = .unknown }
-                SourcesField(label: "KOReader password", text: $koreaderPassword, secure: true)
+                SourcesField(label: "KOReader password", text: $koreaderPassword, placeholder: "KOReader password", secure: true)
                     .onChange(of: koreaderPassword) { _, _ in koreaderAuthState = .unknown }
-                HStack(spacing: 8) {
-                    QuietButton(
-                        title: isTestingKoreaderAuth ? "Verifying…" : "Verify credentials",
-                        systemImage: koreaderAuthGlyph
-                    ) {
-                        testKoreaderAuth()
-                    }
-                    .disabled(isTestingKoreaderAuth || koreaderUsername.isEmpty || koreaderPassword.isEmpty)
-                    if koreaderAuthState == .ok {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(hearth.statusOK)
-                    } else if koreaderAuthState == .failed {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(hearth.statusError)
+                QuietButton(
+                    title: isTestingKoreaderAuth ? "Verifying…" : "Verify and save",
+                    systemImage: koreaderAuthGlyph
+                ) {
+                    testKoreaderAuth()
+                }
+                .disabled(isTestingKoreaderAuth || koreaderUsername.isEmpty)
+                Group {
+                    switch koreaderAuthState {
+                    case .unknown: Text("Verify and save to enable sync. Use the same EPUB file on both devices.")
+                    case .saved: Text("Sync is on. Leave the password blank to keep the saved password.")
+                    case .ok: Text("Credentials verified and saved. Sync is on for this source.")
+                    case .failed: SourcesErrorText(message: "Couldn’t verify the KOReader account. Check the server and credentials. No changes were saved to KOReader.")
+                    case .incomplete: SourcesErrorText(message: "Enter your KOReader username and password to enable sync.")
                     }
                 }
+                .font(.hearthCaption)
+                .foregroundStyle(hearth.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private var koreaderAuthGlyph: String {
         switch koreaderAuthState {
-        case .unknown: "person.badge.key"
-        case .ok: "checkmark.circle"
+        case .unknown, .incomplete: "person.badge.key"
+        case .ok, .saved: "checkmark.circle"
         case .failed: "xmark.circle"
         }
     }
@@ -454,6 +468,58 @@ struct SourceDetailScreen: View {
             }
             .disabled(isLoadingPlexUsers)
         }
+    }
+
+    private func serverAddressesCard(_ connection: ServerConnection) -> some View {
+        let pair = connection.serverAddresses
+        let edited = ServerAddresses(home: homeAddress, remote: remoteAddress)
+        let usingHome = pair.map { ServerAddresses.normalized(connection.url) == $0.home } ?? false
+
+        return SourcesCard {
+            Overline("Server addresses")
+            Text(usingHome ? "Using home address" : "Using remote address")
+                .font(.hearthBody)
+                .foregroundStyle(hearth.text)
+                .accessibilityIdentifier("source-active-address")
+            Text("Use two addresses for the same server and account. Your library and reading position stay with this source.")
+                .font(.hearthCaption)
+                .foregroundStyle(hearth.textSecondary)
+            SourcesField(label: "Home address", text: $homeAddress, keyboard: .URL)
+            SourcesField(label: "Remote address", text: $remoteAddress, keyboard: .URL)
+            if !homeAddress.isEmpty && edited == nil {
+                SourcesErrorText(message: "Enter two different HTTP or HTTPS addresses.")
+            }
+            if let edited, edited != pair {
+                QuietButton(title: "Save addresses", systemImage: nil) {
+                    let useHome = usingHome || ServerAddresses.normalized(connection.url) == edited.home
+                    applyServerAddresses(edited, active: useHome ? edited.home : edited.remote)
+                }
+            }
+            if let pair, edited == pair {
+                QuietButton(title: usingHome ? "Use remote address" : "Use home address", systemImage: "arrow.left.arrow.right") {
+                    applyServerAddresses(pair, active: usingHome ? pair.remote : pair.home)
+                }
+                .accessibilityIdentifier("source-switch-address")
+            }
+            if pair != nil {
+                QuietButton(title: "Use a single address", systemImage: nil) {
+                    applyServerAddresses(nil, active: connection.url)
+                }
+            }
+        }
+    }
+
+    private func applyServerAddresses(_ addresses: ServerAddresses?, active: String) {
+        guard (try? profiles.authorizeChanges(in: profileSession)) != nil else { return }
+        mutateConnection {
+            $0.serverAddresses = addresses
+            $0.url = active
+        }
+        url = active
+        homeAddress = addresses?.home ?? ""
+        remoteAddress = addresses?.remote ?? active
+        statusMessage = nil
+        errorMessage = nil
     }
 
     private func librariesCard(_ connection: ServerConnection) -> some View {
@@ -569,6 +635,8 @@ struct SourceDetailScreen: View {
     private func initializeFields(from connection: ServerConnection) {
         name = connection.name
         url = connection.url
+        homeAddress = connection.serverAddresses?.home ?? ""
+        remoteAddress = connection.serverAddresses?.remote ?? connection.url
         username = isTorBoxConnection(connection) ? "" : (connection.username ?? "")
         webdavRootPath = connection.rootPath ?? "/"
         if isWebDAVLike(connection) {
@@ -617,8 +685,8 @@ struct SourceDetailScreen: View {
             let creds = profileSession.isOwner ? profileSession.koreaderSink.credentials(for: connection.id) : nil
         {
             koreaderUsername = creds.username
-            koreaderEnabled = creds.enabled
-
+            koreaderEnabled = creds.isActive
+            if creds.isActive { koreaderAuthState = .saved }
         }
         resetLibraryDraft(from: connection)
     }
@@ -650,40 +718,35 @@ struct SourceDetailScreen: View {
         }
     }
 
-    private func saveKoreaderCredentials() {
-        guard (try? profiles.authorizeChanges(in: profileSession)) != nil else { return }
-        guard profileSession.isOwner, !profileSession.isRetired else { return }
-        let passwordMD5 =
-            koreaderPassword.isEmpty
-            ? (profileSession.koreaderSink.credentials(for: connectionId)?.passwordMD5 ?? "")
-            : BookloreKoreaderSink.md5Hex(koreaderPassword)
-        let creds = BookloreKoreaderCredentials(
-            username: koreaderUsername,
-            passwordMD5: passwordMD5,
-            enabled: koreaderEnabled
+    private var koreaderDraft: BookloreKoreaderCredentials? {
+        BookloreKoreaderCredentials.draft(
+            username: koreaderUsername, password: koreaderPassword,
+            saved: profileSession.koreaderSink.credentials(for: connectionId)
         )
-        profileSession.koreaderSink.setCredentials(creds, for: connectionId)
     }
 
     private func testKoreaderAuth() {
-        guard profileSession.isOwner, !profileSession.isRetired else { return }
-        guard let baseURL = URL(string: normalizedURL()) else { return }
+        guard profileSession.isOwner, !profileSession.isRetired, !isTestingKoreaderAuth,
+            (try? profiles.authorizeChanges(in: profileSession)) != nil,
+            let connection, let baseURL = URL(string: connection.url) else { return }
+        guard let draft = koreaderDraft else {
+            koreaderAuthState = .incomplete
+            return
+        }
         isTestingKoreaderAuth = true
-        let creds = BookloreKoreaderCredentials(
-            username: koreaderUsername,
-            passwordMD5: BookloreKoreaderSink.md5Hex(koreaderPassword),
-            enabled: koreaderEnabled
-        )
-        profileSession.koreaderSink.setCredentials(creds, for: connectionId)
         Task {
-            let ok = (try? await profileSession.koreaderSink.testAuth(providerId: connectionId, baseURL: baseURL)) ?? false
-            guard !profileSession.isRetired, !Task.isCancelled else { return }
-            isTestingKoreaderAuth = false
-            koreaderAuthState = ok ? .ok : .failed
-            if ok {
-                saveKoreaderCredentials()
-                PlatformHaptics.notification(.success)
+            defer { isTestingKoreaderAuth = false }
+            let ok = (try? await profileSession.koreaderSink.testAuth(draft, baseURL: baseURL)) == true
+            guard !profileSession.isRetired, !Task.isCancelled, koreaderEnabled,
+                self.connection?.url == connection.url, koreaderDraft == draft,
+                (try? profiles.authorizeChanges(in: profileSession)) != nil else { return }
+            guard ok else {
+                koreaderAuthState = .failed
+                return
             }
+            profileSession.koreaderSink.setCredentials(draft, for: connectionId)
+            koreaderAuthState = .ok
+            PlatformHaptics.notification(.success)
         }
     }
 
@@ -703,7 +766,7 @@ struct SourceDetailScreen: View {
             : nil
 
         conn.name = name
-        conn.url = url.hasPrefix("http") ? url : "https://" + url
+        if conn.serverAddresses == nil { conn.url = normalizedURL() }
         if isTorBoxConnection(conn) {
             conn.username = nil
         } else {
@@ -762,7 +825,15 @@ struct SourceDetailScreen: View {
         if let connection, isWebDAVLike(connection) {
             persistWebDAVServerChanges()
         }
-        statusMessage = "Saved."
+        if profileSession.isOwner, connection?.type == .booklore, koreaderEnabled,
+            koreaderDraft == nil || koreaderDraft != profileSession.koreaderSink.credentials(for: connectionId)
+        {
+            statusMessage = "Source saved. Check KOReader sync below."
+            testKoreaderAuth()
+        } else {
+            statusMessage = "Saved."
+            PlatformHaptics.notification(.success)
+        }
     }
 
     private func verify() {

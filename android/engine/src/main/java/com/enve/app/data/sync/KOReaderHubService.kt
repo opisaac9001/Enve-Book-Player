@@ -1,36 +1,45 @@
 package com.enve.app.data.sync
 
 import android.content.Context
-import com.enve.core.data.local.DEFAULT_ADULT_PROFILE_ID
-import com.enve.core.data.local.ProfileStorageLocations
 import android.util.Log
-import com.enve.core.data.local.BookCacheDao
+import com.enve.app.data.offline.ComicOfflineStorage
+import com.enve.app.data.offline.offlineDownloadKey
+import com.enve.app.document.EbookSourceFormat
+import com.enve.app.document.ReaderCachedSource
 import com.enve.core.auth.CredentialVault
+import com.enve.core.data.local.BookCacheDao
+import com.enve.core.data.local.DEFAULT_ADULT_PROFILE_ID
 import com.enve.core.data.local.PreferencesManager
+import com.enve.core.data.local.ProfileStorageLocations
 import com.enve.core.data.local.toBook
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
 import com.enve.core.data.sync.KOReaderBookLink
 import com.enve.core.data.sync.KOReaderFileIdentity
 import com.enve.core.data.sync.KOReaderHubConfig
 import com.enve.core.data.sync.KOReaderProgress
 import com.enve.core.data.sync.SyncSnapshot
+import com.enve.core.data.util.runSuspendCatching
+import com.enve.core.reader.EpubBridgeCheckpointCodec
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import java.io.File
-import javax.inject.Inject
-import javax.inject.Singleton
 
 private const val TAG = "KOReaderHubService"
 
 @Singleton
 class KOReaderHubService @Inject constructor(
     private val client: KOReaderHubClient,
+    private val grimmory: BookloreKoreaderSink,
+    private val offlineStorage: ComicOfflineStorage,
     private val prefs: PreferencesManager,
     private val vault: CredentialVault,
     private val deviceIdentity: DeviceIdentity,
@@ -177,12 +186,12 @@ class KOReaderHubService @Inject constructor(
         }
     }
 
-    private suspend fun ensureDocumentHash(book: Book): String? {
+    private suspend fun ensureDocumentHash(book: Book, file: File?): String? {
         val (existing, generation) = synchronized(linksLock) { loadLinks()[book.uniqueKey] to linksGeneration }
         val pinned = existing?.documentHash?.takeIf { it.isNotBlank() }
         if (existing != null && !existing.isAutomatic) return pinned
         if (book.mediaType != AppMediaType.EBOOK) return pinned
-        val file = resolveEbookFile(book) ?: return pinned
+        if (file == null) return pinned
         val identity = KOReaderFileIdentity.read(file) ?: return pinned
         if (pinned != null && existing.fileIdentity == identity) return pinned
         val hash = computePartialMd5(file) ?: return pinned
@@ -201,20 +210,18 @@ class KOReaderHubService @Inject constructor(
     fun suggestedFilename(book: Book): String? =
         loadLinks()[book.uniqueKey]?.filename ?: KOReaderDocumentId.filenameSuggestion(book)
 
-    private suspend fun documentIdsFor(book: Book): DocumentIds = DocumentIds(
-        binaryHash = ensureDocumentHash(book),
+    private suspend fun documentIdsFor(book: Book, file: File?): DocumentIds = DocumentIds(
+        binaryHash = ensureDocumentHash(book, file),
         filenameHash = loadLinks()[book.uniqueKey]?.filename?.let(KOReaderDocumentId::fromFilename),
     )
 
     fun resolveEbookFile(book: Book): File? {
-        val dir = File(locations.cacheDirectory, "ebooks")
-        if (!dir.isDirectory) return null
-        val safeName = book.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        return dir.listFiles()
-            ?.firstOrNull {
-                it.isFile && it.length() > 10_240 &&
-                    it.name.startsWith("$safeName.") && !it.name.endsWith(".tmp")
-            }
+        val directory = ReaderCachedSource.directory(locations.cacheDirectory, book.source, book.connectionId)
+        val fileId = EpubBridgeCheckpointCodec.decode(book.epubLocator)?.providerFileId
+        val cached = ReaderCachedSource.find(directory, book.id, EbookSourceFormat.EPUB, fileId)
+            ?: ReaderCachedSource.find(directory, book.id, EbookSourceFormat.KEPUB, fileId)
+        if (cached != null) return cached
+        return offlineStorage.getDownloadedFile(book.offlineDownloadKey)?.takeIf { it.isFile && it.length() > 0L }
     }
 
     suspend fun computePartialMd5(file: File): String? =
@@ -223,13 +230,27 @@ class KOReaderHubService @Inject constructor(
     suspend fun pushIfConfigured(book: Book, percentage: Float, locatorJson: String?) {
         val syncStartedAt = System.currentTimeMillis()
         if (!serverSync.isEnabled) return
-        val c = config
-        if (!c.isConfigured || !c.autoSyncEnabled) return
         if (book.mediaType != AppMediaType.EBOOK) return
+        val c = config
+        val useHub = c.isConfigured && c.autoSyncEnabled
+        if (!useHub && book.source != BookSource.GRIMMORY) return
+        val file = withContext(Dispatchers.IO) {
+            resolveEbookFile(if (locatorJson == null) book else book.copy(epubLocator = locatorJson))
+        }
+        val sent = runSuspendCatching {
+            val target = grimmory.destination(book, file) ?: return@runSuspendCatching null
+            if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching null
+            grimmory.push(target, locatorJson, percentage).getOrThrow()
+            target
+        }.getOrNull()
+        if (!useHub || !serverSync.accepts(syncStartedAt)) return
         val base = c.baseUrl ?: return
-        val document = documentIdsFor(book).pushTarget ?: return
+        val document = documentIdsFor(book, file).pushTarget ?: return
+        if (sent != null && sent.hash == document && sent.matches(c)) {
+            updateLinkSyncStatus(book.uniqueKey, percentage.toDouble())
+            return
+        }
 
-        val file = resolveEbookFile(book)
         val xpointer = if (locatorJson != null && file != null) {
             KOReaderHubXPointerConverter.xpointer(locatorJson, file)
         } else null
@@ -256,14 +277,24 @@ class KOReaderHubService @Inject constructor(
         }
     }
 
-    suspend fun snapshotFor(book: Book): SyncSnapshot? {
+    suspend fun snapshotsFor(book: Book): List<SyncSnapshot> {
+        val syncStartedAt = System.currentTimeMillis()
+        if (!serverSync.isEnabled || book.mediaType != AppMediaType.EBOOK) return emptyList()
+        val c = config
+        if (!c.isConfigured && book.source != BookSource.GRIMMORY) return emptyList()
+        val file = withContext(Dispatchers.IO) { resolveEbookFile(book) }
+        val target = runSuspendCatching { grimmory.destination(book, file) }.getOrNull()
+        val source = target?.let { runSuspendCatching { grimmory.pull(it) }.getOrNull() }
+        val alreadyRead = target?.takeIf { source != null && it.matches(c) }?.hash
+        val hub = if (c.isConfigured) runSuspendCatching { snapshotFor(book, c, file, alreadyRead) }.getOrNull() else null
+        return if (serverSync.accepts(syncStartedAt)) listOfNotNull(source, hub) else emptyList()
+    }
+
+    private suspend fun snapshotFor(book: Book, c: KOReaderHubConfig, file: File?, alreadyRead: String? = null): SyncSnapshot? {
         val syncStartedAt = System.currentTimeMillis()
         if (!serverSync.isEnabled) return null
-        val c = config
-        if (!c.isConfigured) return null
-        if (book.mediaType != AppMediaType.EBOOK) return null
         val base = c.baseUrl ?: return null
-        val documents = documentIdsFor(book).pullTargets
+        val documents = documentIdsFor(book, file).pullTargets.filterNot { it == alreadyRead }
         if (documents.isEmpty()) return null
 
         val remote = selectRemoteRecord(
@@ -274,7 +305,6 @@ class KOReaderHubService @Inject constructor(
         val pct = remote.percentage.coerceIn(0.0, 1.0)
         if (pct <= 0.0) return null
 
-        val file = resolveEbookFile(book)
         val locatorJson = if (remote.progress.isNotBlank() && file != null) {
             KOReaderHubXPointerConverter.locatorJson(remote.progress, pct, file)
         } else null
@@ -283,6 +313,8 @@ class KOReaderHubService @Inject constructor(
         return SyncSnapshot(
             percentage = pct.toFloat(),
             locatorJson = locatorJson,
+            epubCfi = EpubBridgeCheckpointCodec.cfi(locatorJson),
+            href = EpubBridgeCheckpointCodec.href(locatorJson),
             source = remote.device.ifBlank { "KOReader" },
             updatedAt = remote.timestamp?.let { it * 1000L },
         )
@@ -300,7 +332,7 @@ class KOReaderHubService @Inject constructor(
         var applied = 0
         for (book in ebooks) {
             try {
-                val snapshot = snapshotFor(book) ?: continue
+                val snapshot = snapshotFor(book, c, resolveEbookFile(book)) ?: continue
                 val local = book.epubProgress ?: 0f
                 if (snapshot.percentage <= local + 0.005f) continue
                 if (!serverSync.accepts(syncStartedAt)) return applied

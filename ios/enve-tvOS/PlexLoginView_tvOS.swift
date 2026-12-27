@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PlexLoginView_tvOS: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.finishServerSetup) private var finishServerSetup
     @Environment(\.hearth) private var hearth
     @Environment(AppState.self) private var appState
 
@@ -221,6 +222,6 @@ struct PlexLoginView_tvOS: View {
             appState.providerConnections.connections.append(connection)
         }
         Task { await LibraryCatalogCoordinator.shared.refreshLibrary() }
-        dismiss()
+        if let finishServerSetup { finishServerSetup() } else { dismiss() }
     }
 }

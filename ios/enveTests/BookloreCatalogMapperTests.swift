@@ -342,6 +342,34 @@ struct BookloreCatalogMapperTests {
         #expect(comic.ebookFormat == "cbz")
     }
 
+    @Test func importedProgressUsesTheSelectedFormat() throws {
+        for (format, expected, fraction) in [("PDF", #"{"page":6}"#, 0.3), ("CBX", "cbz-page:2", 0.2)] {
+            let detail = try decodeBook("""
+                {"id":1,"primaryFile":{"bookType":"\(format)"},
+                 "epubProgress":{"percentage":40,"cfi":"epubcfi(/6/2!/4/2/2:0)"},
+                 "pdfProgress":{"page":7,"percentage":30},"cbxProgress":{"page":3,"percentage":20}}
+                """)
+            let book = BookloreCatalogMapper.book(from: detail, context: context)
+            #expect(book.epubLocator == expected)
+            #expect(book.ebookProgress == fraction)
+        }
+    }
+
+    @Test func importedPagesMatchTheProgressEndpoint() throws {
+        for page in [1, 7] {
+            let pdf = try decodeBook("""
+                {"id":1,"primaryFile":{"bookType":"PDF"},"pdfProgress":{"page":\(page),"percentage":30}}
+                """)
+            let comic = try decodeBook("""
+                {"id":2,"primaryFile":{"bookType":"CBX","fileName":"comic.cbz"},"cbxProgress":{"page":\(page),"percentage":30}}
+                """)
+            let pdfBook = BookloreCatalogMapper.book(from: pdf, context: context)
+            let comicBook = BookloreCatalogMapper.book(from: comic, context: context)
+            #expect(pdfBook.epubLocator == ReaderLocatorProgress.makePDFLocator(pageIndex: page - 1))
+            #expect(comicBook.epubLocator == ReaderLocatorProgress.makeComicLocator(pageIndex: page - 1))
+        }
+    }
+
     @Test func progressAndCompletionStates() throws {
         let pdf = BookloreCatalogMapper.book(
             from: try decodeBook(

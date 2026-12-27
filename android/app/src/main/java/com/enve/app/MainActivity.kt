@@ -225,6 +225,9 @@ class MainActivity : ComponentActivity() {
                     if (runtime.component.preferences().autoSyncOnLaunch.first()) runtime.component.recentlyPlayedSyncService().syncOnLaunch()
                 }
                 CompositionLocalProvider(
+                    com.enve.hearth.shell.LocalStoryCompanion provides { request, close ->
+                        com.enve.app.ui.screens.reader.StoryCompanion(request, runtime.component, close)
+                    },
                     com.enve.hearth.shell.LocalBookInsights provides { book, close ->
                         com.enve.app.insights.InsightsScreen(runtime.component, book, close)
                     },
@@ -232,6 +235,14 @@ class MainActivity : ComponentActivity() {
                     androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner provides host,
                 ) {
             val playbackOpenProgress = runtime.component.playbackOpenProgressResolver()
+            LaunchedEffect(host) {
+                val playbackSync = runtime.component.storytellerPlaybackSync()
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    playbackSync.watch {
+                        runtimeHost === host && host.acceptsReaderRequest(profiles.activeRuntime.value, profiles.state.value)
+                    }
+                }
+            }
             val epdRefreshManager = runtime.component.epdRefreshManager()
             val themeViewModel: ThemeViewModel = profileViewModel()
             val themeState by themeViewModel.themeState.collectAsState()
@@ -305,6 +316,8 @@ class MainActivity : ComponentActivity() {
                 if (classicInitialRoute == null) classicInitialRoute = Routes.QUICK_CONNECT
             }
             val hearthState = rememberSaveableStateHolder()
+            val sourceSettings = runtime.component.sources()
+            val pendingSources by sourceSettings.connections.collectAsStateWithLifecycle(initialValue = emptyList())
             if (classicInitialRoute == null) {
                 val widgetPlayerRequest by openPlayerFromWidget.collectAsState()
                 val positionLinkRequest by positionLinkMessage.collectAsState()
@@ -359,6 +372,7 @@ class MainActivity : ComponentActivity() {
                                             remotePercentage = conflict.remotePercentage,
                                             remoteUpdatedAt = conflict.remoteUpdatedAt,
                                             remoteSource = conflict.remoteSource,
+                                            live = conflict.live,
                                         ),
                                         onChooseLocal = {
                                             playbackOpenProgress.resolveConflict(PlaybackProgressConflictChoice.LOCAL)
@@ -431,6 +445,11 @@ class MainActivity : ComponentActivity() {
                             profilesFacade = profiles,
                             initialRoute = classicInitialRoute,
                             onExitInitialRoute = { classicInitialRoute = null },
+                            onOpenLibrary = {
+                                libraryShortcutRequest = true
+                                resumeHearthInSettings = false
+                                classicInitialRoute = null
+                            },
                             serviceLoginRoute = serviceLoginRequest?.let { Routes.serviceLogin(source = it.source, prefillUrl = it.serverUrl) },
                             onServiceLoginRouteConsumed = { serviceLoginRequest = null },
                             onOpenDownloadedBook = { book ->
@@ -440,6 +459,12 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                     }
+                }
+            }
+            pendingSources.firstOrNull { it.awaitingLibrarySelection }?.let { connection ->
+                EnveTheme(appTheme = bridgedTheme, themeColor = bridgedAccent, dynamicBackgroundEnabled = false,
+                    einkProfile = themeState.einkProfile) {
+                    com.enve.hearth.settings.SourceLibrarySelectionDialog(connection, sourceSettings)
                 }
             }
                 }

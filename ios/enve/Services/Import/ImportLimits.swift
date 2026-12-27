@@ -100,11 +100,9 @@ nonisolated enum ImportLimits {
         return candidate
     }
 
-    static func extractArchive(
-        _ archiveURL: URL,
-        to destinationRoot: URL,
-        fileManager: FileManager = .default
-    ) async throws {
+    static func validatedArchive(
+        _ archiveURL: URL, destinationRoot: URL
+    ) async throws -> (Archive, [(entry: Entry, destination: URL)]) {
         try validateArchiveFile(archiveURL)
 
         let archive = try await Archive(url: archiveURL, accessMode: .read)
@@ -145,6 +143,15 @@ nonisolated enum ImportLimits {
             extractionPlan.append((entry, destinationURL))
         }
 
+        return (archive, extractionPlan)
+    }
+
+    static func extractArchive(
+        _ archiveURL: URL,
+        to destinationRoot: URL,
+        fileManager: FileManager = .default
+    ) async throws {
+        let (archive, extractionPlan) = try await validatedArchive(archiveURL, destinationRoot: destinationRoot)
         if fileManager.fileExists(atPath: destinationRoot.path) {
             let values = try destinationRoot.resourceValues(forKeys: [.isSymbolicLinkKey])
             guard values.isSymbolicLink != true, try fileManager.contentsOfDirectory(atPath: destinationRoot.path).isEmpty else {

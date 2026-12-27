@@ -6,6 +6,32 @@ import OnnxRuntimeBindings
 
 public enum QuartzNetModelPackage {
     public static let identifier = "quartznet15x5-en-3023100"
+    // Run once, before any session can hold a compiled model open.
+    public static let compiledModelDirectory: URL = {
+        let root = URL.cachesDirectory.appending(path: "QuartzNetCompiled")
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let current = root.appending(path: "\(identifier)-\(version.majorVersion).\(version.minorVersion)")
+        trimCompiledModels(in: root, keeping: current)
+        return current
+    }()
+
+    static func trimCompiledModels(in root: URL, keeping current: URL, limit: Int = 256 * 1024 * 1024) {
+        let manager = FileManager.default
+        guard let items = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        for item in items where item.lastPathComponent != current.lastPathComponent {
+            try? manager.removeItem(at: item)
+        }
+        guard let files = manager.enumerator(at: current, includingPropertiesForKeys: [.fileSizeKey]) else { return }
+        var remaining = limit
+        for case let file as URL in files {
+            remaining -= (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if remaining < 0 {
+                try? manager.removeItem(at: current)
+                break
+            }
+        }
+    }
+
     public static var isSupported: Bool {
         #if canImport(OnnxRuntimeBindings) && !targetEnvironment(macCatalyst)
         true
@@ -58,6 +84,7 @@ final class QuartzNetModel {
     let secondsPerFrame: Double
     private(set) var executionProvider: QuartzNetExecutionProvider
     #if canImport(OnnxRuntimeBindings) && !targetEnvironment(macCatalyst)
+    private static let compilationLock = NSLock()
     private let environment: ORTEnv
     private var session: ORTSession
     private var cpuFallback: (() throws -> ORTSession)?
@@ -100,6 +127,9 @@ final class QuartzNetModel {
             let options = try ORTSessionOptions()
             try options.setIntraOpNumThreads(Int32(threads))
             try options.setGraphOptimizationLevel(.all)
+            let useCoreML = selected == .coreMLAll || selected == .coreMLNeuralEngine
+            if useCoreML { Self.compilationLock.lock() }
+            defer { if useCoreML { Self.compilationLock.unlock() } }
             switch selected {
             case .cpu:
                 break
@@ -114,6 +144,7 @@ final class QuartzNetModel {
                 try options.appendCoreMLExecutionProvider(withOptionsV2: [
                     "MLComputeUnits": selected == .coreMLAll ? "ALL" : "CPUAndNeuralEngine",
                     "ModelFormat": "NeuralNetwork",
+                    "ModelCacheDirectory": QuartzNetModelPackage.compiledModelDirectory.path,
                     "RequireStaticInputShapes": "0",
                     "EnableOnSubgraphs": "0",
                 ])

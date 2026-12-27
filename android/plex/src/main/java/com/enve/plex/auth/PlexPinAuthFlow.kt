@@ -13,13 +13,6 @@ data class PlexPinSession(
     val clientId: String,
 )
 
-data class PlexAuthSuccess(
-    val serverUrl: String,
-    val accessToken: String,
-    val allServers: List<PlexResolvedServer> = emptyList(),
-    val userToken: String = accessToken,
-)
-
 @Singleton
 class PlexPinAuthFlow @Inject constructor(
     private val plexPinAuth: PlexPinAuthService,
@@ -37,25 +30,12 @@ class PlexPinAuthFlow @Inject constructor(
         }
     }
 
-    suspend fun pollUntilAuthorized(session: PlexPinSession, appName: String): Result<PlexAuthSuccess> {
+    suspend fun pollUntilAuthorized(session: PlexPinSession): Result<String> {
         repeat(POLL_ATTEMPTS) {
             delay(POLL_INTERVAL_MS)
             val token = plexPinAuth.checkPlexPin(session.pinId, session.pinCode, session.clientId)
                 .getOrNull()
-            if (!token.isNullOrBlank()) {
-                val all = plexPinAuth
-                    .resolveAllPlexServers(token, session.clientId, appName)
-                    .getOrDefault(emptyList())
-                val primary = all.firstOrNull()
-                return Result.success(
-                    PlexAuthSuccess(
-                        serverUrl = primary?.url ?: "https://plex.tv",
-                        accessToken = primary?.accessToken ?: token,
-                        allServers = all,
-                        userToken = token,
-                    )
-                )
-            }
+            if (!token.isNullOrBlank()) return Result.success(token)
         }
         return Result.failure(IllegalStateException("Plex login timed out. Please try again."))
     }

@@ -44,6 +44,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ProviderConnection
+import com.enve.core.data.model.ServerAddresses
+import com.enve.core.data.model.UrlScheme
 import com.enve.engine.sources.SourceProgressEvidence
 import com.enve.hearth.bookorbit.BookOrbitTool
 import com.enve.hearth.design.EmberButton
@@ -71,10 +73,11 @@ internal fun SourceDetailPage(
     onDelete: () -> Unit,
     onBrowseCatalog: (() -> Unit)? = null,
     onOpenBookOrbitTool: ((BookOrbitTool) -> Unit)? = null,
+    sources: com.enve.engine.sources.SourcesFacade? = null,
 ) {
     val palette = Hearth.palette
     var name by remember(connection.id) { mutableStateOf(connection.name) }
-    var address by remember(connection.id) { mutableStateOf(connection.serverUrl) }
+    var address by remember(connection.id, connection.serverUrl) { mutableStateOf(connection.serverUrl) }
     var username by remember(connection.id) { mutableStateOf(connection.username) }
     var enabled by remember(connection.id) { mutableStateOf(connection.enabled) }
     val sameAccount = address.trim() == connection.serverUrl && username.trim() == connection.username
@@ -82,6 +85,10 @@ internal fun SourceDetailPage(
         mutableStateOf(sameAccount && connection.calibreProgressEnabled)
     }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var showLibraryChoices by remember(connection.id) { mutableStateOf(false) }
+    if (showLibraryChoices && sources != null) {
+        SourceLibrarySelectionDialog(connection, sources) { showLibraryChoices = false }
+    }
 
     Column(Modifier.fillMaxSize().background(palette.bg)) {
         Row(
@@ -122,6 +129,11 @@ internal fun SourceDetailPage(
                     if (attention?.action == SourceAction.SIGN_IN) {
                         OutlinedButton(onClick = onReauthenticate, modifier = Modifier.fillMaxWidth()) { Text("Sign in again") }
                     } else {
+                        if (sources != null && ServerAddresses.supports(connection.source)) {
+                            OutlinedButton(onClick = { showLibraryChoices = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Choose libraries")
+                            }
+                        }
                         OutlinedButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 when {
@@ -158,7 +170,9 @@ internal fun SourceDetailPage(
             SourceCard {
                 Overline("Connection")
                 SourceField("Name", name, { name = it })
-                SourceField("Address", address, { address = it }, KeyboardType.Uri)
+                if (connection.serverAddresses == null) {
+                    SourceField("Address", address, { address = it }, KeyboardType.Uri)
+                }
                 SourceField("Username", username, { username = it })
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -214,6 +228,10 @@ internal fun SourceDetailPage(
                         Text("Browse catalog")
                     }
                 }
+            }
+
+            if (ServerAddresses.supports(connection.source)) {
+                SourceAddressCard(connection, onSave)
             }
 
             onOpenBookOrbitTool?.let { open ->
@@ -292,6 +310,49 @@ internal fun sourceStatusMessage(attention: SourceAttention?, serverBookCount: I
         "The server answered when this page opened and reports ${java.text.NumberFormat.getIntegerInstance().format(serverBookCount)} books. No import problems are recorded."
     else -> "Status unknown. No import problems are recorded, but this source hasn't been checked since this page opened. Refresh the library to check it."
 }
+
+@Composable
+private fun SourceAddressCard(connection: ProviderConnection, onSave: (ProviderConnection) -> Unit) {
+    val addresses = connection.serverAddresses
+    var home by remember(connection.id, addresses) { mutableStateOf(addresses?.home.orEmpty()) }
+    var remote by remember(connection.id, addresses) { mutableStateOf(addresses?.remote ?: connection.serverUrl) }
+    val edited = remember(home, remote) { ServerAddresses.create(home, remote) }
+    val usingHome = ServerAddresses.normalized(connection.serverUrl) == addresses?.home && addresses != null
+    SourceCard {
+        Overline("Server addresses")
+        Text(
+            if (usingHome) "Using home address" else "Using remote address",
+            style = HearthText.Label, color = Hearth.palette.text,
+            modifier = Modifier.testTag("source-active-address"),
+        )
+        Text("Use two addresses for the same server and account. Your library and reading position stay with this source.",
+            style = HearthText.Caption, color = Hearth.palette.textSecondary)
+        SourceField("Home address", home, { home = it }, KeyboardType.Uri)
+        SourceField("Remote address", remote, { remote = it }, KeyboardType.Uri)
+        if (home.isNotBlank() && edited == null) {
+            Text("Enter two different HTTP or HTTPS addresses.", style = HearthText.Caption, color = Hearth.palette.statusError)
+        }
+        if (edited != null && edited != addresses) {
+            EmberButton("Save addresses", onClick = {
+                val active = ServerAddresses.normalized(connection.serverUrl)
+                val selected = if (active == edited.home || usingHome) edited.home else edited.remote
+                onSave(connection.copy(serverAddresses = edited, serverUrl = selected, urlScheme = selected.urlScheme()))
+            })
+        }
+        if (addresses != null && edited == addresses) {
+            val alternate = if (usingHome) addresses.remote else addresses.home
+            OutlinedButton(
+                onClick = { onSave(connection.copy(serverUrl = alternate, urlScheme = alternate.urlScheme())) },
+                modifier = Modifier.fillMaxWidth().testTag("source-switch-address"),
+            ) { Text(if (usingHome) "Use remote address" else "Use home address") }
+        }
+        if (addresses != null) {
+            TextButton(onClick = { onSave(connection.copy(serverAddresses = null)) }) { Text("Use a single address") }
+        }
+    }
+}
+
+private fun String.urlScheme(): UrlScheme = if (startsWith("http://")) UrlScheme.HTTP else UrlScheme.HTTPS
 
 @Composable
 private fun SourceCard(content: @Composable ColumnScope.() -> Unit) {

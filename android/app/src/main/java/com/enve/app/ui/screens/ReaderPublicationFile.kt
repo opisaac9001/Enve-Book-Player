@@ -1,5 +1,6 @@
 package com.enve.app.ui.screens
 
+import com.enve.app.document.ReaderCachedSource
 import com.enve.app.document.EbookSourceFormat
 import java.io.File
 import java.io.IOException
@@ -52,6 +53,10 @@ internal fun looksLikeZip(file: File): Boolean {
     }.getOrDefault(false)
 }
 
+internal fun ReaderCachedSource.matches(file: File, sha256: String): Boolean = try {
+    file.sha256().equals(sha256, ignoreCase = true)
+} catch (_: java.io.IOException) { false }
+
 internal fun File.sha256(): String {
     val digest = MessageDigest.getInstance("SHA-256")
     inputStream().buffered().use { input ->
@@ -65,13 +70,15 @@ internal fun File.sha256(): String {
     return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
 }
 
-internal fun isReflowableEpub(file: File): Boolean = runCatching {
+internal data class EpubLayout(val reflowable: Boolean, val hasMediaOverlay: Boolean = false)
+
+internal fun epubLayout(file: File): EpubLayout = runCatching {
     ZipFile(file).use { zip ->
         val opfEntry = zip.entries().asSequence()
             .filterNot { it.isDirectory }
             .filter { it.name.endsWith(".opf", ignoreCase = true) }
             .minByOrNull { it.name.length }
-            ?: return@use false
+            ?: return@use EpubLayout(false)
         val packageDocument = zip.getInputStream(opfEntry)
             .bufferedReader()
             .use { it.readText() }
@@ -82,9 +89,13 @@ internal fun isReflowableEpub(file: File): Boolean = runCatching {
             "rendition:layout-pre-paginated",
             "original-resolution",
         )
-        fixedLayoutMarkers.none(packageDocument::contains)
+        EpubLayout(
+            reflowable = fixedLayoutMarkers.none(packageDocument::contains),
+            hasMediaOverlay = "application/smil+xml" in packageDocument || "media-overlay=" in packageDocument ||
+                zip.entries().asSequence().any { !it.isDirectory && it.name.endsWith(".smil", ignoreCase = true) },
+        )
     }
-}.getOrDefault(false)
+}.getOrDefault(EpubLayout(false))
 
 private const val ZIP_END_RECORD_BYTES = 22L
 private const val MAX_ZIP_END_RECORD_SEARCH_BYTES = 65_557L

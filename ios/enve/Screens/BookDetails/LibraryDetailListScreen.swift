@@ -17,6 +17,7 @@ struct LibraryDetailListScreen: View {
 
     @State private var local: [Book] = []
     @State private var groups: [TitleGroup] = []
+    @State private var groupingRevision = 0
     @State private var sections: [SeriesShelfSection] = []
     @State private var remote: [Book] = []
     @State private var remoteScope: Scope?
@@ -233,7 +234,7 @@ struct LibraryDetailListScreen: View {
             ? LibraryEngine.mergingRelatedBooks(result.books, remote: remote)
             : result.books
         catalogPhase = result.incomplete ? .incomplete : .idle
-        updateGroups()
+        await updateGroups()
     }
 
     private func load() async {
@@ -250,11 +251,14 @@ struct LibraryDetailListScreen: View {
         }
         guard !Task.isCancelled else { return }
         local = books
-        updateGroups()
+        await updateGroups()
     }
 
-    private func updateGroups() {
-        let titles = engine.library.titleGroups(remote.isEmpty ? local : LibraryEngine.mergingRelatedBooks(local, remote: remote))
+    private func updateGroups() async {
+        groupingRevision += 1
+        let revision = groupingRevision
+        let titles = await engine.library.titleGroups(remote.isEmpty ? local : LibraryEngine.mergingRelatedBooks(local, remote: remote))
+        guard !Task.isCancelled, revision == groupingRevision else { return }
         groups = isSeriesScope ? titles.sorted {
             SeriesVolume.precedes(SeriesShelfSection.volumeBook(of: $0), SeriesShelfSection.volumeBook(of: $1))
         } : titles

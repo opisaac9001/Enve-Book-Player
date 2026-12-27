@@ -37,6 +37,7 @@ final class ReaderReadAloudController {
     private var normalReadingOverlayClipIndex: Int?
     private var clipTextProgressions: [Double] = []
     private var wasPlaying = false
+    private var tallFragment: String?
     private var programmaticNavigation: ProgrammaticNavigation?
     private var lastLocationChangeWasManual = false
 
@@ -99,6 +100,7 @@ final class ReaderReadAloudController {
     }
 
     var player: MediaOverlayPlayer? { playback.overlayPlayer }
+    var timeline: MediaOverlayTimeline? { playback.overlayTimeline }
     var isActive: Bool { playback.isReadAloudMode }
     var isPlaybackActive: Bool { playback.isReadAloudMode && playback.overlayPlayer != nil }
     var clipCount: Int { playback.overlayClips.count }
@@ -173,6 +175,7 @@ final class ReaderReadAloudController {
         readAloudStartTask?.cancel()
         readAloudStartTask = nil
         stopPositionSyncTimer()
+        tallFragment = nil
         programmaticNavigation = nil
         playback.lastSyncedFragmentId = nil
         playback.lastSyncedClipIndex = -1
@@ -251,13 +254,8 @@ final class ReaderReadAloudController {
                     let prog = self.currentProgress ?? self.book.canonicalEbookProgress
                     await self.updateOverlayTimeEstimates(currentFrag: fragmentId, totalProgression: prog)
                     guard !Task.isCancelled else { return }
-                    guard self.playback.isReadAloudMode, self.appearance.readAloudHighlightEnabled else { return }
-                    self.applyOverlayDecoration(fragmentId: fragmentId, navigator: navigator)
-                    if self.playback.shouldRunPageFollowWork() {
-                        await self.autoPageToFragmentIfNeeded(fragmentId: fragmentId, navigator: navigator)
-                        guard !Task.isCancelled else { return }
-                        await self.schedulePagePreflipIfNeeded(fragmentId: fragmentId, navigator: navigator)
-                    }
+                    guard self.playback.isReadAloudMode else { return }
+                    await self.present(fragmentId: fragmentId, navigator: navigator)
                     await self.host?.readAloudDidAdvanceHighlight()
                 }
             }
@@ -284,7 +282,7 @@ final class ReaderReadAloudController {
                 playback.isReadAloudMode = true
                 let audioTime = await seekOverlayPlayerToCurrentPosition(player: player, nav: navigator)
                 guard !Task.isCancelled, playback.isReadAloudMode, playback.overlayPlayer === player else { return }
-                ActivePlayback.controller.pause()
+                profileSession.playback.controller.pause()
                 player.play(atAudioTime: audioTime)
                 startPositionSyncTimer()
             }
@@ -322,7 +320,7 @@ final class ReaderReadAloudController {
         }
         playback.isReadAloudMode.toggle()
         if playback.isReadAloudMode {
-            ActivePlayback.controller.pause()
+            profileSession.playback.controller.pause()
             if let nav = navigator {
                 readAloudStartTask?.cancel()
                 readAloudStartTask = Task { @MainActor [weak self, weak player] in
@@ -331,8 +329,8 @@ final class ReaderReadAloudController {
                     guard !Task.isCancelled, self.playback.isReadAloudMode, self.playback.overlayPlayer === player else { return }
                     player.play(atAudioTime: audioTime)
                     self.startPositionSyncTimer()
-                    if self.appearance.readAloudHighlightEnabled, let frag = player.currentFragmentId {
-                        self.applyOverlayDecoration(fragmentId: frag, navigator: nav)
+                    if let frag = player.currentFragmentId {
+                        await self.present(fragmentId: frag, navigator: nav, force: true)
                     }
                 }
             } else {
@@ -446,64 +444,52 @@ final class ReaderReadAloudController {
         return nil
     }
 
-    private func applyOverlayDecoration(fragmentId: String, navigator: EPUBNavigatorViewController) {
-        let preferredHref = preferredOverlayHref(for: fragmentId, navigator: navigator)
-        guard let clipIdx = playback.bestClipIndex(for: fragmentId, preferredHref: preferredHref) else { return }
-        let clip = playback.overlayClips[clipIdx]
-        let totalProgression = Double(clipIdx) / max(Double(playback.overlayClips.count), 1.0)
-
-        let tint = appearance.readAloudHighlightColor.uiColor
-        var decorations: [Decoration] = []
-
-        let granularityMode = appearance.readAloudGranularityMode
-        let decorationKey: String
-        if clip.granularity == .small, granularityMode != .wordOnly, let groupIdx = clip.parentGroupIndex {
-            decorationKey = "group|\(clip.textHref)|\(groupIdx)"
-        } else {
-            decorationKey = "clip|\(clip.textHref)|\(clip.fragmentId)"
+    private func present(fragmentId: String, navigator: EPUBNavigatorViewController, force: Bool = false) async {
+        let focus = ReaderNarrationFocus(appearance)
+        guard focus.follows || focus.highlights else { return }
+        let preferred = preferredOverlayHref(for: fragmentId, navigator: navigator)
+        guard let index = playback.bestClipIndex(for: fragmentId, preferredHref: preferred) else { return }
+        let clip = playback.overlayClips[index]
+        let follow = focus.follows && (force || playback.shouldRunPageFollowWork())
+        if force { playback.resetOverlayDecoration() }
+        var viewport: ReaderNarrationViewport?
+        if follow {
+            viewport = await autoPageToFragmentIfNeeded(fragmentId: fragmentId, navigator: navigator)
+            guard !Task.isCancelled, playback.isReadAloudMode else { return }
+            await schedulePagePreflipIfNeeded(fragmentId: fragmentId, navigator: navigator)
         }
-        guard playback.shouldApplyOverlayDecoration(key: decorationKey) else { return }
+        guard focus.highlights, !Task.isCancelled, playback.isReadAloudMode,
+            playback.overlayPlayer?.currentFragmentId == fragmentId, focus == ReaderNarrationFocus(appearance),
+            let locator = makeOverlayLocator(for: clip)
+        else { return }
 
-        if clip.granularity == .small, granularityMode == .wordOnly {
-            if let wordLocator = makeOverlayLocator(for: clip, totalProgression: totalProgression) {
-                decorations.append(
-                    Decoration(
-                        id: "overlay-word-active",
-                        locator: wordLocator,
-                        style: .highlight(tint: tint, isActive: true)
-                    )
-                )
-            }
-        } else if clip.granularity == .small, let groupIdx = clip.parentGroupIndex,
-            granularityMode != .wordOnly
+        var locators = [locator]
+        var key = "clip|\(clip.textHref)|\(clip.fragmentId)"
+        if focus.unit == .paragraph, viewport == nil,
+            let href = navigator.currentLocation?.href.string,
+            ReadAloudOverlayTransform.hrefMatches(clip.textHref, href)
         {
-            let sentenceClips = playback.siblingClips(groupIndex: groupIdx, textHref: clip.textHref)
-            for (i, siblingClip) in sentenceClips.enumerated() {
-                if let sentenceLocator = makeOverlayLocator(for: siblingClip) {
-                    decorations.append(
-                        Decoration(
-                            id: "overlay-sentence-\(i)",
-                            locator: sentenceLocator,
-                            style: .highlight(tint: tint, isActive: true)
-                        )
-                    )
-                }
-            }
-        } else {
-            if let locator = makeOverlayLocator(for: clip, totalProgression: totalProgression) {
-                decorations.append(
-                    Decoration(
-                        id: "overlay-active",
-                        locator: locator,
-                        style: .highlight(tint: tint, isActive: true)
-                    )
-                )
+            viewport = await ReaderNarrationViewport.measure(fragment: fragmentId, in: navigator)
+        }
+        if focus.unit == .paragraph, let viewport,
+            let paragraph = viewport.paragraphLocator(from: locator), let selector = viewport.selector
+        {
+            locators = [paragraph]
+            key = "paragraph|\(clip.textHref)|\(selector)"
+        } else if clip.granularity == .small, focus.unit != .wordOnly, let group = clip.parentGroupIndex {
+            let sentence = playback.siblingClips(groupIndex: group, textHref: clip.textHref).compactMap { makeOverlayLocator(for: $0) }
+            if !sentence.isEmpty {
+                key = "group|\(clip.textHref)|\(group)"
+                locators = sentence
             }
         }
-
-        if !decorations.isEmpty {
-            navigator.apply(decorations: decorations, in: "read-aloud-overlay")
+        guard !Task.isCancelled, playback.isReadAloudMode, playback.overlayPlayer?.currentFragmentId == fragmentId,
+            focus == ReaderNarrationFocus(appearance), playback.shouldApplyOverlayDecoration(key: key)
+        else { return }
+        let decorations = locators.enumerated().map { index, locator in
+            Decoration(id: "overlay-\(index)", locator: locator, style: focus.decoration)
         }
+        navigator.apply(decorations: decorations, in: "read-aloud-overlay")
     }
 
     private func makeOverlayLocator(for clip: AudioOverlayClip, totalProgression: Double? = nil) -> Locator? {
@@ -531,54 +517,43 @@ final class ReaderReadAloudController {
         }
     }
 
-    private func autoPageToFragmentIfNeeded(fragmentId: String, navigator: EPUBNavigatorViewController) async {
-        guard !playback.userDidPageTurn, host?.readAloudHasActiveSelection != true else { return }
+    @discardableResult
+    private func autoPageToFragmentIfNeeded(
+        fragmentId: String, navigator: EPUBNavigatorViewController
+    ) async -> ReaderNarrationViewport? {
+        guard appearance.readAloudFollowEnabled, !playback.userDidPageTurn, host?.readAloudHasActiveSelection != true else { return nil }
+        tallFragment = nil
 
         let preferredHref = preferredOverlayHref(for: fragmentId, navigator: navigator)
-        guard let clipIdx = playback.bestClipIndex(for: fragmentId, preferredHref: preferredHref) else { return }
+        guard let clipIdx = playback.bestClipIndex(for: fragmentId, preferredHref: preferredHref) else { return nil }
         let clip = playback.overlayClips[clipIdx]
 
-        guard let currentLocation = navigator.currentLocation else { return }
+        guard let currentLocation = navigator.currentLocation else { return nil }
         let currentHref = currentLocation.href.string
         let clipHref = clip.textHref
         let onSameDocument = currentHref.hasSuffix(clipHref) || clipHref.hasSuffix(currentHref) || currentHref == clipHref
 
-        if onSameDocument, await isOverlayFragmentVisible(fragmentId, in: navigator) {
-            return
-        }
-
-        guard !Task.isCancelled, host?.readAloudHasActiveSelection != true else { return }
-
         if onSameDocument {
-            await navigateForNarration(documentHref: clipHref) {
-                if appearance.scrollEnabled {
-                    let didScroll: Bool
-                    if clip.isTextFragment {
-                        didScroll = await scrollToTextFragment(clip, in: navigator)
-                    } else {
-                        let safeId = javascriptStringLiteral(fragmentId)
-                        let scrollJS = """
-                            (function(){
-                                const el = document.getElementById(\(safeId));
-                                if (!el) return false;
-                                el.scrollIntoView({behavior:'auto',block:'center'});
-                                return true;
-                            })()
-                            """
-                        if case .success(let value) = await navigator.evaluateJavaScript(scrollJS) {
-                            didScroll = value as? Bool == true
-                        } else {
-                            didScroll = false
-                        }
-                    }
-                    if !didScroll, let locator = makeOverlayLocator(for: clip) {
-                        _ = await navigator.go(to: locator, options: .init(animated: true))
-                    }
-                } else if let locator = makeOverlayLocator(for: clip) {
+            let viewport = await ReaderNarrationViewport.measure(fragment: fragmentId, in: navigator)
+            guard !Task.isCancelled, appearance.readAloudFollowEnabled, playback.isReadAloudMode,
+                !playback.userDidPageTurn, host?.readAloudHasActiveSelection != true,
+                playback.overlayPlayer?.currentFragmentId == fragmentId
+            else { return nil }
+            if let viewport, appearance.scrollEnabled {
+                let elapsed = playback.overlayPlayer?.currentClipElapsedTime ?? 0
+                let progress = clip.duration > 0 ? elapsed / clip.duration : 0
+                if viewport.active.height > viewport.viewport.height { tallFragment = fragmentId }
+                let delta = viewport.scrollDelta(byParagraph: appearance.readAloudGranularityMode == .paragraph, progress: progress)
+                guard delta != 0 else { return viewport }
+                await navigateForNarration(documentHref: clipHref) {
+                    _ = await navigator.evaluateJavaScript("window.scrollBy({ top: \(delta), behavior: 'auto' })")
+                }
+            } else if viewport?.visible != true, let locator = makeOverlayLocator(for: clip) {
+                await navigateForNarration(documentHref: clipHref) {
                     _ = await navigator.go(to: locator, options: .init(animated: true))
                 }
             }
-            return
+            return viewport
         }
 
         await navigateForNarration(documentHref: clipHref) {
@@ -591,7 +566,7 @@ final class ReaderReadAloudController {
                 }),
                 var locator = await publication.locate(link)
             {
-                guard !Task.isCancelled, host?.readAloudHasActiveSelection != true else { return }
+                guard !Task.isCancelled, appearance.readAloudFollowEnabled, host?.readAloudHasActiveSelection != true else { return }
                 locator = locator.copy(locations: { locations in
                     locations.fragments = [fragmentId]
                 })
@@ -599,21 +574,12 @@ final class ReaderReadAloudController {
                 return
             }
 
-            let clipProg = Double(clipIdx) / max(Double(playback.overlayClips.count), 1.0)
-            let locatorJSON = """
-                {
-                  "href": "\(clipHref)",
-                  "type": "application/xhtml+xml",
-                  "locations": {
-                    "fragments": ["\(fragmentId)"],
-                    "totalProgression": \(clipProg)
-                  }
-                }
-                """
-            if let locator = try? Locator(jsonString: locatorJSON) {
+            guard !Task.isCancelled, appearance.readAloudFollowEnabled, host?.readAloudHasActiveSelection != true else { return }
+            if let locator = makeOverlayLocator(for: clip) {
                 _ = await navigator.go(to: locator, options: .init(animated: true))
             }
         }
+        return nil
     }
 
     // Readium can report the location after `go(to:)` returns; keep it tagged so it isn't taken for a user turn.
@@ -680,7 +646,7 @@ final class ReaderReadAloudController {
         playback.pendingPreflipTask?.cancel()
         playback.pendingPreflipTask = nil
 
-        guard !playback.userDidPageTurn,
+        guard appearance.readAloudFollowEnabled, !playback.userDidPageTurn,
             host?.readAloudHasActiveSelection != true,
             !appearance.scrollEnabled,
             let player = playback.overlayPlayer, player.isPlaying,
@@ -722,7 +688,7 @@ final class ReaderReadAloudController {
                 player.currentFragmentId == fragmentId,
                 self.playback.manualNavigationGeneration == scheduledGeneration,
                 ReadAloudOverlayTransform.normalizedDocumentHref(navigator.currentLocation?.href.string) == scheduledDocumentHref,
-                !self.playback.userDidPageTurn,
+                self.appearance.readAloudFollowEnabled, !self.playback.userDidPageTurn,
                 self.host?.readAloudHasActiveSelection != true,
                 !self.playback.audioIsNavigating
             else { return }
@@ -1152,186 +1118,7 @@ final class ReaderReadAloudController {
     }
 
     private func isOverlayFragmentVisible(_ fragmentId: String, in navigator: EPUBNavigatorViewController) async -> Bool {
-        if fragmentId.hasPrefix(":~:text=") {
-            return await isTextFragmentVisible(fragmentId, in: navigator)
-        }
-
-        let safeId = javascriptStringLiteral(fragmentId)
-        let js = """
-            (function() {
-                const el = document.getElementById(\(safeId));
-                if (!el) return false;
-                const r = el.getBoundingClientRect();
-                return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth && (r.width > 0 || r.height > 0);
-            })();
-            """
-        if case .success(let value) = await navigator.evaluateJavaScript(js),
-            let isVisible = value as? Bool
-        {
-            return isVisible
-        }
-        return false
-    }
-
-    private func isTextFragmentVisible(_ directive: String, in navigator: EPUBNavigatorViewController) async -> Bool {
-        guard
-            let textFrag = TextFragment.parse(
-                String(directive.dropFirst(":~:text=".count))
-            )
-        else { return false }
-
-        let textStart = javascriptStringLiteral(textFrag.textStart)
-        let textEnd = javascriptNullableStringLiteral(textFrag.textEnd)
-        let prefix = javascriptNullableStringLiteral(textFrag.prefix)
-        let suffix = javascriptNullableStringLiteral(textFrag.suffix)
-
-        let js = """
-            (function() {
-                const target = { textStart: \(textStart), textEnd: \(textEnd), prefix: \(prefix), suffix: \(suffix) };
-                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-                const nodes = [];
-                let fullText = "";
-                while (walker.nextNode()) {
-                    const node = walker.currentNode;
-                    const value = node.textContent || "";
-                    if (!value.length) continue;
-                    nodes.push({ node, start: fullText.length, end: fullText.length + value.length, value });
-                    fullText += value;
-                }
-
-                function locateOffset(globalOffset) {
-                    for (const entry of nodes) {
-                        if (globalOffset >= entry.start && globalOffset <= entry.end) {
-                            return { node: entry.node, offset: Math.max(0, Math.min(entry.node.textContent.length, globalOffset - entry.start)) };
-                        }
-                    }
-                    return null;
-                }
-
-                let searchFrom = 0;
-                let startIndex = -1;
-                let endIndex = -1;
-                while (true) {
-                    startIndex = fullText.indexOf(target.textStart, searchFrom);
-                    if (startIndex < 0) return false;
-                    endIndex = startIndex + target.textStart.length;
-                    if (target.textEnd && target.textEnd.length) {
-                        const textEndIndex = fullText.indexOf(target.textEnd, endIndex);
-                        if (textEndIndex < 0) {
-                            searchFrom = startIndex + 1;
-                            continue;
-                        }
-                        endIndex = textEndIndex + target.textEnd.length;
-                    }
-                    const prefixMatches = !target.prefix || fullText.slice(0, startIndex).endsWith(target.prefix);
-                    const suffixMatches = !target.suffix || fullText.slice(endIndex).startsWith(target.suffix);
-                    if (prefixMatches && suffixMatches) break;
-                    searchFrom = startIndex + 1;
-                }
-
-                const start = locateOffset(startIndex);
-                const end = locateOffset(endIndex);
-                if (!start || !end) return false;
-                var range = document.createRange();
-                try {
-                    range.setStart(start.node, start.offset);
-                    range.setEnd(end.node, end.offset);
-                    const rects = Array.from(range.getClientRects());
-                    for (const r of rects) {
-                        if (r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth && r.width > 0 && r.height > 0) {
-                            return true;
-                        }
-                    }
-                } finally {
-                    range.detach?.();
-                }
-                return false;
-            })();
-            """
-        if case .success(let value) = await navigator.evaluateJavaScript(js),
-            let isVisible = value as? Bool
-        {
-            return isVisible
-        }
-        return false
-    }
-
-    private func scrollToTextFragment(
-        _ clip: AudioOverlayClip,
-        in navigator: EPUBNavigatorViewController
-    ) async -> Bool {
-        guard let fragment = clip.textFragment else { return false }
-        let target: [String: Any] = [
-            "textStart": fragment.textStart,
-            "textEnd": (fragment.textEnd as Any?) ?? NSNull(),
-            "prefix": (fragment.prefix as Any?) ?? NSNull(),
-            "suffix": (fragment.suffix as Any?) ?? NSNull(),
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: target),
-            let targetJSON = String(data: data, encoding: .utf8)
-        else { return false }
-        let js = """
-            (function() {
-                const target = \(targetJSON);
-                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-                const nodes = [];
-                let fullText = "";
-                while (walker.nextNode()) {
-                    const node = walker.currentNode;
-                    const value = node.textContent || "";
-                    if (!value.length) continue;
-                    nodes.push({ node, start: fullText.length, end: fullText.length + value.length });
-                    fullText += value;
-                }
-                function locateOffset(offset) {
-                    for (const entry of nodes) {
-                        if (offset >= entry.start && offset <= entry.end) {
-                            return { node: entry.node, offset: Math.max(0, Math.min(entry.node.textContent.length, offset - entry.start)) };
-                        }
-                    }
-                    return null;
-                }
-                let searchFrom = 0;
-                let startIndex = -1;
-                let endIndex = -1;
-                while (true) {
-                    startIndex = fullText.indexOf(target.textStart, searchFrom);
-                    if (startIndex < 0) return false;
-                    endIndex = startIndex + target.textStart.length;
-                    if (target.textEnd && target.textEnd.length) {
-                        const textEndIndex = fullText.indexOf(target.textEnd, endIndex);
-                        if (textEndIndex < 0) {
-                            searchFrom = startIndex + 1;
-                            continue;
-                        }
-                        endIndex = textEndIndex + target.textEnd.length;
-                    }
-                    const prefixMatches = !target.prefix || fullText.slice(0, startIndex).endsWith(target.prefix);
-                    const suffixMatches = !target.suffix || fullText.slice(endIndex).startsWith(target.suffix);
-                    if (prefixMatches && suffixMatches) break;
-                    searchFrom = startIndex + 1;
-                }
-                const start = locateOffset(startIndex);
-                const end = locateOffset(endIndex);
-                if (!start || !end) return false;
-                const range = document.createRange();
-                try {
-                    range.setStart(start.node, start.offset);
-                    range.setEnd(end.node, end.offset);
-                    const rect = range.getBoundingClientRect();
-                    if (!rect || (!rect.width && !rect.height)) return false;
-                    const safeAreaTop = parseInt(window.getComputedStyle(document.documentElement).paddingTop) || 0;
-                    window.scrollTo({ top: Math.max(0, window.scrollY + rect.top + rect.height / 2 - (window.innerHeight + safeAreaTop) / 2), behavior: "auto" });
-                    return true;
-                } finally {
-                    range.detach?.();
-                }
-            })();
-            """
-        if case .success(let value) = await navigator.evaluateJavaScript(js) {
-            return value as? Bool == true
-        }
-        return false
+        await ReaderNarrationViewport.measure(fragment: fragmentId, in: navigator)?.visible == true
     }
 
     private func javascriptStringLiteral(_ string: String) -> String {
@@ -1342,14 +1129,17 @@ final class ReaderReadAloudController {
         return String(json.dropFirst().dropLast())
     }
 
-    private func javascriptNullableStringLiteral(_ string: String?) -> String {
-        guard let string else { return "null" }
-        return javascriptStringLiteral(string)
-    }
-
     private func startPositionSyncTimer() {
         playback.startPositionSyncTimer { [weak self] in
-            self?.syncPositionNow()
+            guard let self else { return }
+            syncPositionNow()
+            guard let fragment = tallFragment, let navigator, appearance.scrollEnabled, appearance.readAloudFollowEnabled,
+                playback.overlayPlayer?.currentFragmentId == fragment, playback.overlayPlayer?.isPlaying == true
+            else { return }
+            Task { @MainActor [weak self, weak navigator] in
+                guard let self, let navigator else { return }
+                await self.autoPageToFragmentIfNeeded(fragmentId: fragment, navigator: navigator)
+            }
         }
     }
 
@@ -1379,12 +1169,7 @@ final class ReaderReadAloudController {
             let prog = self.currentProgress ?? self.book.canonicalEbookProgress
             await self.updateOverlayTimeEstimates(currentFrag: fragmentId, totalProgression: prog)
             guard !Task.isCancelled, self.playback.isReadAloudMode else { return }
-            if self.appearance.readAloudHighlightEnabled {
-                self.applyOverlayDecoration(fragmentId: fragmentId, navigator: nav)
-            }
-            await self.autoPageToFragmentIfNeeded(fragmentId: fragmentId, navigator: nav)
-            guard !Task.isCancelled else { return }
-            await self.schedulePagePreflipIfNeeded(fragmentId: fragmentId, navigator: nav)
+            await self.present(fragmentId: fragmentId, navigator: nav, force: true)
             await self.host?.readAloudDidAdvanceHighlight()
         }
     }
@@ -1443,14 +1228,16 @@ final class ReaderReadAloudController {
         }
     }
 
-    func toggleHighlighting() {
-        appearanceController.appearance.readAloudHighlightEnabled.toggle()
-        if !appearance.readAloudHighlightEnabled {
-            clearHighlight()
-        } else if let navigator,
-            let fragmentId = playback.overlayPlayer?.currentFragmentId
-        {
-            applyOverlayDecoration(fragmentId: fragmentId, navigator: navigator)
+    func refreshPresentation() {
+        guard playback.isReadAloudMode else { return }
+        playback.pendingPreflipTask?.cancel()
+        playback.pendingPreflipTask = nil
+        playback.overlayFragmentUpdateTask?.cancel()
+        if !appearance.readAloudHighlightEnabled { clearHighlight() }
+        guard let navigator, let fragment = playback.overlayPlayer?.currentFragmentId else { return }
+        playback.overlayFragmentUpdateTask = Task { @MainActor [weak self, weak navigator] in
+            guard let self, let navigator, !Task.isCancelled else { return }
+            await self.present(fragmentId: fragment, navigator: navigator, force: true)
         }
     }
 
@@ -1570,6 +1357,7 @@ final class ReaderReadAloudController {
     }
 
     func clearHighlight() {
+        playback.resetOverlayDecoration()
         guard let navigator else { return }
         navigator.apply(decorations: [], in: "read-aloud-overlay")
     }
@@ -1662,6 +1450,10 @@ final class ReaderReadAloudController {
         }
 
         if let resolved = timeline.resolveEPUB3Locator(locatorJSON: rawLocator) {
+            if book.source == .storyteller, resolved.source != .fragment,
+                let recovered = await ReaderMarkRecovery.resolve(locatorJSON: rawLocator, in: publication) {
+                return recovered
+            }
             if let parsed, !Self.overlayClipKeepsStoredResource(
                     clipHref: clips[resolved.clipIndex].textHref,
                     storedHref: parsed.href.string,
@@ -1670,12 +1462,11 @@ final class ReaderReadAloudController {
             let totalProgression =
                 EpubLocationBridge.totalProgression(from: rawLocator)
                 ?? timeline.readingProgression(atAudioTime: resolved.audioTime, clipIndex: resolved.clipIndex)
-            let locations = EpubCFI.jsonObject(rawLocator)?["locations"] as? [String: Any]
             let clipStart = timeline.clipTimings[resolved.clipIndex].audioStart
             primeInitialPosition(
                 clipIndex: resolved.clipIndex,
                 in: clips,
-                offsetInClip: locations?["enveSpokenTime"] != nil ? resolved.audioTime - clipStart : nil
+                offsetInClip: resolved.source == .fragment ? max(0, resolved.audioTime - clipStart) : nil
             )
             guard
                 let json = timeline.textLocatorJSONString(
@@ -1709,6 +1500,16 @@ final class ReaderReadAloudController {
         playback.pendingInitialSetAt = CFAbsoluteTimeGetCurrent()
     }
 
+    var pendingReadingLocation: Locator? {
+        guard let current = navigator?.currentLocation,
+            let href = playback.pendingInitialHref,
+            MediaOverlayTimeline.hrefMatches(href, current.href.string),
+            let fragment = playback.pendingInitialFragmentId,
+            EpubLocationBridge.isHTMLIDFragment(fragment)
+        else { return nil }
+        return current.copy(locations: { $0.fragments = [fragment] }, text: { $0 = .init() })
+    }
+
     private func clearPendingInitialPosition() {
         playback.pendingInitialFragmentId = nil
         playback.pendingInitialHref = nil
@@ -1734,7 +1535,7 @@ final class ReaderReadAloudController {
         }
         let clipIndex =
             cachedClipIndex ?? textFragment.flatMap {
-                ReadAloudOverlayTransform.bestClipIndex(in: playback.overlayClips, fragmentId: $0, preferredHref: href)
+                timeline.clipIndex(fragmentId: $0, preferredHref: href)
             } ?? locator.locations.progression.flatMap {
                 timeline.clipIndex(atChapterProgression: $0, href: href)
             } ?? timeline.clipIndex(atChapterProgression: 0, href: href)

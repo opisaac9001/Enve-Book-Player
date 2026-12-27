@@ -229,6 +229,7 @@ fun HearthSettingsScreen(
                     .takeIf { connection.source == BookSource.OPDS },
                 onOpenBookOrbitTool = openBookOrbitTool,
                 onSave = vm::updateConnection,
+                sources = vm.sources,
                 onEnabled = { vm.setConnectionEnabled(connection, it) },
                 onReauthenticate = onManageSources,
                 onDelete = {
@@ -730,10 +731,10 @@ private fun DownloadsPage(
         }
         item {
             Group("Sync services") {
-                ToolRow(Icons.Outlined.CloudSync, "Sync cloud", "Auto-sync, KOReader credentials, and manual sync") {
+                ToolRow(Icons.Outlined.CloudSync, "Sync cloud", "Grimmory KOReader, auto-sync, and manual sync") {
                     onOpenDestination(HearthSettingsDestination.SyncCloud)
                 }
-                ToolRow(Icons.Outlined.Sync, "KOReader", "Progress bridge and sync diagnostics") {
+                ToolRow(Icons.Outlined.Sync, "KOReader", "Standalone server and book links") {
                     onOpenDestination(HearthSettingsDestination.KOReader)
                 }
                 ToolRow(Icons.Outlined.Book, "Readwise", "Preview and export your highlights") {

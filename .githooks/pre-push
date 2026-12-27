@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [[ "$local_sha" =~ ^0+$ ]] && continue
+    if [[ "$remote_sha" =~ ^0+$ ]]; then
+        remote_sha=$(git merge-base "$local_sha" refs/remotes/origin/main)
+    fi
+    ./scripts/check-public "$remote_sha..$local_sha"
+done

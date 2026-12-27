@@ -3,6 +3,19 @@ import Logging
 import SwiftData
 
 extension SwiftDataBookStore {
+    func visibleLinkedEditions(for books: [Book]) async -> LinkedEditions {
+        guard !books.isEmpty else { return LinkedEditions() }
+        let worker = await makeBackgroundWorker()
+        do {
+            return try await worker.fetchVisibleLinkedEditions(for: books)
+        } catch is CancellationError {
+            return LinkedEditions()
+        } catch {
+            AppLogger.general.error("BookStore.visibleLinkedEditions failed: \(error)")
+            return LinkedEditions()
+        }
+    }
+
     func upsertLink(ebookStableId: String, audiobookStableId: String, chapterOffset: Int) async {
         guard !ebookStableId.isEmpty, !audiobookStableId.isEmpty else {
             AppLogger.general.error("BookStore.upsertLink: rejecting empty ebookStableId or audiobookStableId")
@@ -84,6 +97,32 @@ extension SwiftDataBookStore {
 }
 
 extension SwiftDataBookStore.Worker {
+    func fetchVisibleLinkedEditions(for books: [Book]) throws -> LinkedEditions {
+        var descriptor = FetchDescriptor<BookRecord>(predicate: #Predicate {
+            !$0.isDeleted && !$0.isHidden && ($0.linkedAudiobookStableId != nil || $0.readAloudSourceStableId != nil)
+        })
+        descriptor.propertiesToFetch = [\BookRecord.stableId, \BookRecord.linkedAudiobookStableId, \BookRecord.readAloudSourceStableId]
+        let pairs = try fetchAllLinks()
+        let manual = Dictionary(grouping: pairs, by: \.ebookStableId).compactMapValues { links in
+            links.count == 1 ? links[0].audiobookStableId : nil
+        }
+        var links = try modelContext.fetch(descriptor).map {
+            ($0.stableId, manual[$0.stableId] ?? $0.linkedAudiobookStableId, $0.readAloudSourceStableId)
+        }
+        for (ebook, audio) in manual { links.append((ebook, audio, nil)) }
+        let ids = Array(TitleGrouping.linkedIDs(for: books, links: links))
+        var editions: [Book] = []
+        for offset in stride(from: 0, to: ids.count, by: 400) {
+            try Task.checkCancellation()
+            let batch = Set(ids[offset..<min(offset + 400, ids.count)])
+            let request = FetchDescriptor<BookRecord>(predicate: #Predicate {
+                !$0.isDeleted && !$0.isHidden && batch.contains($0.stableId)
+            })
+            editions += try modelContext.fetch(request).compactMap { $0.toBook() }
+        }
+        return LinkedEditions(books: editions, audioByEbook: manual)
+    }
+
     func upsertLinkRecord(ebookStableId: String, audiobookStableId: String, chapterOffset: Int) throws {
         let eid = ebookStableId
         var descriptor = FetchDescriptor<LinkedBookPairRecord>(

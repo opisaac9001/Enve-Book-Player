@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Testing
+import UIKit
 
 @testable import enve
 
@@ -470,16 +471,41 @@ struct ProviderLiveSyncTests {
                 fileName: fixture.fileName
             )
             let original = try await provider.fetchEbookProgress(for: book)
+            var locator = fixture.locator
+            if fixture.serverType == "EPUB", FoliateRuntimeSupport.isAvailable {
+                let session = try await provider.makeEpubStreamingSession(for: book)
+                let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+                let previousWindow = scene.keyWindow
+                let window = UIWindow(windowScene: scene)
+                defer {
+                    (window.rootViewController as? FoliateReaderEngineAdapter)?.tearDown()
+                    window.isHidden = true
+                    previousWindow?.makeKey()
+                }
+                let adapter = try await FoliateReaderEngineAdapter.make(
+                    source: .streamed(session), initialLocatorJSON: nil, initialProgression: 0,
+                    appearance: ClassicReaderAppearance(), annotations: []
+                ) { adapter in
+                    window.frame = scene.coordinateSpace.bounds
+                    window.rootViewController = adapter
+                    window.makeKeyAndVisible()
+                    window.layoutIfNeeded()
+                    adapter.view.layoutIfNeeded()
+                }
+                locator = try #require(await adapter.flushPosition())
+                #expect(EpubLocationBridge.sourceEngine(from: locator) == .foliate)
+                #expect(EpubLocationBridge.epubCFI(from: locator) != nil)
+            }
             do {
                 try await provider.updateEbookProgress(
                     for: book,
                     progress: 0.37,
-                    epubLocator: fixture.locator
+                    epubLocator: locator
                 )
                 let pulled = try #require(try await provider.fetchEbookProgress(for: book))
                 #expect(abs(pulled.progress - 0.37) < 0.001, "\(fixture.label) progress")
                 if fixture.expectsCFI {
-                    #expect(EpubLocationBridge.epubCFI(from: pulled.locator) == cfi, "\(fixture.label) locator")
+                    #expect(EpubLocationBridge.epubCFI(from: pulled.locator) == EpubLocationBridge.epubCFI(from: locator), "\(fixture.label) locator")
                 } else {
                     #expect(pulled.locator == fixture.locator, "\(fixture.label) locator")
                 }

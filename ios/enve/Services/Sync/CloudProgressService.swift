@@ -180,6 +180,14 @@ final class CloudProgressService {
         guard let current = lookup,
             providerId == nil || current.providerId == providerId
         else { return }
+        #if os(iOS)
+        if current.source == .storyteller,
+            let active = profileSession.playback.controller.snapshot.currentBook,
+            StorytellerPositionKey(book: active) == StorytellerPositionKey(book: current)
+        {
+            return
+        }
+        #endif
         let localDate = current.lastUpdate
 
         guard serverDate >= localDate else {

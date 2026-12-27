@@ -291,12 +291,15 @@ class StorytellerRepository @Inject constructor(
         )
     )
 
-    suspend fun getBooks(): Result<List<Book>> = runSuspendCatching {
+    private suspend fun bookRecords(): List<StorytellerBookDto> {
         val response = api.getBooks()
         if (!response.isSuccessful) error("Failed to fetch Storyteller books: HTTP ${response.code()}")
-        val books = decodeListBody<StorytellerBookDto>(response.body(), "books")
-            .mapNotNull { book -> mapStorytellerBook(book, scopedServerUrl()) }
-        enrichWithDurations(books)
+        return decodeListBody(response.body(), "books")
+    }
+
+    suspend fun getBooks(): Result<List<Book>> = runSuspendCatching {
+        val server = scopedServerUrl()
+        enrichWithDurations(bookRecords().mapNotNull { mapStorytellerBook(it, server) })
     }
 
     suspend fun getBook(bookId: String): Result<Book> = runSuspendCatching {
@@ -367,11 +370,15 @@ class StorytellerRepository @Inject constructor(
     suspend fun getCollections(): Result<List<com.enve.core.data.remote.dto.CollectionSummaryDto>> = runSuspendCatching {
         val response = api.getCollections()
         if (!response.isSuccessful) error("Failed to fetch Storyteller collections: HTTP ${response.code()}")
-        decodeListBody<StorytellerCollectionDto>(response.body(), "collections").map { c ->
+        val collections = decodeListBody<StorytellerCollectionDto>(response.body(), "collections")
+        val counts = if (collections.any { it.books == null }) {
+            bookRecords().asSequence().flatMap { it.collections.orEmpty() }.groupingBy { it.uuid }.eachCount()
+        } else emptyMap()
+        collections.map { c ->
             com.enve.core.data.remote.dto.CollectionSummaryDto(
                 id = storytellerCollectionId(c),
                 name = c.name.trimToNull() ?: "Unknown Collection",
-                bookCount = c.books.orEmpty().count { it.uuid.isNotBlank() },
+                bookCount = c.books?.count { it.uuid.isNotBlank() } ?: counts[c.uuid] ?: 0,
             )
         }
     }
@@ -382,11 +389,9 @@ class StorytellerRepository @Inject constructor(
         val collection = decodeListBody<StorytellerCollectionDto>(collectionResponse.body(), "collections")
             .firstOrNull { storytellerCollectionId(it) == collectionId }
             ?: return@runSuspendCatching emptyList()
-        val targetIds = collection.books.orEmpty()
-            .mapNotNull { it.uuid.trimToNull() }
-            .toSet()
-        if (targetIds.isEmpty()) return@runSuspendCatching emptyList()
-        getBooks().getOrThrow().filter { it.id in targetIds }
+        val server = scopedServerUrl()
+        val members = bookRecords().filter(collection::containsBook).mapNotNull { mapStorytellerBook(it, server) }
+        enrichWithDurations(members)
     }
 
     suspend fun getSeries(): Result<List<com.enve.core.data.remote.dto.SeriesSummaryDto>> = runSuspendCatching {
@@ -449,7 +454,12 @@ class StorytellerRepository @Inject constructor(
     }
 
     suspend fun updateBookMetadata(book: Book, metadata: ProviderMetadataUpdate): Result<Unit> = runSuspendCatching {
-        val response = api.updateBook(serverBookId(book.id), metadata.toStorytellerMetadataUpdateBody())
+        val bookId = serverBookId(book.id)
+        val current = api.getBook(bookId).body()
+        check(current != null && current.uuid == bookId) { "Couldn’t verify book details on Storyteller." }
+        val body = metadata.toStorytellerMetadataUpdateBody(book, current) ?: return@runSuspendCatching
+        api.access().checkWrite(expectedUser = null)
+        val response = api.updateBook(bookId, body)
         if (!response.isSuccessful) {
             error("Storyteller metadata update failed: HTTP ${response.code()}")
         }
@@ -475,9 +485,12 @@ class StorytellerRepository @Inject constructor(
         }
         val chapters = manifest.toChapters(tracks)
         val totalDurationSec = tracks.sumOf { it.durationMs } / 1000.0
-        val serverCurrentTimeSec = fetchPosition(serverId).getOrThrow()
-            ?.totalProgression()
-            ?.let { (it * totalDurationSec).roundToLong() }
+        val timeline = StorytellerAudioTimeline.from(manifest)
+        val connection = connectionRegistry.getScopedConnectionSync()?.id
+        activeAudio = if (connection != null && timeline != null) ActiveAudio(connection, serverId, timeline) else null
+        val position = fetchPosition(serverId).getOrThrow()?.toEbookSnapshot()
+        val serverCurrentTimeSec = position?.absoluteAudioMs(timeline)?.div(1000)
+            ?: position?.let { (it.percentage * totalDurationSec).roundToLong() }
 
         ProviderPlaybackSession(
             sessionId = "storyteller-${book.id}",
@@ -487,58 +500,79 @@ class StorytellerRepository @Inject constructor(
         )
     }
 
-    suspend fun syncAudiobookProgress(book: Book, currentTimeSec: Long, progressFraction: Float): Result<Unit> {
-        if (!serverSync.isEnabled) return Result.success(Unit)
-        val locator = JsonObject(
+    private data class ActiveAudio(val connection: String, val bookId: String, val timeline: StorytellerAudioTimeline)
+
+    @Volatile private var activeAudio: ActiveAudio? = null
+
+    private suspend fun audioTimeline(id: String): StorytellerAudioTimeline? {
+        val connection = connectionRegistry.getScopedConnectionSync()?.id
+        if (connection != null) activeAudio?.takeIf { it.connection == connection && it.bookId == id }?.let { return it.timeline }
+        val manifest = api.getAudioManifest(id)
+        if (manifest.code() == 404) return null
+        if (!manifest.isSuccessful) error("Storyteller manifest fetch failed: HTTP ${manifest.code()}")
+        val timeline = manifest.body()?.let { StorytellerAudioTimeline.from(it) } ?: return null
+        if (connection != null) activeAudio = ActiveAudio(connection, id, timeline)
+        return timeline
+    }
+
+    suspend fun syncAudiobookProgress(book: Book, currentTimeSec: Long, progressFraction: Float): Result<Unit> = runSuspendCatching {
+        if (!serverSync.isEnabled) return@runSuspendCatching
+        val observedAt = book.lastReadTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val id = serverBookId(book.id)
+        val timeline = audioTimeline(id)
+        val locator = timeline?.locator(currentTimeSec * 1000L, progressFraction) ?: JsonObject(
             mapOf(
                 "href" to JsonPrimitive(""),
                 "type" to JsonPrimitive("audio"),
                 "locations" to JsonObject(
                     mapOf(
                         "totalProgression" to JsonPrimitive(progressFraction.coerceIn(0f, 1f)),
-                        "fragments" to kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive("t=$currentTimeSec"))),
+                        "fragments" to JsonArray(listOf(JsonPrimitive("t=$currentTimeSec"))),
                     )
                 ),
             )
         )
-        return updatePositionWithReconcile(book, locator, progressFraction)
+        updatePosition(id, locator, observedAt, audio = true)
     }
 
-    suspend fun syncEbookProgress(bookId: String, percentage: Float, locator: String?): Result<Unit> {
-        if (!serverSync.isEnabled) return Result.success(Unit)
-        val locatorJson = locator?.takeIf { it.isNotBlank() }?.let { raw ->
-            runCatching { json.parseToJsonElement(raw) }.getOrNull()
-        } ?: JsonObject(
-            mapOf(
-                "href" to JsonPrimitive(""),
-                "type" to JsonPrimitive("application/xhtml+xml"),
-                "locations" to JsonObject(mapOf("totalProgression" to JsonPrimitive(percentage.coerceIn(0f, 1f)))),
-            )
-        )
-        return updatePositionWithReconcile(Book(id = bookId, title = bookId, source = BookSource.STORYTELLER, readProgress = percentage), locatorJson, percentage)
+    suspend fun syncEbookProgress(
+        bookId: String, percentage: Float, locator: String?, observedAt: Long = System.currentTimeMillis(),
+    ): Result<Unit> = runSuspendCatching {
+        if (!serverSync.isEnabled) return@runSuspendCatching
+        val clean = storytellerTextLocator(locator, percentage)
+        updatePosition(serverBookId(bookId), clean, observedAt, audio = false)
     }
 
-    suspend fun fetchAudiobookProgress(book: Book): Result<SyncSnapshot?> {
-        if (!serverSync.isEnabled) return Result.success(null)
-        val serverId = storytellerServerBookIdOrNull(book.id) ?: return Result.success(null)
-        return fetchPosition(serverId).map { position ->
-            val pct = position?.totalProgression()?.toFloat() ?: return@map null
-            SyncSnapshot(
-                percentage = pct,
-                positionMs = ((book.duration.takeIf { it > 0L } ?: 0L) * pct * 1000L).roundToLong(),
-                source = "Storyteller",
-                updatedAt = position.timestamp.takeIf { it > 0L },
-            )
+    suspend fun fetchAudiobookProgress(book: Book): Result<SyncSnapshot?> = runSuspendCatching {
+        if (!serverSync.isEnabled) return@runSuspendCatching null
+        val id = storytellerServerBookIdOrNull(book.id) ?: return@runSuspendCatching null
+        val snapshot = fetchPosition(id).getOrThrow()?.toEbookSnapshot()
+        val timeline = runSuspendCatching { audioTimeline(id) }.getOrNull()
+        if (timeline != null && !AudioLocatorPosition.isAudioLocator(snapshot?.locatorJson)) {
+            val document = runSuspendCatching { api.getProgress(id, "audiobook").body() }.getOrNull()
+            document?.mappedAudio(timeline, snapshot?.updatedAt ?: 0L)?.let { return@runSuspendCatching it }
         }
+        if (snapshot == null) return@runSuspendCatching null
+        val duration = timeline?.durationMs ?: book.duration * 1000L
+        val exact = snapshot.absoluteAudioMs(timeline)?.takeIf { duration <= 0 || it <= duration }
+        snapshot.copy(
+            percentage = if (exact != null && duration > 0) exact.toFloat() / duration else snapshot.percentage,
+            positionMs = exact ?: duration.takeIf { it > 0 }?.let { (it * snapshot.percentage).roundToLong() },
+        )
     }
 
-    suspend fun fetchEbookProgress(book: Book): Result<SyncSnapshot?> {
-        if (!serverSync.isEnabled) return Result.success(null)
-        val serverId = storytellerServerBookIdOrNull(book.id) ?: return Result.success(null)
-        return fetchPosition(serverId).map { it?.toEbookSnapshot() }
+    suspend fun fetchEbookProgress(book: Book): Result<SyncSnapshot?> = runSuspendCatching {
+        if (!serverSync.isEnabled) return@runSuspendCatching null
+        val id = storytellerServerBookIdOrNull(book.id) ?: return@runSuspendCatching null
+        val snapshot = fetchPosition(id).getOrThrow()?.toEbookSnapshot() ?: return@runSuspendCatching null
+        if (!AudioLocatorPosition.isAudioLocator(snapshot.locatorJson)) return@runSuspendCatching snapshot
+        val timeline = if (snapshot.audioHref() == null) null else runSuspendCatching { audioTimeline(id) }.getOrNull()
+        snapshot.copy(positionMs = snapshot.absoluteAudioMs(timeline))
     }
 
-    fun invalidateListCaches() = Unit
+    fun invalidateListCaches() {
+        activeAudio = null
+    }
 
     private suspend fun fetchPosition(bookId: String): Result<StorytellerPositionResponse?> = runSuspendCatching {
         if (!serverSync.isEnabled) return@runSuspendCatching null
@@ -548,44 +582,17 @@ class StorytellerRepository @Inject constructor(
         response.body()
     }
 
-    private suspend fun updatePositionWithReconcile(book: Book, locator: JsonElement, localProgress: Float): Result<Unit> = runSuspendCatching {
-        val syncStartedAt = System.currentTimeMillis()
-        val serverId = serverBookId(book.id)
-        val timestamp = System.currentTimeMillis()
-        if (!serverSync.accepts(syncStartedAt)) return@runSuspendCatching
-        val response = api.updatePosition(serverId, StorytellerPositionRequest(locator, timestamp))
+    private suspend fun updatePosition(id: String, locator: JsonObject, observedAt: Long, audio: Boolean) {
+        if (!serverSync.accepts(observedAt)) return
+        val response = api.updatePosition(id, StorytellerPositionRequest(locator, observedAt))
         if (response.code() == 409) {
-
-            if (localProgress <= 0.005f) {
-                forcePositionUpdate(serverId, locator, timestamp)
-            } else {
-                reconcilePositionConflict(serverId, localProgress, timestamp, locator)
-            }
-            return@runSuspendCatching
+            val remote = fetchPosition(id).getOrThrow() ?: error("Storyteller position unavailable")
+            if (remote.timestamp == observedAt && remote.normalizedLocatorElement() == locator) return
+            val snapshot = remote.toEbookSnapshot() ?: error("Invalid Storyteller position")
+            if (audio) throw com.enve.core.data.sync.SupersededAudioProgress(snapshot)
+            throw com.enve.core.data.sync.SupersededReadingProgress(id, snapshot)
         }
-        if (!response.isSuccessful && response.code() != 204) {
-            error("Storyteller progress update failed: HTTP ${response.code()}")
-        }
-    }
-
-    private suspend fun reconcilePositionConflict(serverId: String, localProgress: Float, localTimestamp: Long, locator: JsonElement) {
-        val syncStartedAt = localTimestamp
-        val server = fetchPosition(serverId).getOrThrow() ?: return
-        val serverProgress = server.totalProgression()?.toFloat() ?: 0f
-        val serverIsFurther = serverProgress > localProgress + 0.005f
-        val progressEqual = kotlin.math.abs(serverProgress - localProgress) <= 0.005f
-        val serverIsNewerByTime = progressEqual && server.timestamp >= localTimestamp
-        if (serverIsFurther || serverIsNewerByTime) return
-        val freshTimestamp = maxOf(server.timestamp + 1L, System.currentTimeMillis())
-        if (!serverSync.accepts(syncStartedAt)) return
-        api.updatePosition(serverId, StorytellerPositionRequest(locator, freshTimestamp))
-    }
-
-    private suspend fun forcePositionUpdate(serverId: String, locator: JsonElement, syncStartedAt: Long) {
-        val server = fetchPosition(serverId).getOrThrow()
-        val freshTimestamp = maxOf((server?.timestamp ?: 0L) + 1L, System.currentTimeMillis())
-        if (!serverSync.accepts(syncStartedAt)) return
-        api.updatePosition(serverId, StorytellerPositionRequest(locator, freshTimestamp))
+        if (!response.isSuccessful) error("Storyteller progress update failed: HTTP ${response.code()}")
     }
 
     private fun StorytellerAudioManifestDto.toTracks(serverUrl: String, bookId: String): List<AudioTrack> {
@@ -663,28 +670,6 @@ class StorytellerRepository @Inject constructor(
     }
 
     private fun serverBookId(bookId: String): String = storytellerServerBookIdOrThrow(bookId)
-
-    private fun StorytellerPositionResponse.totalProgression(): Double? {
-        val element = normalizedLocatorElement() ?: return null
-        return runCatching {
-            element.jsonObject["locations"]
-                ?.jsonObject
-                ?.get("totalProgression")
-                ?.jsonPrimitive
-                ?.doubleOrNull
-        }.getOrNull()
-    }
-
-    private fun StorytellerPositionResponse.normalizedLocatorElement(): JsonElement? {
-        val raw = locator ?: return null
-        val primitive = raw as? JsonPrimitive
-        val content = primitive?.contentOrNull
-        return if (content != null && (content.trim().startsWith("{") || content.trim().startsWith("["))) {
-            runCatching { json.parseToJsonElement(content) }.getOrNull() ?: raw
-        } else {
-            raw
-        }
-    }
 
     private fun Long?.orZero(): Long = this ?: 0L
 
@@ -772,6 +757,7 @@ internal fun mapStorytellerBook(
         personalRating = book.rating?.toFloat(),
         publishedDate = book.publicationDate.trimToNull() ?: publishedYear?.toString(),
         language = book.language.trimToNull(),
+        pageCount = book.pageCount,
         primaryFileType = if (hasEbook || isReadaloudReady) {
             "EPUB"
         } else {
@@ -891,7 +877,7 @@ private fun StorytellerPositionResponse.totalProgression(): Double? {
 }
 
 internal fun StorytellerPositionResponse.toEbookSnapshot(): SyncSnapshot? {
-    val percentage = totalProgression()?.toFloat() ?: return null
+    val percentage = totalProgression()?.takeIf { it in 0.0..1.0 }?.toFloat() ?: return null
     val audioLocatorJson = normalizedLocatorElement()
         ?.let { storytellerJson.encodeToString(it) }
         ?.takeIf(AudioLocatorPosition::isAudioLocator)
@@ -945,35 +931,75 @@ private val GENERIC_FILE_TITLES = setOf(
     "media",
 )
 
-internal fun ProviderMetadataUpdate.toStorytellerMetadataUpdateBody(): RequestBody {
-    val titleValue = title.clean()
-        ?: throw IllegalArgumentException("Storyteller title cannot be blank")
+internal fun ProviderMetadataUpdate.toStorytellerMetadataUpdateBody(
+    original: Book? = null,
+    latest: StorytellerBookDto? = null,
+): RequestBody? {
+    val titleValue = title.clean() ?: throw IllegalArgumentException("Storyteller title cannot be blank")
     val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
-
-    builder.addJsonScalar("title", titleValue)
-    builder.addJsonScalar("subtitle", subtitle.clean())
-    builder.addJsonScalar("language", language.clean())
-    builder.addJsonScalar("description", description.clean())
-    builder.addJsonScalar("publicationDate", publishedDate.toStorytellerPublicationDate())
-    builder.addJsonList("authors", author.toNameList())
-    builder.addJsonList("narrators", narrator.toNameList())
-    builder.addJsonList("tags", categories.mapNotNull { it.clean() })
-    builder.addJsonList(
-        "series",
-        seriesName.clean()?.let { name ->
-            listOf(
-                buildJsonObject(
-                    "name" to name,
-                    "position" to seriesNumber.clean()?.toDoubleOrNull(),
-                )
-            )
-        }.orEmpty(),
-    )
-
-    return builder.build()
+    var changed = false
+    fun scalar(key: String, before: String?, after: String?) {
+        if (original != null && before.clean() == after.clean()) return
+        changed = true
+        builder.addJsonScalar(key, if (key == "publicationDate") after.toStorytellerPublicationDate() else after.clean())
+    }
+    scalar("title", original?.title, titleValue)
+    scalar("subtitle", original?.subtitle, subtitle)
+    scalar("language", original?.language, language)
+    scalar("description", original?.description, description)
+    scalar("publicationDate", original?.publishedDate, publishedDate)
+    val pages = pageCount
+    if (pages != original?.pageCount) {
+        require(pages == null || pages > 0) { "Enter a positive page count." }
+        builder.addJsonScalar("pageCount", pageCount)
+        changed = true
+    }
+    val updateAuthors = original == null || author.clean() != original.author.clean()
+    val updateNarrators = original == null || narrator.clean() != original.narrator.clean()
+    if (updateAuthors || updateNarrators) {
+        if (latest != null) {
+            val retained = buildList {
+                addAll(checkNotNull(latest.creators) { "Couldn’t verify all contributors." })
+                checkNotNull(latest.authors).drop(if (updateAuthors) 1 else 0).forEach { add(it.copy(role = "aut")) }
+                checkNotNull(latest.narrators).drop(if (updateNarrators) 1 else 0).forEach { add(it.copy(role = "nrt")) }
+            }
+            builder.addJsonList("creators", retained.map {
+                buildJsonObject("uuid" to it.uuid, "name" to it.name, "fileAs" to (it.fileAs ?: it.name), "role" to it.role)
+            })
+        }
+        if (updateAuthors) builder.addJsonList("authors", author.toNameList())
+        if (updateNarrators) builder.addJsonList("narrators", narrator.toNameList())
+        changed = true
+    }
+    val tags = categories.mapNotNull { it.clean() }
+    if (tags != original?.categories) {
+        builder.addJsonList("tags", tags)
+        changed = true
+    }
+    if (original == null || seriesName.clean() != original.seriesName.clean() || seriesNumber.clean() != original.seriesNumber.clean()) {
+        val series = if (latest == null) emptyList() else checkNotNull(latest.series) { "Couldn’t verify all series." }
+        val rows = buildList {
+            seriesName.clean()?.let { name ->
+                val position = seriesNumber.clean()?.let {
+                    requireNotNull(it.toDoubleOrNull()?.takeIf(Double::isFinite)) { "Enter a numeric series position." }
+                }
+                val row = buildJsonObject("name" to name, "position" to position)
+                add(if (latest == null) row else row + ("featured" to true))
+            }
+            series.drop(1).forEach {
+                add(buildJsonObject(
+                    "uuid" to it.uuid, "name" to it.name, "position" to it.position,
+                    "featured" to (it.featured == JsonPrimitive(true) || it.featured == JsonPrimitive(1)),
+                ))
+            }
+        }
+        builder.addJsonList("series", rows)
+        changed = true
+    }
+    return if (changed) builder.build() else null
 }
 
-private fun MultipartBody.Builder.addJsonScalar(field: String, value: String?) {
+internal fun MultipartBody.Builder.addJsonScalar(field: String, value: Any?) {
     addFormDataPart("fields", field)
     addFormDataPart(field, value.toJsonLiteral())
 }
@@ -999,7 +1025,7 @@ private fun Any?.toJsonLiteral(): String = when (this) {
     else -> Json.encodeToString(toString())
 }
 
-private fun String?.toStorytellerPublicationDate(): String? {
+internal fun String?.toStorytellerPublicationDate(): String? {
     val value = clean() ?: return null
     return when {
         value.matches(Regex("""\d{4}""")) ->

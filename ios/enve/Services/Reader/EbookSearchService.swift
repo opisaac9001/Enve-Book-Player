@@ -64,6 +64,27 @@ final class EbookSearchService {
     @ObservationIgnored private var searchIterator: SearchIterator?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
 
+    func search(in adapter: any ReaderEngineAdapter, query: String, from anchor: Locator?) {
+        cancel()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.query = trimmed
+        self.anchor = anchor.map { ReaderSearchPlace(locator: $0, readingOrder: []) }
+        results = []
+        currentIndex = 0
+        isSearching = !trimmed.isEmpty
+        searchTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            guard !trimmed.isEmpty else {
+                await adapter.clearSearch()
+                return
+            }
+            let hits = await adapter.search(query: trimmed)
+            guard !Task.isCancelled else { return }
+            self?.results = hits
+            self?.isSearching = false
+        }
+    }
+
     func search(in publication: Publication, query: String, from anchor: Locator?) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let readingOrder = publication.readingOrder

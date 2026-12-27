@@ -181,6 +181,8 @@ internal object ReaderSelectionHandleFix {
 
     fun readiumScript(paginated: Boolean): String = "($SCRIPT)(document, $paginated);"
 
+    fun foliateInstallScript(): String = "window.enveReader.installSelectionHandleFix($SCRIPT);"
+
     fun parse(result: String?): Result = when (result?.trim()?.removeSurrounding("\"")?.trim()) {
         "changed" -> Result.CHANGED
         "stable" -> Result.STABLE

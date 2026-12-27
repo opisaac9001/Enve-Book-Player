@@ -3,6 +3,7 @@ package com.enve.app.viewmodel
 import android.util.Log
 import com.enve.app.data.reader.ReaderSearchPreferences
 import com.enve.app.data.reader.search.EbookSearchService
+import com.enve.app.ui.screens.reader.ReaderEngineNavigator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +54,7 @@ data class ReaderSearchState(
 )
 
 private sealed interface SearchSource {
+    class Engine(val navigator: ReaderEngineNavigator) : SearchSource
     class IndexedEpub(val publication: Publication, val epubFile: File) : SearchSource
     class Readium(val publication: Publication) : SearchSource
 }
@@ -91,6 +93,10 @@ internal class ReaderSearch(
         }
     }
 
+    fun attach(engine: ReaderEngineNavigator) {
+        attach(SearchSource.Engine(engine), ReaderSearchReadingOrder(engine.readingOrder))
+    }
+
     fun attach(publication: Publication, epubFile: File?) {
         val order = ReaderSearchReadingOrder(publication.readingOrder.map { it.url().toString() })
         attach(
@@ -105,7 +111,7 @@ internal class ReaderSearch(
         this.readingOrder = readingOrder
         positionCapturedForSession = false
         state = state.copy(
-            optionsAvailable = source is SearchSource.IndexedEpub,
+            optionsAvailable = source is SearchSource.IndexedEpub || source is SearchSource.Engine,
             readingPosition = null,
             results = emptyList(),
             hasMore = false,
@@ -128,6 +134,7 @@ internal class ReaderSearch(
     }
 
     fun dismiss() {
+        clearHighlights()
         cancel()
         positionCapturedForSession = false
     }
@@ -247,6 +254,7 @@ internal class ReaderSearch(
         val limit = limit
         return when (val source = source) {
             null -> null
+            is SearchSource.Engine -> flow { emit(cappedMatches(source.navigator.search(query, limit + 1, state.wholeWords), limit)) }
             is SearchSource.IndexedEpub ->
                 ebookSearch.search(source.publication, source.epubFile, query, state.wholeWords, limit).map { update ->
                     SearchMatches(
@@ -285,6 +293,10 @@ internal class ReaderSearch(
 
     private fun fail(message: String) {
         state = state.copy(loading = false, status = null, error = message)
+    }
+
+    private fun clearHighlights() {
+        (source as? SearchSource.Engine)?.navigator?.clearSearch()
     }
 }
 

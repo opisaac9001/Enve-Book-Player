@@ -65,12 +65,14 @@ object KOReaderHubXPointerConverter {
 
     private fun reverseConvert(locatorJson: String, epubFile: File): String {
         val root = Json.parseToJsonElement(locatorJson) as? JsonObject ?: error("invalid locator")
-        val href = EpubBridgeCheckpointCodec.href(locatorJson) ?: error("missing href")
+        val href = EpubBridgeCheckpointCodec.href(locatorJson)?.substringBefore('#')
+            ?.takeIf { it.isNotBlank() } ?: error("missing href")
         val partialCfi = contentCfi(locatorJson, root) ?: error("no CFI")
 
         val spineHrefs = readSpineHrefs(epubFile)
-        val spineIndex = spineHrefs.indexOfFirst { it == href || it.endsWith("/$href") }
-        require(spineIndex >= 0) { "href not in spine" }
+        val spineIndex = spineHrefs.indexOf(href).takeIf { it >= 0 }
+            ?: spineHrefs.indices.singleOrNull { spineHrefs[it].endsWith("/$href") }
+            ?: error("no unique spine item for href")
 
         val dom = HtmlDom(readDocument(epubFile, spineHrefs[spineIndex]) ?: error("spine item unreadable"))
         val resolved = resolveCfi(dom, partialCfi)

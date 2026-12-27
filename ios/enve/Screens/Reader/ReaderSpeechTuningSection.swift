@@ -23,6 +23,7 @@ struct ReaderSpeechTuningSection: View {
                 range: EbookTTSSpeechPreferences.ellipsisPauseRange,
                 identifier: "reader-tts-ellipsis-pause"
             )
+            ReaderSpeechCuesSection(tts: tts)
             if tts.engineChoice != .apple {
                 Stepper(value: preferences.neuralBuffer, in: EbookTTSSpeechPreferences.bufferRange) {
                     row("Prepare ahead", value: "\(tts.speechPreferences.neuralBuffer) paragraphs")

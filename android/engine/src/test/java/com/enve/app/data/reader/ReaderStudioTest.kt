@@ -14,6 +14,19 @@ class ReaderStudioTest {
     }
 
     @Test
+    fun narrationPresentationSurvivesRestoreWithoutChangingThePublication() {
+        val settings = ReaderStudioSettings(narrationFollow = NarrationFollow.PARAGRAPH, narrationStrength = 70)
+        val prefs = ReaderPreferences(studio = settings, readAloudAutoTurn = false, readAloudHighlight = true)
+        val saved = json.encodeToString(ReaderPreferences.serializer(), prefs)
+        assertEquals(prefs, json.decodeFromString(ReaderPreferences.serializer(), saved))
+        assertEquals(settings, prefs.resetAppearance().studio)
+        assertEquals(ReaderStudioCss.make(ReaderPreferences()), ReaderStudioCss.make(prefs))
+        assertEquals(15, settings.copy(narrationStrength = -1).sanitized().narrationStrength)
+        assertEquals(80, settings.copy(narrationStrength = 999).sanitized().narrationStrength)
+        assertEquals(NarrationFollow.SENTENCE, json.decodeFromString(ReaderStudioSettings.serializer(), "{}").narrationFollow)
+    }
+
+    @Test
     fun inkChangesWithPaperAndRespectsOriginalText() {
         val original = ReaderPreferences(theme = ReaderTheme.LIGHT)
         val grain = original.copy(studio = ReaderStudioSettings(paperTexture = true, ink = ReaderInk.INDIGO))

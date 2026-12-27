@@ -38,10 +38,39 @@ struct TitleGroup: Identifiable {
     var formats: [TitleFormat] { Set(members.map(TitleFormat.init)).sorted() }
 }
 
+nonisolated struct LinkedEditions: Sendable {
+    var books: [Book] = []
+    var audioByEbook: [String: String] = [:]
+}
+
 enum TitleGrouping {
-    static func groups(_ books: [Book], mergedWorkKey: (Book) -> String? = { _ in nil }) -> [TitleGroup] {
+    nonisolated static func linkedIDs(for books: [Book], links: [(String, String?, String?)]) -> Set<String> {
+        var neighbors: [String: Set<String>] = [:]
+        func connect(_ id: String, _ other: String?) {
+            guard let other, !id.isEmpty, !other.isEmpty, id != other else { return }
+            neighbors[id, default: []].insert(other)
+            neighbors[other, default: []].insert(id)
+        }
+        for (id, audio, source) in links {
+            connect(id, audio)
+            connect(id, source)
+        }
+        for book in books {
+            connect(book.stableId, book.linkedAudiobookStableId)
+            connect(book.stableId, book.readAloudSourceStableId)
+        }
+        var pending = books.map(\.stableId).filter { neighbors[$0] != nil }
+        var result = Set(pending)
+        while let id = pending.popLast() {
+            for other in neighbors[id] ?? [] where result.insert(other).inserted { pending.append(other) }
+        }
+        return result
+    }
+
+    static func groups(_ matches: [Book], linked: LinkedEditions = .init(), mergedWorkKey: (Book) -> String? = { _ in nil }) -> [TitleGroup] {
+        let matchedIDs = Set(matches.map(\.uniqueId))
         var seen = Set<String>()
-        let books = books.filter { seen.insert($0.uniqueId).inserted }
+        let books = (matches + linked.books).filter { seen.insert($0.uniqueId).inserted }
         var parent = Array(books.indices)
 
         func root(_ index: Int) -> Int {
@@ -72,17 +101,30 @@ enum TitleGrouping {
         }
 
         var audioLinks: [Int: [Int]] = [:]
+        var narratedLinks: [Int: [Int]] = [:]
         var readAloudLinks: [Int: [Int]] = [:]
         for (index, book) in books.enumerated() {
-            if book.mediaType == .ebook, let target = uniqueTarget(book.linkedAudiobookStableId, mediaType: .audiobook) {
-                audioLinks[target, default: []].append(index)
+            let audioID = linked.audioByEbook[book.stableId] ?? book.linkedAudiobookStableId
+            if book.mediaType == .ebook, let target = uniqueTarget(audioID, mediaType: .audiobook) {
+                if book.hasEPUB3MediaOverlay {
+                    narratedLinks[target, default: []].append(index)
+                } else {
+                    audioLinks[target, default: []].append(index)
+                }
             }
             if let target = uniqueTarget(book.readAloudSourceStableId, mediaType: nil), target != index {
                 readAloudLinks[target, default: []].append(index)
             }
         }
-        for (target, claimants) in audioLinks.merging(readAloudLinks, uniquingKeysWith: +) where claimants.count == 1 {
-            union([target, claimants[0]])
+        var ambiguous = Set<Int>()
+        for links in [readAloudLinks, audioLinks, narratedLinks] {
+            for (target, claimants) in links {
+                guard Set(claimants.map { root($0) }).count == 1 else {
+                    ambiguous.formUnion(claimants)
+                    continue
+                }
+                union([target, claimants[0]])
+            }
         }
 
         var byMergedWork: [String: [Int]] = [:]
@@ -92,10 +134,11 @@ enum TitleGrouping {
                 byMergedWork[merged, default: []].append(index)
                 continue
             }
+            guard !ambiguous.contains(index) else { continue }
             let author = TextNormalizer.normalizeAuthor(book.author ?? "")
             guard !author.isEmpty, author != "unknown author" else { continue }
             let edition = WorkIdentity.editionKey(for: book)
-            if !edition.isEmpty { byEdition[edition, default: []].append(index) }
+            if !edition.isEmpty { byEdition["\(edition)|\(TitleFormat(book).rawValue)", default: []].append(index) }
         }
         byMergedWork.values.forEach(union)
         for members in byEdition.values where members.count > 1 {
@@ -113,7 +156,9 @@ enum TitleGrouping {
         }
         return order.compactMap { r in
             guard let members = membersByRoot[r] else { return nil }
-            return TitleGroup(members: members, representative: representative(members))
+            let matching = members.filter { matchedIDs.contains($0.uniqueId) }
+            guard !matching.isEmpty else { return nil }
+            return TitleGroup(members: members, representative: representative(matching))
         }
     }
 

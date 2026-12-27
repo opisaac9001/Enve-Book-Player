@@ -139,8 +139,8 @@ enum ReaderColumnOption: String, CaseIterable, Identifiable, Codable {
     var label: String {
         switch self {
         case .auto: "Auto"
-        case .one: "1"
-        case .two: "2"
+        case .one: "One column"
+        case .two: "Two columns"
         }
     }
 
@@ -267,23 +267,29 @@ enum WritingDirectionOption: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum ReadAloudHighlightStyle: String, CaseIterable, Codable {
+    case fill, underline
+}
+
 enum ReadAloudGranularityMode: String, CaseIterable, Identifiable, Codable {
-    case auto, sentenceOnly, wordOnly
+    case auto, sentenceOnly, paragraph, wordOnly
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .auto: "Auto"
         case .sentenceOnly: "Sentence"
+        case .paragraph: "Paragraph"
         case .wordOnly: "Word"
         }
     }
 
     var description: String {
         switch self {
-        case .auto: "Follow the active phrase without slowing the page."
-        case .sentenceOnly: "Only highlight the full sentence."
-        case .wordOnly: "Only highlight the current word."
+        case .auto: "Use the timing supplied by the narrator."
+        case .sentenceOnly: "Follow one sentence at a time when the book provides sentence timing."
+        case .paragraph: "Keep the whole paragraph in view. In longer paragraphs, follow the spoken line."
+        case .wordOnly: "Follow individual words when word timing is available."
         }
     }
 }
@@ -364,7 +370,10 @@ struct ClassicReaderAppearance: Codable, Equatable {
     var readAloudHighlightColor: ReadAloudHighlightColor = .gold
     var readAloudSkipOnPageTurn: Bool = true
     var readAloudGranularityMode: ReadAloudGranularityMode = .auto
+    var readAloudFollowEnabled = true
     var readAloudHighlightEnabled: Bool = true
+    var readAloudHighlightStyle: ReadAloudHighlightStyle = .fill
+    var readAloudHighlightStrength = 0.4
     var readAloudPageTurnLeadMs: Int = 800
 
     var writingDirection: WritingDirectionOption = .auto
@@ -426,7 +435,10 @@ struct ClassicReaderAppearance: Codable, Equatable {
         case readAloudHighlightColor
         case readAloudSkipOnPageTurn
         case readAloudGranularityMode
+        case readAloudFollowEnabled
         case readAloudHighlightEnabled
+        case readAloudHighlightStyle
+        case readAloudHighlightStrength
         case readAloudPageTurnLeadMs
         case writingDirection
         case verticalWriting
@@ -562,6 +574,11 @@ struct ClassicReaderAppearance: Codable, Equatable {
         }
         readAloudSkipOnPageTurn = (try? c.decode(Bool.self, forKey: .readAloudSkipOnPageTurn)) ?? readAloudSkipOnPageTurn
         readAloudHighlightEnabled = (try? c.decode(Bool.self, forKey: .readAloudHighlightEnabled)) ?? readAloudHighlightEnabled
+        readAloudFollowEnabled = (try? c.decode(Bool.self, forKey: .readAloudFollowEnabled)) ?? readAloudHighlightEnabled
+        readAloudHighlightStyle = (try? c.decode(ReadAloudHighlightStyle.self, forKey: .readAloudHighlightStyle)) ?? .fill
+        if let strength = try? c.decode(Double.self, forKey: .readAloudHighlightStrength) {
+            readAloudHighlightStrength = min(0.8, max(0.15, strength))
+        }
         readAloudPageTurnLeadMs = max(0, min(1500, (try? c.decode(Int.self, forKey: .readAloudPageTurnLeadMs)) ?? readAloudPageTurnLeadMs))
         if let rawGranularity = try? c.decode(String.self, forKey: .readAloudGranularityMode),
             let granularity = ReadAloudGranularityMode(rawValue: rawGranularity)

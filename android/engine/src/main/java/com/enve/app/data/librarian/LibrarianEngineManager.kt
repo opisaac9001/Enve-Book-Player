@@ -298,6 +298,7 @@ class LibrarianEngineManager @Inject constructor(
         prompt: String,
         allowRemote: Boolean,
         requestRemoteConsent: suspend (String) -> Boolean,
+        liteRtPrompt: String? = null,
     ): LibrarianAnswer {
         val preference = selectedPreference()
         if (preference == LibrarianEnginePreference.LOCAL_EXTRACTIVE) {
@@ -326,7 +327,8 @@ class LibrarianEngineManager @Inject constructor(
                 continue
             }
             try {
-                return LibrarianAnswer(engine.generate("$instruction\n\n$prompt"), status.title)
+                val input = if (engine == liteRtEngine && liteRtPrompt != null) liteRtPrompt else "$instruction\n\n$prompt"
+                return LibrarianAnswer(engine.generate(input), status.title)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -563,7 +565,12 @@ class LiteRtLibrarianEngine @Inject constructor(
     }
 
     override suspend fun answer(question: String, book: LibrarianBookRef, context: BookContextResult): LibrarianAnswer {
-        val text = generate(context.readingPrompt(question) ?: buildLlmPrompt(question, book, context))
+        val prompt = context.readingPrompt(question)
+        if (prompt != null && LibrarianEvidence.intent(question) in setOf(LibrarianEvidence.Intent.QUESTION, LibrarianEvidence.Intent.LOOKUP)) {
+            val local = withContext(Dispatchers.Default) { context.extractiveReadingAnswer(question, "Basic Local") }
+            if (local.text != INSUFFICIENT_READING_CONTEXT) return local
+        }
+        val text = generate(if (prompt == null) buildLlmPrompt(question, book, context) else "$prompt\nAnswer in JSON. /no_think")
         return context.generatedAnswer(text, title)
     }
 
@@ -597,6 +604,7 @@ private fun buildGeminiPrompt(
     $LIBRARIAN_SYSTEM_INSTRUCTION
 
     ## instruction
+    ${LibrarianEvidence.intent(question).instruction}
     Answer from the excerpt below only.
     If the excerpt supports a partial answer, give the partial answer instead of refusing.
     Do not say that there is no local context if the excerpt names the people, events, or details needed to answer.
@@ -624,6 +632,7 @@ private fun buildLlmPrompt(question: String, book: LibrarianBookRef, context: Bo
     Author: ${book.author.orEmpty()}
     Scope: ${context.scope.promptName}
 
+    ${LibrarianEvidence.intent(question).instruction}
     Relevant ebook context:
     ${context.liteRtExcerpt(question)}
 

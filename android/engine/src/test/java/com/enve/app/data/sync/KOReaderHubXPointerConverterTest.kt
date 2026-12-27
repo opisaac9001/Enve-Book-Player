@@ -48,10 +48,13 @@ class KOReaderHubXPointerConverterTest {
         </body></html>
     """.trimIndent()
 
-    private fun epub(vararg chapters: String): File {
+    private fun epub(
+        vararg chapters: String,
+        paths: List<String> = chapters.indices.map { "text/c$it.xhtml" },
+    ): File {
         val file = File.createTempFile("koreader-xpointer", ".epub").apply { deleteOnExit() }
         val manifest = chapters.indices.joinToString("") {
-            """<item id="c$it" href="text/c$it.xhtml" media-type="application/xhtml+xml"/>"""
+            """<item id="c$it" href="${paths[it]}" media-type="application/xhtml+xml"/>"""
         }
         val spine = chapters.indices.joinToString("") { """<itemref idref="c$it"/>""" }
         ZipOutputStream(FileOutputStream(file)).use { zip ->
@@ -70,7 +73,7 @@ class KOReaderHubXPointerConverterTest {
                      <metadata/><manifest>$manifest</manifest><spine>$spine</spine>
                    </package>""".trimIndent(),
             )
-            chapters.forEachIndexed { index, body -> zip.write("OEBPS/text/c$index.xhtml", body) }
+            chapters.forEachIndexed { index, body -> zip.write("OEBPS/${paths[index]}", body) }
         }
         return file
     }
@@ -93,6 +96,21 @@ class KOReaderHubXPointerConverterTest {
     private fun locatorWithCfi(cfi: String): String =
         """{"href":"OEBPS/text/c0.xhtml","type":"application/xhtml+xml",""" +
             """"locations":{"totalProgression":0.3,"partialCfi":"$cfi"}}"""
+
+    @Test
+    fun resolves_only_an_exact_or_unambiguous_chapter_path() {
+        val file = epub(nestedChapter, nestedChapter, paths = listOf("nested/OEBPS/two.xhtml", "two.xhtml"))
+        fun resolve(href: String): String? {
+            val locator = locatorWithCfi("/4/2/2/4/1:6").replace("OEBPS/text/c0.xhtml", href)
+            return KOReaderHubXPointerConverter.xpointer(locator, file)
+        }
+
+        val suffix = "/body/div[1]/section[1]/p[2]/text()[1].6"
+        assertEquals("/body/DocFragment[2]$suffix", resolve("OEBPS/two.xhtml#start"))
+        assertEquals("/body/DocFragment[1]$suffix", resolve("nested/OEBPS/two.xhtml"))
+        assertNull(resolve("two.xhtml"))
+        assertNull(resolve("wo.xhtml"))
+    }
 
     @Test
     fun emitted_locations_use_the_flattened_readium_keys() {

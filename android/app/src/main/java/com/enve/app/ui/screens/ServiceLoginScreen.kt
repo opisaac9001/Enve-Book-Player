@@ -83,6 +83,7 @@ fun ServiceLoginScreen(
     onOidcCallback: (Uri) -> Unit = {},
     onStartPlexOAuth: () -> Unit = {},
     onCancelPlexOAuth: () -> Unit = {},
+    onConnectPlexServer: (String, String?) -> Unit = { _, _ -> },
     onConsumeBrowserAuthUrl: () -> Unit = {},
     onLogout: () -> Unit = {},
     onAddLocalLibrary: (Uri, String) -> Unit = { _, _ -> },
@@ -179,7 +180,13 @@ fun ServiceLoginScreen(
         val url = authState.browserAuthUrl
         if (!url.isNullOrBlank()) {
             val requiredCookie = authState.browserAuthRequiredCookie
-            if (!requiredCookie.isNullOrBlank()) {
+            if (authState.selectedSource == BookSource.PLEX) {
+                if (!com.enve.app.ui.components.openSystemAuthBrowser(context, url, HearthEmber)) {
+                    onCancelPlexOAuth()
+                    android.widget.Toast.makeText(context, "Install or enable a browser to sign in with Plex.",
+                        android.widget.Toast.LENGTH_LONG).show()
+                }
+            } else if (!requiredCookie.isNullOrBlank()) {
                 cfAuthLauncher.launch(
                     AuthBrowserActivity.createIntent(
                         context = context,
@@ -206,10 +213,16 @@ fun ServiceLoginScreen(
         }
     }
 
+    val leaveLogin = {
+        if (source == BookSource.PLEX) onCancelPlexOAuth()
+        onBack()
+    }
+    androidx.activity.compose.BackHandler(enabled = source == BookSource.PLEX, onBack = leaveLogin)
+
     val baselineEpoch = remember(source) { authState.loginEpoch }
     LaunchedEffect(authState.loginEpoch, authState.isConnected, authState.activeSource, authState.pendingCloudRootConnectionId) {
         val waitingForCloudRootSelection = source == BookSource.TORBOX && authState.pendingCloudRootConnectionId != null
-        if (authState.isConnected &&
+        if (source != BookSource.PLEX && authState.isConnected &&
             authState.activeSource == source &&
             authState.loginEpoch > baselineEpoch &&
             !waitingForCloudRootSelection
@@ -255,7 +268,7 @@ fun ServiceLoginScreen(
                         .clip(CircleShape)
                         .background(if (mono) colors.cardBackground else Color(0xFF111113))
                         .border(1.dp, if (mono) colors.primaryText else HearthBorder, CircleShape)
-                        .clickable(onClick = onBack),
+                        .clickable(onClick = leaveLogin),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -293,6 +306,7 @@ fun ServiceLoginScreen(
                     authState = authState,
                     onStartPlexOAuth = onStartPlexOAuth,
                     onCancelPlexOAuth = onCancelPlexOAuth,
+                    onConnectPlexServer = onConnectPlexServer,
                     onLoginWithToken = onLoginWithToken,
                     metrics = metrics,
                 )
@@ -1067,6 +1081,7 @@ private fun ServiceHeroCard(source: BookSource, metrics: AdaptiveMetrics) {
 @Composable
 private fun PlexLoginSection(
     authState: AuthState, onStartPlexOAuth: () -> Unit, onCancelPlexOAuth: () -> Unit,
+    onConnectPlexServer: (String, String?) -> Unit,
     onLoginWithToken: (String) -> Unit, metrics: AdaptiveMetrics,
 ) {
     val colors = EnveTheme.colors
@@ -1076,6 +1091,10 @@ private fun PlexLoginSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(DS.Spacing.MD.scaled(metrics)),
     ) {
+        if (authState.plexServers.isNotEmpty()) {
+            PlexServerPicker(authState, onConnectPlexServer, onCancelPlexOAuth, metrics)
+            return@Column
+        }
         SettingsCard {
             Column(modifier = Modifier.fillMaxWidth().padding(DS.Spacing.XL.scaled(metrics)), verticalArrangement = Arrangement.spacedBy(DS.Spacing.MD.scaled(metrics))) {
                 if (authState.plexPolling) {
@@ -1083,7 +1102,7 @@ private fun PlexLoginSection(
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.accent)
                         Column {
                             Text("Waiting for Plex authorization…", color = colors.primaryText, fontWeight = FontWeight.SemiBold)
-                            Text("Approve in the browser window", color = colors.secondaryText, fontSize = DS.FontSize.Caption.scaled(metrics))
+                            Text("Approve in your browser, then return to Enve.", color = colors.secondaryText, fontSize = DS.FontSize.Caption.scaled(metrics))
                         }
                     }
                     OutlinedButton(onClick = onCancelPlexOAuth, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
@@ -1103,11 +1122,23 @@ private fun PlexLoginSection(
             }
         }
 
-        SettingsCard {
-            Column(modifier = Modifier.fillMaxWidth().padding(DS.Spacing.XL.scaled(metrics)), verticalArrangement = Arrangement.spacedBy(DS.Spacing.MD.scaled(metrics))) {
-                Text("Or connect with a Plex token", color = colors.secondaryText, fontSize = DS.FontSize.Caption.scaled(metrics), fontWeight = FontWeight.SemiBold)
-                EnveSecureTextField(value = tokenInput, onValueChange = { tokenInput = it }, label = "Plex Token", placeholder = "X-Plex-Token", icon = Icons.Default.Key)
-                ConnectButton(label = "Connect with Token", isLoading = authState.isLoading, onClick = { onLoginWithToken(tokenInput.trim()) }, enabled = tokenInput.isNotBlank())
+        if (!authState.plexPolling) {
+            SettingsCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(DS.Spacing.XL.scaled(metrics)),
+                    verticalArrangement = Arrangement.spacedBy(DS.Spacing.MD.scaled(metrics)),
+                ) {
+                    Text("Or connect with a Plex token", color = colors.secondaryText, fontSize = DS.FontSize.Caption.scaled(metrics), fontWeight = FontWeight.SemiBold)
+                    EnveSecureTextField(value = tokenInput, onValueChange = { tokenInput = it }, label = "Plex Token", placeholder = "X-Plex-Token", icon = Icons.Default.Key)
+                    ConnectButton(
+                        label = "Connect with Token", isLoading = authState.isLoading,
+                        onClick = {
+                            onLoginWithToken(tokenInput.trim())
+                            tokenInput = ""
+                        },
+                        enabled = tokenInput.isNotBlank(),
+                    )
+                }
             }
         }
 
@@ -1119,6 +1150,60 @@ private fun PlexLoginSection(
                 fontSize = DS.FontSize.Caption.scaled(metrics),
             )
         }
+    }
+}
+
+@Composable
+private fun PlexServerPicker(
+    state: AuthState,
+    onConnect: (String, String?) -> Unit,
+    onCancel: () -> Unit,
+    metrics: AdaptiveMetrics,
+) {
+    val colors = EnveTheme.colors
+    val selected = state.plexServers.find { it.id == state.selectedPlexServerId }
+    var address by remember(selected?.id) { mutableStateOf("") }
+    val spacing = DS.Spacing.MD.scaled(metrics)
+    Text("Choose a Plex server", color = colors.primaryText, fontWeight = FontWeight.Bold)
+    if (selected != null && state.error != null) {
+        SettingsCard {
+            Column(Modifier.fillMaxWidth().padding(spacing), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                Text(selected.name, color = colors.primaryText, fontWeight = FontWeight.SemiBold)
+                Text(state.error, color = colors.secondaryText)
+                EnveTextField(
+                    value = address, onValueChange = { address = it }, label = "Server address",
+                    placeholder = "http://hostname:32400", icon = Icons.Default.Link, keyboardType = KeyboardType.Uri,
+                )
+                ConnectButton(
+                    label = "Connect to this address", isLoading = state.isLoading,
+                    onClick = { onConnect(selected.id, address.trim()) }, enabled = address.isNotBlank(),
+                )
+            }
+        }
+    }
+    SettingsCard {
+        Column {
+            state.plexServers.forEach { server ->
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = !state.isLoading) { onConnect(server.id, null) }
+                        .padding(spacing),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(server.name, color = colors.primaryText, fontWeight = FontWeight.SemiBold)
+                        Text(server.detail, color = colors.secondaryText, fontSize = DS.FontSize.Caption.scaled(metrics))
+                    }
+                    if (server == selected && state.isLoading) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.accent)
+                    } else {
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.secondaryText)
+                    }
+                }
+            }
+        }
+    }
+    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+        Text("Cancel", color = colors.secondaryText)
     }
 }
 

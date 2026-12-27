@@ -27,9 +27,9 @@ struct BookDetailScreen: View {
     @State private var remoteSeriesName: String?
     @State private var seriesPhase = RelatedCatalogPhase.idle
     @State private var seriesAttempt = 0
-    private var inSeries: [Book] {
-        LibraryEngine.mergingRelatedBooks(storedSeries, remote: remoteSeries).filter { $0.uniqueId != shown.uniqueId }
-    }
+    @State private var seriesGroups: [TitleGroup] = []
+    @State private var groupingRevision = 0
+    @State private var availableEditions: [Book] = []
     @State private var comicSeries: BrowseSeriesAggregate?
     @State private var descriptionExpanded = false
     @State private var checkedEbookDetails = false
@@ -56,6 +56,7 @@ struct BookDetailScreen: View {
     #if os(iOS)
     @State private var grimmoryUploadState = GrimmoryUploadState.unavailable
     @State private var uploadBook: Book?
+    @State private var copyBook: Book?
     @State private var showBookClubs = false
     @State private var clubDiscussion: ClubActiveRead?
     #endif
@@ -188,7 +189,7 @@ struct BookDetailScreen: View {
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
 
-                    DetailFormatsSection(book: shown, counterpart: counterpart, tint: tint, readingSequence: readingSequence, editions: titleEditions)
+                    DetailFormatsSection(book: shown, counterpart: counterpart, tint: tint, readingSequence: readingSequence, editions: metadataEditions)
 
                     if !chapterList.isEmpty {
                         chaptersSection
@@ -203,6 +204,9 @@ struct BookDetailScreen: View {
                         BookInsightsLink(book: shown, file: file, session: profileSession)
                             .padding(.horizontal, 24)
                     }
+
+                    StoryCompanionButton(book: shown, session: profileSession)
+                        .padding(.horizontal, 24)
 
                     DetailHistorySection(book: shown, tint: tint)
 
@@ -226,9 +230,9 @@ struct BookDetailScreen: View {
 
                     DetailBookmarksSection(book: shown, tint: tint)
 
-                    let siblings = inSeries
+                    let siblings = seriesGroups
                     if !siblings.isEmpty {
-                        DetailSeriesRun(current: shown, siblings: siblings, catalogPhase: seriesPhase) {
+                        DetailSeriesRun(current: shown, currentEditions: metadataEditions, groups: siblings, catalogPhase: seriesPhase) {
                             seriesAttempt += 1
                         }
                     } else if seriesPhase != .idle {
@@ -307,6 +311,11 @@ struct BookDetailScreen: View {
                 .enveEnvironment()
         }
         #if os(iOS)
+        .sheet(item: $copyBook) { book in
+            StorytellerCopySheet(copy: StorytellerBookCopy(session: profileSession, source: book))
+                .enveEnvironment(session: profileSession)
+                .hearthPresentationBackground()
+        }
         .sheet(item: $uploadBook) { book in
             GrimmoryUploadSheet(book: book)
                 .enveEnvironment(session: profileSession)
@@ -606,6 +615,16 @@ struct BookDetailScreen: View {
         }
     }
 
+    private var metadataEditions: [Book] {
+        [shown] + (availableEditions.isEmpty ? titleEditions : availableEditions).filter { $0.uniqueId != shown.uniqueId }
+    }
+
+    private var narrators: [String] {
+        var seen = Set<String>()
+        return metadataEditions.compactMap { $0.narrator?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
     private func headerText(alignment: TextAlignment) -> some View {
         VStack(alignment: alignment == .leading ? .leading : .center, spacing: 12) {
             Overline(shown.isComic ? "Comic" : (isEbook ? "Ebook" : "Audiobook"))
@@ -617,7 +636,7 @@ struct BookDetailScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: alignment == .leading ? .leading : .center, spacing: 6) {
-                if let author = shown.author {
+                if let author = metadataEditions.compactMap(\.author).first(where: { !$0.isEmpty }) {
                     NavigationLink {
                         LibraryDetailListScreen(scope: .author(author))
                     } label: {
@@ -625,7 +644,7 @@ struct BookDetailScreen: View {
                     }
                     .buttonStyle(PressableStyle())
                 }
-                if let narrator = shown.narrator, !narrator.isEmpty {
+                ForEach(narrators, id: \.self) { narrator in
                     NavigationLink {
                         LibraryDetailListScreen(scope: .narrator(narrator))
                     } label: {
@@ -634,7 +653,7 @@ struct BookDetailScreen: View {
                     .buttonStyle(PressableStyle())
                     .accessibilityHint("Shows books with this narrator")
                 }
-                if let series = shown.seriesInfo {
+                if let series = metadataEditions.compactMap(\.seriesInfo).first {
                     NavigationLink {
                         if let comicSeries {
                             ComicSeriesScreen(aggregate: comicSeries, mediaScope: ["ebook"], filter: ComicSeriesFilter(), library: engine.library)
@@ -732,9 +751,10 @@ struct BookDetailScreen: View {
             ? AnyLayout(VStackLayout(spacing: 10))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
         return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
+            actionRow {
                 ForEach(primaryActions) { action in
                     EmberButton(title: action.title, systemImage: action.glyph, tint: tint, action: action.run)
+                        .fixedSize(horizontal: true, vertical: false)
                         .accessibilityIdentifier("detail-primary-\(action.id)")
                         .frame(maxWidth: .infinity)
                 }
@@ -1049,6 +1069,11 @@ struct BookDetailScreen: View {
             Divider()
 
             #if os(iOS)
+            if !StorytellerBookCopy(session: profileSession, source: shown).destinations.isEmpty {
+                Button { copyBook = shown } label: {
+                    Label("Copy to another source", systemImage: "doc.on.doc")
+                }
+            }
             switch grimmoryUploadState {
             case .available:
                 Button {
@@ -1193,8 +1218,8 @@ struct BookDetailScreen: View {
                 if !isEbook, let duration = shown.duration, duration > 0 {
                     aboutCell("Length", HearthFormat.duration(duration))
                 }
-                if let narrator = shown.narrator, !narrator.isEmpty {
-                    aboutCell("Narrator", narrator)
+                if !narrators.isEmpty {
+                    aboutCell("Narrator", narrators.joined(separator: ", "))
                 }
                 if let year = shown.publishedYear {
                     aboutCell("Published", String(year))
@@ -1227,7 +1252,9 @@ struct BookDetailScreen: View {
                 }
                 sourceCell
             }
-            if let genres = shown.genres?.filter({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }), !genres.isEmpty {
+            let genres = metadataEditions.flatMap { $0.genres ?? [] }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if !genres.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Overline("Genres and tags", color: hearth.textTertiary)
                     ScrollView(.horizontal) {
@@ -1533,6 +1560,7 @@ struct BookDetailScreen: View {
             ? LibraryEngine.mergingRelatedBooks(result.books, remote: remoteSeries)
             : result.books
         seriesPhase = result.incomplete ? .incomplete : .idle
+        await refreshGroups()
     }
     #endif
 
@@ -1548,6 +1576,23 @@ struct BookDetailScreen: View {
         ResolvedBookDetails.location(for: book, in: profileSession.storage.cachesDirectory)
     }
 
+    private func refreshGroups() async {
+        groupingRevision += 1
+        let revision = groupingRevision
+        let series = LibraryEngine.mergingRelatedBooks(storedSeries, remote: remoteSeries)
+        let groups = await engine.library.titleGroups([shown] + series + titleEditions)
+        guard !Task.isCancelled, revision == groupingRevision else { return }
+        let seriesKeys = Set(series.map(\.uniqueId))
+        let currentKey = shown.uniqueId
+        availableEditions = groups.first { $0.members.contains { $0.uniqueId == currentKey } }?.members ?? []
+        if let counterpart, !availableEditions.contains(where: { $0.uniqueId == counterpart.uniqueId }) {
+            self.counterpart = nil
+        }
+        seriesGroups = groups.filter { group in
+            !group.members.contains { $0.uniqueId == currentKey } && group.members.contains { seriesKeys.contains($0.uniqueId) }
+        }
+    }
+
     private func refresh() async {
         let snapshot = await engine.library.detailSnapshot(for: book, current: live)
         let fresh = resolvedDetails?.applying(to: snapshot.book, includeExternal: profileSession.automaticBookDetails)
@@ -1556,6 +1601,7 @@ struct BookDetailScreen: View {
         tint = await AmbientColorStore(imageCache: profileSession.imageCache).resolve(for: fresh)
         counterpart = snapshot.counterpart
         storedSeries = snapshot.inSeries
+        await refreshGroups()
         comicSeries = snapshot.book.isComic ? await engine.library.seriesAggregate(for: snapshot.book) : nil
         workSummary = snapshot.workSummary
     }

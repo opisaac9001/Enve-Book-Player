@@ -23,7 +23,7 @@ struct ReaderJourneyView: View {
                 heldSection
                 ReaderJourneyTimeline(journey: journey, currentProgress: currentProgress)
                 stopsSection
-                if case .readyEPUB = model.state, !model.isFixedLayoutBook {
+                if model.activeReaderEngineAdapter != nil, !model.isFixedLayoutBook {
                     Toggle("Chapter recaps", isOn: Binding(
                         get: { journey.collectsExcerpts },
                         set: {

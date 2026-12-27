@@ -267,7 +267,7 @@ class RemoteLibraryCatalog @Inject constructor(
         val cached = libraries.getAll().map { it.toLibrary() }
         val selectedLibrary = request.libraryId
         connections.connections.first().filter { connection ->
-            connection.enabled && connection.source in providers &&
+            connection.catalogEnabled && connection.source in providers &&
                 (request.source == null || connection.source == request.source) &&
                 (request.connectionId == null || connection.id == request.connectionId) &&
                 (selectedLibrary == null || !selectedLibrary.contains("::") || selectedLibrary.substringBefore("::") == connection.id)
@@ -285,7 +285,7 @@ class RemoteLibraryCatalog @Inject constructor(
                     }
                 }
                 available.filter { library ->
-                    library.id !in request.excludedLibraryIds &&
+                    connection.includesLibrary(library.id) && library.id !in request.excludedLibraryIds &&
                         (request.libraryId == null || request.libraryId == library.id)
                 }.map { Lane(connection, it, provider) }
             } catch (error: CancellationException) {

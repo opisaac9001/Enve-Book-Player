@@ -67,6 +67,12 @@ struct StorytellerSyncedPosition: Codable, Equatable, Sendable {
         return min(max(value, 0), 1)
     }
 
+    func canResumeReading(over book: Book) -> Bool {
+        guard key == StorytellerPositionKey(book: book),
+            !StorytellerPositionSyncService.isAudioLocator(locatorJSON) else { return false }
+        return timestampMilliseconds > Int(book.lastUpdate.timeIntervalSince1970 * 1_000)
+    }
+
     var storytellerPosition: StorytellerPosition {
         StorytellerPosition(locatorJSONString: locatorJSON, timestamp: timestampMilliseconds)
     }
@@ -239,6 +245,30 @@ final class StorytellerPositionLedger {
 final class StorytellerPositionSyncService {
     static let shared = StorytellerPositionSyncService(providerResolver: AppState.shared.providerConnections)
 
+    #if os(iOS)
+    let live = StorytellerLivePosition()
+
+    func checkLivePosition(for book: Book) async {
+        let transport = transportBook(for: book)
+        let key = StorytellerPositionKey(book: transport)
+        guard serverSyncEnabled(), live.isWatching(key), !live.hasOffer(key),
+            let provider = providerResolver.provider(for: transport) as? StorytellerProvider,
+            isValid(book: transport, provider: provider),
+            let remote = try? await provider.fetchPipelinePosition(for: transport),
+            !Task.isCancelled, serverSyncEnabled()
+        else { return }
+        offerIfNewer(remote, for: transport)
+    }
+
+    private func offerIfNewer(_ position: StorytellerSyncedPosition, for book: Book) {
+        let key = StorytellerPositionKey(book: book)
+        guard position.key == key,
+            position.timestampMilliseconds > (ledger.authoritative(for: key)?.position.timestampMilliseconds ?? 0)
+        else { return }
+        live.receive(position, local: libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book)
+    }
+    #endif
+
     private let ledger: StorytellerPositionLedger
     private let providerResolver: any LibraryProviderResolving
     private let libraryCache: LibraryBookCache
@@ -288,6 +318,11 @@ final class StorytellerPositionSyncService {
             )
         }
 
+        #if os(iOS)
+        if book.isStorytellerReadAloud && Self.isAudioLocator(pending.locatorJSON) {
+            return StorytellerSnapshotReconciliation(authoritative: snapshotPosition, pushedPendingPosition: false)
+        }
+        #endif
         _ = try await transmit(
             pending,
             displayBook: book,
@@ -309,8 +344,19 @@ final class StorytellerPositionSyncService {
         let transportBook = transportBook(for: book)
         let key = StorytellerPositionKey(book: transportBook)
 
+        #if os(iOS)
+        if live.hasOffer(key) { return nil }
+        let wasWatching = live.isWatching(key)
+        #endif
         let server = try? await provider.fetchPipelinePosition(for: transportBook)
         guard serverSyncEnabled() else { return nil }
+        #if os(iOS)
+        if wasWatching && live.isWatching(key) {
+            if let server { offerIfNewer(server, for: transportBook) }
+            return nil
+        }
+        if live.hasOffer(key) { return nil }
+        #endif
         if let server {
             ledger.mergeServer(server)
         }
@@ -319,10 +365,14 @@ final class StorytellerPositionSyncService {
             let current = ledger.authoritative(for: key),
             Self.isAudioLocator(current.position.locatorJSON)
         {
+            #if os(iOS)
+            return current
+            #else
             ledger.discard(key: key)
             if let server {
                 ledger.mergeServer(server)
             }
+            #endif
         }
 
         if let pending = ledger.pending(for: key) {
@@ -362,6 +412,9 @@ final class StorytellerPositionSyncService {
         else {
             throw ProviderError.invalidResponse
         }
+        #if os(iOS)
+        if live.hasOffer(position.key) { return .accepted }
+        #endif
         guard ledger.stage(position) else { return .accepted }
         return try await transmit(
             position,
@@ -398,7 +451,7 @@ final class StorytellerPositionSyncService {
         )
     }
 
-    static func isAudioLocator(_ locatorJSON: String) -> Bool {
+    nonisolated static func isAudioLocator(_ locatorJSON: String) -> Bool {
         guard let data = locatorJSON.data(using: .utf8),
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
@@ -448,6 +501,9 @@ final class StorytellerPositionSyncService {
         through provider: StorytellerProvider
     ) async throws -> StorytellerPositionSendResult {
         guard serverSyncEnabled() else { return .accepted }
+        #if os(iOS)
+        if live.hasOffer(position.key) { return .accepted }
+        #endif
         let result = try await provider.sendPipelinePosition(position, for: transportBook)
         switch result {
         case .accepted:
@@ -455,6 +511,13 @@ final class StorytellerPositionSyncService {
         case .conflict(let server):
             guard serverSyncEnabled() else { return .accepted }
             ledger.mergeServer(server)
+            #if os(iOS)
+            if live.isWatching(server.key) {
+                let current = libraryCache.bookInMemory(uniqueId: transportBook.uniqueId) ?? transportBook
+                live.receive(server, local: current)
+                return result
+            }
+            #endif
             await notifyServerPosition(server, for: displayBook, through: provider)
         }
         return result

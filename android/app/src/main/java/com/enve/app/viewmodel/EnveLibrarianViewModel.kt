@@ -3,6 +3,8 @@ package com.enve.app.viewmodel
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.enve.app.data.librarian.StorySnapshot
+import com.enve.app.data.librarian.visibleThrough
 import com.enve.app.data.librarian.BookIntelligenceScope
 import com.enve.app.data.librarian.EbookContextService
 import com.enve.app.data.librarian.EnveLibrarianService
@@ -51,6 +53,8 @@ data class EnveLibrarianUiState(
     val book: LibrarianBookRef? = null,
     val consentEndpoint: String? = null,
     val selectedName: String? = null,
+    val story: StorySnapshot? = null,
+    val hiddenHistory: Boolean = false,
     val messages: List<LibrarianMessage> = emptyList(),
     val selectedScope: BookIntelligenceScope = BookIntelligenceScope.PREVIOUS_CHAPTER,
     val isPreparingContext: Boolean = false,
@@ -89,6 +93,8 @@ class EnveLibrarianViewModel @Inject constructor(
     private val _state = MutableStateFlow(EnveLibrarianUiState())
     val state: StateFlow<EnveLibrarianUiState> = _state.asStateFlow()
 
+    private var history = emptyList<LibrarianMessage>()
+    private var progressJob: Job? = null
     private var prepareJob: Job? = null
     private var initializeJob: Job? = null
     private var sendJob: Job? = null
@@ -96,6 +102,7 @@ class EnveLibrarianViewModel @Inject constructor(
     private var approvedEndpoint: String? = null
     private var consentDecision: CompletableDeferred<Boolean>? = null
     private var pendingLookup: String? = null
+    private var hasSelectedScope = false
     private var remoteApiKeyDirty = false
 
     init {
@@ -152,12 +159,18 @@ class EnveLibrarianViewModel @Inject constructor(
             val selectedEngine = engineManager.selectedPreference()
             val settings = engineManager.remoteServerSettings()
             val engineStatuses = engineManager.refreshStatuses()
-            val messages = if (readingAnchor == null) {
+            val saved = if (readingAnchor == null) {
                 conversationStore.load(book.stableId, fallbackStableId = book.legacyStableId)
             } else emptyList()
+            history = saved
+            val cached = if (readingAnchor == null) bookCacheDao.getByIdAndConnection(book.bookId, book.connectionId) else null
+            val position = (cached?.epubProgress ?: cached?.readProgress)?.toDouble() ?: book.currentProgress
+            val visible = saved.visibleThrough(position)
             _state.update {
                 it.copy(
-                    messages = messages,
+                    book = book.copy(currentProgress = position),
+                    messages = visible,
+                    hiddenHistory = visible.size != saved.size,
                     selectedEngine = selectedEngine,
                     engineStatuses = engineStatuses,
                     remoteServerUrl = settings.serverUrl,
@@ -167,10 +180,30 @@ class EnveLibrarianViewModel @Inject constructor(
                 )
             }
             prepareContext()
+            if (readingAnchor == null) observeProgress(book)
+        }
+    }
+
+    private fun observeProgress(book: LibrarianBookRef) {
+        progressJob = viewModelScope.launch {
+            val key = "${book.connectionId ?: book.sourceName}:${book.bookId}"
+            bookCacheDao.observeByCacheKey(key).collect { cached ->
+                if (cached == null) return@collect
+                val position = (cached.epubProgress ?: cached.readProgress).toDouble()
+                if (_state.value.book?.currentProgress == position) return@collect
+                val visible = history.visibleThrough(position)
+                _state.update {
+                    it.copy(book = book.copy(currentProgress = position), messages = visible,
+                        hiddenHistory = visible.size != history.size, story = null)
+                }
+                prepareJob?.cancel()
+                prepareContext()
+            }
         }
     }
 
     fun endReadingSession() {
+        progressJob?.cancel()
         initializeJob?.cancel()
         prepareJob?.cancel()
         sendJob?.cancel()
@@ -178,7 +211,9 @@ class EnveLibrarianViewModel @Inject constructor(
         consentDecision = null
         approvedEndpoint = null
         remoteApiKeyDirty = false
+        history = emptyList()
         readingAnchor = null
+        hasSelectedScope = false
         pendingLookup = null
         _state.value = EnveLibrarianUiState()
     }
@@ -207,6 +242,7 @@ class EnveLibrarianViewModel @Inject constructor(
     }
 
     fun setScope(scope: BookIntelligenceScope) {
+        hasSelectedScope = true
         _state.update { it.copy(selectedScope = scope) }
     }
 
@@ -223,10 +259,15 @@ class EnveLibrarianViewModel @Inject constructor(
                 )
             }
             try {
-                ebookContextService.prepareContext(book, readingAnchor)
+                val anchor = readingAnchor
+                val context = ebookContextService.prepareContext(book, anchor)
+                val story = withContext(Dispatchers.Default) {
+                    StorySnapshot.reading(context, anchor, book.currentProgress)
+                }
                 _state.update {
                     it.copy(
                         isPreparingContext = false,
+                        story = story,
                         contextStatusText = null,
                         contextProgress = 1.0,
                     )
@@ -503,13 +544,13 @@ class EnveLibrarianViewModel @Inject constructor(
 
     fun send(question: String) {
         val book = _state.value.book ?: return
-        sendRequest(book, question.trim(), _state.value.selectedScope, readingAnchor)
+        val scope = if (readingAnchor == null && !hasSelectedScope && librarianService.isRecap(question)) {
+            BookIntelligenceScope.RECENT_PAGES
+        } else _state.value.selectedScope
+        sendRequest(book, question.trim(), scope, readingAnchor)
     }
 
-    fun sendCatchUp() {
-        val book = _state.value.book ?: return
-        sendRequest(book, "Catch me up.", BookIntelligenceScope.RECENT_PAGES, readingAnchor)
-    }
+    fun sendCatchUp() = send("Catch me up.")
 
     private fun sendRequest(
         source: LibrarianBookRef,
@@ -521,8 +562,7 @@ class EnveLibrarianViewModel @Inject constructor(
         val current = _state.value
         val book = current.book ?: return
         if (question.isBlank() || current.isSending || current.isPreparingContext) return
-        val user = LibrarianMessage(role = LibrarianMessageRole.USER, text = displayQuestion, scope = scope)
-        val withUser = current.messages + user
+        val user = LibrarianMessage(progress = book.currentProgress, role = LibrarianMessageRole.USER, text = displayQuestion, scope = scope)
         _state.update {
             it.copy(
                 isSending = true,
@@ -539,10 +579,7 @@ class EnveLibrarianViewModel @Inject constructor(
                         ebookContextService.buildingBookIds.first { source.stableId !in it }
                     }
                 }
-                val progress = if (anchor == null && source.stableId == book.stableId) {
-                    val cached = bookCacheDao.getByIdAndConnection(source.bookId, source.connectionId)?.toBook()
-                    maxOf(source.currentProgress, (cached?.epubProgress ?: cached?.readProgress ?: 0f).toDouble())
-                } else source.currentProgress
+                val progress = source.currentProgress
                 _state.update { it.copy(sendStatusText = thinkingStatusText()) }
                 librarianService.answer(
                     question = question,
@@ -550,6 +587,7 @@ class EnveLibrarianViewModel @Inject constructor(
                     scope = scope,
                     currentProgress = progress,
                     readingAnchor = anchor,
+                    history = if (source.stableId == book.stableId) current.messages else emptyList(),
                     requestRemoteConsent = ::requestRemoteConsent,
                 )
             } catch (e: CancellationException) {
@@ -560,15 +598,20 @@ class EnveLibrarianViewModel @Inject constructor(
             } catch (e: Exception) {
                 LibrarianAnswer(e.message ?: "Enve Librarian could not answer from the local context.", "Unavailable")
             }
-            val messages = withUser + LibrarianMessage(
+            val reply = LibrarianMessage(
+                progress = book.currentProgress,
                 role = LibrarianMessageRole.ASSISTANT,
                 text = answer.text,
                 scope = scope,
                 engineTitle = answer.engineTitle,
                 citations = answer.citations,
             )
-            _state.update { it.copy(messages = messages, sendStatusText = null, isSending = false) }
-            if (readingAnchor == null) conversationStore.save(book.stableId, messages)
+            history = (history + user + reply).takeLast(80)
+            _state.update {
+                val visible = history.visibleThrough(it.book?.currentProgress ?: 0.0)
+                it.copy(messages = visible, hiddenHistory = visible.size != history.size, sendStatusText = null, isSending = false)
+            }
+            if (readingAnchor == null) conversationStore.save(book.stableId, history)
         }
     }
 
@@ -645,8 +688,9 @@ class EnveLibrarianViewModel @Inject constructor(
     fun clearConversation() {
         val book = _state.value.book ?: return
         if (_state.value.isSending) return
-        _state.update { it.copy(messages = emptyList()) }
-        if (readingAnchor == null) viewModelScope.launch { conversationStore.clear(book.stableId) }
+        history = emptyList()
+        _state.update { it.copy(messages = emptyList(), hiddenHistory = false) }
+        if (readingAnchor == null) viewModelScope.launch { conversationStore.save(book.stableId, emptyList()) }
     }
 
     fun dismissAlert() {

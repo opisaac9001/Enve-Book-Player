@@ -61,11 +61,13 @@ fun DownloadsHubScreen(
     seriesPreDownloadCount: Int = 5,
     keepNextOfflineEnabled: Boolean = false,
     keepNextOfflineCount: Int = 1,
+    keepNextOfflineEbookCompanions: Boolean = false,
     onAutoDeleteFinishedBooksChange: (Boolean) -> Unit = {},
     onAutoDeleteFailedDownloadsChange: (Boolean) -> Unit = {},
     onSeriesPreDownloadCountChange: (Int) -> Unit = {},
     onKeepNextOfflineEnabledChange: (Boolean) -> Unit = {},
     onKeepNextOfflineCountChange: (Int) -> Unit = {},
+    onKeepNextOfflineEbookCompanionsChange: (Boolean) -> Unit = {},
     onDownloadOnCellularChange: (Boolean) -> Unit = {},
 ) {
     val colors = EnveTheme.colors
@@ -117,12 +119,14 @@ fun DownloadsHubScreen(
                     seriesPreDownloadCount = seriesPreDownloadCount,
                     keepNextOfflineEnabled = keepNextOfflineEnabled,
                     keepNextOfflineCount = keepNextOfflineCount,
+                    keepNextOfflineEbookCompanions = keepNextOfflineEbookCompanions,
                     onDownloadOnCellularChange = onDownloadOnCellularChange,
                     onAutoDeleteFinishedBooksChange = onAutoDeleteFinishedBooksChange,
                     onAutoDeleteFailedDownloadsChange = onAutoDeleteFailedDownloadsChange,
                     onSeriesPreDownloadCountChange = onSeriesPreDownloadCountChange,
                     onKeepNextOfflineEnabledChange = onKeepNextOfflineEnabledChange,
                     onKeepNextOfflineCountChange = onKeepNextOfflineCountChange,
+                    onKeepNextOfflineEbookCompanionsChange = onKeepNextOfflineEbookCompanionsChange,
                     modifier = Modifier.padding(horizontal = hPad),
                 )
             }
@@ -256,12 +260,14 @@ private fun DownloadPolicyCard(
     seriesPreDownloadCount: Int,
     keepNextOfflineEnabled: Boolean,
     keepNextOfflineCount: Int,
+    keepNextOfflineEbookCompanions: Boolean,
     onDownloadOnCellularChange: (Boolean) -> Unit,
     onAutoDeleteFinishedBooksChange: (Boolean) -> Unit,
     onAutoDeleteFailedDownloadsChange: (Boolean) -> Unit,
     onSeriesPreDownloadCountChange: (Int) -> Unit,
     onKeepNextOfflineEnabledChange: (Boolean) -> Unit,
     onKeepNextOfflineCountChange: (Int) -> Unit,
+    onKeepNextOfflineEbookCompanionsChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = EnveTheme.colors
@@ -390,6 +396,36 @@ private fun DownloadPolicyCard(
                         )
                     }
                 }
+            }
+            HorizontalDivider(color = dividerColor)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = DS.Spacing.LG.scaled(metrics), vertical = DS.Spacing.SM.scaled(metrics)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Include ebooks",
+                        color = colors.primaryText,
+                        fontSize = DS.FontSize.Body.scaled(metrics),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Download available companion ebooks with upcoming audiobooks in the series.",
+                        color = colors.secondaryText,
+                        fontSize = DS.FontSize.Caption.scaled(metrics),
+                    )
+                }
+                Switch(
+                    checked = keepNextOfflineEbookCompanions,
+                    onCheckedChange = onKeepNextOfflineEbookCompanionsChange,
+                    modifier = Modifier.semantics { contentDescription = "Include ebooks in keep next offline" },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.onAccent,
+                        checkedTrackColor = colors.accent,
+                    ),
+                )
             }
         }
         HorizontalDivider(color = dividerColor)

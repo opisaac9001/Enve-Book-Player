@@ -55,3 +55,17 @@ if (providers.gradleProperty("enveWoofSource").isPresent) {
     include(":woof-runtime")
     project(":woof-runtime").projectDir = file("BuildSupport/WoofRuntime")
 }
+
+val phoneTasks = gradle.startParameter.taskNames.map { it.removePrefix(":").removePrefix("app:") }
+val playDelivery = providers.gradleProperty("enve.playDelivery").orNull?.toBooleanStrict()
+    ?: phoneTasks.any { it in setOf("bundle", "bundleDebug", "bundleRelease") }
+if (playDelivery) {
+    require(phoneTasks.none { it in setOf("assemble", "assembleDebug", "assembleRelease") }) {
+        "Build the standalone APK and Play bundle in separate Gradle invocations."
+    }
+    include(":delivery:translation", ":delivery:recognition")
+    for (language in listOf("en", "de", "es", "fi", "fr", "sv")) {
+        include(":delivery:words_$language")
+    }
+    project(":delivery").children.forEach { it.buildFileName = "../pack.gradle.kts" }
+}

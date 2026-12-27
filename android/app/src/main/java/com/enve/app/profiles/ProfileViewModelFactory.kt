@@ -207,7 +207,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.bookCacheDao(),
         )
         com.enve.app.ui.screens.reader.BilingualSession::class.java ->
-            com.enve.app.ui.screens.reader.BilingualSession(component.resources().profilePreferences.enve)
+            com.enve.app.ui.screens.reader.BilingualSession(component.resources().context, component.resources().profilePreferences.enve)
         com.enve.app.viewmodel.VocabViewModel::class.java -> com.enve.app.viewmodel.VocabViewModel(
             component.vocabRepository(),
             component.preferences(),
@@ -352,6 +352,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             markUnreadAction(),
             component.pendingBookMutations(),
             component.preferencesFacade(),
+            component.storytellerCopy(),
             component.grimmoryUpload(),
             component.playback(),
         )

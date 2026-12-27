@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+command -v gitleaks >/dev/null || { echo 'Install Gitleaks to check public changes.' >&2; exit 1; }
+
+blocked='(^|/)(\.internal|\.claude|\.codex|xcuserdata|\.agent-lock|\.env(\..*)?|[^/]*\.local\.md|local\.properties|DeveloperSettings\.plist|google-services\.json|GoogleService-Info\.plist|secrets?\.(properties|md|json|plist|ya?ml)|test[-_ ]?servers?\.[^/]+|[^/]+\.(jks|keystore|pem|p8|p12|pfx|mobileprovision|provisionprofile|key|mobileconfig|xcresult|xcarchive|log|ipa|apk|aab))(/|$)'
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
+if [[ $# == 0 ]]; then
+    git diff --cached --name-only --diff-filter=ACMRT -z > "$files"
+    patch=(diff --cached --no-ext-diff -U0)
+    scan=(--pre-commit --staged)
+else
+    git log --format= --name-only --diff-filter=ACMRT -z "$1" > "$files"
+    patch=(log --format= --no-ext-diff --diff-merges=first-parent -p -U0 "$1")
+    scan=(--log-opts="$1")
+fi
+shopt -s nocasematch
+while IFS= read -r -d '' file; do
+    if [[ "$file" =~ $blocked && ! "$file" =~ (^|/)\.env(\.[^/]*)?\.example$ ]]; then
+        echo 'Local settings, test infrastructure, signing material or build output in public changes.' >&2
+        exit 1
+    fi
+done < "$files"
+if ! git "${patch[@]}" | perl -ne '
+    /^\+/ && /gh[pousr]_[[:alnum:]]{36,}|github_pat_[[:alnum:]_]{30,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|\/Users\/[^\/ ]+\/(Desktop|Downloads|Documents|Library|Projects)\/|\/Volumes\/[^\/ ]+\/[^ ]*workspace\// and $unsafe = 1;
+    END { exit($unsafe || 0) }
+'; then
+    echo 'Credential or local machine path in public changes.' >&2
+    exit 1
+fi
+gitleaks git --redact=100 --no-banner --ignore-gitleaks-allow "${scan[@]}" .

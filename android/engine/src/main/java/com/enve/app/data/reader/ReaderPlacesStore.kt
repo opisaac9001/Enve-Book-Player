@@ -59,6 +59,15 @@ class ReaderPlacesStore @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = MapSerializer(String.serializer(), ListSerializer(ReaderPlace.serializer()))
 
+    suspend fun originalMarkRevision(bookKey: String, revision: String, readOnly: Boolean): String? {
+        val revisionKey = stringPreferencesKey("markRevision:$bookKey")
+        val saved = store.data.first()[revisionKey]
+        if (saved != null || readOnly) return saved
+        return store.edit { prefs ->
+            if (prefs[revisionKey] == null) prefs[revisionKey] = revision
+        }[revisionKey]
+    }
+
     suspend fun places(bookKey: String): List<ReaderPlace> =
         RecentPlaces.sanitized(decode(store.data.first()[key])[bookKey].orEmpty())
 

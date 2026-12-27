@@ -138,14 +138,18 @@ class LibraryCacheRepository @Inject constructor(
             }
         }
         scope.launch {
-            var previous: Map<String, String>? = null
+            var previous: Map<String, com.enve.core.data.model.ProviderConnection>? = null
             connectionRegistry.connections.collect { connections ->
-                val current = connections.associate { it.id to "${it.source.name}|${it.serverUrl.trim().trimEnd('/')}" }
+                val current = connections.associateBy { it.id }
                 val changed = connections.filter { connection ->
-                    previous?.get(connection.id)?.let { it != current[connection.id] } == true
+                    previous?.get(connection.id)?.let { old ->
+                        val addresses = connection.serverAddresses
+                        old.source != connection.source ||
+                            (old.serverUrl != connection.serverUrl && (addresses == null || old.serverUrl !in addresses || connection.serverUrl !in addresses))
+                    } == true
                 }
                 previous = current
-                val enabled = changed.filter { it.enabled }.mapTo(mutableSetOf()) { it.id }
+                val enabled = changed.filter { it.catalogEnabled }.mapTo(mutableSetOf()) { it.id }
                 changed.filterNot { it.enabled }.forEach { catalogImports.clearConnection(it.id) }
                 if (enabled.isNotEmpty()) doRefresh(enabled, awaitRefresh = true, resetImportConnections = enabled)
             }
@@ -356,7 +360,7 @@ class LibraryCacheRepository @Inject constructor(
         _refreshError.value = null
         try {
             val enabledIds = connectionRegistry.connections.first()
-                .filter { it.enabled && it.id in connectionIds }.mapTo(mutableSetOf()) { it.id }
+                .filter { it.catalogEnabled && it.id in connectionIds }.mapTo(mutableSetOf()) { it.id }
             if (enabledIds.isEmpty()) return
             val targetLibs = aggregator.getLibraries(enabledIds).getOrThrow()
             if (targetLibs.isNotEmpty()) {
@@ -381,7 +385,7 @@ class LibraryCacheRepository @Inject constructor(
 
     private suspend fun restoreImportedProgress(connectionIds: Set<String>) {
         if (!serverSync.isEnabled || connectionIds.isEmpty()) return
-        val imported = connectionRegistry.connections.first().filter { it.enabled && it.id in connectionIds }
+        val imported = connectionRegistry.connections.first().filter { it.catalogEnabled && it.id in connectionIds }
         for (strategy in syncStrategies.get()) {
             runSuspendCatching { strategy.afterCatalogImport(imported) }
                 .onFailure { Log.w(TAG, "Initial ${strategy.displayName} sync failed (${it.javaClass.simpleName})") }

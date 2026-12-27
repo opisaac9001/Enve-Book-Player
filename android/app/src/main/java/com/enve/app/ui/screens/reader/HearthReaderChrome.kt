@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import com.enve.app.data.reader.ReaderPlace
+import com.enve.app.packs.PackUnavailable
 import com.enve.app.viewmodel.ChapterMark
 import com.enve.core.data.model.ReaderAnnotation
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +47,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,6 +58,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -127,7 +131,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.app.readium.narrator.NarratorPack
 import com.enve.app.data.reader.ReaderTheme
@@ -215,6 +221,8 @@ internal fun HearthReaderChrome(
                     fromSelection = selection != null
                     bilingualPage = page
                 }
+            } catch (e: PackUnavailable) {
+                vm.postTransientMessage(e.message.orEmpty())
             } finally {
                 openingPage = false
             }
@@ -534,7 +542,7 @@ internal fun HearthReaderChrome(
                                     onDismissJump = { pendingJump = null },
                                     status = state.liveReadAlongStatus,
                                     playing = state.liveReadAlongPlaying,
-                                    following = state.liveReadAlongFollowing,
+                                    following = state.liveReadAlongFollowing && state.prefs.readAloudAutoTurn,
                                     finding = state.liveReadAlongFinding,
                                     retryable = state.liveReadAlongRetryable,
                                     onTogglePlayback = vm::toggleReadAlongPlayback,
@@ -667,7 +675,7 @@ internal fun HearthReaderChrome(
                                 onToggle = if (narrated) vm::toggleReadAlongPlayback else vm::toggleTtsPlayback,
                                 onBack = if (live) vm::skipLiveReadAlongBackward else if (narrated) vm::skipReadAlongBackward else vm::previousTtsParagraph,
                                 onForward = if (live) vm::skipLiveReadAlongForward else if (narrated) vm::skipReadAlongForward else vm::nextTtsParagraph,
-                                onSettings = { if (live) vm.toggleChrome() else if (narrated) vm.showReadAloudSheet(true) else vm.showTtsSheet(true) },
+                                onSettings = { if (narrated) vm.showReadAloudSheet(true) else vm.showTtsSheet(true) },
                                 onShowControls = { vm.toggleChrome() },
                                 pack = state.ttsNarratorPack.takeUnless { narrated },
                             )
@@ -695,14 +703,13 @@ internal fun HearthReaderChrome(
                             onLookupSelection != null && it.text.highlight.orEmpty().trim().length in 1..120
                         }
                         SelectionPalette(
-                            ink = vm.lastHighlightInk,
+                            ink = notebook.recentInks.firstOrNull() ?: "#FFF59D",
                             notebook = notebook,
                             onVoiceNote = {
                                 voiceAnchor = VoiceAnchor.from(state.pendingSelection, state.selectionText, state.currentSection)
                                 vm.hideSelectionPopup()
                             },
                             onInkChange = { hex ->
-                                vm.lastHighlightInk = hex
                                 readingScope.launch { notebookStore.rememberInk(hex) }
                             },
                             onApply = { style, hex ->
@@ -920,6 +927,8 @@ internal fun HearthReaderChrome(
                         }
                     }
                     HearthReaderSheets(
+                        recentInk = notebook.recentInks.firstOrNull(),
+                        rememberInk = { hex -> readingScope.launch { notebookStore.rememberInk(hex) } },
                         dictionaries = dictionaries,
                         vocabulary = vocab,
                         bookId = notebookBook.id,
@@ -1190,28 +1199,7 @@ private fun BottomVeil(
                     TextButton(onClick = onTour) { Text("Start", color = if (eink.monochrome) palette.text else palette.ember) }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = when (alignment) {
-                    ReaderDockAlignment.LEFT -> Arrangement.spacedBy(Hearth.Spacing.XS, Alignment.Start)
-                    ReaderDockAlignment.CENTER -> Arrangement.SpaceEvenly
-                    ReaderDockAlignment.RIGHT -> Arrangement.spacedBy(Hearth.Spacing.XS, Alignment.End)
-                },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                actions.forEach { action ->
-                    val (icon, label) = when (action) {
-                        ReaderDockAction.CONTENTS -> Icons.AutoMirrored.Outlined.List to action.label
-                        ReaderDockAction.APPEARANCE -> Icons.Outlined.TextFields to action.label
-                        ReaderDockAction.SEARCH -> Icons.Outlined.Search to action.label
-                        ReaderDockAction.READ_ALOUD -> Icons.Outlined.RecordVoiceOver to if (readAlongSupported) "Read Aloud" else "Read back"
-                        ReaderDockAction.BOOKMARK -> Icons.Outlined.BookmarkAdd to action.label
-                        ReaderDockAction.NOTE -> Icons.Outlined.Edit to action.label
-                        ReaderDockAction.HOLD -> Icons.Outlined.PushPin to action.label
-                    }
-                    ChromeBtn(icon, label, { onAction(action) }, alternatives(action))
-                }
-            }
+            ReaderDock(actions, alignment, readAlongSupported, onAction, alternatives)
         }
     }
 }
@@ -1486,16 +1474,72 @@ private fun StyleGlyph(icon: ImageVector, cd: String, onClick: () -> Unit) {
     }
 }
 
+private val dockLabelStyle = HearthText.Overline.copy(letterSpacing = 0.sp)
+
+@Composable
+internal fun ReaderDock(
+    actions: List<ReaderDockAction>,
+    alignment: ReaderDockAlignment,
+    readAlongSupported: Boolean,
+    onAction: (ReaderDockAction) -> Unit,
+    alternatives: (ReaderDockAction) -> List<Pair<String, () -> Unit>>,
+) {
+    val speechLabel = if (readAlongSupported) "Read Aloud" else "Read back"
+    val measurer = rememberTextMeasurer()
+    val widestLabel = remember(measurer, actions, speechLabel) {
+        actions.maxOf { action ->
+            val label = if (action == ReaderDockAction.READ_ALOUD) speechLabel else action.label
+            measurer.measure(label, style = dockLabelStyle).size.width
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cellWidth = maxOf(48.dp, with(LocalDensity.current) { widestLabel.toDp() } + Hearth.Spacing.S)
+        val capacity = (maxWidth / cellWidth).toInt().coerceAtLeast(1)
+        val rows = (actions.size + capacity - 1) / capacity
+        val columns = (actions.size + rows - 1) / rows
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            maxItemsInEachRow = columns,
+            horizontalArrangement = when (alignment) {
+                ReaderDockAlignment.LEFT -> Arrangement.Start
+                ReaderDockAlignment.CENTER -> Arrangement.SpaceEvenly
+                ReaderDockAlignment.RIGHT -> Arrangement.End
+            },
+        ) {
+            actions.forEach { action ->
+                val icon = when (action) {
+                    ReaderDockAction.CONTENTS -> Icons.AutoMirrored.Outlined.List
+                    ReaderDockAction.APPEARANCE -> Icons.Outlined.TextFields
+                    ReaderDockAction.SEARCH -> Icons.Outlined.Search
+                    ReaderDockAction.READ_ALOUD -> Icons.Outlined.RecordVoiceOver
+                    ReaderDockAction.BOOKMARK -> Icons.Outlined.BookmarkAdd
+                    ReaderDockAction.NOTE -> Icons.Outlined.Edit
+                    ReaderDockAction.HOLD -> Icons.Outlined.PushPin
+                }
+                val label = if (action == ReaderDockAction.READ_ALOUD) speechLabel else action.label
+                ChromeBtn(icon, label, { onAction(action) }, alternatives(action), Modifier.width(cellWidth))
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChromeBtn(icon: ImageVector, label: String, onClick: () -> Unit, alternatives: List<Pair<String, () -> Unit>>) {
+private fun ChromeBtn(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    alternatives: List<Pair<String, () -> Unit>>,
+    modifier: Modifier,
+) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val haptics = rememberReaderHaptics()
     var menu by remember { mutableStateOf(false) }
-    Box {
+    Box(modifier) {
         Column(
-            Modifier.clip(RoundedCornerShape(if (eink.sharpCorners) 0.dp else Hearth.Radius.Inner))
+            Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)
+                .clip(RoundedCornerShape(if (eink.sharpCorners) 0.dp else Hearth.Radius.Inner))
                 .combinedClickable(
                     role = Role.Button,
                     onClick = onClick,
@@ -1512,11 +1556,12 @@ private fun ChromeBtn(icon: ImageVector, label: String, onClick: () -> Unit, alt
                         customActions = alternatives.map { (name, action) -> CustomAccessibilityAction(name) { action(); true } }
                     }
                 }
-                .padding(Hearth.Spacing.S),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(vertical = Hearth.Spacing.XS),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
         ) {
-            Icon(icon, label, tint = palette.textSecondary, modifier = Modifier.size(22.dp))
-            Text(label, style = HearthText.Overline, color = palette.textSecondary, maxLines = 1)
+            Icon(icon, label, tint = palette.textSecondary, modifier = Modifier.size(24.dp))
+            Text(label, style = dockLabelStyle, color = palette.textSecondary, maxLines = 1)
         }
         DropdownMenu(
             expanded = menu,

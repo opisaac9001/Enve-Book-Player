@@ -41,6 +41,7 @@ data class DownloadsHubState(
     val downloadOnCellular: Boolean = false,
     val keepNextOfflineEnabled: Boolean = false,
     val keepNextOfflineCount: Int = 1,
+    val keepNextOfflineEbookCompanions: Boolean = false,
 )
 
 data class FailedComicDownload(
@@ -118,6 +119,7 @@ class DownloadsHubViewModel @Inject constructor(
                     it.copy(
                         keepNextOfflineEnabled = settings.enabled,
                         keepNextOfflineCount = settings.count,
+                        keepNextOfflineEbookCompanions = settings.includeEbookCompanions,
                     )
                 }
             }
@@ -147,6 +149,10 @@ class DownloadsHubViewModel @Inject constructor(
 
     fun setKeepNextOfflineCount(value: Int) {
         viewModelScope.launch { keepNextOfflineStore.setCount(value) }
+    }
+
+    fun setKeepNextOfflineEbookCompanions(value: Boolean) {
+        viewModelScope.launch { keepNextOfflineStore.setIncludeEbookCompanions(value) }
     }
 
     fun refresh() {

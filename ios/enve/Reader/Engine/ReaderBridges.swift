@@ -51,6 +51,7 @@ final class AnnotationResponderBridge: UIViewController {
     var onSelectionDismiss: (() -> Void)?
     var onDoubleTap: ((CGPoint) -> Void)?
     var isDoubleTapEnabled: Bool = false
+    var allowsFoliatePageDrag: Bool = false
     var isSelectionActive: Bool = false {
         didSet {
             guard isSelectionActive != oldValue else { return }
@@ -59,15 +60,21 @@ final class AnnotationResponderBridge: UIViewController {
     }
     var isPinchResizeEnabled = false
     var onPinchResize: ((ReaderPinchResizeEvent) -> Void)?
+    var onPageDrag: ((Bool) -> Void)?
     private var isPinchResizing = false {
         didSet {
             guard isPinchResizing != oldValue else { return }
             updatePaginationLock()
         }
     }
+    private var dragObserver: UIPanGestureRecognizer?
     private var pinchGesture: UIPinchGestureRecognizer?
     private var doubleTapGesture: UITapGestureRecognizer?
     private var selectionDismissTapGesture: UITapGestureRecognizer?
+    private var foliateTapGesture: UITapGestureRecognizer?
+    private var foliatePagePanGesture: UIPanGestureRecognizer?
+    private var foliateSelectionLongPressGesture: UILongPressGestureRecognizer?
+    private var lastFoliatePagePanTranslation = CGPoint.zero
     private var lockedPagingScrollViews: [(view: UIScrollView, wasEnabled: Bool)] = []
     private var selectionPageHolds: [SelectionPageHold] = []
 
@@ -98,6 +105,14 @@ final class AnnotationResponderBridge: UIViewController {
         }
         readerController.didMove(toParent: self)
 
+        let drag = UIPanGestureRecognizer(target: self, action: #selector(observeDrag(_:)))
+        drag.cancelsTouchesInView = false
+        drag.delaysTouchesEnded = false
+        drag.maximumNumberOfTouches = 1
+        drag.delegate = self
+        view.addGestureRecognizer(drag)
+        dragObserver = drag
+
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTapGesture(_:)))
         doubleTap.numberOfTapsRequired = 2
         doubleTap.delegate = self
@@ -109,6 +124,41 @@ final class AnnotationResponderBridge: UIViewController {
         pinch.delegate = self
         view.addGestureRecognizer(pinch)
         pinchGesture = pinch
+
+        if adapter.kind == .foliate {
+            let foliateTap = UITapGestureRecognizer(
+                target: self,
+                action: #selector(handleFoliateTapGesture(_:))
+            )
+            foliateTap.cancelsTouchesInView = false
+            foliateTap.delegate = self
+            foliateTap.require(toFail: doubleTap)
+            view.addGestureRecognizer(foliateTap)
+            foliateTapGesture = foliateTap
+
+            let pagePan = UIPanGestureRecognizer(
+                target: self,
+                action: #selector(handleFoliatePagePanGesture(_:))
+            )
+            pagePan.cancelsTouchesInView = false
+            pagePan.maximumNumberOfTouches = 1
+            pagePan.delegate = self
+            view.addGestureRecognizer(pagePan)
+            foliatePagePanGesture = pagePan
+            foliateTap.require(toFail: pagePan)
+
+            let selectionLongPress = UILongPressGestureRecognizer(
+                target: self,
+                action: #selector(handleFoliateSelectionLongPressGesture(_:))
+            )
+            selectionLongPress.minimumPressDuration = 0.35
+            selectionLongPress.cancelsTouchesInView = false
+            selectionLongPress.delegate = self
+            view.addGestureRecognizer(selectionLongPress)
+            foliateSelectionLongPressGesture = selectionLongPress
+            pagePan.require(toFail: selectionLongPress)
+            foliateTap.require(toFail: selectionLongPress)
+        }
 
         let selectionDismissTap = UITapGestureRecognizer(target: self, action: #selector(handleSelectionDismissTap(_:)))
         selectionDismissTap.cancelsTouchesInView = false
@@ -159,6 +209,10 @@ final class AnnotationResponderBridge: UIViewController {
         }
     }
 
+    @objc private func observeDrag(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began { onPageDrag?(true) }
+    }
+
     @objc private func handleDoubleTapGesture(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, isDoubleTapEnabled else { return }
         let point = gesture.location(in: readerController.view)
@@ -180,6 +234,64 @@ final class AnnotationResponderBridge: UIViewController {
             onPinchResize?(.cancelled)
         default:
             break
+        }
+    }
+
+    @objc private func handleFoliateTapGesture(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, !isSelectionActive else { return }
+        let point = gesture.location(in: readerController.view)
+        adapter.onTap?(point, readerController.view.bounds.size)
+    }
+
+    @objc private func handleFoliatePagePanGesture(_ gesture: UIPanGestureRecognizer) {
+        guard allowsFoliatePageDrag,
+            !isSelectionActive,
+            let foliateAdapter = adapter as? FoliateReaderEngineAdapter
+        else {
+            return
+        }
+        let translation = gesture.translation(in: readerController.view)
+        switch gesture.state {
+        case .began:
+            lastFoliatePagePanTranslation = .zero
+        case .changed:
+            let delta = CGPoint(
+                x: translation.x - lastFoliatePagePanTranslation.x,
+                y: translation.y - lastFoliatePagePanTranslation.y
+            )
+            lastFoliatePagePanTranslation = translation
+            foliateAdapter.updateInteractivePageDrag(
+                delta: CGPoint(x: -delta.x, y: -delta.y)
+            )
+        case .ended, .cancelled:
+            let delta = CGPoint(
+                x: translation.x - lastFoliatePagePanTranslation.x,
+                y: translation.y - lastFoliatePagePanTranslation.y
+            )
+            foliateAdapter.updateInteractivePageDrag(
+                delta: CGPoint(x: -delta.x, y: -delta.y)
+            )
+            let velocity = gesture.velocity(in: readerController.view)
+            foliateAdapter.endInteractivePageDrag(
+                velocity: CGPoint(x: -velocity.x / 1000, y: -velocity.y / 1000)
+            )
+            lastFoliatePagePanTranslation = .zero
+        default:
+            break
+        }
+    }
+
+    @objc private func handleFoliateSelectionLongPressGesture(
+        _ gesture: UILongPressGestureRecognizer
+    ) {
+        guard gesture.state == .ended,
+            let foliateAdapter = adapter as? FoliateReaderEngineAdapter
+        else {
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(75))
+            _ = await foliateAdapter.refreshSelection()
         }
     }
 
@@ -205,12 +317,33 @@ final class AnnotationResponderBridge: UIViewController {
 }
 
 extension AnnotationResponderBridge: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === dragObserver { onPageDrag?(false) }
+        return true
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === doubleTapGesture {
             return isDoubleTapEnabled
         }
         if gestureRecognizer === pinchGesture {
             return isPinchResizeEnabled && !isSelectionActive
+        }
+        if gestureRecognizer === foliateTapGesture {
+            return !isSelectionActive
+        }
+        if gestureRecognizer === foliatePagePanGesture {
+            guard allowsFoliatePageDrag,
+                !isSelectionActive,
+                let pan = gestureRecognizer as? UIPanGestureRecognizer
+            else {
+                return false
+            }
+            let velocity = pan.velocity(in: readerController.view)
+            return abs(velocity.x) > abs(velocity.y) * 1.2
+        }
+        if gestureRecognizer === foliateSelectionLongPressGesture {
+            return adapter.kind == .foliate
         }
         if gestureRecognizer === selectionDismissTapGesture {
             return isSelectionActive
@@ -221,7 +354,9 @@ extension AnnotationResponderBridge: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === doubleTapGesture || other === doubleTapGesture {
             let peer = gestureRecognizer === doubleTapGesture ? other : gestureRecognizer
+            // From iOS 27, Foliate's WebKit tap recognizers end before this one and would otherwise fail it.
             return peer is UIPanGestureRecognizer
+                || (adapter.kind == .foliate && peer is UITapGestureRecognizer && peer.view !== view)
         }
         if gestureRecognizer === selectionDismissTapGesture || other === selectionDismissTapGesture {
             // WebKit also handles taps that collapse its native selection. Keep the
@@ -239,9 +374,11 @@ struct ReaderEngineControllerBridge: UIViewControllerRepresentable {
     let onSelectionDismiss: () -> Void
     var onDoubleTap: ((CGPoint) -> Void)?
     var isDoubleTapEnabled: Bool = false
+    var allowsFoliatePageDrag: Bool = false
     var isSelectionActive: Bool = false
     var isPinchResizeEnabled: Bool = false
     var onPinchResize: ((ReaderPinchResizeEvent) -> Void)?
+    var onPageDrag: ((Bool) -> Void)?
 
     func makeUIViewController(context: Context) -> AnnotationResponderBridge {
         let bridge = AnnotationResponderBridge(adapter: adapter)
@@ -250,9 +387,11 @@ struct ReaderEngineControllerBridge: UIViewControllerRepresentable {
         bridge.onSelectionDismiss = onSelectionDismiss
         bridge.onDoubleTap = onDoubleTap
         bridge.isDoubleTapEnabled = isDoubleTapEnabled
+        bridge.allowsFoliatePageDrag = allowsFoliatePageDrag
         bridge.isSelectionActive = isSelectionActive
         bridge.isPinchResizeEnabled = isPinchResizeEnabled
         bridge.onPinchResize = onPinchResize
+        bridge.onPageDrag = onPageDrag
         return bridge
     }
 
@@ -262,9 +401,11 @@ struct ReaderEngineControllerBridge: UIViewControllerRepresentable {
         vc.onSelectionDismiss = onSelectionDismiss
         vc.onDoubleTap = onDoubleTap
         vc.isDoubleTapEnabled = isDoubleTapEnabled
+        vc.allowsFoliatePageDrag = allowsFoliatePageDrag
         vc.isSelectionActive = isSelectionActive
         vc.isPinchResizeEnabled = isPinchResizeEnabled
         vc.onPinchResize = onPinchResize
+        vc.onPageDrag = onPageDrag
     }
 }
 

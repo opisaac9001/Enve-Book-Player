@@ -137,6 +137,7 @@ class AudiobookshelfProvider: IncrementalCatalogProvider, PlaybackSessionProvide
     private let ebookImporter: LocalEbookImporter
     private let narratedPositions: NarratedAudioPositionStore
     private let listeningStore: ABSLocalListeningStore
+    private let pendingSync: PendingSyncQueueStore
     private let storageService: StorageService
     private let downloads: () -> UnifiedDownloadService
     #if os(iOS)
@@ -169,6 +170,7 @@ class AudiobookshelfProvider: IncrementalCatalogProvider, PlaybackSessionProvide
         ebookImporter = profileSession?.ebooks ?? .shared
         narratedPositions = profileSession?.narratedPositions ?? .shared
         listeningStore = profileSession?.listeningStore ?? .shared
+        pendingSync = profileSession?.pendingSync ?? .shared
         storageService = profileSession?.storageService ?? .shared
         if let profileSession {
             downloads = { [unowned profileSession] in profileSession.downloads }
@@ -2513,6 +2515,26 @@ class AudiobookshelfProvider: IncrementalCatalogProvider, PlaybackSessionProvide
         return try Self.absDecoder.decode(ABSProgressItem.self, from: data).currentTime
     }
 
+    struct LocalSessionUploadResponse: Decodable {
+        struct Result: Decodable {
+            let id: String
+            let success: Bool
+            let statusCode: Int?
+            let error: String?
+        }
+
+        let results: [Result]
+
+        var succeeded: Set<String> {
+            Set(results.filter(\.success).map(\.id))
+        }
+
+        var rejected: Set<String> {
+            // ABS can return a per-item 403 inside a successful batch until library access is restored.
+            Set(results.filter { !$0.success && $0.statusCode != 403 && $0.error != nil }.map(\.id))
+        }
+    }
+
     @discardableResult
     private func uploadLocalListening(
         baseURL: URL, listeningStore: ABSLocalListeningStore? = nil
@@ -2534,11 +2556,17 @@ class AudiobookshelfProvider: IncrementalCatalogProvider, PlaybackSessionProvide
         let eligible = listeningStore.pendingUploads(
             connectionId: connection.id, verifiedAccountId: accountId
         )
+        func canUpload(_ session: ABSLocalListeningStore.Session) -> Bool {
+            !pendingSync.entries.values.contains {
+                $0.downloadedBaseline != nil && $0.source == .audiobookshelf && $0.serverItemId == session.libraryItemId
+                    && ($0.backendId == nil || $0.backendId == connection.id.uuidString)
+            }
+        }
         let pending: [ABSLocalListeningStore.Session]
         do {
-            pending = try await Self.prepareHistoryUploads(eligible) { [self] itemId in
+            pending = try await Self.prepareHistoryUploads(eligible.filter(canUpload)) { [self] itemId in
                 try await currentHistoryPosition(itemId: itemId, baseURL: baseURL)
-            }
+            }.filter(canUpload)
         } catch {
             return []
         }
@@ -2571,24 +2599,16 @@ class AudiobookshelfProvider: IncrementalCatalogProvider, PlaybackSessionProvide
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["sessions": sessions, "deviceInfo": Self.deviceInfo])
         guard serverSyncEnabled(), !Task.isCancelled else { return [] }
 
-        struct UploadResponse: Decodable {
-            struct Result: Decodable {
-                let id: String
-                let success: Bool
-                let error: String?
-            }
-            let results: [Result]
-        }
         guard let (data, response) = try? await performRequest(request),
             (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
-            let decoded = try? JSONDecoder().decode(UploadResponse.self, from: data)
+            let decoded = try? JSONDecoder().decode(LocalSessionUploadResponse.self, from: data)
         else {
             AppLogger.network.info("ABS local listening upload deferred; \(pending.count) session(s) kept for retry")
             return []
         }
 
-        let succeeded = Set(decoded.results.filter(\.success).map(\.id))
-        let rejected = Set(decoded.results.filter { !$0.success && $0.error != nil }.map(\.id))
+        let succeeded = decoded.succeeded
+        let rejected = decoded.rejected.intersection(pending.map(\.id))
         listeningStore.markUploaded(pending.filter { succeeded.contains($0.id) })
         if !rejected.isEmpty {
             listeningStore.discard(ids: rejected)
@@ -3062,7 +3082,7 @@ class AudiobookshelfProvider: IncrementalCatalogProvider, PlaybackSessionProvide
             throw ProviderError.unauthorized
         }
 
-        var path = "api/me/progress/\(book.podcastLibraryItemId ?? book.partKey ?? book.id)"
+        var path = "api/me/progress/\(Self.libraryItemId(for: book))"
         if book.isPodcastEpisode, let episodeId = book.episodeId { path += "/\(episodeId)" }
         let progressURL = baseURL.appendingPathComponent(path)
         var request = URLRequest(url: progressURL)

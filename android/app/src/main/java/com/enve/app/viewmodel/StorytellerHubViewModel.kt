@@ -7,7 +7,10 @@ import com.enve.core.data.local.ConnectionRegistry
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.remote.ConnectionScope
+import com.enve.storyteller.StorytellerAccess
+import com.enve.storyteller.StorytellerBookEdit
 import com.enve.storyteller.StorytellerHubRepository
+import com.enve.storyteller.dto.StorytellerCollectionDto
 import com.enve.storyteller.StorytellerProcessRestart
 import com.enve.storyteller.storytellerProcessCandidates
 import com.enve.storyteller.dto.StorytellerAlignmentFacetsDto
@@ -34,6 +37,12 @@ data class StorytellerHubState(
     val selectedConnectionId: String? = null,
     val isLoading: Boolean = false,
     val loaded: Boolean = false,
+    val collections: List<StorytellerCollectionDto> = emptyList(),
+    val collectionsError: String? = null,
+    val access: StorytellerAccess? = null,
+    val libraryBusy: Boolean = false,
+    val libraryError: String? = null,
+    val libraryRevision: Long = 0,
     val shelves: List<StorytellerShelfDto> = emptyList(),
     val shelvesError: String? = null,
     val facets: StorytellerAlignmentFacetsDto? = null,
@@ -63,6 +72,8 @@ class StorytellerHubViewModel @Inject constructor(
     private val hubRepository: StorytellerHubRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
+    val uploader get() = hubRepository.uploader
+    private var libraryJob: Job? = null
     private var refreshJob: Job? = null
     private var processingRefreshJob: Job? = null
     private val localState = MutableStateFlow(
@@ -76,7 +87,8 @@ class StorytellerHubViewModel @Inject constructor(
         val available = connections.filter { it.source == BookSource.STORYTELLER && it.enabled }
         val selected = local.selectedConnectionId?.takeIf { id -> available.any { it.id == id } }
             ?: available.firstOrNull()?.id
-        local.copy(connections = connections, selectedConnectionId = selected)
+        if (local.selectedConnectionId != selected) StorytellerHubState(connections, selected)
+        else local.copy(connections = connections)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -86,6 +98,11 @@ class StorytellerHubViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             state.collect { current ->
+                val localId = localState.value.selectedConnectionId
+                if (current.selectedConnectionId != localId) {
+                    if (current.storytellerConnections.any { it.id == localId }) return@collect
+                    resetConnection(current.selectedConnectionId)
+                }
                 if (!current.loaded && !current.isLoading && current.selectedConnection != null) {
                     refresh()
                 }
@@ -93,32 +110,19 @@ class StorytellerHubViewModel @Inject constructor(
         }
     }
 
-    fun selectConnection(connectionId: String) {
+    fun selectConnection(connectionId: String) = resetConnection(connectionId)
+
+    private fun resetConnection(connectionId: String?) {
         refreshJob?.cancel()
         processingRefreshJob?.cancel()
-        localState.update {
-            it.copy(
-                selectedConnectionId = connectionId,
-                isLoading = false,
-                loaded = false,
-                shelves = emptyList(),
-                shelvesError = null,
-                facets = null,
-                books = emptyList(),
-                alignmentError = null,
-                processingError = null,
-                report = null,
-                reportLoading = false,
-                busyShelfId = null,
-                busyBookId = null,
-                message = null,
-            )
-        }
+        libraryJob?.cancel()
+        localState.value = StorytellerHubState(selectedConnectionId = connectionId)
     }
 
     fun refresh() {
-        if (state.value.isLoading) return
+        if (localState.value.isLoading || localState.value.libraryBusy) return
         val connection = state.value.selectedConnection ?: return
+        processingRefreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             localState.update {
                 it.copy(
@@ -129,29 +133,84 @@ class StorytellerHubViewModel @Inject constructor(
                 )
             }
             try {
-                val (shelves, facets, books) = scoped(connection) {
+                val refreshed = scoped(connection) {
                     coroutineScope {
                         val shelves = async { hubRepository.getShelves() }
                         val facets = async { hubRepository.getAlignmentFacets() }
                         val books = async { hubRepository.getBooks() }
-                        Triple(shelves.await(), facets.await(), books.await())
+                        val collections = async { hubRepository.getCollections() }
+                        val access = async { hubRepository.getAccess() }
+                        val permissions = access.await().getOrNull()
+                        val shelfResult = shelves.await()
+                        val bookResult = books.await()
+                        val facetResult = facets.await()
+                        val collectionResult = collections.await()
+                        localState.value.copy(
+                            shelves = shelfResult.getOrDefault(emptyList()),
+                            shelvesError = shelfResult.exceptionOrNull()?.message,
+                            facets = facetResult.getOrNull(),
+                            books = bookResult.getOrDefault(emptyList()),
+                            alignmentError = facetResult.exceptionOrNull()?.message,
+                            processingError = bookResult.exceptionOrNull()?.message,
+                            collections = collectionResult.getOrDefault(emptyList()),
+                            collectionsError = collectionResult.exceptionOrNull()?.message,
+                            access = permissions,
+                        )
                     }
                 }
-                if (!isSelected(connection)) return@launch
-                localState.update { current ->
-                    current.copy(
-                        shelves = shelves.getOrDefault(current.shelves),
-                        shelvesError = shelves.exceptionOrNull()?.message,
-                        facets = facets.getOrNull() ?: current.facets,
-                        books = books.getOrDefault(current.books),
-                        alignmentError = facets.exceptionOrNull()?.message,
-                        processingError = books.exceptionOrNull()?.message,
-                    )
-                }
+                if (isSelected(connection)) localState.value = refreshed
             } finally {
                 if (isSelected(connection)) {
                     localState.update { it.copy(isLoading = false) }
                 }
+            }
+        }
+    }
+
+    fun saveCollection(collection: StorytellerCollectionDto?, name: String, description: String, isPublic: Boolean) =
+        editLibrary { user -> hubRepository.saveCollection(user, collection, name, description, isPublic) }
+
+    fun deleteCollection(collection: StorytellerCollectionDto) =
+        editLibrary { user -> hubRepository.deleteCollection(user, collection) }
+
+    fun setMember(collection: StorytellerCollectionDto, bookId: String, add: Boolean) =
+        editLibrary { user -> hubRepository.changeMembership(user, collection, bookId, add) }
+
+    fun saveBook(book: StorytellerBookDto, edit: StorytellerBookEdit) =
+        editLibrary { user -> hubRepository.saveBook(user, book, edit) }
+
+    fun clearLibraryError() = localState.update { it.copy(libraryError = null) }
+
+    private fun editLibrary(operation: suspend (String) -> Result<Unit>) {
+        val current = state.value
+        val connection = current.selectedConnection ?: return
+        val access = current.access ?: return
+        if (current.isLoading || localState.value.libraryBusy || !isSelected(connection)) return
+        processingRefreshJob?.cancel()
+        libraryJob = viewModelScope.launch {
+            localState.update { it.copy(libraryBusy = true, libraryError = null) }
+            try {
+                val saved = scoped(connection) { operation(access.userId) }
+                if (!isSelected(connection)) return@launch
+                if (saved.isFailure) {
+                    val latest = scoped(connection) { hubRepository.getAccess().getOrNull() }
+                    if (!isSelected(connection)) return@launch
+                    if (latest != null && (latest.userId != access.userId || !latest.permissions.bookList)) {
+                        localState.value = StorytellerHubState(selectedConnectionId = connection.id)
+                        return@launch
+                    }
+                    localState.update {
+                        it.copy(
+                            access = latest,
+                            libraryError = saved.exceptionOrNull()?.message ?: "Couldn’t save changes.",
+                        )
+                    }
+                    return@launch
+                }
+                localState.update { it.copy(libraryRevision = it.libraryRevision + 1, libraryBusy = false) }
+                refresh()
+            } finally {
+                if (isSelected(connection)) localState.update { it.copy(libraryBusy = false) }
             }
         }
     }
@@ -273,7 +332,7 @@ class StorytellerHubViewModel @Inject constructor(
 
     fun refreshProcessing() {
         val connection = state.value.selectedConnection ?: return
-        if (state.value.isLoading || state.value.busyBookId != null || processingRefreshJob?.isActive == true) return
+        if (state.value.isLoading || state.value.libraryBusy || state.value.busyBookId != null || processingRefreshJob?.isActive == true) return
         processingRefreshJob = viewModelScope.launch {
             val (books, facets) = fetchProcessingData(connection)
             if (!isSelected(connection)) return@launch
@@ -306,5 +365,5 @@ class StorytellerHubViewModel @Inject constructor(
         withContext(ConnectionScope.asContextElement(connection.id)) { block() }
 
     private fun isSelected(connection: ProviderConnection): Boolean =
-        state.value.selectedConnection?.id == connection.id
+        localState.value.selectedConnectionId == connection.id && state.value.selectedConnection?.id == connection.id
 }

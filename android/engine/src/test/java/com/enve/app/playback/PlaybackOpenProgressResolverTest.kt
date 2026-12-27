@@ -12,6 +12,13 @@ import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.sync.AudiobookCheckpointOrder
 import com.enve.core.data.sync.SyncSnapshot
+import com.enve.core.data.local.DEFAULT_ADULT_PROFILE_ID
+import com.enve.core.data.local.ProfileStorageLocations
+import com.enve.core.data.sync.AudiobookProgressBaselineStore
+import com.enve.core.data.sync.AudiobookProgressConflict
+import com.enve.core.data.sync.AudiobookProgressPoint
+import com.enve.core.data.sync.AudiobookProgressKey
+import kotlin.io.path.createTempDirectory
 import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.CoroutineContext
@@ -56,6 +63,13 @@ class PlaybackOpenProgressResolverTest {
                 if (firstRead) { firstRead = false; afterFirstCacheRead() }
                 read
             }
+            "acceptListeningPosition" -> {
+                if (stored != values[0] || dirty != values[1]) false else {
+                    stored = stored.copy(currentTime = values[2] as Long, readProgress = values[3] as Float)
+                    dirty = null
+                    true
+                }
+            }
             "resolveEnveAudioConflict" -> {
                 val snapshot = values[2] as SyncSnapshot
                 assertEquals(null, values[1])
@@ -84,8 +98,13 @@ class PlaybackOpenProgressResolverTest {
         beforePendingRead()
         dirty
     } as PendingProgressPushDao
+    private val folder = createTempDirectory().toFile()
+    private val baselines = AudiobookProgressBaselineStore(
+        ProfileStorageLocations.forProfile(DEFAULT_ADULT_PROFILE_ID, folder, folder, folder),
+    )
+    private var recheck = SyncSnapshot(.25f, positionMs = 250000L, updatedAt = 3000L, source = "test")
     private val resolver = PlaybackOpenProgressResolver(cache, pending, order,
-        { _, _, _ -> pulls++; pull() }, { true }, { true }, { _, _, remote -> resolutions += remote })
+        { _, _, _ -> pulls++; pull() }, { true }, { true }, { _, _, remote -> resolutions += remote }, baselines, { Result.success(recheck) })
     private val writer = PlaybackCheckpointWriter(order) { point ->
         stored = stored.copy(currentTime = point.positionMs / 1000L,
             readProgress = point.positionMs / 1_000_000f, lastReadTime = point.capturedAtMs)
@@ -104,6 +123,33 @@ class PlaybackOpenProgressResolverTest {
     private fun remote() = SyncCoordinator.OpenSyncResult.Apply(
         SyncSnapshot(percentage = 0.25f, updatedAt = 3000L, positionMs = 250_000L, source = "test"), true,
     )
+
+    @Test
+    fun sentenceHandoffPreservesMillisecondsAndBypassesResume() {
+        assertEquals(123_987L, playbackStartMs(123_987L) { error("Should not pull") })
+        assertEquals(0L, playbackStartMs(0L) { error("Should not pull") })
+        assertEquals(120_000L, playbackStartMs(null) { 120L })
+    }
+
+    @Test
+    fun stalledStreamCheckUsesLatestCheckpointWithoutWritingRemoteProgress() = runBlocking {
+        pull = {
+            stored = stored.copy(currentTime = 137L)
+            awaitCancellation()
+        }
+        assertEquals(137L, withTimeout(2_800) { resolver.resolveStartSeconds(book) })
+        assertEquals(0, remoteWrites)
+        assertTrue(resolutions.isEmpty())
+    }
+
+    @Test
+    fun percentageOnlyResumeUsesCachedDurationWhenShelfHasNone() = runBlocking {
+        pull = { SyncCoordinator.OpenSyncResult.Apply(
+            SyncSnapshot(percentage = .25f, updatedAt = 3000L, source = "test"), true,
+        ) }
+        assertEquals(250L, resolver.resolveStartSeconds(book.copy(duration = 0)))
+        assertEquals(250L, stored.currentTime)
+    }
 
     @Test
     fun downloadedBookOpensAtLatestLocalPositionWhenServerStalls() = runBlocking {
@@ -254,6 +300,46 @@ class PlaybackOpenProgressResolverTest {
         assertEquals(0L, resolver.resolveStartSeconds(book))
         assertEquals(0L, stored.currentTime)
         assertEquals(0, remoteWrites)
+    }
+
+    @Test fun unresolvedOfflineMovesSurviveLaterAndRemoteChoiceClearsOnlyTheMatchingWrite() = runBlocking {
+        val key = AudiobookProgressKey.of(book)
+        dirty = PendingProgressPush(book.id, book.source.name, "one", "AUDIOBOOK", .12f, false, 1000L)
+        val conflict = AudiobookProgressConflict(AudiobookProgressPoint(120.0, .12f),
+            AudiobookProgressPoint(250.0, .25f), 3000L, "test", 4000L)
+        baselines.recordConflict(key, conflict)
+        withPrompt { dispatcher, result ->
+            resolver.resolveConflict(PlaybackProgressConflictChoice.LATER)
+            dispatcher.until { result.isCompleted }
+            assertEquals(120L, result.await())
+            assertEquals(conflict, baselines.conflict(key))
+        }
+        withPrompt { dispatcher, result ->
+            resolver.resolveConflict(PlaybackProgressConflictChoice.REMOTE)
+            dispatcher.until { result.isCompleted }
+            assertEquals(250L, result.await())
+            assertEquals(null, dirty)
+            assertEquals(null, baselines.conflict(key))
+        }
+    }
+
+    @Test fun secondRemoteMoveRequiresANewDecision() = runBlocking {
+        val key = AudiobookProgressKey.of(book)
+        baselines.recordConflict(key, AudiobookProgressConflict(AudiobookProgressPoint(120.0, .12f),
+            AudiobookProgressPoint(250.0, .25f), 3000L, "test", 4000L))
+        recheck = recheck.copy(positionMs = 300000L, percentage = .3f)
+        withPrompt { dispatcher, result ->
+            resolver.resolveConflict(PlaybackProgressConflictChoice.LOCAL)
+            dispatcher.until { result.isCompleted }
+            assertEquals(120L, result.await())
+            assertEquals(300.0, baselines.conflict(key)?.remote?.positionSec)
+        }
+        withPrompt { dispatcher, result ->
+            resolver.resolveConflict(PlaybackProgressConflictChoice.LOCAL)
+            dispatcher.until { result.isCompleted }
+            assertEquals(120L, result.await())
+            assertEquals(null, baselines.conflict(key))
+        }
     }
 
     private suspend fun CoroutineScope.withPrompt(block: suspend (QueuedDispatcher, Deferred<Long>) -> Unit) {

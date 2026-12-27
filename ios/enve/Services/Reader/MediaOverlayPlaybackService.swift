@@ -366,6 +366,18 @@ final class MediaOverlayPlaybackService {
         try Task.checkCancellation()
     }
 
+    func readingPosition(_ position: StorytellerSyncedPosition, for book: Book) async -> StorytellerSyncedPosition? {
+        guard StorytellerPositionSyncService.isAudioLocator(position.locatorJSON) else { return position }
+        guard let timeline = await overlayTimeline(forLocalBook: book),
+            let target = timeline.resolveEPUB3Locator(locatorJSON: position.locatorJSON),
+            let locator = timeline.textLocatorJSONString(
+                clipIndex: target.clipIndex, audioTime: target.audioTime, isNarration: true
+            ) else { return nil }
+        return StorytellerSyncedPosition(
+            key: position.key, locatorJSON: locator, timestampMilliseconds: position.timestampMilliseconds
+        )
+    }
+
     private func refreshedBookForPlayback(_ book: Book) async -> Book {
         var current = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? book
         guard profileSession.serverSyncEnabled else { return current }
@@ -374,9 +386,14 @@ final class MediaOverlayPlaybackService {
                 let authoritative = await profileSession.playback.storytellerPositions.authoritativePosition(
                     for: current,
                     through: provider
-                )
+                ),
+                let position = await readingPosition(authoritative.position, for: current)
             else { return current }
-            let position = authoritative.position
+            current = libraryCache.bookInMemory(uniqueId: book.uniqueId) ?? current
+            guard profileSession.serverSyncEnabled, !Task.isCancelled,
+                profileSession.pendingSync.entries[book.stableId]?.domainRaw != "ebook",
+                position.canResumeReading(over: current)
+            else { return current }
             if let updated = libraryCache.mutateBook(
                 uniqueId: current.uniqueId,
                 { updated in
@@ -439,13 +456,17 @@ final class MediaOverlayPlaybackService {
     }
 
     func resumeTime(for book: Book, result: OverlayAudioResult) async -> TimeInterval {
-        guard var locator = book.epubLocator else { return 0 }
-        if let fileURL = profileSession.downloads.existingReaderAsset(for: book),
+        var locator = book.epubLocator ?? ""
+        if !locator.isEmpty, let fileURL = profileSession.downloads.existingReaderAsset(for: book),
             let resolved = await EpubCFI.resolvingMediaOverlayLocator(locator, epubFileURL: fileURL) {
             locator = resolved
         }
         if let resolved = result.timeline.resolveEPUB3Locator(locatorJSON: locator) {
             return resolved.audioTime
+        }
+        if book.source == .storyteller, book.canonicalEbookProgress > 0,
+            let clip = result.timeline.clipIndex(atReadingProgression: book.canonicalEbookProgress) {
+            return result.timeline.audioTime(forClipIndex: clip) ?? 0
         }
         return 0
     }
@@ -457,6 +478,9 @@ final class MediaOverlayPlaybackService {
             activeBookMatches(playbackBook),
             activeBookMatches(book)
         else { return }
+        if book.isStorytellerReadAloud, !snapshot.isPlaying,
+            let latest = libraryCache.bookInMemory(uniqueId: book.uniqueId),
+            latest.lastUpdate > playbackBook.lastUpdate, latest.epubLocator != nil { return }
         syncEbookPositionFromAudio(audioTime: snapshot.position, book: playbackBook)
     }
 

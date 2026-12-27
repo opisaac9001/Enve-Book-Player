@@ -1,6 +1,10 @@
 package com.enve.storyteller
 
+import com.enve.core.data.model.Book
 import com.enve.core.data.provider.ProviderMetadataUpdate
+import com.enve.storyteller.dto.StorytellerBookDto
+import com.enve.storyteller.dto.StorytellerCreatorDto
+import org.junit.Assert.assertThrows
 import okhttp3.MultipartBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -76,6 +80,46 @@ class StorytellerMetadataUpdateBodyTest {
         } catch (e: IllegalArgumentException) {
             assertEquals("Storyteller publication date must be YYYY, YYYY-MM, YYYY-MM-DD, or ISO-8601", e.message)
         }
+    }
+
+    @Test
+    fun editsOnlyChangedBookFieldsAndDetectsConflictingChanges() {
+        val book = StorytellerBookDto(
+            uuid = "west", title = "West", subtitle = "Volume 1", pageCount = 42, language = "en",
+            description = "Unchanged", publicationDate = "2022-01-01T00:00:00Z",
+        )
+        val original = StorytellerBookEdit(book)
+        val edit = original.copy(subtitle = "", pageCount = "86", releaseDate = "2023-02-01")
+        val body = edit.changes(original, original.copy(language = "fr"))
+        assertEquals(listOf("subtitle", "releaseDate", "pageCount"), body.values("fields"))
+        assertEquals(listOf("null"), body.values("subtitle"))
+        assertEquals(listOf("86"), body.values("pageCount"))
+        assertEquals(listOf("\"2023-02-01T00:00:00.000Z\""), body.values("releaseDate"))
+        assertThrows(IllegalStateException::class.java) {
+            edit.changes(original, original.copy(pageCount = "777"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            edit.copy(pageCount = "-3").changes(original, original)
+        }
+    }
+
+    @Test
+    fun providerUpdatesKeepOtherAuthorsNarratorsAndContributors() {
+        val original = Book(id = "west", title = "West", author = "A", narrator = "N")
+        val server = StorytellerBookDto(
+            uuid = "west", title = "West",
+            authors = listOf(StorytellerCreatorDto("a", "A"), StorytellerCreatorDto("b", "B")),
+            narrators = listOf(StorytellerCreatorDto("n", "N")),
+            creators = listOf(StorytellerCreatorDto("t", "Translator", "Last, First", "trl")),
+        )
+        val update = ProviderMetadataUpdate(title = "West", author = "Renamed", narrator = "N")
+        val body = update.toStorytellerMetadataUpdateBody(original, server) as MultipartBody
+        assertEquals(listOf("creators", "authors"), body.values("fields"))
+        assertEquals(3, body.values("creators").size)
+        assertTrue(body.values("creators").first().contains("Last, First"))
+        val titleOnly = update.copy(title = "South", author = "A")
+        val renamed = titleOnly.toStorytellerMetadataUpdateBody(original, server) as MultipartBody
+        assertEquals(listOf("title"), renamed.values("fields"))
     }
 
     private fun MultipartBody.values(name: String): List<String> =

@@ -1,5 +1,6 @@
-#if os(iOS)
 import Foundation
+
+#if os(iOS)
 import Network
 import Security
 import UIKit
@@ -109,6 +110,8 @@ nonisolated enum SettingsWebDAVBackupNaming {
     }
 }
 
+#endif
+
 nonisolated struct SettingsWebDAVBackupOrigin: Equatable {
     let scheme: String
     let host: String
@@ -128,6 +131,7 @@ nonisolated struct SettingsWebDAVBackupOrigin: Equatable {
     }
 }
 
+#if os(iOS)
 nonisolated struct SettingsWebDAVPassphraseStore {
     private static let service = "com.enve.settings-backup.webdav"
     private static let account = "owner-passphrase"
@@ -453,6 +457,8 @@ private nonisolated final class ResumeOnce: @unchecked Sendable {
     }
 }
 
+#endif
+
 nonisolated final class SameOriginWebDAVDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let origin: SettingsWebDAVBackupOrigin
     private let credential: URLCredential?
@@ -494,6 +500,7 @@ nonisolated final class SameOriginWebDAVDelegate: NSObject, URLSessionTaskDelega
     }
 }
 
+#if os(iOS)
 nonisolated final class WebDAVHrefParser: NSObject, XMLParserDelegate {
     private var hrefs: [String] = []
     private var current: String?

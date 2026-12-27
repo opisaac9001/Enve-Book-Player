@@ -26,7 +26,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.engine.sessionhistory.ServerHistoryStatus
@@ -37,6 +36,7 @@ import com.enve.hearth.design.HearthText
 import com.enve.hearth.design.Overline
 import com.enve.hearth.player.fmtSec
 import com.enve.hearth.shell.profileViewModel
+import kotlin.math.abs
 
 @Composable
 fun PlayerSessionHistorySheet(
@@ -88,7 +88,16 @@ fun PlayerSessionHistorySheet(
         )
         else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
             items(history.entries, key = { it.id }) { entry ->
-                SessionHistoryRow(entry) {
+                val start = entry.sessionStartMs?.takeIf {
+                    entry.kind == SessionHistoryKind.SERVER_SESSION && abs(it - entry.positionMs) >= 2_000L
+                }
+                if (start != null) {
+                    val beginning = entry.copy(positionMs = start)
+                    SessionHistoryRow(beginning, "Session start") {
+                        if (vm.jumpTo(beginning)) onDismiss()
+                    }
+                }
+                SessionHistoryRow(entry, if (start != null) "Session end" else kindLabel(entry.kind)) {
                     if (vm.jumpTo(entry)) onDismiss()
                 }
             }
@@ -97,7 +106,7 @@ fun PlayerSessionHistorySheet(
 }
 
 @Composable
-private fun SessionHistoryRow(entry: SessionHistoryEntry, onJump: () -> Unit) {
+private fun SessionHistoryRow(entry: SessionHistoryEntry, label: String, onJump: () -> Unit) {
     val palette = Hearth.palette
     val context = LocalContext.current
     val position = fmtSec(entry.positionMs / 1000)
@@ -108,7 +117,6 @@ private fun SessionHistoryRow(entry: SessionHistoryEntry, onJump: () -> Unit) {
     )
     val detail = when (entry.kind) {
         SessionHistoryKind.SERVER_SESSION -> listOfNotNull(
-            entry.sessionStartMs?.let { "From ${fmtSec(it / 1000)}" },
             entry.device,
             recordedAt,
         ).joinToString(" · ")
@@ -123,8 +131,8 @@ private fun SessionHistoryRow(entry: SessionHistoryEntry, onJump: () -> Unit) {
     ) {
         Text(position, style = HearthText.Label, color = palette.text)
         Column(Modifier.weight(1f)) {
-            Text(kindLabel(entry.kind), style = HearthText.Label, color = palette.text, maxLines = 1)
-            Text(detail, style = HearthText.Caption, color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(label, style = HearthText.Label, color = palette.text)
+            Text(detail, style = HearthText.Caption, color = palette.textSecondary)
         }
     }
 }

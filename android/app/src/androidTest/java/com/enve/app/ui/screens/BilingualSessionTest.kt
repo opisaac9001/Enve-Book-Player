@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.enve.app.packs.ReadingPacks
 import com.enve.app.ui.screens.reader.BilingualSession
 import com.enve.app.ui.screens.reader.LanguagePacks
 import com.enve.hearth.design.HearthTheme
@@ -36,7 +37,7 @@ class BilingualSessionTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val file = File(context.cacheDir, "bilingual-" + System.nanoTime() + ".preferences_pb")
     private val store = PreferenceDataStoreFactory.create(scope = scope) { file }
-    private val session = BilingualSession(store)
+    private val session = BilingualSession(context, store)
 
     @After
     fun close() {
@@ -50,7 +51,7 @@ class BilingualSessionTest {
         val sample = listOf("Les enfants regardent les bateaux partir au loin sur la mer bleue.")
         assertEquals("fr", session.detectSource(null, sample))
         session.rememberTarget("de")
-        assertEquals("de", BilingualSession(store).preferredTarget())
+        assertEquals("de", BilingualSession(context, store).preferredTarget())
         assertTrue("en" in session.installed())
     }
 
@@ -64,6 +65,27 @@ class BilingualSessionTest {
         }
         compose.onNodeWithText("Remove").assertDoesNotExist()
         compose.onNodeWithContentDescription("Clear search").performClick()
+    }
+
+    @Test
+    fun wordFrequenciesAreAvailableForEachSupportedBookLanguage() = runBlocking {
+        val samples = mapOf("en" to "the", "es" to "el", "fr" to "le", "de" to "der", "sv" to "och", "fi" to "ja")
+        for ((language, word) in samples) {
+            val lexicon = ReadingPacks.lexicon(context, language)
+            assertTrue(language, (lexicon.zipf(word) ?: 0.0) > 4.0)
+        }
+        assertEquals(null, ReadingPacks.lexicon(context, "und").zipf("the"))
+    }
+
+    @Test
+    fun installedSpanishWorksAfterRestart() = runBlocking {
+        val phase = InstrumentationRegistry.getArguments().getString("spanishPack")
+        assumeTrue(phase == "prepare" || phase == "offline")
+        if (phase == "prepare") withTimeout(180_000) { session.download("es", wifiOnly = true) }
+        assertTrue("es" in session.installed())
+        var translated = ""
+        session.translate("en", "es", listOf("Thank you.")) { _, result -> translated = result }
+        assertTrue(translated, translated.contains("gracias", ignoreCase = true))
     }
 
     @Test

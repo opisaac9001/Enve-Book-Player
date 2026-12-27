@@ -27,6 +27,33 @@ enum class ReaderEngineKind {
     FOLIATE,
 }
 
+data class ReaderEngineRequest(
+    val source: BookSource,
+    val format: String?,
+    val readAlong: Boolean,
+    val isReflowable: Boolean = true,
+    val override: ReaderEngineKind? = null,
+)
+
+object ReaderEnginePolicy {
+    fun requiresFoliateSync(source: BookSource): Boolean = when (source) {
+        BookSource.GRIMMORY, BookSource.BOOKORBIT, BookSource.ENVE_LIBRARY, BookSource.SILO -> true
+        else -> false
+    }
+
+    fun select(request: ReaderEngineRequest): ReaderEngineKind {
+        if (request.format.equals("AZW3", ignoreCase = true)) return ReaderEngineKind.FOLIATE
+        val isOrdinaryEpub = (request.format.equals("EPUB", ignoreCase = true) || request.format.equals("KEPUB", ignoreCase = true)) &&
+            request.isReflowable &&
+            !request.readAlong
+        if (!isOrdinaryEpub || request.source == BookSource.STORYTELLER) return ReaderEngineKind.READIUM
+
+        request.override?.let { return it }
+        return if (requiresFoliateSync(request.source)) ReaderEngineKind.FOLIATE
+        else ReaderEngineKind.READIUM
+    }
+}
+
 object ReaderCheckpointIdentity {
     fun key(
         source: BookSource,

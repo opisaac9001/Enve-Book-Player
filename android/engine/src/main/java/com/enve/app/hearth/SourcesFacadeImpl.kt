@@ -11,6 +11,7 @@ import com.enve.core.data.local.PendingProgressPushDao
 import com.enve.core.data.local.ProfileServerSyncStore
 import com.enve.core.auth.CredentialVault
 import com.enve.core.data.local.PreferencesManager
+import com.enve.core.data.model.Library
 import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.provider.CatalogImportIssue
 import com.enve.core.data.provider.CatalogImportReport
@@ -62,6 +63,21 @@ class SourcesFacadeImpl @Inject constructor(
             }
         }
 
+    override suspend fun librariesForSelection(id: String): Result<List<Library>> =
+        aggregator.getLibraries(setOf(id), forSelection = true)
+
+    override suspend fun finishLibrarySelection(id: String, libraryIds: Set<String>?) {
+        val source = registry.connections.first().firstOrNull { it.id == id } ?: return
+        val selected = libraryIds?.mapTo(mutableSetOf()) { it.removePrefix("$id::") }
+        if (!source.awaitingLibrarySelection && selected == source.selectedLibraryIds) return
+        registry.upsert(source.copy(selectedLibraryIds = selected, awaitingLibrarySelection = false))
+        if (source.awaitingLibrarySelection) {
+            cache.ingestConnectionsInBackground(listOf(id))
+        } else if (source.enabled) {
+            cache.invalidateAndRefresh(listOf(id))
+        }
+    }
+
     override suspend fun retryProgress(id: String) {
         val source = registry.connections.first().firstOrNull { it.id == id && it.enabled }?.source ?: return
         for (entry in pendingProgress.getAll().filter { it.connectionKey == id && it.source == source.name }) {
@@ -84,7 +100,15 @@ class SourcesFacadeImpl @Inject constructor(
         val previous = registry.connections.first().firstOrNull { it.id == normalized.id }
         registry.upsert(normalized)
         if (previous != null && previous.serverUrl.trim().trimEnd('/') != normalized.serverUrl && normalized.enabled) {
-            cache.invalidateAndRefresh(listOf(normalized.id))
+            val addresses = normalized.serverAddresses
+            if (addresses != null && previous.serverUrl in addresses && normalized.serverUrl in addresses &&
+                previous.username == normalized.username
+            ) {
+                aggregator.invalidateCaches()
+                aggregator.clearHomeSnapshotCache()
+            } else {
+                cache.invalidateAndRefresh(listOf(normalized.id))
+            }
         }
     }
 

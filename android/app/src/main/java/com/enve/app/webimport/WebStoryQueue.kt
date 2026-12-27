@@ -112,6 +112,8 @@ internal object WebStoryQueue {
 }
 
 internal class WebStoryQueueStore(private val file: File) {
+    fun cacheRoot(workDir: File) = WebStoryPageCache.profileDirectory(workDir.parentFile ?: workDir, file)
+
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(WebStoryQueueItem.serializer())
 
@@ -153,6 +155,7 @@ internal class WebStoryQueueSession(
     private val _state = MutableStateFlow(WebStoryQueueState())
     val state: StateFlow<WebStoryQueueState> = _state.asStateFlow()
 
+    private val pageRoot = store.cacheRoot(workDir)
     private val edits = Mutex()
     private var loaded = false
     private var halt = false
@@ -174,7 +177,7 @@ internal class WebStoryQueueSession(
         }
     }
 
-    fun start(onImport: suspend (File) -> String) {
+    fun start(saveImages: Boolean = false, onImport: suspend (File) -> String) {
         if (job?.isActive == true) return
         val previous = job
         _state.update { it.copy(running = true, message = null) }
@@ -188,7 +191,7 @@ internal class WebStoryQueueSession(
                     if (!first) delay(itemSpacingMs)
                     first = false
                     _state.update { it.copy(current = item.url, progress = null) }
-                    val outcome = importOne(item, onImport)
+                    val outcome = importOne(item, saveImages, onImport)
                     edit { WebStoryQueue.replace(it, outcome) }
                     if (halt) {
                         halt = false
@@ -206,32 +209,43 @@ internal class WebStoryQueueSession(
         job?.cancel()
     }
 
-    fun retryFailed(onImport: suspend (File) -> String) {
+    fun retryFailed(saveImages: Boolean = false, onImport: suspend (File) -> String) {
         scope.launch {
             edit(WebStoryQueue::retryFailed)
-            start(onImport)
+            start(saveImages, onImport)
         }
     }
 
     fun remove(url: String) {
         if (_state.value.current == url) return
-        scope.launch { edit { items -> items.filterNot { it.url == url } } }
+        scope.launch {
+            edit { items -> items.filterNot { it.url == url } }
+            WebStoryPageCache(pageRoot, "queue:$url").clear()
+        }
     }
 
     fun clearFinished() {
         scope.launch { edit { items -> items.filterNot { it.status == WebStoryQueueItem.Status.DONE } } }
     }
 
-    private suspend fun importOne(item: WebStoryQueueItem, onImport: suspend (File) -> String): WebStoryQueueItem {
+    private suspend fun importOne(item: WebStoryQueueItem, saveImages: Boolean, onImport: suspend (File) -> String): WebStoryQueueItem {
         val dir = File(workDir, UUID.randomUUID().toString())
+        val pages = WebStoryPageCache(pageRoot, "queue:${item.url}")
+        val run = WebImportRun(pages) { seconds ->
+            _state.update { state ->
+                state.copy(message = seconds?.let { "The site asked Enve to wait. Retrying in $it seconds." })
+            }
+        }
         return try {
-            val preview = importer.preview(item.url, dir)
-            val result = importer.import(preview, WebStoryScope.WHOLE_STORY, dir) { progress ->
-                _state.update { it.copy(progress = progress) }
+            val result = withContext(run) {
+                val progress: (WebStoryImportProgress) -> Unit = { value -> _state.update { it.copy(progress = value) } }
+                val preview = importer.preview(item.url, dir, progress)
+                importer.import(preview, WebStoryScope.WHOLE_STORY, dir, saveImages = saveImages, onProgress = progress)
             }
             withContext(NonCancellable) {
                 try {
                     onImport(result.file)
+                    pages.clear()
                     item.copy(status = WebStoryQueueItem.Status.DONE, title = result.title, error = null).also { done ->
                         edit { WebStoryQueue.replace(it, done) }
                     }
@@ -247,6 +261,7 @@ internal class WebStoryQueueSession(
             throw e
         } catch (e: WebStoryImportException) {
             halt = e.reason in pausingReasons
+            if (!halt) pages.clear()
             item.copy(status = WebStoryQueueItem.Status.FAILED, error = e.displayMessage)
         } catch (_: IOException) {
             halt = true

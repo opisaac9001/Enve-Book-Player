@@ -29,6 +29,7 @@ internal object WebStorySanitizer {
             "thead", "tbody", "tfoot", "tr", "th", "td", "figure", "figcaption", "div", "span", "a",
         )
         .addAttributes("a", "href")
+        .addAttributes("span", StoryLinks.IMAGE, "aria-label")
         .addProtocols("a", "href", "http", "https")
         .addAttributes("td", "colspan", "rowspan")
         .addAttributes("th", "colspan", "rowspan")
@@ -41,14 +42,28 @@ internal object WebStorySanitizer {
         working.select(HIDDEN_ELEMENTS).remove()
         hiddenClasses.forEach { name -> working.getElementsByClass(name).remove() }
         working.select(REMOVED_ELEMENTS).remove()
+        working.select("[${StoryLinks.IMAGE}]").removeAttr(StoryLinks.IMAGE)
+        for (anchor in working.select("a[href]")) {
+            val url = StoryLinks.url(anchor.attr("href"), baseUrl)
+            if (url == null) anchor.unwrap() else anchor.attr("href", url.toString())
+        }
         for (image in working.select("img")) {
             val alt = plainText(image.attr("alt"), MAX_ALT_LENGTH)
-            if (alt == null) image.remove() else image.replaceWith(TextNode(" $alt "))
+            val url = listOf("data-src", "data-original", "data-lazy-src", "src")
+                .firstNotNullOfOrNull { StoryLinks.url(image.attr(it), baseUrl) }
+            val small = listOf("width", "height").any { image.attr(it).toIntOrNull()?.let { px -> px in 0..2 } == true }
+            if (url != null && !small && !url.encodedPath.substringAfterLast('/').startsWith("pixel.", true) &&
+                !(image.hasAttr("alt") && alt == null)
+            ) {
+                val marker = Element("span").attr(StoryLinks.IMAGE, url.toString())
+                if (alt != null) marker.attr("aria-label", alt)
+                image.replaceWith(marker)
+            } else if (alt == null) image.remove() else image.replaceWith(TextNode(" $alt "))
         }
 
         val clean = Cleaner(safelist).clean(shell)
         val body = clean.body()
-        body.select("span").unwrap()
+        body.select("span:not([${StoryLinks.IMAGE}])").unwrap()
         body.traverse { node, _ ->
             when (node) {
                 is TextNode -> node.text(xmlSafe(node.wholeText))
@@ -56,7 +71,7 @@ internal object WebStorySanitizer {
             }
         }
         if (title != null) dropLeadingTitle(body, title)
-        body.select("p").filter { !it.hasText() }.forEach { it.remove() }
+        body.select("p").filter { !it.hasText() && it.selectFirst("[${StoryLinks.IMAGE}]") == null }.forEach { it.remove() }
         if (!body.hasText()) return null
         clean.outputSettings()
             .syntax(Document.OutputSettings.Syntax.xml)

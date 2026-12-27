@@ -148,7 +148,7 @@ struct ReaderVoiceNotesPanel: View {
         let selection = model.pendingSelection?.locator
         let excerpt = selection?.text.highlight?.trimmingCharacters(in: .whitespacesAndNewlines)
         anchor = Anchor(
-            locatorJSON: locator,
+            locatorJSON: model.annotationController.markRecovery?.stamp(locator) ?? locator,
             excerpt: excerpt.flatMap { $0.isEmpty ? nil : String($0.prefix(200)) },
             chapterTitle: model.currentSectionTitle,
             progress: selection?.locations.totalProgression ?? model.currentProgress,

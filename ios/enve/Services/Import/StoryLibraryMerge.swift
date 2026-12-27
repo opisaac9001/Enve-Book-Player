@@ -147,6 +147,15 @@ nonisolated enum StoryLibraryMerge {
                 guard a.title == before.title || b.title == before.title else { throw StoryTransferError.conflict(local.title) }
                 chapter.title = a.title == before.title ? b.title : a.title
             }
+            if let a = left[chapter.id], let b = right[chapter.id], a.annotations != b.annotations {
+                let rich: StorySection
+                if a.annotations?.isEmpty != false { rich = b }
+                else if b.annotations?.isEmpty != false { rich = a }
+                else if a.annotations == old[chapter.id]?.annotations { rich = b }
+                else if b.annotations == old[chapter.id]?.annotations { rich = a }
+                else { rich = preferOther ? b : a }
+                chapter.annotations = StoryVisualRange.relocated(rich.annotations, from: rich.text, to: chapter.text)
+            }
             order.append(chapter)
             order += extras[chapter.id] ?? []
         }

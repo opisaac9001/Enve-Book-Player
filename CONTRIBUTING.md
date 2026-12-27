@@ -18,14 +18,16 @@ The quickest command-line workflow is:
 ```sh
 gh repo fork opisaac9001/Enve-Book-Player --clone
 cd Enve-Book-Player
-git switch -c fix/short-description
+git fetch upstream develop
+git switch -c fix/short-description upstream/develop
+git submodule update --init --recursive
 
 # Make and verify your changes, then:
 git push -u origin fix/short-description
-gh pr create --repo opisaac9001/Enve-Book-Player --base main
+gh pr create --repo opisaac9001/Enve-Book-Player --base develop
 ```
 
-You can also use GitHub's **Fork** button, clone your fork, create a focused branch, and open a pull request against this repository's `main` branch. The upstream repository intentionally keeps `main` as its only long-lived branch; contribution branches live in contributor forks and are deleted after merge. Maintainers may convert an Issue into a Discussion when the topic needs exploration before it becomes tracked work.
+You can also use GitHub's **Fork** button, clone your fork, create a focused branch, and open a pull request against this repository’s [`develop` branch](https://github.com/opisaac9001/Enve-Book-Player/tree/develop). Use the [release guide](docs/publishing/public-source-release.md) to distinguish development builds, nightlies and stable releases. Maintainers may convert an Issue into a Discussion when the topic needs exploration before it becomes tracked work.
 
 ## Project conventions
 
@@ -50,6 +52,8 @@ Never commit or paste into an issue:
 Use invented values in tests and reports. Remove the entire secret rather than leaving a recognizable prefix.
 
 ## Verifying a change
+
+Install [Gitleaks](https://github.com/gitleaks/gitleaks) and run `git config --local core.hooksPath .githooks` from the repository root to check staged changes and outgoing commits. Review the hooks before enabling them.
 
 Before opening a pull request:
 

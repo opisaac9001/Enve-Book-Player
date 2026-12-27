@@ -36,7 +36,7 @@ This is the public source repository for both native apps: [Swift and SwiftUI on
 | Android phones, tablets, and e-readers | [Google Play](https://play.google.com/store/apps/details?id=com.enve.app) | Android 8.0 or later |
 | Android, direct installation | [Latest GitHub release](https://github.com/opisaac9001/Enve-Book-Player/releases/latest) | Signed APK, corresponding source, and SHA-256 checksums |
 
-Store rollouts, GitHub APKs, and source snapshots can differ. Check the release notes for the version you install.
+Store rollouts and GitHub APKs can differ. Check the release notes for the version you install.
 
 ## Screenshots
 
@@ -155,7 +155,15 @@ Run that `cd` from the repository root. The APK is written to `android/app/build
 
 [iOS CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/ios.yml) checks provenance and the Xcode project. [Android CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml) checks provenance and compiles debug Kotlin. Neither workflow replaces full local builds, tests, and device verification.
 
-The public `main` branch receives reviewed source snapshots from the development repositories. Use [release assets](https://github.com/opisaac9001/Enve-Book-Player/releases) for source matching a published APK, and [CHANGELOG.md](CHANGELOG.md) for source changes.
+### Which branch should I use?
+
+| Branch | Use it for |
+| --- | --- |
+| [`main`](https://github.com/opisaac9001/Enve-Book-Player/tree/main) | Stable source. Use [Releases](https://github.com/opisaac9001/Enve-Book-Player/releases) for signed APKs and version tags. |
+| [`develop`](https://github.com/opisaac9001/Enve-Book-Player/tree/develop) | Day-to-day work. Start here and open feature and fix pull requests here. |
+| [`nightly`](https://github.com/opisaac9001/Enve-Book-Player/tree/nightly) | The last development commit promoted by the [nightly workflow](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/nightly.yml). |
+
+See [contributing](CONTRIBUTING.md) for setup and the [release guide](docs/publishing/public-source-release.md) for test builds and update compatibility.
 
 ## Contributing and support
 

@@ -71,6 +71,11 @@ internal fun TextImportContent(
                 onClick = { picker.launch(textMimeTypes) },
                 modifier = Modifier.fillMaxWidth(),
             )
+            Text(
+                "To keep your Still Reader progress and bookmarks, use Story library → Restore library.",
+                style = HearthText.Caption,
+                color = palette.textSecondary,
+            )
             ImportTextField(
                 label = "Or paste text",
                 value = text,
@@ -147,6 +152,7 @@ private fun DraftEditor(
     val palette = Hearth.palette
     val draft = state.draft
     var editing by rememberSaveable { mutableStateOf<Int?>(null) }
+    var saveImages by rememberSaveable { mutableStateOf(false) }
     ImportTextField(label = "Title", value = draft.title, onValueChange = viewModel::setTitle)
     ImportTextField(label = "Author", value = draft.author, onValueChange = viewModel::setAuthor, placeholder = "Optional")
     state.notice?.let { Text(it, style = HearthText.Caption, color = palette.textSecondary) }
@@ -218,10 +224,15 @@ private fun DraftEditor(
             }
         }
     }
+    val hasImages = draft.sections.any { it.included && StoryLinks.IMAGE in it.bodyXhtml }
+    if (hasImages) OfflineImages(saveImages) { saveImages = it }
     state.error?.let { ImportErrorText(it) }
     EmberButton(
         if (draft.chapterCount == 1) "Import 1 chapter" else "Import ${draft.chapterCount} chapters",
-        onClick = { viewModel.import(commit) },
+        onClick = {
+            viewModel.import(commit, saveImages = hasImages && saveImages)
+            saveImages = false
+        },
         modifier = Modifier.fillMaxWidth(),
     )
     val targets = state.targets

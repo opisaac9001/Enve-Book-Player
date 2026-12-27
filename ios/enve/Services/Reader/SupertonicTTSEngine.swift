@@ -206,6 +206,17 @@ final class SupertonicTTSEngine: @preconcurrency TTSEngine, @unchecked Sendable 
             return .success(())
         }
 
+        return await startAnchor.cueReader.play(utterance.text, slice: slice, onSpeakRange: onSpeakRange) { part, report in
+            await self.speak(utterance, language: language, slice: part, onSpeakRange: report)
+        }
+    }
+
+    private func speak(
+        _ utterance: TTSUtterance,
+        language: String,
+        slice: SpokenTextSlice,
+        onSpeakRange: @escaping (Range<String.Index>) -> Void
+    ) async -> Result<Void, ReadiumNavigator.TTSError> {
         return await withTaskCancellationHandler {
             do {
                 if utterance.delay > 0 {

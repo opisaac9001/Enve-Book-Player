@@ -99,13 +99,13 @@ class BookOrbitProgressResolverTest {
     }
 
     @Test
-    fun aTimestamplessRemotePercentageNeverOverwritesATimestampedLocalRead() {
+    fun undatedProgressDoesNotOverwriteEitherSideWhenTheRemoteIsAheadOfAnExactAnchor() {
         assertEquals(
             BookOrbitProgressDecision.PUSH,
             BookOrbitProgressResolver.resolve(0.45f, 5_000L, 0.6f, null),
         )
         assertEquals(
-            BookOrbitProgressDecision.PUSH,
+            BookOrbitProgressDecision.NONE,
             BookOrbitProgressResolver.resolve(
                 localPercentage = 0.45f,
                 localUpdatedAt = 5_000L,
@@ -118,17 +118,20 @@ class BookOrbitProgressResolverTest {
     }
 
     @Test
-    fun aTimestampedPercentageOnlyRemoteCannotReplaceAnExactLocalAnchor() {
+    fun newerPercentageOnlyRemoteProgressMovesPastAnOlderExactLocalAnchor() {
+        val local = bookOrbitEpubLocator("epubcfi(/6/8!/4/2:20)", 0.07f)
+        val remote = bookOrbitEpubLocator(null, 0.22f, 42, 8_000L)
         assertEquals(
-            BookOrbitProgressDecision.PUSH,
-            BookOrbitProgressResolver.resolve(
-                localPercentage = 0.45f,
-                localUpdatedAt = 5_000L,
-                remotePercentage = 0.6f,
-                remoteUpdatedAt = 8_000L,
-                localLocator = bookOrbitEpubLocator("epubcfi(/6/8!/4/2:20)", 0.45f),
-                remoteLocator = null,
-            ),
+            BookOrbitProgressDecision.PULL,
+            BookOrbitProgressResolver.resolve(0.07f, 5_000L, 0.22f, 8_000L, local, remote),
+        )
+        assertEquals(
+            BookOrbitProgressDecision.CONFLICT,
+            BookOrbitProgressResolver.resolve(0.22f, 5_000L, 0.07f, 8_000L, local, remote),
+        )
+        assertEquals(
+            BookOrbitProgressDecision.NONE,
+            BookOrbitProgressResolver.resolve(0.07f, 5_000L, 0.07f, 8_000L, local, remote),
         )
     }
 

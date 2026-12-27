@@ -8,8 +8,6 @@ import com.enve.core.data.util.optString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,12 +36,15 @@ import javax.inject.Singleton
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.coroutines.resumeWithException
 
-data class PlexResolvedServer(
-    val url: String,
-    val accessToken: String,
-    val machineIdentifier: String? = null,
-    val name: String? = null,
+class PlexServer internal constructor(
+    val machineIdentifier: String,
+    val name: String,
+    val owned: Boolean,
+    internal val accessToken: String,
+    internal val candidates: List<PlexCandidate>,
 )
+
+class PlexResolvedServer(val url: String, val accessToken: String)
 
 @Singleton
 class PlexPinAuthService internal constructor(private val plexHttpClient: OkHttpClient) {
@@ -112,20 +113,11 @@ class PlexPinAuthService internal constructor(private val plexHttpClient: OkHttp
             }
         }
 
-    suspend fun resolvePlexServerForToken(
+    suspend fun discoverServers(
         userToken: String,
         clientId: String,
         appName: String,
-    ): Result<PlexResolvedServer> =
-        resolveAllPlexServers(userToken, clientId, appName).mapCatching { servers ->
-            servers.firstOrNull() ?: throw IOException("No reachable Plex servers found")
-        }
-
-    suspend fun resolveAllPlexServers(
-        userToken: String,
-        clientId: String,
-        appName: String,
-    ): Result<List<PlexResolvedServer>> = withContext(Dispatchers.IO) {
+    ): Result<List<PlexServer>> = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
                 .url("https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1")
@@ -152,51 +144,76 @@ class PlexPinAuthService internal constructor(private val plexHttpClient: OkHttp
             }
             val servers = devices.mapNotNull { it.asObjectOrNull() }
                 .filter { it.optString("provides").orEmpty().contains("server", ignoreCase = true) }
-            val resolved = servers.map { server ->
-                async {
-                    val machineId = server.optString("clientIdentifier")?.takeIf { it.isNotBlank() }
-                        ?: return@async null
-                    val token = server.optString("accessToken").takeUnless { it.isNullOrBlank() } ?: userToken
-                    val connections = server.optArray("connections") ?: server.optArray("Connection")
-                        ?: server.optArray("Connections") ?: return@async null
-                    val candidates = connections.mapNotNull { element ->
-                        val conn = element.asObjectOrNull() ?: return@mapNotNull null
-                        val uri = conn.optString("uri")?.toHttpUrlOrNull() ?: return@mapNotNull null
-                        if (uri.username.isNotEmpty() || uri.password.isNotEmpty() || uri.query != null || uri.fragment != null) {
-                            return@mapNotNull null
-                        }
-                        PlexCandidate(
-                            url = uri.toString().trimEnd('/'),
-                            local = conn.optBoolean("local") ?: false,
-                            secure = uri.isHttps,
-                            relay = conn.optBoolean("relay") ?: false,
-                        )
-                    }.distinctBy { it.url }.sortedWith(
-                        compareBy<PlexCandidate> { it.relay }.thenByDescending { it.local }.thenByDescending { it.secure },
+            Result.success(servers.mapNotNull { server ->
+                val id = server.optString("clientIdentifier")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val connections = server.optArray("connections") ?: server.optArray("Connection")
+                    ?: server.optArray("Connections")
+                val candidates = connections.orEmpty().mapNotNull candidate@{ element ->
+                    val conn = element.asObjectOrNull() ?: return@candidate null
+                    val uri = validServerUrl(conn.optString("uri")) ?: return@candidate null
+                    PlexCandidate(
+                        url = uri.toString().trimEnd('/'),
+                        local = conn.optBoolean("local") ?: false,
+                        secure = uri.isHttps,
+                        relay = conn.optBoolean("relay") ?: false,
                     )
-                    val best = coroutineScope {
-                        val probes = candidates.map { candidate ->
-                            async {
-                                val timeout = if (candidate.local && !candidate.relay) 4_000L else 8_000L
-                                withTimeoutOrNull(timeout) {
-                                    if (verifyConnection(candidate.url, machineId, token, clientId, appName)) candidate else null
-                                }
-                            }
-                        }
-                        try {
-                            probes.firstNotNullOfOrNull { it.await() }
-                        } finally {
-                            probes.forEach { it.cancel() }
-                        }
-                    } ?: return@async null
-                    PlexResolvedServer(best.url, token, machineId, server.optString("name"))
-                }
-            }.awaitAll().filterNotNull()
-            Result.success(resolved)
+                }.distinctBy { it.url }.sortedWith(
+                    compareBy<PlexCandidate> { it.relay }.thenByDescending { it.local }.thenByDescending { it.secure },
+                )
+                PlexServer(
+                    machineIdentifier = id,
+                    name = server.optString("name")?.takeIf { it.isNotBlank() } ?: "Plex Media Server",
+                    owned = server.optBoolean("owned") ?: false,
+                    accessToken = server.optString("accessToken").takeUnless { it.isNullOrBlank() } ?: userToken,
+                    candidates = candidates,
+                )
+            }.distinctBy { it.machineIdentifier })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private fun validServerUrl(value: String?) = value?.trim()?.toHttpUrlOrNull()?.takeIf {
+        it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
+    }
+
+    suspend fun resolveServer(
+        server: PlexServer,
+        clientId: String,
+        appName: String,
+        manualUrl: String? = null,
+    ): Result<PlexResolvedServer> = withContext(Dispatchers.IO) {
+        val candidates = if (manualUrl == null) {
+            server.candidates
+        } else {
+            val uri = validServerUrl(manualUrl) ?: return@withContext Result.failure(
+                IllegalArgumentException("Enter an HTTP or HTTPS server address without credentials, a query or a fragment."),
+            )
+            listOf(PlexCandidate(uri.toString().trimEnd('/'), local = false, secure = uri.isHttps, relay = false))
+        }
+        val probes = candidates.map { candidate ->
+            async {
+                val timeout = if (candidate.local && !candidate.relay) 4_000L else 8_000L
+                withTimeoutOrNull(timeout) {
+                    verifyConnection(candidate.url, server.machineIdentifier, server.accessToken, clientId, appName)
+                }
+            }
+        }
+        try {
+            val index = probes.indexOfFirst { it.await() == true }
+            if (index < 0) {
+                Result.failure(IOException(if (manualUrl == null) {
+                    "Couldn’t connect using Plex’s addresses. Try this server’s local or remote address."
+                } else {
+                    "Couldn’t verify this Plex server. Check the address and your library access."
+                }))
+            } else {
+                Result.success(PlexResolvedServer(candidates[index].url, server.accessToken))
+            }
+        } finally {
+            probes.forEach { it.cancel() }
         }
     }
 
@@ -345,7 +362,7 @@ private suspend fun Call.readPlexResponse(readBody: Boolean = true): String =
         })
     }
 
-private data class PlexCandidate(
+internal data class PlexCandidate(
     val url: String,
     val local: Boolean,
     val secure: Boolean,

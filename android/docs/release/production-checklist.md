@@ -1,6 +1,6 @@
 # Production release checklist
 
-Use this checklist for Enve 1.2 build 52. A production release is ready only when every gate is complete against the same source revision and signed app bundle.
+A production release is ready only when every gate is complete against the same source revision and signed app bundle.
 
 ## Repository gate
 
@@ -16,7 +16,8 @@ Use this checklist for Enve 1.2 build 52. A production release is ready only whe
 
   ```sh
   ./scripts/verify-provenance
-  ./gradlew --no-daemon test :app:verifyAcknowledgementsInventory :app:generateReleaseDependencyInventory :app:lintRelease :wear:lintRelease :app:assembleDebug :wear:assembleDebug :app:assembleRelease :wear:assembleRelease :app:bundleRelease :wear:bundleRelease
+  ./gradlew --no-daemon test :app:verifyAcknowledgementsInventory :app:generateReleaseDependencyInventory :app:lintRelease :wear:lintRelease :app:assembleDebug :wear:assembleDebug :app:assembleRelease :wear:assembleRelease :wear:bundleRelease
+  ./gradlew --no-daemon :app:bundleRelease
   ```
 
 - [x] Complete the connected-device suite on a device whose WebView is healthy:
@@ -52,11 +53,11 @@ Use this checklist for Enve 1.2 build 52. A production release is ready only whe
 
 ## Public source gate
 
-- [ ] Export the complete publishable Android source to `opisaac9001/Enve-Book-Player/android/`.
-- [ ] Confirm Android Auto source, manifest entries, resources, and tests are present in that snapshot.
+- [ ] Check out the reviewed commit on `main` with recursive submodules.
+- [ ] Confirm Android Auto source, manifest entries, resources, and tests are present in the checkout.
 - [ ] Review the full public diff and confirm no credentials, signing material, local configuration, diagnostics, or user data are present.
-- [ ] Build, lint, and test the public snapshot independently.
-- [ ] Record the private revision, public revision, and signed artifact digest in release evidence.
+- [ ] Build, lint, and test a fresh clone independently.
+- [ ] Record the source commit and signed artifact digest in release evidence.
 
 ## Manual and hardware gate
 
@@ -86,4 +87,4 @@ Use this checklist for Enve 1.2 build 52. A production release is ready only whe
 - [ ] Promote the unchanged artifact through closed or open testing as required by the account.
 - [ ] Start a staged production rollout and monitor Android vitals, crashes, ANRs, reviews, playback failures, and sign-in failures.
 - [ ] Pause the rollout if a release-blocking regression appears; expand only after the observation window is clean.
-- [ ] Tag the exact private and public source revisions used by the released artifact.
+- [ ] Tag the exact commit used to build the released artifact.

@@ -138,6 +138,10 @@ final class BookTranscriptStore {
         TranscriptSegmentNormalizer.normalize(existing + newSegments)
     }
 
+    func memoryFile(bookStableId: String) -> URL {
+        transcriptDirectory(bookStableId: bookStableId).appendingPathComponent("story-memory-v1.json")
+    }
+
     private func transcriptDirectory(bookStableId: String) -> URL {
         rootDirectory.appendingPathComponent(Self.safeComponent(bookStableId), isDirectory: true)
     }

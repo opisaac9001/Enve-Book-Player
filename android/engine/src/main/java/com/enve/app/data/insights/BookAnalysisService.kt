@@ -13,7 +13,7 @@ import java.text.BreakIterator
 import java.util.Locale
 import java.util.zip.ZipFile
 
-class BookAnalysisService(private val lexicon: (String) -> InsightLexicon) {
+class BookAnalysisService(private val lexicon: suspend (String) -> InsightLexicon) {
     suspend fun analyze(file: File, hint: String?, progress: (Float) -> Unit): BookAnalysis = ZipFile(file).use { zip ->
         var remaining = 64L * 1024 * 1024
         fun read(path: String): ByteArray {

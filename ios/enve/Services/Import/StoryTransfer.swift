@@ -24,7 +24,11 @@ final class StoryTransfer {
         let rules = archive.books.reduce(archive.rules.count) { $0 + $1.rules.count }
         let followed = archive.books.filter { $0.follow != nil }.count
         let details = archive.device == "still-reader" ? " Only matched subscriptions from the optional watch data can reconnect automatically." : ""
-        return "\(archive.books.count) stories, \(marks) reading locations, \(rules) pronunciation rules and \(followed) subscriptions.\(details)"
+        let stories = archive.books.count == 1 ? "1 story" : "\(archive.books.count) stories"
+        let locations = marks == 1 ? "1 reading location" : "\(marks) reading locations"
+        let pronunciations = rules == 1 ? "1 pronunciation rule" : "\(rules) pronunciation rules"
+        let subscriptions = followed == 1 ? "1 subscription" : "\(followed) subscriptions"
+        return "\(stories), \(locations), \(pronunciations) and \(subscriptions).\(details)"
     }
 
     func export() async throws -> Data {
@@ -45,6 +49,7 @@ final class StoryTransfer {
             }.value
             guard try await snapshot() == local else { throw StoryTransferError.changed }
             let count = try await apply(local: local, merged: merged)
+            if count == 1, total == 1 { return "Restored one story and merged its reading data." }
             return count == 0 ? "Your stories are up to date." : "Restored \(count) of \(total) stories. Existing reading data was merged."
         }
     }

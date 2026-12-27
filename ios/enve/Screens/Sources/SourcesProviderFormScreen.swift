@@ -49,6 +49,7 @@ struct SourcesProviderFormScreen: View {
 
     @State private var showingLibrarySelection = false
     @State private var availableLibraries: [LibraryMetadata] = []
+    @State private var libraryLoadFailed = false
     @State private var selectedLibraryIds: Set<String> = []
     @State private var pendingConnection: ServerConnection?
 
@@ -157,7 +158,7 @@ struct SourcesProviderFormScreen: View {
                 LibrarySelectionView(
                     backendName: conn.name,
                     libraries: availableLibraries,
-                    backendType: conn.type == .emby ? .emby : .jellyfin,
+                    loadFailed: libraryLoadFailed,
                     selectedLibraryIds: $selectedLibraryIds
                 )
                 .enveEnvironment()
@@ -763,12 +764,35 @@ struct SourcesProviderFormScreen: View {
                 profileSession.mtls.promotePendingCert(to: connection.id)
             }
 
-            if capability.supportsLibrarySelection {
+            if capability.supportsLibrarySelection || ServerAddresses.supports(connection.type) {
                 statusMessage = "Fetching libraries…"
-                let libs = try await delegate.fetchLibraries(connection: connection)
+                libraryLoadFailed = false
+                do {
+                    if capability.supportsLibrarySelection {
+                        availableLibraries = try await delegate.fetchLibraries(connection: connection)
+                    } else {
+                        guard let provider = ProviderFactory.create(for: connection) else {
+                            throw ProviderError.notImplemented
+                        }
+                        availableLibraries = try await provider.fetchLibraries().map {
+                            LibraryMetadata(
+                                id: $0.id, name: $0.name, type: determineLibraryType(from: $0.type),
+                                itemCount: 0, audioBookCount: 0, collectionType: $0.type
+                            )
+                        }
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    libraryLoadFailed = true
+                    availableLibraries = []
+                }
                 try Task.checkCancellation()
-                availableLibraries = libs
-                pendingConnection = connection
+                let resolved = SourcesFinalizer.resolvedConnection(connection, in: profileSession.appState)
+                let ids = Set(availableLibraries.map(\.id))
+                let prior = profileSession.providerConnections.connections.first { $0.id == resolved.id }?.selectedLibraryIds
+                selectedLibraryIds = prior?.intersection(ids) ?? ids
+                pendingConnection = resolved
                 showingLibrarySelection = true
             } else {
                 finish(connection)
@@ -784,8 +808,14 @@ struct SourcesProviderFormScreen: View {
         guard let conn = pendingConnection else { return }
         pendingConnection = nil
         var final = conn
-        final.selectedLibraryIds = selectedLibraryIds.isEmpty ? nil : selectedLibraryIds
-        final.knownLibraryIds = Set(availableLibraries.map(\.id))
+        let libraryIds = Set(availableLibraries.map(\.id))
+        if !libraryLoadFailed {
+            final.selectedLibraryIds = selectedLibraryIds == libraryIds ? nil : selectedLibraryIds
+            final.knownLibraryIds = libraryIds
+        } else if let existing = profileSession.providerConnections.connections.first(where: { $0.id == final.id }) {
+            final.selectedLibraryIds = existing.selectedLibraryIds
+            final.knownLibraryIds = existing.knownLibraryIds
+        }
         finish(final)
     }
 

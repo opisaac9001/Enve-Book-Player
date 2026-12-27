@@ -97,28 +97,27 @@ struct EnveTVApp: App {
                 .environmentObject(themeManager)
                 .environment(PlayerViewModel.shared)
                 .hearthRoot()
-                .onAppear {
-                    Task {
-                        await ListeningStatsTracker.shared.startTracking()
-                        await AppCache.shared.runMaintenance()
-                        await ServerConnectionCloudKitSync.shared.bootstrap()
-
-                        if !appState.providerConnections.connections.isEmpty {
-                            await LibraryCatalogCoordinator.shared.refreshLibrary()
-                        }
-                    }
-                }
-                .onChange(of: scenePhase) { _, newPhase in
+                .onChange(of: scenePhase, initial: true) { _, newPhase in
                     if newPhase == .active {
                         AppLogger.general.info("[tvOS scenePhase] → active (initial=\(!hasHandledInitialActivePhase))")
-                        if hasHandledInitialActivePhase {
-                            Task.detached(priority: .utility) {
-                                await appState.providerConnections.refreshAudiobookshelfAuthentication()
+                        if !hasHandledInitialActivePhase {
+                            hasHandledInitialActivePhase = true
+                            Task {
+                                await ListeningStatsTracker.shared.startTracking()
+                                await AppCache.shared.runMaintenance()
+                                await ServerConnectionCloudKitSync.shared.bootstrap()
+                                if !appState.providerConnections.connections.isEmpty {
+                                    await LibraryCatalogCoordinator.shared.refreshLibrary()
+                                }
                             }
                         } else {
-                            hasHandledInitialActivePhase = true
+                            Task(priority: .utility) {
+                                await appState.providerConnections.refreshAudiobookshelfAuthentication()
+                            }
                         }
-                    } else if newPhase == .background {
+                    } else if newPhase == .inactive {
+                        AppLogger.general.info("[tvOS scenePhase] → inactive")
+                    } else if newPhase == .background, hasHandledInitialActivePhase {
                         AppLogger.general.info("[tvOS scenePhase] → background")
                         appState.persistStartupCachesImmediately()
                         Task {

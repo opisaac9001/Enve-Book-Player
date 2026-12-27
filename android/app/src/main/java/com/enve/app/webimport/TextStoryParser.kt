@@ -58,11 +58,16 @@ data class TextStoryDraft(
     }
 }
 
-internal fun TextStoryDraft.writeEpub(workDir: File, maxBytes: Long): File {
+internal fun TextStoryDraft.writeEpub(
+    workDir: File,
+    maxBytes: Long,
+    images: Map<okhttp3.HttpUrl, ByteArray> = emptyMap(),
+): File {
     check(workDir.isDirectory || workDir.mkdirs())
     val file = File(workDir, "${UUID.randomUUID()}.epub")
     try {
         WebStoryEpubWriter(file, maxBytes).use { writer ->
+            images.forEach { (url, data) -> writer.addIllustration(url, data) }
             chapters().forEach { (title, body) -> writer.addChapter(title, body, "und", source = null) }
             writer.finishDocument(title.trim().ifEmpty { "Untitled" }, author.trim().ifEmpty { null }, "und", Instant.now())
         }
@@ -263,10 +268,25 @@ internal object TextStoryParser {
         }
     }
 
-    private fun inline(markdown: String): String {
-        var html = WebStoryEpubWriter.escape(markdown)
-        html = html.replace(Regex("!\\[([^\\]]*)]\\([^)]*\\)")) { it.groupValues[1] }
-        html = html.replace(Regex("\\[([^\\]]+)]\\((https?://[^\\s)]+)\\)")) { "<a href=\"${it.groupValues[2]}\">${it.groupValues[1]}</a>" }
+    private val markdownLink = Regex("""(!?)\[([^\]\n]*)]\(([^)\s]+)\)""")
+
+    private fun inline(markdown: String): String = buildString {
+        var start = 0
+        for (match in markdownLink.findAll(markdown)) {
+            append(emphasis(markdown.substring(start, match.range.first)))
+            val label = match.groupValues[2]
+            val url = StoryLinks.url(match.groupValues[3])
+            val image = match.groupValues[1] == "!"
+            if (url != null) append(StoryLinks.openAnchor(url.toString(), image, label.takeIf { image }))
+            if (!image || url == null) append(emphasis(label))
+            if (url != null) append("</a>")
+            start = match.range.last + 1
+        }
+        append(emphasis(markdown.substring(start)))
+    }
+
+    private fun emphasis(text: String): String {
+        var html = WebStoryEpubWriter.escape(text)
         html = html.replace(Regex("`([^`]+)`")) { "<code>${it.groupValues[1]}</code>" }
         html = html.replace(Regex("(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1")) { "<strong>${it.groupValues[2]}</strong>" }
         html = html.replace(Regex("(?<![\\w*])([*_])(?=\\S)(.+?)(?<=\\S)\\1(?![\\w*])")) { "<em>${it.groupValues[2]}</em>" }

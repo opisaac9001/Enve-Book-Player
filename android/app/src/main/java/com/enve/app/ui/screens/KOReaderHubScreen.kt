@@ -117,7 +117,7 @@ private fun HubContent(
     SettingsHeroHeader(
         title = "KOReader",
         subtitle = if (state.isConfigured) "Connected as ${state.username}"
-        else "Sync ebook progress with any KOReader-compatible server.",
+        else "For Grimmory, set up KOReader in Sync cloud. Use this screen for a separate sync server.",
         badge = if (state.isConfigured) "Linked" else null,
         icon = Icons.Default.CloudSync,
         modifier = pad,

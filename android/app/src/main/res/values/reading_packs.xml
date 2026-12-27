@@ -1,0 +1,10 @@
+<resources>
+    <string name="pack_words_en">English word frequencies</string>
+    <string name="pack_words_de">German word frequencies</string>
+    <string name="pack_words_es">Spanish word frequencies</string>
+    <string name="pack_words_fi">Finnish word frequencies</string>
+    <string name="pack_words_fr">French word frequencies</string>
+    <string name="pack_words_sv">Swedish word frequencies</string>
+    <string name="pack_translation">Bilingual reading</string>
+    <string name="pack_recognition">Scanned PDF text recognition</string>
+</resources>

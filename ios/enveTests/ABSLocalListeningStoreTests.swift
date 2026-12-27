@@ -51,6 +51,29 @@ struct ABSLocalListeningStoreTests {
         #expect(store.pendingUploads(connectionId: connection).isEmpty)
     }
 
+    @Test func forbiddenSessionsSurviveAMixedUploadAndRetryWithTheSameID() throws {
+        let defaults = try #require(UserDefaults(suiteName: "ABSLocalListeningStoreTests.\(UUID())"))
+        let store = ABSLocalListeningStore(defaults: defaults)
+        let connection = UUID()
+        store.rememberAccount("reader", connectionId: connection)
+        record(store, connection: connection, seconds: 12, at: Date())
+        let sent = store.pendingUploads(connectionId: connection)
+        let id = try #require(sent.first?.id)
+        let data = Data("""
+            {"results":[{"id":"ok","success":true},{"id":"gone","success":false,"error":"Media item not found"},
+            {"id":"\(id)","success":false,"statusCode":403,"error":"User does not have access to this library item"}]}
+            """.utf8)
+        let response = try JSONDecoder().decode(AudiobookshelfProvider.LocalSessionUploadResponse.self, from: data)
+        #expect(response.succeeded == ["ok"])
+        #expect(response.rejected == ["gone"])
+        store.discard(ids: response.rejected)
+        let restored = ABSLocalListeningStore(defaults: defaults)
+        #expect(restored.pendingUploads(connectionId: connection, verifiedAccountId: "other").isEmpty)
+        #expect(restored.pendingUploads(connectionId: connection, verifiedAccountId: "reader") == sent)
+        restored.markUploaded(sent)
+        #expect(restored.pendingUploads(connectionId: connection).isEmpty)
+    }
+
     @Test func connectionsAreKeptApart() {
         let store = makeStore()
         let first = UUID()

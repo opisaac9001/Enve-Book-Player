@@ -1,5 +1,5 @@
 FROM node:24-bookworm-slim
-ARG SOURCE_URL=https://github.com/opisaac9001/Enve-Book-Player-iOS/tree/main/BookClubsServer
+ARG SOURCE_URL=https://github.com/opisaac9001/Enve-Book-Player/tree/main/ios/BookClubsServer
 LABEL org.opencontainers.image.title="book club: by Enve" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="${SOURCE_URL}"

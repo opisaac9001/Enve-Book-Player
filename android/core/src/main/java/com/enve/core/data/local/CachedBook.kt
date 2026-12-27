@@ -185,6 +185,39 @@ interface BookCacheDao {
     suspend fun getByIdAndConnection(bookId: String, connectionId: String?): CachedBook?
 
     @Transaction
+    suspend fun acceptListeningPosition(
+        expected: CachedBook,
+        pending: PendingProgressPush?,
+        positionSec: Long,
+        progress: Float,
+        finished: Boolean,
+    ): Boolean {
+        val current = getByCacheKey(expected.cacheKey) ?: return false
+        if (!expected.matchesAudiobookCheckpoint(current) ||
+            getPendingAudiobookProgress(current.id, current.source, current.connectionId.orEmpty()) != pending
+        ) return false
+        val reading = current.hasEbook && current.readerPercentage in 0.001f..0.999f
+        val listening = !finished && (positionSec > 0 || progress > 0f)
+        replaceRows(listOf(current.copy(
+            readProgress = progress,
+            epubProgress = if (current.hasEbook) current.epubProgress else progress,
+            currentTime = positionSec,
+            lastReadTime = System.currentTimeMillis(),
+            isFinished = finished,
+            serverReadStatus = when {
+                finished -> "READ"
+                reading || listening -> "READING"
+                else -> "UNREAD"
+            },
+            inProgress = !current.hideFromContinue && (reading || listening),
+        )))
+        if (pending != null) {
+            deleteAcknowledgedAudiobookProgress(current.id, current.source, current.connectionId.orEmpty(), pending.createdAt, pending.percentage)
+        }
+        return true
+    }
+
+    @Transaction
     suspend fun resolveEnveAudioConflict(
         expected: CachedBook,
         pending: PendingProgressPush?,
@@ -320,6 +353,7 @@ interface BookCacheDao {
         SET readProgress = :progress,
             epubProgress = CASE WHEN source IN ('BOOKORBIT', 'ENVE_LIBRARY') AND hasEbook = 1 THEN epubProgress ELSE :progress END,
             currentTime = :currentTimeSec,
+            epubLocator = CASE WHEN source = 'STORYTELLER' THEN NULL ELSE epubLocator END,
             lastReadTime = :nowMs,
             isFinished = CASE
                 WHEN serverReadStatus IN ('READ', 'COMPLETED', 'FINISHED') OR :progress >= 0.99 THEN 1
@@ -536,9 +570,10 @@ interface BookCacheDao {
             END,
             currentTime = CASE
                 WHEN :currentTimeSec >= 0 THEN :currentTimeSec
+                WHEN source = 'STORYTELLER' AND epubLocator IS NOT :locatorJson THEN 0
                 ELSE currentTime
             END,
-            epubLocator = COALESCE(:locatorJson, epubLocator),
+            epubLocator = CASE WHEN source = 'STORYTELLER' THEN :locatorJson ELSE COALESCE(:locatorJson, epubLocator) END,
             lastReadTime = CASE
                 WHEN source IN ('BOOKORBIT', 'ENVE_LIBRARY') AND mediaType = 'AUDIOBOOK' AND :currentTimeSec < 0 THEN lastReadTime
                 ELSE :nowMs
@@ -562,6 +597,7 @@ interface BookCacheDao {
                 ELSE 0
             END
         WHERE id = :bookId AND (connectionId = :connectionId OR (:connectionId IS NULL AND connectionId IS NULL))
+            AND (source != 'STORYTELLER' OR lastReadTime <= :nowMs)
             AND (source != 'GRIMMORY' OR mediaType != 'EBOOK' OR
                 CASE WHEN serverReadStatus = 'UNREAD' AND lastReadTime > 0
                     THEN :nowMs > lastReadTime AND :nowMs <= :receivedAtMs

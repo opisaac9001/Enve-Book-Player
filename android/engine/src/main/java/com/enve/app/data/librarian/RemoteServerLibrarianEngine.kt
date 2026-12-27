@@ -247,6 +247,7 @@ private fun buildRemotePrompt(question: String, context: BookContextResult): Str
     """
     Scope: ${context.scope.promptName}
 
+    ${LibrarianEvidence.intent(question).instruction}
     Relevant ebook context:
     ${context.text.replace(Regex("\\s+"), " ").trim().takeLast(REMOTE_PROMPT_CONTEXT_CHARS)}
 

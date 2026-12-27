@@ -462,6 +462,7 @@ class PlayerSessionService @Inject constructor(
                 val duration = book.duration.takeIf { it > 0L } ?: snapshot.durationSec
                 if (close) {
                     audiobookshelfRepository.closePlaybackSession(
+                        book = book,
                         sessionId = sessionId,
                         currentTimeSec = position,
                         timeListenedMs = snapshot.unsyncedListenedMs,
@@ -469,6 +470,7 @@ class PlayerSessionService @Inject constructor(
                     )
                 } else {
                     audiobookshelfRepository.syncPlaybackSession(
+                        book = book,
                         sessionId = sessionId,
                         currentTimeSec = position,
                         timeListenedMs = snapshot.unsyncedListenedMs,

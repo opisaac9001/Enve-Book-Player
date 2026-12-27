@@ -20,7 +20,7 @@ import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 
 @Serializable
-enum class WebStoryFollowKind { ROYAL_ROAD, FORUM, FEED }
+enum class WebStoryFollowKind { ROYAL_ROAD, FORUM, FEED, AO3 }
 
 @Serializable
 data class WebStoryFeedPost(
@@ -55,6 +55,7 @@ data class WebStoryFollow(
     val unreadHrefs: List<String> = emptyList(),
     val revisionSummary: String? = null,
     val revisedAt: Long? = null,
+    val ao3StandaloneId: String? = null,
 )
 
 class WebStoryFollowStore private constructor(private val file: File) {

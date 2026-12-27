@@ -18,9 +18,7 @@ struct HardcoverInsightsTests {
         HardcoverCandidate(key: book.stableId, remoteId: remoteId, alternatives: [], reason: "fixture", confident: remoteId != nil)
     }
 
-    private func directory() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    }
+    private let files = TestDirectory()
 
     @Test func historyCountsRereadsUnownedAndYears() {
         let owned = local("owned", title: "Ancillary Justice")
@@ -110,7 +108,7 @@ struct HardcoverInsightsTests {
     }
 
     @Test func ingestKeepsOnlyChosenCategoriesAndPersists() throws {
-        let folder = directory()
+        let folder = files.url
         let store = HardcoverInsightsStore(directory: folder, account: "a", currentAccount: { "a" })
         var preferences = HardcoverInsightsPreferences()
         preferences.importWant = true
@@ -131,12 +129,12 @@ struct HardcoverInsightsTests {
     }
 
     @Test func ingestRejectsAnotherAccount() {
-        let store = HardcoverInsightsStore(directory: directory(), account: "a", currentAccount: { "b" })
+        let store = HardcoverInsightsStore(directory: files.url, account: "a", currentAccount: { "b" })
         #expect(throws: HardcoverInsightsError.self) { try store.ingest(remote: [], available: []) }
     }
 
     @Test func reviewsBecomePrivateNotesWithoutOverwritingLocalEdits() throws {
-        let store = HardcoverInsightsStore(directory: directory(), account: "a", currentAccount: { "a" })
+        let store = HardcoverInsightsStore(directory: files.url, account: "a", currentAccount: { "a" })
         var preferences = HardcoverInsightsPreferences()
         preferences.importReviews = true
         try store.setPreferences(preferences)
@@ -173,7 +171,7 @@ struct HardcoverInsightsTests {
     }
 
     @Test func goalsAndFriendPicksFollowTheirPreferences() throws {
-        let store = HardcoverInsightsStore(directory: directory(), account: "a", currentAccount: { "a" })
+        let store = HardcoverInsightsStore(directory: files.url, account: "a", currentAccount: { "a" })
         let goal = HardcoverInsightsGoal(year: 2024, target: 12, current: 12, archived: true)
         let pick = HardcoverFriendPick(bookId: 7, friends: ["robin"], count: 1, average: 4.5)
         try store.recordGoals([2024: goal])
@@ -196,7 +194,7 @@ struct HardcoverInsightsTests {
     }
 
     @Test func socialResultsRejectAnotherProfileOrAccount() throws {
-        let store = HardcoverInsightsStore(directory: directory(), account: "a", currentAccount: { nil })
+        let store = HardcoverInsightsStore(directory: files.url, account: "a", currentAccount: { nil })
         var preferences = HardcoverInsightsPreferences()
         preferences.importGoals = true
         preferences.friendRecommendations = true
@@ -214,7 +212,7 @@ struct HardcoverInsightsTests {
     }
 
     @Test func disablingReviewsKeepsOnlyUnpublishedNotes() throws {
-        let store = HardcoverInsightsStore(directory: directory(), account: "a", currentAccount: { "a" })
+        let store = HardcoverInsightsStore(directory: files.url, account: "a", currentAccount: { "a" })
         var preferences = HardcoverInsightsPreferences()
         preferences.importReviews = true
         try store.setPreferences(preferences)

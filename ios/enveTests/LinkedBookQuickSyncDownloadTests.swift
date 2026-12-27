@@ -227,6 +227,7 @@ struct LinkedBookQuickSyncDownloadTests {
         #expect(downloads.hasLiveTransfer(forBookKey: book.downloadKey))
 
         let location = FileManager.default.temporaryDirectory.appendingPathComponent("prior-attempt-\(UUID().uuidString).mp3")
+        defer { try? FileManager.default.removeItem(at: location) }
         for description in ["\(entry.id)|\(book.downloadKey)|earlier", "\(entry.id)|\(book.downloadKey)"] {
             let prior = session.downloadTask(with: URL(string: "http://127.0.0.1:\(port)/unused.mp3")!)
             prior.taskDescription = description

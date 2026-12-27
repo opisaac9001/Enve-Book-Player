@@ -165,10 +165,8 @@ class SiloEpubVersionSelectionTest {
         )
         assertNull(siloNavigatorLocator("fraction:0.500000", 0.5))
         assertNull(siloNavigatorLocator("epubcfi(/6/8)", 0.5))
-        assertEquals(
-            """{"href":"","type":"application/xhtml+xml","locations":{"cfi":"epubcfi(/6/8!/4/2:10)","progression":0.5,"totalProgression":0.5}}""",
-            siloNavigatorLocator("epubcfi(/6/8!/4/2:10)", 0.5),
-        )
+        val cfi = "epubcfi(/6/8!/4/2:10)"
+        assertEquals(cfi, EpubBridgeCheckpointCodec.foliateCfi(siloNavigatorLocator(cfi, 0.5)))
     }
 
     private fun version(

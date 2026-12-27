@@ -226,7 +226,7 @@ final class SyncCoordinator {
         enqueuePendingSync(
             book: baselineBook, position: position, duration: duration, serverItemId: book.partKey ?? book.id,
             isFinished: book.isFinished,
-            downloadedBaseline: DownloadedProgressBaseline(
+            downloadedBaseline: pendingSync.confirmedAudio[book.stableId] ?? DownloadedProgressBaseline(
                 position: position, updatedAt: updatedAt, isFinished: book.isFinished
             )
         )
@@ -258,7 +258,10 @@ final class SyncCoordinator {
                 progress: progress,
                 locator: locator,
                 isFinished: isFinished,
-                downloadedBaseline: downloadedBaseline
+                downloadedBaseline: downloadedBaseline ?? (domain == .audiobook && book.source == .audiobookshelf && !book.isPodcastEpisode
+                    ? profileSession.pendingSync.confirmedAudio[book.stableId] ?? DownloadedProgressBaseline(
+                        position: book.currentTime, updatedAt: book.lastUpdate, isFinished: book.isFinished
+                    ) : nil)
             )
         )
         AppLogger.sync.debug(
@@ -496,14 +499,15 @@ final class SyncCoordinator {
         let localProgress: Double
         let localDate: Date
         let usesEbookProgress = domain.usesEbookProgress
+        let currentBook = usesEbookProgress ? profileSession.appState.bookInMemory(stableId: book.stableId) ?? book : book
         if snapshot.isExplicitReset {
             let applied = await applyLibraryReset(for: book, domain: domain, at: snapshot.lastUpdate)
             emit(.pullCompleted(bookId: bookId, applied: applied))
             return
         }
         if usesEbookProgress {
-            localProgress = book.canonicalEbookProgress
-            localDate = book.lastUpdate
+            localProgress = currentBook.canonicalEbookProgress
+            localDate = currentBook.lastUpdate
         } else {
             let savedPos = profileSession.bookProgress.loadProgress(for: book)?.progress ?? 0
             let dur = book.duration ?? 1
@@ -516,7 +520,7 @@ final class SyncCoordinator {
             localDate: localDate,
             serverPosition: snapshot.progress,
             serverDate: snapshot.lastUpdate,
-            localLocator: usesEbookProgress ? book.epubLocator : nil,
+            localLocator: usesEbookProgress ? currentBook.epubLocator : nil,
             serverLocator: usesEbookProgress ? snapshot.locator : nil
         )
         AppLogger.sync.info(
@@ -531,6 +535,10 @@ final class SyncCoordinator {
             let applied = await applySnapshot(snapshot, to: book, usesEbookProgress: usesEbookProgress)
             emit(.pullCompleted(bookId: bookId, applied: applied))
         case .push:
+            if usesEbookProgress {
+                emit(.pullCompleted(bookId: bookId, applied: false))
+                return
+            }
             AppLogger.sync.info(
                 "[SyncCoordinator] Local newer, pushing (\(Int(localProgress * 100))%) for bookDiagnosticID=\(DiagnosticLogSanitizer.identifier(for: book.stableId))"
             )
@@ -1123,7 +1131,7 @@ final class SyncCoordinator {
                     edits.store.acknowledge(reset)
                 }
                 if let pending = pendingSync.entries[bookId],
-                    pending.domain == update.domain,
+                    pending.downloadedBaseline == nil, pending.domain == update.domain,
                     pending.updatedAt <= book.lastUpdate.timeIntervalSince1970
                 {
                     pendingSync.remove(stableId: bookId)

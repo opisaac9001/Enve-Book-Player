@@ -10,15 +10,20 @@ struct StorytellerReaderView_tvOS: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.hearth) private var hearth
-    @AppStorage("storyteller.tv.readAlongFontSize") private var fontSize: Double = 40
+    private var appearance = TVReaderPreferences()
+    @State private var showsAppearance = false
+    @State private var showsScrubber = false
+    @State private var resumeAfterScrub = false
 
     @StateObject private var player = TVStorytellerAudioPlayer()
+    @State private var sync = TVReadAlongSync()
     @State private var loadState: LoadState = .loading
     @State private var loadAttempt = 0
     @State private var chapters: [TVStorytellerChapter] = []
     @State private var alignment = Alignment()
     @State private var browsingClip: Int?
-    @State private var controlsLocked = true
+    @State private var controlsLocked = false
+    @State private var lastControl: Focus = .playPause
     @State private var controlsHidden = false
     @State private var hideTask: Task<Void, Never>?
     @State private var showsChapterPicker = false
@@ -26,8 +31,7 @@ struct StorytellerReaderView_tvOS: View {
     @State private var artwork: UIImage?
     @FocusState private var focus: Focus?
 
-    private static let rates: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-    private static let fontSizeRange: ClosedRange<Double> = 28...64
+    private static let rates: [Double] = [0.5, 0.75, 1, 1.1, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]
 
     enum LoadState: Equatable {
         case loading
@@ -36,7 +40,7 @@ struct StorytellerReaderView_tvOS: View {
     }
 
     private enum Focus: String, Hashable {
-        case reading, previous, back15, playPause, forward15, next, speed, chapters, smaller, larger, follow
+        case reading, previous, back, playPause, forward, next, speed, chapters, appearance, scrub, follow
     }
 
     var body: some View {
@@ -52,18 +56,44 @@ struct StorytellerReaderView_tvOS: View {
             }
         }
         .onPlayPauseCommand {
-            if loadState == .ready { player.togglePlayPause() }
+            if loadState == .ready, sync.incoming == nil, !showsScrubber { player.togglePlayPause() }
         }
         .onExitCommand(perform: handleExit)
         .task(id: loadAttempt) { await load() }
+        .task(id: scenePhase == .active && loadState == .ready) {
+            if scenePhase == .active, loadState == .ready { await sync.watch(book: book) }
+        }
+        .alert("Newer Storyteller position", isPresented: Binding(
+            get: { sync.incoming != nil }, set: { _ in }
+        ), presenting: sync.incoming) { incoming in
+            if incoming.target != nil {
+                Button("Jump to New Position") {
+                    browsingClip = nil
+                    sync.choose(jump: true)
+                }
+            }
+            Button("Continue Here") { sync.choose(jump: false) }
+            Button("Close Book", role: .cancel) { dismiss() }
+        } message: { incoming in
+            if incoming.target == nil {
+                Text("The saved passage could not be matched in this edition. Continue here to use the TV position, or close the book to keep the server position.")
+            } else {
+                Text("Another device saved a position at \(incoming.position.progression.formatted(.percent.precision(.fractionLength(0...1)))).")
+            }
+        }
         .onChange(of: player.isPlaying) { scheduleAutoHide() }
         .onChange(of: showsChapterPicker) { scheduleAutoHide() }
         .onChange(of: focus) { _, newFocus in
-            if newFocus == .reading { controlsLocked = true }
+            if newFocus == .reading {
+                controlsLocked = true
+                if controlsHidden { return }
+            } else if let newFocus, newFocus != .follow {
+                lastControl = newFocus
+            }
             scheduleAutoHide()
         }
         .onChange(of: controlsLocked) { _, locked in
-            if !locked { DispatchQueue.main.async { focus = .playPause } }
+            if !locked { focus = lastControl }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { player.pause() }
@@ -72,9 +102,27 @@ struct StorytellerReaderView_tvOS: View {
             hideTask?.cancel()
             player.cleanup()
         }
+        .sheet(isPresented: $showsScrubber, onDismiss: {
+            restoreControl(.scrub)
+            if resumeAfterScrub, sync.incoming == nil, scenePhase == .active { player.resume() }
+            resumeAfterScrub = false
+        }) {
+            TVReadAlongScrubber(time: player.elapsedTime, duration: player.duration) { time in
+                guard sync.incoming == nil else { return }
+                browsingClip = nil
+                player.seek(to: time)
+            }
+        }
+        .onChange(of: sync.incoming != nil) { _, pending in
+            if pending { showsScrubber = false }
+        }
+        .sheet(isPresented: $showsAppearance, onDismiss: {
+            restoreControl(.appearance)
+        }) {
+            TVReaderAppearance()
+        }
         .sheet(isPresented: $showsChapterPicker, onDismiss: {
-            controlsLocked = true
-            DispatchQueue.main.async { focus = .reading }
+            restoreControl(.chapters)
         }) {
             ChapterPicker(options: chapterOptions, currentID: narratedChapterIndex.map { chapters[$0].id }) { option in
                 browsingClip = nil
@@ -164,26 +212,34 @@ struct StorytellerReaderView_tvOS: View {
             readingSurface
         }
         .padding(.vertical, 20)
-        .defaultFocus($focus, .reading)
+        .defaultFocus($focus, .playPause)
     }
 
     private var sidebar: some View {
         let chapterIndex = narratedChapterIndex
         return VStack(alignment: .leading, spacing: 28) {
-            cover
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(book.title)
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(hearth.text)
-                    .lineLimit(3)
-                if let author = book.author, !author.isEmpty {
-                    Text(author)
-                        .font(.headline)
-                        .foregroundStyle(hearth.textSecondary)
-                        .lineLimit(2)
+            HStack(spacing: 26) {
+                cover
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("READ ALONG")
+                        .tracking(2)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(hearth.ember)
+                    Text(book.title)
+                        .font(.hearthDisplay(38))
+                        .foregroundStyle(hearth.text)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.8)
+                    if let author = book.author, !author.isEmpty {
+                        Text(author)
+                            .font(.callout)
+                            .foregroundStyle(hearth.textSecondary)
+                            .lineLimit(2)
+                    }
                 }
             }
+            .frame(height: 240)
+            Divider()
 
             if let chapterIndex {
                 chapterProgress(chapterIndex)
@@ -195,8 +251,7 @@ struct StorytellerReaderView_tvOS: View {
                     .foregroundStyle(hearth.ember)
             }
 
-            Spacer(minLength: 0)
-
+            Spacer(minLength: 16)
             controls
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -212,7 +267,7 @@ struct StorytellerReaderView_tvOS: View {
             onImageChange: { artwork = $0 }
         )
         .clipShape(RoundedRectangle(cornerRadius: 14))
-        .frame(maxWidth: 340, maxHeight: 380, alignment: .leading)
+        .frame(width: 160, height: 230)
         .shadow(color: .black.opacity(0.5), radius: 24, y: 14)
         .accessibilityHidden(true)
     }
@@ -254,24 +309,34 @@ struct StorytellerReaderView_tvOS: View {
                     browsingClip = nil
                     player.previous()
                 }
-                controlButton("Skip back 15 seconds", "gobackward.15", .back15) { skip(by: -15) }
+                controlButton("Skip back \(appearance.skip) seconds", "gobackward.\(appearance.skip)", .back) {
+                    skip(by: -Double(appearance.skip))
+                }
                 controlButton(player.isPlaying ? "Pause" : "Play", player.isPlaying ? "pause.fill" : "play.fill", .playPause) {
                     player.togglePlayPause()
                 }
-                controlButton("Skip forward 15 seconds", "goforward.15", .forward15) { skip(by: 15) }
+                controlButton("Skip forward \(appearance.skip) seconds", "goforward.\(appearance.skip)", .forward) {
+                    skip(by: Double(appearance.skip))
+                }
                 controlButton("Next passage", "forward.end.fill", .next) {
                     browsingClip = nil
                     player.next()
                 }
             }
+            .focusSection()
             HStack(spacing: 14) {
                 speedMenu
                 controlButton("Chapters", "list.bullet", .chapters) { showsChapterPicker = true }
-                controlButton("Smaller text", "textformat.size.smaller", .smaller) { adjustFontSize(by: -4) }
-                controlButton("Larger text", "textformat.size.larger", .larger) { adjustFontSize(by: 4) }
+                controlButton("Seek in book", "slider.horizontal.3", .scrub) {
+                    resumeAfterScrub = player.isPlaying
+                    if resumeAfterScrub { player.pause() }
+                    showsScrubber = true
+                }
+                controlButton("Reading appearance", "textformat.size", .appearance) { showsAppearance = true }
             }
+            .focusSection()
             if controlsLocked && !voiceOverEnabled {
-                Text("Select for controls  ·  ↑↓ Browse  ·  ←→ Skip 15s")
+                Text("Select for controls  ·  ↑↓ Browse  ·  ←→ Skip \(appearance.skip)s")
                     .font(.caption)
                     .foregroundStyle(hearth.textSecondary)
             } else {
@@ -315,7 +380,10 @@ struct StorytellerReaderView_tvOS: View {
 
     private var speedMenu: some View {
         Menu {
-            Picker("Playback Speed", selection: Binding(get: { player.playbackRate }, set: { player.setRate($0) })) {
+            Picker("Playback Speed", selection: Binding(get: { player.playbackRate }, set: {
+                appearance.rate = $0
+                player.setRate($0)
+            })) {
                 ForEach(Self.rates, id: \.self) { rate in
                     Text(rateText(rate)).tag(rate)
                 }
@@ -342,19 +410,25 @@ struct StorytellerReaderView_tvOS: View {
                     chapter: chapter,
                     narratedSegment: narratedSegment,
                     browsedSegment: browsedSegment,
-                    fontSize: fontSize,
-                    accent: hearth.ember,
-                    text: hearth.text,
-                    textSecondary: hearth.textSecondary,
-                    contextOpacity: contrast == .increased ? 0.65 : 0.32,
+                    player: player,
+                    fontSize: appearance.size,
+                    face: appearance.face,
+                    wideSpacing: appearance.wideSpacing,
+                    unit: appearance.unit,
+                    emphasis: appearance.style,
+                    accent: appearance.ink.tint(on: appearance.page),
+                    text: appearance.page.light ? .black : hearth.text,
+                    textSecondary: appearance.page.light ? .black.opacity(0.75) : hearth.textSecondary,
+                    contextOpacity: contrast == .increased ? 0.75 : 0.52,
                     animates: !reduceMotion
                 )
                 .equatable()
+                .padding(.horizontal, appearance.narrow ? 112 : appearance.page == .book ? 0 : 32)
+                .background(appearance.page.background, in: RoundedRectangle(cornerRadius: 24))
             }
         }
         .buttonStyle(ReadingSurfaceStyle())
         .focused($focus, equals: .reading)
-        .onAppear { focus = .reading }
         .onMoveCommand(perform: handleMove)
         .onExitCommand(perform: handleExit)
         .overlay(alignment: .top) {
@@ -410,15 +484,16 @@ struct StorytellerReaderView_tvOS: View {
     }
 
     private var canAutoHide: Bool {
-        player.isPlaying && controlsLocked && browsingClip == nil && !showsChapterPicker && !voiceOverEnabled
+        appearance.hideControls && player.isPlaying && (controlsLocked || focus == .playPause)
+            && !showsScrubber && browsingClip == nil && !showsChapterPicker && !showsAppearance && !voiceOverEnabled
     }
 
     private func handleMove(_ direction: MoveCommandDirection) {
         switch direction {
         case .up: browse(by: -1)
         case .down: browse(by: 1)
-        case .left: skip(by: -15)
-        case .right: skip(by: 15)
+        case .left: skip(by: -Double(appearance.skip))
+        case .right: skip(by: Double(appearance.skip))
         @unknown default: break
         }
     }
@@ -428,12 +503,15 @@ struct StorytellerReaderView_tvOS: View {
             showsChapterPicker = false
         } else if browsingClip != nil {
             browsingClip = nil
-        } else if loadState == .ready, controlsLocked {
-            controlsHidden = false
-            controlsLocked = false
         } else {
             dismiss()
         }
+    }
+
+    private func restoreControl(_ control: Focus) {
+        lastControl = control
+        controlsLocked = false
+        focus = control
     }
 
     private func activateReadingSurface() {
@@ -459,10 +537,6 @@ struct StorytellerReaderView_tvOS: View {
         player.skip(by: seconds)
     }
 
-    private func adjustFontSize(by delta: Double) {
-        fontSize = min(max(fontSize + delta, Self.fontSizeRange.lowerBound), Self.fontSizeRange.upperBound)
-    }
-
     private func scheduleAutoHide() {
         hideTask?.cancel()
         controlsHidden = false
@@ -471,6 +545,7 @@ struct StorytellerReaderView_tvOS: View {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, canAutoHide else { return }
             controlsHidden = true
+            focus = .reading
         }
     }
 
@@ -489,7 +564,9 @@ struct StorytellerReaderView_tvOS: View {
             browsingClip = nil
             PlayerViewModel.shared.pause()
             player.load(clips: loaded.clips, audioDir: loaded.audioDir)
-            player.restorePosition(for: book)
+            player.setRate(appearance.rate)
+            await sync.start(book: book, player: player)
+            guard !Task.isCancelled else { return }
             loadState = .ready
             player.play()
         } catch let error as TVStorytellerLoader.LoadError {
@@ -570,94 +647,6 @@ private struct ReadingSurfaceStyle: ButtonStyle {
     }
 }
 
-private struct PassageList: View, Equatable {
-    let chapter: TVStorytellerChapter
-    let narratedSegment: Int?
-    let browsedSegment: Int?
-    let fontSize: Double
-    let accent: Color
-    let text: Color
-    let textSecondary: Color
-    let contextOpacity: Double
-    let animates: Bool
-
-    private var target: Int? { browsedSegment ?? narratedSegment }
-
-    var body: some View {
-        GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: fontSize * 0.7) {
-                        if chapter.segments.first?.text != chapter.title {
-                            Text(chapter.title)
-                                .font(.system(size: fontSize * 0.6, weight: .semibold))
-                                .foregroundStyle(textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        ForEach(chapter.segments) { segment in
-                            passage(segment)
-                                .id(segment.id)
-                        }
-                    }
-                    // Half-viewport padding lets the first and last passages reach the center.
-                    .padding(.vertical, geometry.size.height / 2)
-                    .padding(.leading, 32)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .scrollIndicators(.hidden)
-                .scrollDisabled(true)
-                .onAppear { scroll(proxy, animated: false) }
-                .onChange(of: target) { scroll(proxy, animated: animates) }
-                .onChange(of: fontSize) { scroll(proxy, animated: false) }
-                .onChange(of: geometry.size) { scroll(proxy, animated: false) }
-            }
-            .id(chapter.id)
-        }
-        .mask {
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .black, location: 0.14),
-                    .init(color: .black, location: 0.86),
-                    .init(color: .clear, location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-    }
-
-    private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
-        guard let target else { return }
-        withAnimation(animated ? .easeInOut(duration: 0.45) : nil) {
-            proxy.scrollTo(target, anchor: .center)
-        }
-    }
-
-    private func passage(_ segment: TVStorytellerTextSegment) -> some View {
-        let isNarrated = segment.id == narratedSegment
-        let isBrowsed = segment.id == browsedSegment
-        let color: Color =
-            if isBrowsed { text } else if isNarrated { browsedSegment == nil ? text : accent } else { text.opacity(contextOpacity) }
-
-        return Text(segment.text)
-            .font(.system(size: fontSize, design: .serif))
-            .lineSpacing(fontSize * 0.3)
-            .foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .leading) {
-                if isBrowsed {
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: 6)
-                        .offset(x: -24)
-                }
-            }
-            .animation(animates ? .easeInOut(duration: 0.3) : nil, value: color)
-    }
-}
-
 private struct ChapterOption: Identifiable {
     let id: Int
     let title: String
@@ -675,27 +664,34 @@ private struct ChapterPicker: View {
 
     var body: some View {
         NavigationStack {
-            List(options) { option in
-                Button {
-                    select(option)
-                } label: {
-                    HStack(spacing: 24) {
-                        Image(systemName: "checkmark")
-                            .opacity(option.id == currentID ? 1 : 0)
-                            .accessibilityHidden(true)
-                        Text(option.title)
-                            .lineLimit(2)
-                        Spacer()
-                        Text(clock(option.duration))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+            ScrollViewReader { proxy in
+                List(options) { option in
+                    Button {
+                        select(option)
+                    } label: {
+                        HStack(spacing: 24) {
+                            Image(systemName: "checkmark")
+                                .opacity(option.id == currentID ? 1 : 0)
+                                .accessibilityHidden(true)
+                            Text(option.title)
+                                .lineLimit(2)
+                            Spacer()
+                            Text(clock(option.duration))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .focused($focused, equals: option.id)
+                    .accessibilityAddTraits(option.id == currentID ? .isSelected : [])
+                    .accessibilityIdentifier("readAlong.chapter.\(option.id)")
                 }
-                .focused($focused, equals: option.id)
-                .accessibilityAddTraits(option.id == currentID ? .isSelected : [])
-                .accessibilityIdentifier("readAlong.chapter.\(option.id)")
+                .hearthCanvas()
+                .onAppear {
+                    guard let currentID else { return }
+                    proxy.scrollTo(currentID, anchor: .center)
+                    focused = currentID
+                }
             }
-            .hearthCanvas()
             .navigationTitle("Chapters")
         }
         .defaultFocus($focused, currentID)

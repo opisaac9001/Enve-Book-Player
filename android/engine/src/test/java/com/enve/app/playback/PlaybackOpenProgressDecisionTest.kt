@@ -16,6 +16,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackOpenProgressDecisionTest {
+    @Test
+    fun liveStorytellerJumpRequiresANewerDistinctPositionAndACompleteTimeline() {
+        val playing = PlaybackState(
+            isPlaying = true, isReady = true, currentPositionMs = 40_000L,
+            checkpointPositionMs = 40_000L, checkpointDurationMs = 100_000L,
+        )
+        val newer = SyncSnapshot(.25f, positionMs = 25_250L, source = "Storyteller", updatedAt = 150L)
+        assertEquals(25_250L, storytellerJumpTarget(playing, 149L, newer))
+        assertEquals(25_000L, storytellerJumpTarget(playing.copy(isPlaying = false), 149L, newer.copy(positionMs = null)))
+        assertNull(storytellerJumpTarget(playing, 150L, newer))
+        assertNull(storytellerJumpTarget(playing, 149L, newer.copy(positionMs = 41_000L)))
+        assertNull(storytellerJumpTarget(playing, 149L, newer.copy(positionMs = 110_000L)))
+        assertNull(storytellerJumpTarget(playing.copy(checkpointDurationMs = 0L), 149L, newer))
+        assertNull(storytellerJumpTarget(playing.copy(isBuffering = true), 149L, newer))
+        assertNull(storytellerJumpTarget(playing, 149L, newer.copy(source = "Other")))
+    }
+
 
     @Test
     fun cold_cache_ebook_primary_resumes_audio_from_remote_sixteen_seconds() {

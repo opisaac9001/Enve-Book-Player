@@ -10,6 +10,21 @@ import org.junit.Test
 
 class ProgressResolutionPolicyTest {
     @Test
+    fun offersOnlyDistinctNewerStorytellerPositionsIncludingRewindsAndSentenceChanges() {
+        val here = """{"href":"chapter.xhtml","locations":{"fragments":["s6"]}}"""
+        val other = here.replace("s6", "s7")
+        val newer = SyncSnapshot(0.40f, source = "Storyteller", updatedAt = 101L, locatorJson = other)
+        fun offer(remote: SyncSnapshot) = ProgressResolutionPolicy.shouldOfferStorytellerJump(.40f, here, 100L, remote)
+        assertEquals(true, offer(newer))
+        assertEquals(true, offer(newer.copy(percentage = .22f, locatorJson = null)))
+        assertEquals(false, offer(newer.copy(updatedAt = 100L)))
+        assertEquals(false, offer(newer.copy(updatedAt = null)))
+        assertEquals(false, offer(newer.copy(locatorJson = here)))
+        assertEquals(false, offer(newer.copy(percentage = Float.NaN)))
+        assertEquals(false, offer(newer.copy(source = "Another provider")))
+    }
+
+    @Test
     fun explicitResetHonorsNewerLocalEditsAndDiffersFromAnEmptyPosition() {
         val reset = SyncSnapshot(percentage = 0f, source = "Enve Library", updatedAt = 150L, isReset = true)
         assertEquals(ProgressResolutionPolicy.Decision.PULL, ProgressResolutionPolicy.resolve(.5f, 149L, reset))

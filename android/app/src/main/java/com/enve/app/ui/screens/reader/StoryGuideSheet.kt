@@ -62,6 +62,13 @@ internal fun StoryGuideSheet(
         loading = false
     }
 
+    var exploring by remember(selection) { mutableStateOf(false) }
+    val sections = result?.sections.orEmpty()
+    if (exploring) {
+        StoryEncyclopediaSheet(sections, selection.text.highlight) { exploring = false }
+        return
+    }
+
     ModalBottomSheet(
         onDismissRequest = dismiss,
         containerColor = palette.bgElevated,
@@ -97,6 +104,11 @@ internal fun StoryGuideSheet(
                     else -> "${guide.kind} · ${guide.count} earlier mentions"
                 }
                 Text(status, style = HearthText.Body, color = palette.textSecondary)
+                if (sections.isNotEmpty()) {
+                    androidx.compose.material3.TextButton(onClick = { exploring = true }) {
+                        Text("Explore people, places and terms", color = palette.ember)
+                    }
+                }
                 if (guide != null && guide.mentions.isNotEmpty()) {
                     if (guide.previousSectionsOnly) {
                         Text("Only earlier sections are included.", style = HearthText.Label, color = palette.textSecondary)

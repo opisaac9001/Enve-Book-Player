@@ -15,6 +15,7 @@ data class StoryGuide(
     val count: Int,
     val mentions: List<Mention>,
     val previousSectionsOnly: Boolean,
+    val sections: List<Pair<String, String>> = emptyList(),
 ) {
     data class Mention(
         val chapter: String,
@@ -74,42 +75,51 @@ data class StoryGuide(
         private var placeClues = 0
         private var count = 0
         private var previousSectionsOnly = false
+        private val sections = mutableListOf<Pair<String, String>>()
         private val mentions = mutableListOf<Mention>()
 
         suspend fun scan(text: String, chapter: String, href: String, until: LibrarianReadingAnchor? = null) {
             val visible = if (until == null) text else text.take(until.boundaryIn(text.replace('\n', ' ')))
+            val parts = StoryChapters.sections(chapter, visible)
+            StoryChapters.append(sections, chapter, visible, parts)
             previousSectionsOnly = until != null && visible.isBlank()
             var offset = 0
-            for (paragraph in visible.lineSequence()) {
-                currentCoroutineContext().ensureActive()
-                var added = false
-                for (match in pattern.findAll(paragraph)) {
+            for ((label, content) in parts) {
+                val first = content.lineSequence().first { it.isNotBlank() }
+                offset = visible.indexOf(first, offset).takeIf { it >= 0 } ?: continue
+                for (paragraph in content.lineSequence()) {
+                    if (paragraph.isEmpty()) continue
+                    offset = visible.indexOf(paragraph, offset).takeIf { it >= 0 } ?: continue
                     currentCoroutineContext().ensureActive()
-                    count++
-                    val start = match.range.first
-                    val end = match.range.last + 1
-                    val before = paragraph.substring(maxOf(0, start - 100), start)
-                    val after = paragraph.substring(end, minOf(end + 160, paragraph.length))
-                    if (match.value.first().isUpperCase()) {
-                        val left = words.findAll(before).lastOrNull()?.value?.lowercase()
-                        val right = words.find(after)?.value?.lowercase()
-                        if (left in speech || right in speech || left in titles) characterClues++
-                        else if (left in prepositions) placeClues++
+                    var added = false
+                    for (match in pattern.findAll(paragraph)) {
+                        currentCoroutineContext().ensureActive()
+                        count++
+                        val start = match.range.first
+                        val end = match.range.last + 1
+                        val before = paragraph.substring(maxOf(0, start - 100), start)
+                        val after = paragraph.substring(end, minOf(end + 160, paragraph.length))
+                        if (match.value.first().isUpperCase()) {
+                            val left = words.findAll(before).lastOrNull()?.value?.lowercase()
+                            val right = words.find(after)?.value?.lowercase()
+                            if (left in speech || right in speech || left in titles) characterClues++
+                            else if (left in prepositions) placeClues++
+                        }
+                        if (added) continue
+                        val excerpt = buildString {
+                            if (start > before.length) append('…')
+                            append(before).append(match.value).append(after)
+                            if (end + after.length < paragraph.length) append('…')
+                        }
+                        if (mentions.size == 6) mentions.removeAt(1)
+                        mentions += Mention(
+                            label, href, (offset + start).toDouble() / text.length,
+                            before, match.value, after, excerpt,
+                        )
+                        added = true
                     }
-                    if (added) continue
-                    val excerpt = buildString {
-                        if (start > before.length) append('…')
-                        append(before).append(match.value).append(after)
-                        if (end + after.length < paragraph.length) append('…')
-                    }
-                    if (mentions.size == 6) mentions.removeAt(1)
-                    mentions += Mention(
-                        chapter, href, (offset + start).toDouble() / text.length,
-                        before, match.value, after, excerpt,
-                    )
-                    added = true
+                    offset += paragraph.length
                 }
-                offset += paragraph.length + 1
             }
         }
 
@@ -119,7 +129,7 @@ data class StoryGuide(
                 placeClues > characterClues -> "Likely place"
                 else -> "Term"
             }
-            return StoryGuide(kind, count, mentions.toList(), previousSectionsOnly)
+            return StoryGuide(kind, count, mentions.toList(), previousSectionsOnly, sections.toList())
         }
     }
 }

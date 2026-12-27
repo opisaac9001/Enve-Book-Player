@@ -19,6 +19,24 @@ private fun @receiver:ColorInt Int.toRgba(alpha: Double = 0.85): String {
     return "rgba($r,$g,$b,${alpha.coerceIn(0.0, 1.0)})"
 }
 
+@Parcelize
+data class NarrationStyle(@get:ColorInt val tint: Int, val strength: Int, val underline: Boolean) : Decoration.Style
+
+fun narrationTemplate() = HtmlDecorationTemplate(
+    layout = HtmlDecorationTemplate.Layout.BOXES,
+    element = { decoration ->
+        val style = decoration.style as NarrationStyle
+        val alpha = style.strength / 100.0
+        val paint = if (style.underline) {
+            "border-bottom: ${1 + style.strength / 20}px solid ${style.tint.toRgba(0.5 + alpha / 2)}"
+        } else {
+            "background-color: ${style.tint.toRgba(alpha)}"
+        }
+        """<div class="enve-narration" style="$paint !important"/>"""
+    },
+    stylesheet = ".enve-narration { display:block; pointer-events:none; box-sizing:border-box; }",
+)
+
 fun strikethroughTemplate(@ColorInt defaultTint: Int = Color.RED): HtmlDecorationTemplate {
     val cls = "enve-strikethrough"
     return HtmlDecorationTemplate(

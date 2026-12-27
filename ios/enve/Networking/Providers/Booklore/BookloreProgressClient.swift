@@ -115,9 +115,16 @@ final class BookloreProgressClient {
     static func ebookProgress(
         for book: Book,
         from detail: BookloreLegacyBook,
-        usesEpubProgress: Bool
+        format: String?
     ) -> ProviderEbookProgress? {
+        let fileType = BookloreBookMapper.normalizedFileType(format)?.lowercased()
+        let isComic = ["cbx", "cbr", "cbz", "imagefolder"].contains(fileType ?? "")
+            || (fileType == nil && detail.epubProgress == nil && detail.pdfProgress == nil && detail.cbxProgress != nil)
+        let isPDF = fileType == "pdf" || (fileType == nil && detail.epubProgress == nil && detail.pdfProgress != nil)
+        let usesEpubProgress = !isPDF && !isComic
         let epubProgress = usesEpubProgress ? detail.epubProgress : nil
+        let pdfProgress = isPDF ? detail.pdfProgress : nil
+        let comicProgress = isComic ? detail.cbxProgress : nil
         let exactCFI = EpubLocationBridge.canonicalFullEPUBCFI(epubProgress?.cfi)
         let readiumLocator: String? = {
             guard exactCFI == nil,
@@ -132,8 +139,8 @@ final class BookloreProgressClient {
         let fraction =
             BookloreBookMapper.fraction(
                 fromPercent: epubProgress?.percentage
-                    ?? detail.pdfProgress?.percentage
-                    ?? detail.cbxProgress?.percentage
+                    ?? pdfProgress?.percentage
+                    ?? comicProgress?.percentage
             )
             ?? BookloreBookMapper.fraction(fromPercent: detail.readProgressPercent)
             ?? (readState.isFinished ? book.canonicalEbookProgress : 0)
@@ -160,6 +167,7 @@ final class BookloreProgressClient {
                     href: epubProgress?.href,
                     epubCFI: exactCFI,
                     fraction: fraction,
+                    resourceProgression: BookloreBookMapper.fraction(fromPercent: epubProgress?.contentSourceProgressPercent),
                     sourceEngine: .foliate
                 )
             }
@@ -173,12 +181,16 @@ final class BookloreProgressClient {
                 )
             }
             if usesEpubProgress {
-                return nil
+                guard epubProgress?.percentage != nil, fraction > 0 else { return nil }
+                return SharedReadingLocator.encoded([
+                    "enveSharedPosition": true,
+                    "locations": ["totalProgression": fraction],
+                ])
             }
-            if let page = detail.pdfProgress?.page {
+            if let page = pdfProgress?.page {
                 return "{\"page\":\(max(page - 1, 0))}"
             }
-            if let page = detail.cbxProgress?.page {
+            if let page = comicProgress?.page {
                 return "cbz-page:\(max(page - 1, 0))"
             }
             return nil
@@ -259,7 +271,11 @@ final class BookloreProgressClient {
             }
         }()
         let resourcePercentage = Self.resourcePercentage(from: provenanceLocator)
-        let locatorPositionData = pagePosition ?? fullCFI ?? (format == EbookFormat.epub.rawValue ? provenanceLocator : nil)
+        let isEPUB = format == EbookFormat.epub.rawValue
+        let timed = isEPUB && EpubLocationBridge.narratedAudioTime(from: provenanceLocator) != nil
+        // Grimmory hands positionData straight to Foliate. Only timed overlays need Enve's audio offset.
+        let locatorPositionData = pagePosition ?? fullCFI ?? (timed ? provenanceLocator : nil)
+        let href = isEPUB || fullCFI != nil ? location.href : nil
         var request = try makeRequest("/api/v1/books/progress")
         request.httpMethod = "POST"
         request.httpBody = try JSONEncoder().encode(
@@ -268,10 +284,10 @@ final class BookloreProgressClient {
                 fileProgress: .init(
                     bookFileId: resourceFileId,
                     positionData: locatorPositionData,
-                    positionHref: locatorPositionData == nil ? nil : location.href,
+                    positionHref: href,
                     progressPercent: progressPercent,
                     ttsPositionCfi: nil,
-                    contentSourceProgressPercent: locatorPositionData == nil ? nil : resourcePercentage
+                    contentSourceProgressPercent: href == nil ? nil : resourcePercentage
                 )
             )
         )

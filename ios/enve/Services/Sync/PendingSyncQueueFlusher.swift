@@ -81,11 +81,12 @@ final class ProviderPendingSyncTransport: PendingSyncTransporting {
             if let remoteDate = remote?.updatedAt, remoteDate > book.lastUpdate { return .remove }
         }
         if let pendingSync, pendingSync.entries[stableId] == entry,
-            entry.domain == .audiobook, entry.downloadedBaseline == nil, isDownloaded(book),
+            entry.domain == .audiobook, entry.downloadedBaseline == nil,
+            isDownloaded(book) || (provider.connection.type == .audiobookshelf && !book.isPodcastEpisode),
             provider is any AudiobookProgressPulling, provider.syncCapability.contains(.pullProgress)
         {
             var guardedEntry = entry
-            guardedEntry.downloadedBaseline = DownloadedProgressBaseline(
+            guardedEntry.downloadedBaseline = pendingSync.confirmedAudio[stableId] ?? DownloadedProgressBaseline(
                 position: entry.position, updatedAt: book.lastUpdate, isFinished: book.isFinished
             )
             pendingSync.enqueue(guardedEntry)
@@ -171,7 +172,9 @@ final class PendingSyncQueueFlusher {
                 AppLogger.sync.debug("[PendingSync] Retained bookDiagnosticID=\(diagnosticID); transport is unavailable")
             }
         } catch {
-            guard store.entries[stableId] == entry else { return }
+            guard let latest = store.entries[stableId],
+                  latest == entry || (entry.downloadedBaseline == nil && latest.downloadedBaseline != nil && latest.isSameCheckpoint(as: entry))
+            else { return }
             if let superseded = error as? LibraryProgressSuperseded {
                 if let position = superseded.position, position.domain == entry.domain, position.submitted.stableId == stableId {
                     await onSupersededPosition?(position)
@@ -188,7 +191,7 @@ final class PendingSyncQueueFlusher {
                 return
             }
             let status = httpStatus(from: error)
-            if entry.downloadedBaseline != nil {
+            if latest.downloadedBaseline != nil {
                 if let conflict = error as? DownloadedProgressConflict {
                     store.markRetry(stableId: stableId, failure: failure(.conflict), at: now())
                     onDownloadedConflict?(stableId, conflict.serverPosition)
