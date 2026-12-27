@@ -201,7 +201,7 @@ struct PassageAlignmentServiceTests {
         defer { fixture.remove() }
         fixture.startupIgnoresCancellation = true
         fixture.service.prepare(ebook: fixture.ebook, audiobook: fixture.audiobook, around: 0, reason: .playback)
-        try await fixture.until { fixture.builds == 1 }
+        try await fixture.until { fixture.startupWaits == 1 }
         let other = try fixture.makePair("other")
 
         let started = ContinuousClock.now
@@ -263,7 +263,7 @@ struct PassageAlignmentServiceTests {
         defer { fixture.remove() }
         fixture.startupIgnoresCancellation = true
         fixture.service.prepare(ebook: fixture.ebook, audiobook: fixture.audiobook, around: 0, reason: .playback)
-        try await fixture.until { fixture.builds == 1 }
+        try await fixture.until { fixture.startupWaits == 1 }
         let other = try fixture.makePair("other")
         let search = Task { await fixture.service.findReadingPosition(ebook: other.ebook, audiobook: other.audiobook, playhead: { 30 }) }
         try await Task.sleep(for: .milliseconds(150))
