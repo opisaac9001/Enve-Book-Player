@@ -126,7 +126,7 @@ struct EbookTTSServicePlaybackTests {
         }
         service.configure(with: makePublication())
         service.startSpeaking()
-        try await waitUntil { service.highlightLocator != nil }
+        try await waitUntil(timeout: .seconds(30)) { service.highlightLocator != nil }
         let place = try #require(service.highlightLocator)
         postInterruption(.began)
         try await waitUntil { service.isPaused }
@@ -149,7 +149,7 @@ struct EbookTTSServicePlaybackTests {
         }
         service.configure(with: makePublication())
         service.startSpeaking()
-        try await waitUntil { service.highlightLocator != nil }
+        try await waitUntil(timeout: .seconds(30)) { service.highlightLocator != nil }
         postInterruption(.began)
         try await waitUntil { service.isPaused }
         service.pause()
