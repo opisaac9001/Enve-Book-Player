@@ -607,9 +607,15 @@ struct ReaderOfflineOpeningTests {
                         try await waitUntil("hydration request started") { fixture.provider.progressStarted > 0 }
                         #expect(fixture.provider.progressCompleted == 0)
                     }
+                    if let navigator = adapter.viewController as? EPUBNavigatorViewController {
+                        // Readium preloads the previous chapter at its end before accepting a seek.
+                        try await waitUntil("both fixture chapters finished loading") {
+                            let chapters = self.chapterWebViews(in: navigator)
+                            return chapters.count == 2 && chapters.allSatisfy { $0.scrollView.alpha == 1 }
+                        }
+                    }
                     await model.seek(toProgress: 0.05)
                     try await waitUntil("backward navigation reached the opening pages") {
-                        // Readium can show the end of chapter one before the seek settles.
                         guard let progress = model.currentProgress, progress < 0.25 else { return false }
                         return await adapter.currentPageText()?.contains("FIRST_CHAPTER_MARKER") == true
                     }
@@ -708,19 +714,25 @@ struct ReaderOfflineOpeningTests {
             """
         try await waitUntil("Reading effects: \(context)") {
             guard (try? await navigator.evaluateJavaScript(script).get() as? Bool) == true else { return false }
-            guard let root = navigator.viewIfLoaded else { return false }
-            var views = [root]
-            var found = false
-            while let view = views.popLast() {
-                if let webView = view as? WKWebView {
-                    found = true
-                    if webView.configuration.preferences.minimumFontSize != (enabled ? 12 : 0) { return false }
-                } else {
-                    views.append(contentsOf: view.subviews)
-                }
+            let chapters = self.chapterWebViews(in: navigator)
+            return !chapters.isEmpty && chapters.allSatisfy {
+                $0.configuration.preferences.minimumFontSize == (enabled ? 12 : 0)
             }
-            return found
         }
+    }
+
+    private func chapterWebViews(in navigator: EPUBNavigatorViewController) -> [WKWebView] {
+        guard let root = navigator.viewIfLoaded else { return [] }
+        var views = [root]
+        var chapters: [WKWebView] = []
+        while let view = views.popLast() {
+            if let webView = view as? WKWebView {
+                chapters.append(webView)
+            } else {
+                views.append(contentsOf: view.subviews)
+            }
+        }
+        return chapters
     }
 
     private func waitUntil(_ description: String, timeout: Duration = .seconds(8), _ condition: () async throws -> Bool) async throws {
