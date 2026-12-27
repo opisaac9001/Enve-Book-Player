@@ -51,5 +51,10 @@ jobs:
             xcrun xcresulttool get test-results summary --path "$result" |
               jq -r '"Passed \(.passedTests), skipped \(.skippedTests), failed \(.failedTests)",
                 (.testFailures[] | "Failed test: \(.testIdentifierString)")'
+            if (( status != 0 )); then
+              xcrun xcresulttool get test-results tests --path "$result" |
+                jq -r '.. | objects | select(.nodeType == "Failure Message") | .sourceLocation
+                  | select(.filePath and .lineNumber) | "\(.filePath | split("/") | last):\(.lineNumber)"'
+            fi
           fi
           exit "$status"

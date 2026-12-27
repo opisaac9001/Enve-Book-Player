@@ -608,8 +608,10 @@ struct ReaderOfflineOpeningTests {
                         #expect(fixture.provider.progressCompleted == 0)
                     }
                     await model.seek(toProgress: 0.05)
-                    try await waitUntil("backward navigation rendered") {
-                        await adapter.currentPageText()?.contains("FIRST_CHAPTER_MARKER") == true
+                    try await waitUntil("backward navigation reached the opening pages") {
+                        // Readium can show the end of chapter one before the seek settles.
+                        guard let progress = model.currentProgress, progress < 0.25 else { return false }
+                        return await adapter.currentPageText()?.contains("FIRST_CHAPTER_MARKER") == true
                     }
                     if mode == .unavailable {
                         try await waitForReadingEffects(in: model, enabled: true, context: "chapter change")
