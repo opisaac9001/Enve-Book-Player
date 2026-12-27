@@ -1007,21 +1007,21 @@ struct ReaderScreen: View {
         .task {
             ambient = await AmbientColorStore(imageCache: profileSession.imageCache).resolve(for: book)
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-readerAutoReadTogether") {
-                for _ in 0..<120 {
-                    if case .loading = model.state {
-                        try? await Task.sleep(for: .milliseconds(500))
-                    } else {
-                        break
-                    }
-                }
-                await model.startReadTogether()
-            }
+            await startReadTogetherFixtureIfRequested()
             #endif
         }
     }
 
     #if DEBUG
+    private func startReadTogetherFixtureIfRequested() async {
+        guard ProcessInfo.processInfo.arguments.contains("-readerAutoReadTogether") else { return }
+        for _ in 0..<120 {
+            guard case .loading = model.state else { break }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        await model.startReadTogether()
+    }
+
     private var debugRoute: String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-imagineScreen"),
