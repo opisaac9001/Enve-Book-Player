@@ -60,7 +60,7 @@ A release evidence bundle should contain:
 - model cards, licenses, and accepted-use restrictions for distributed or offered models
 - privacy disclosures covering ML Kit and other SDK data behavior
 - a report from inspecting the final APK and app bundle
-- the private source revision, matching public source revision, and confirmation that Android Auto is present in the public snapshot
+- the exact public source commit, its submodule revisions and confirmation that Android Auto is present in the corresponding source
 
 Keep that bundle available for at least the period required by the applicable licenses and by section 6 of the AGPL.
 

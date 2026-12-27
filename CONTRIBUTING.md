@@ -53,7 +53,7 @@ Use invented values in tests and reports. Remove the entire secret rather than l
 
 ## Verifying a change
 
-Install [Gitleaks](https://github.com/gitleaks/gitleaks) and run `git config --local core.hooksPath .githooks` from the repository root to check staged changes and outgoing commits. Review the hooks before enabling them.
+Install [Gitleaks](https://github.com/gitleaks/gitleaks) and review the hooks in `.githooks/`. Check `git config --get core.hooksPath` before enabling them. If no hooks are configured, run `git config --local core.hooksPath .githooks`. Keep existing custom hooks and have them run `scripts/check-public` for staged changes and outgoing commits.
 
 Before opening a pull request:
 
