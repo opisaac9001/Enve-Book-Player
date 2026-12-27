@@ -40,6 +40,16 @@ jobs:
 
       - name: Build and run the simulator test plan
         run: |
+          set -eo pipefail
+          result="$RUNNER_TEMP/Enve.xcresult"
+          status=0
           xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
             -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
-            -parallel-testing-enabled NO -collect-test-diagnostics never -quiet test
+            -resultBundlePath "$result" -parallel-testing-enabled NO \
+            -collect-test-diagnostics never -quiet test || status=$?
+          if [[ -d "$result" ]]; then
+            xcrun xcresulttool get test-results summary --path "$result" |
+              jq -r '"Passed \(.passedTests), skipped \(.skippedTests), failed \(.failedTests)",
+                (.testFailures[] | "Failed test: \(.testIdentifierString)")'
+          fi
+          exit "$status"
