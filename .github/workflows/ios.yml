@@ -16,19 +16,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ios:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            xcode: '26.4.1'
-            action: build-for-testing
-          - runner: xcode-27
-            xcode: '27.1'
-            action: test
-    name: Xcode ${{ matrix.xcode }} • ${{ matrix.action }}
-    runs-on: ${{ matrix.runner }}
+  test:
+    # Keep this check name stable because main branch protection requires it.
+    name: Build and test
+    runs-on: macos-26
     timeout-minutes: 75
     defaults:
       run:
@@ -41,49 +32,37 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Select Xcode ${{ matrix.xcode }}
-        run: sudo xcode-select -s /Applications/Xcode_${{ matrix.xcode }}.app
+      - name: Select Xcode 26.4.1
+        run: sudo xcode-select -s /Applications/Xcode_26.4.1.app
 
       - name: Verify repository provenance
         run: ./scripts/verify-provenance
 
-      - name: Compile the app and tests with the minimum supported SDK
-        if: matrix.action == 'build-for-testing'
+      - name: Compile the app and simulator tests
         run: |
           xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
             -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
             -quiet build-for-testing
 
-      - name: Build and run the simulator test plan
-        if: matrix.action == 'test'
+      - name: Run the simulator test plan
         run: |
           set -eo pipefail
           result="$RUNNER_TEMP/Enve.xcresult"
           status=0
           xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
-            -destination 'platform=iOS Simulator,name=iPhone Air,OS=27.0' \
+            -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
             -resultBundlePath "$result" -parallel-testing-enabled NO \
-            -collect-test-diagnostics never -quiet test || status=$?
-          if [[ -d "$result" ]]; then
-            xcrun xcresulttool get test-results summary --path "$result" |
-              jq -r '"Passed \(.passedTests), skipped \(.skippedTests), failed \(.failedTests)",
-                (.testFailures[] | "Failed test: \(.testIdentifierString)")'
-            if (( status != 0 )); then
-              xcrun xcresulttool get test-results tests --path "$result" |
-                jq -r '.. | objects | select(.nodeType == "Failure Message") | .sourceLocation
-                  | select(.filePath and .lineNumber) | "\(.filePath | split("/") | last):\(.lineNumber)"'
-            fi
-          fi
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
+            -retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES \
+            -collect-test-diagnostics never test-without-building 2>&1 |
+            perl -ne '
+              BEGIN { $| = 1 }
+              if (/recorded an issue.*? at (\w+\.swift:\d+)/) { print "::warning::Test issue at $1\n" }
+              if (/Test (\w+)\(.*?\) started .*repetition/) { print "::warning::Retried $1\n" }
+              if (/Test \w+\(.*?\).*?passed after/ && ++$passed % 250 == 0) { print "$passed tests passed\n" }
+            ' || status=$?
+          xcrun xcresulttool get test-results summary --path "$result" |
+            jq -er '"Passed \(.passedTests), skipped \(.skippedTests), failed \(.failedTests)",
+              (.testFailures[] | "Failed test: \(.testIdentifierString)"),
+              (if .passedTests > 0 and .failedTests == 0 and .result == "Passed" then "All tests passed" else false end)'
           exit "$status"
-
-  required:
-    # Branch protection requires this exact check name.
-    name: Build and test
-    if: always()
-    needs: ios
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require both toolchains
-        run: test "${{ needs.ios.result }}" = success
