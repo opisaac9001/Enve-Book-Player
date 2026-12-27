@@ -36,7 +36,7 @@ struct HardcoverInsightsSettingsView: View {
                     Text("Only ratings people share publicly on Hardcover are read. Nothing about your library is sent to them.")
                 }
                 Section("Notifications") {
-                    Toggle(isOn: Binding(get: { store.preferences.notifyNewlyAvailable }, set: setNotify)) {
+                    Toggle(isOn: Binding(get: { store.preferences.notifyNewlyAvailable }, set: { setNotify($0) })) {
                         label("Newly available books", detail: "When a wanted or listed book appears in your library")
                     }
                     .tint(hearth.ember)
