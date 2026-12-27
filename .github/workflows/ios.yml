@@ -16,11 +16,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    # Keep this check name stable because main branch protection requires it.
-    name: Build and test
-    runs-on: macos-26
-    timeout-minutes: 60
+  ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            xcode: '26.4.1'
+            action: build-for-testing
+          - runner: xcode-27
+            xcode: '27.1'
+            action: test
+    name: Xcode ${{ matrix.xcode }} • ${{ matrix.action }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
     defaults:
       run:
         working-directory: ios
@@ -32,19 +41,27 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Select Xcode 26.4.1
-        run: sudo xcode-select -s /Applications/Xcode_26.4.1.app
+      - name: Select Xcode ${{ matrix.xcode }}
+        run: sudo xcode-select -s /Applications/Xcode_${{ matrix.xcode }}.app
 
       - name: Verify repository provenance
         run: ./scripts/verify-provenance
 
+      - name: Compile the app and tests with the minimum supported SDK
+        if: matrix.action == 'build-for-testing'
+        run: |
+          xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
+            -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
+            -quiet build-for-testing
+
       - name: Build and run the simulator test plan
+        if: matrix.action == 'test'
         run: |
           set -eo pipefail
           result="$RUNNER_TEMP/Enve.xcresult"
           status=0
           xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
-            -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
+            -destination 'platform=iOS Simulator,name=iPhone Air,OS=27.0' \
             -resultBundlePath "$result" -parallel-testing-enabled NO \
             -collect-test-diagnostics never -quiet test || status=$?
           if [[ -d "$result" ]]; then
@@ -58,3 +75,15 @@ jobs:
             fi
           fi
           exit "$status"
+
+  required:
+    # Branch protection requires this exact check name.
+    name: Build and test
+    if: always()
+    needs: ios
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require both toolchains
+        run: test "${{ needs.ios.result }}" = success
