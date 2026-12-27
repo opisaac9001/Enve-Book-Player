@@ -66,7 +66,7 @@ struct LibraryClubSharePassage: View {
 
     @ViewBuilder private var editor: some View {
         ClubPanel {
-            Picker("Club", selection: Binding(get: { selection }, set: choose)) {
+            Picker("Club", selection: Binding(get: { selection }, set: { choose($0) })) {
                 Text("Select a club").tag(Int?.none)
                 ForEach(targets) { target in
                     Text(target.name).tag(Optional(target.id))

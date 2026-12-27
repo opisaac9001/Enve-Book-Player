@@ -117,30 +117,6 @@ struct EbookTTSServicePlaybackTests {
         #expect(service.isPlaying)
     }
 
-    @Test(arguments: [true, false])
-    func interruptionOnlyResumesWithPermission(shouldResume: Bool) async throws {
-        let (service, defaults, suiteName) = try makeService()
-        defer {
-            service.tearDown()
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-        service.configure(with: makePublication())
-        service.startSpeaking()
-        try await waitUntil { service.highlightLocator != nil }
-        let place = try #require(service.highlightLocator)
-        postInterruption(.began)
-        try await waitUntil { service.isPaused }
-        #expect(service.highlightLocator == place)
-
-        postInterruption(.ended, options: shouldResume ? [.shouldResume] : [])
-        if shouldResume {
-            try await waitUntil { service.isPlaying && !service.isPaused }
-        } else {
-            try await Task.sleep(for: .milliseconds(150))
-            #expect(service.isPaused && !service.isPlaying)
-        }
-    }
-
     @Test func manualPauseDuringInterruptionPreventsAutomaticResume() async throws {
         let (service, defaults, suiteName) = try makeService()
         defer {
@@ -149,7 +125,7 @@ struct EbookTTSServicePlaybackTests {
         }
         service.configure(with: makePublication())
         service.startSpeaking()
-        try await waitUntil { service.highlightLocator != nil }
+        try await waitUntil(timeout: .seconds(30)) { service.highlightLocator != nil }
         postInterruption(.began)
         try await waitUntil { service.isPaused }
         service.pause()

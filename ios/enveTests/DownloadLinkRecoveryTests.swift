@@ -643,7 +643,7 @@ struct DownloadLinkRecoveryTests {
         func provider(for providerId: UUID) -> LibraryProvider? { providerId == provider.connection.id ? provider : nil }
         func provider(for book: Book) -> LibraryProvider? { provider(for: book.providerId) }
     }
-    final class GatedEbookProvider: LibraryProvider, EbookDownloadProvider {
+    final class GatedEbookProvider: @MainActor LibraryProvider, @MainActor EbookDownloadProvider {
         private let downloads = TestDirectory()
         var connection = ServerConnection(name: "Synthetic gated fixture", url: "https://example.invalid", type: .kavita)
         var capabilities: ProviderCapabilities { [.downloads] }
@@ -705,6 +705,8 @@ struct DownloadLinkRecoveryTests {
         }
         func clearAllData() async { await base.clearAllData() }
     }
+
+    @MainActor
     final class GatedDownloadWriter: BookWriting {
         let base: any BookWriting
         var gate: PassageAlignmentServiceTests.Gate?

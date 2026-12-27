@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 command -v gitleaks >/dev/null || { echo 'Install Gitleaks to check public changes.' >&2; exit 1; }
 
-blocked='(^|/)(\.internal|\.claude|\.codex|xcuserdata|\.agent-lock|\.env(\..*)?|[^/]*\.local\.md|local\.properties|DeveloperSettings\.plist|google-services\.json|GoogleService-Info\.plist|secrets?\.(properties|md|json|plist|ya?ml)|test[-_ ]?servers?\.[^/]+|[^/]+\.(jks|keystore|pem|p8|p12|pfx|mobileprovision|provisionprofile|key|mobileconfig|xcresult|xcarchive|log|ipa|apk|aab))(/|$)'
+blocked='(^|/)(\.internal|Enve-Book-Player-Internal|lab\.md|\.claude|\.codex|xcuserdata|\.agent-lock|\.env(\..*)?|[^/]*\.local\.md|local\.properties|DeveloperSettings\.plist|google-services\.json|GoogleService-Info\.plist|secrets?\.(properties|md|json|plist|ya?ml)|test[-_ ]?servers?\.[^/]+|[^/]+\.(jks|keystore|pem|p8|p12|pfx|mobileprovision|provisionprofile|key|mobileconfig|xcresult|xcarchive|log|ipa|apk|aab))(/|$)'
 files=$(mktemp)
 trap 'rm -f "$files"' EXIT
 if [[ $# == 0 ]]; then

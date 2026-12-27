@@ -88,7 +88,7 @@ struct SettingsWebDAVBackupSection: View {
                 .tint(hearth.ember)
                 .accessibilityIdentifier("settings-webdav-backup-source")
 
-                Toggle(isOn: Binding(get: { isEnabled }, set: setAutomatic)) {
+                Toggle(isOn: Binding(get: { isEnabled }, set: { setAutomatic($0) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Back up automatically")
                             .font(.hearthBody)

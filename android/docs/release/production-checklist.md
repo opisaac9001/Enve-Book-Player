@@ -4,15 +4,15 @@ A production release is ready only when every gate is complete against the same 
 
 ## Repository gate
 
-- [ ] Phone version code is 52; provisional Wear version code is 1,000,052. Confirm in Play Console that the Wear code is unused across all form factors and higher than every previously released Wear code before signing or uploading. The build cannot check Console history.
-- [x] Target SDK is 36 and native libraries satisfy 16 KB page alignment.
-- [x] Privacy and website links use `https://envemedia.com`.
-- [x] In-app acknowledgements include the resolved release inventory and bundled legal documents.
-- [x] Downloadable Qwen and Whisper models are revision-pinned and SHA-256 verified.
-- [x] libmobi, whisper.cpp, jcifs-ng, model, and provider-logo provenance are recorded.
-- [x] LGPL replacement and installation instructions are published.
-- [x] Release lint passes for the phone and Wear apps.
-- [x] Complete the local gate. The final clean-checkout rerun remains part of signed-candidate production evidence:
+- [ ] Read `enve.phoneReleaseNumber` and `enve.wearReleaseNumber` from [gradle.properties](../../gradle.properties). The phone uses its release number directly. Wear adds 1,000,000 to its own. Confirm the final codes are unused across all tracks and form factors in Play Console and higher than the builds they replace. Check the standalone APK upgrade path separately.
+- [ ] Target SDK is 36 and native libraries satisfy 16 KB page alignment.
+- [ ] Privacy and website links use `https://envemedia.com`.
+- [ ] In-app acknowledgements include the resolved release inventory and bundled legal documents.
+- [ ] Downloadable Qwen and Whisper models are revision-pinned and SHA-256 verified.
+- [ ] libmobi, whisper.cpp, jcifs-ng, model, and provider-logo provenance are recorded.
+- [ ] LGPL replacement and installation instructions are published.
+- [ ] Release lint passes for the phone and Wear apps.
+- [ ] Complete the local gate. The final clean-checkout rerun remains part of signed-candidate production evidence:
 
   ```sh
   ./scripts/verify-provenance
@@ -20,27 +20,21 @@ A production release is ready only when every gate is complete against the same 
   ./gradlew --no-daemon :app:bundleRelease
   ```
 
-- [x] Complete the connected-device suite on a device whose WebView is healthy:
+- [ ] Complete the connected-device suite on a device whose WebView is healthy:
 
   ```sh
   ./gradlew --no-daemon :app:connectedDebugAndroidTest
   ```
 
-  Green on the HiBreak at build 52: 71 tests, no failures. Run it on a freshly rebooted device.
-  An earlier run on the same device, before rebooting, reported two failures that were not
-  build 52 regressions: `EbookSearchServiceTest.navigatesRepeatedQuotesWithoutChangingTheDocument`
-  timed out after 10 s because the device's sandboxed WebView services were marked
-  `process is bad`, failing identically on the pre-wave revision, and
-  `AndroidAutoMediaLibraryTest.playbackSpeedButtonCyclesAndPersists` failed in the full-suite run
-  while passing in isolation. Both pass after a reboot. Still to run on the Pixel 7a once it is authorized.
+  Record the device, OS, build number and test results for this candidate. Recheck on the Pixel 7a and confirm the existing library survives the upgrade.
 
 ## Signed candidate and evidence
 
-- [ ] Produce Play-signed app and Wear bundles from the reviewed source revision.
+- [ ] Sign the phone and Wear bundles with the Play upload key from the reviewed source revision.
 - [ ] Run the production evidence builder with the matching public commit and signed bundles:
 
   ```sh
-  ENVE_PUBLIC_SOURCE_REVISION=<public-commit> \
+  ENVE_PUBLIC_SOURCE_REVISION="$(git rev-parse HEAD)" \
   ENVE_APP_BUNDLE=<signed-app.aab> \
   ENVE_WEAR_BUNDLE=<signed-wear.aab> \
   ENVE_ZIPALIGN=<android-sdk>/build-tools/35.0.0/zipalign \
@@ -88,3 +82,13 @@ A production release is ready only when every gate is complete against the same 
 - [ ] Start a staged production rollout and monitor Android vitals, crashes, ANRs, reviews, playback failures, and sign-in failures.
 - [ ] Pause the rollout if a release-blocking regression appears; expand only after the observation window is clean.
 - [ ] Tag the exact commit used to build the released artifact.
+
+## Historical device results
+
+Green on the HiBreak at build 52: 71 tests, no failures.
+An earlier run on the same device, before rebooting, reported two failures that were not
+build 52 regressions: `EbookSearchServiceTest.navigatesRepeatedQuotesWithoutChangingTheDocument`
+timed out after 10 s because the device's sandboxed WebView services were marked
+`process is bad`, failing identically on the pre-wave revision, and
+`AndroidAutoMediaLibraryTest.playbackSpeedButtonCyclesAndPersists` failed in the full-suite run
+while passing in isolation. Both pass after a reboot.

@@ -108,15 +108,20 @@ final class FoundationModelsLibrarianBackend: LibrarianBackend {
             let content = try await Task.withTimeout(seconds: 45) {
                 let model = style == .summary ? SystemLanguageModel(guardrails: .permissiveContentTransformations) : .default
                 let session = LanguageModelSession(model: model, instructions: instructions)
+                #if compiler(>=6.4)
+                let greedy = GenerationOptions(samplingMode: .greedy)
+                #else
+                let greedy = GenerationOptions(sampling: .greedy)
+                #endif
                 if style == .cited {
                     let reply = try await session.respond(
                         to: fullPrompt,
                         generating: CitedLibrarianReply.self,
-                        options: GenerationOptions(samplingMode: .greedy)
+                        options: greedy
                     )
                     return String(decoding: try JSONEncoder().encode(reply.content), as: UTF8.self)
                 }
-                let options = style == .recap || style == .summary ? GenerationOptions(samplingMode: .greedy) : GenerationOptions()
+                let options = style == .chat ? GenerationOptions() : greedy
                 let response = try await session.respond(to: fullPrompt, options: options)
                 return response.content
             }

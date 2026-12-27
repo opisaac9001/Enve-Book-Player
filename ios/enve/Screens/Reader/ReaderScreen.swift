@@ -842,7 +842,7 @@ struct ReaderScreen: View {
         if isListenAlongNarrating { model.stopListenAlong() }
     }
 
-    private var readerLifecycle: some View {
+    private var readerSessionObservers: some View {
         AnyView(readerPlaybackObservers)
         .onAppear(perform: beginSession)
         .onChange(of: model.currentProgress, initial: true, handleReadingProgress)
@@ -900,6 +900,10 @@ struct ReaderScreen: View {
                 showTTSControls(autoHide: true)
             }
         }
+    }
+
+    private var readerControlObservers: some View {
+        readerSessionObservers
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, model.isReadAloudMode {
                 showReadAloudControls(autoHide: model.pendingSelection == nil)
@@ -965,11 +969,15 @@ struct ReaderScreen: View {
             #endif
             withAnimation(reduceMotion || book.canonicalEbookProgress > 0 ? nil : .smooth) { chromeVisible = !tools.quiet }
         }
+    }
+
+    private var readerLifecycle: some View {
+        readerControlObservers
         .onChange(of: model.linkedReadAlongStatus) {
             guard isListenAlongActive else { return }
             showListenAlongControls(autoHide: model.pendingSelection == nil)
         }
-        .onReceive(profileSession.playback.composition.controller.snapshots) { snapshot in
+        .onReceive(profileSession.playback.composition.controller.snapshots) { (snapshot: PlaybackSnapshot) in
             // The subscription restarts on every render, so only a real change may reach the controls.
             let narrating = snapshot.isPlaying && snapshot.currentBook?.stableId == linkedAudiobook?.stableId
             if narrating != isListenAlongNarrating { isListenAlongNarrating = narrating }
@@ -1007,21 +1015,21 @@ struct ReaderScreen: View {
         .task {
             ambient = await AmbientColorStore(imageCache: profileSession.imageCache).resolve(for: book)
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-readerAutoReadTogether") {
-                for _ in 0..<120 {
-                    if case .loading = model.state {
-                        try? await Task.sleep(for: .milliseconds(500))
-                    } else {
-                        break
-                    }
-                }
-                await model.startReadTogether()
-            }
+            await startReadTogetherFixtureIfRequested()
             #endif
         }
     }
 
     #if DEBUG
+    private func startReadTogetherFixtureIfRequested() async {
+        guard ProcessInfo.processInfo.arguments.contains("-readerAutoReadTogether") else { return }
+        for _ in 0..<120 {
+            guard case .loading = model.state else { break }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        await model.startReadTogether()
+    }
+
     private var debugRoute: String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-imagineScreen"),

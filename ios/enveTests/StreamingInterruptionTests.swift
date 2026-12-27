@@ -161,7 +161,7 @@ nonisolated final class StreamingInterruptionTests: XCTestCase {
 }
 
 @MainActor
-private final class OfflineOnceProvider: PlaybackSessionProvider {
+private final class OfflineOnceProvider: @MainActor PlaybackSessionProvider {
     var connection = ServerConnection(name: "Fixture", url: "http://127.0.0.1:18763", type: .audiobookshelf, token: "")
     private let url: URL
     private(set) var sessionStarts = 0
