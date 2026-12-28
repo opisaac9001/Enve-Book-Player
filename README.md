@@ -35,6 +35,7 @@ This is the public source repository for both native apps: [Swift and SwiftUI on
 | iPhone and iPad | [App Store](https://apps.apple.com/us/app/enve-book-player/id6757518773) | iOS / iPadOS 17 or later |
 | Android phones, tablets, and e-readers | [Google Play](https://play.google.com/store/apps/details?id=com.enve.app) | Android 8.0 or later |
 | Android, direct installation | [Latest GitHub release](https://github.com/opisaac9001/Enve-Book-Player/releases/latest) | Signed APK, corresponding source, and SHA-256 checksums |
+| Android nightly | [GitHub prereleases](https://github.com/opisaac9001/Enve-Book-Player/releases?q=android-nightly) | [Enve Nightly](android/docs/release/android-nightlies.md) installs alongside stable and keeps its own library. |
 
 Store rollouts and GitHub APKs can differ. Check the release notes for the version you install.
 

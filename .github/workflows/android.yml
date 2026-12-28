@@ -45,12 +45,3 @@ jobs:
 
       - name: Build and test Android
         run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:assembleRelease
-
-      - name: Save the development APK
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: Enve-Android-debug-${{ github.sha }}
-          path: android/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
