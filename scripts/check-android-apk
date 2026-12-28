@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from zipfile import ZipFile
+
+apk, package, version = sys.argv[1:]
+tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
+subprocess.run([tools / "zipalign", "-c", "-P", "16", "4", apk], check=True)
+metadata = subprocess.check_output([tools / "aapt", "dump", "badging", apk], text=True)
+if not metadata.startswith(f"package: name='{package}' versionCode='{version}' "):
+    sys.exit("Unexpected APK package or version code")
+if "application-debuggable" in metadata:
+    sys.exit("Refusing a debuggable APK")
+
+required = {
+    "assets/licenses/enve-LICENSE.txt",
+    "assets/licenses/enve-NOTICE.txt",
+    "assets/licenses/THIRD_PARTY_NOTICES.txt",
+    "assets/licenses/libmobi-LGPL-3.0.txt",
+    "assets/licenses/jcifs-ng-LGPL-2.1.txt",
+    "lib/arm64-v8a/libmobi.so",
+    "lib/arm64-v8a/libenve_mobi.so",
+}
+private_name = re.compile(
+    r"(^|/)(\.internal|\.env|\.agent-lock|lab\.md|test[-_ ]?servers?\.md|"
+    r"local\.properties|secrets?\.[^/]+|DeveloperSettings\.plist|[^/]+\.(jks|keystore|p12|p8|key))(/|$)", re.I
+)
+sensitive = re.compile(
+    rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:AKIA|ASIA)[0-9A-Z]{16}|"
+    rb"github_pat_[a-zA-Z0-9_]{30,}|gh[pousr]_[a-zA-Z0-9]{36,}|sk_live_[a-zA-Z0-9]{16,}|"
+    rb"/Users/[^/\x00\n]{1,80}/(?:Desktop|Downloads|Documents|Library|Projects)/|"
+    rb"/Volumes/[^/\x00\n]{1,80}/[^\x00\n ]{0,120}workspace/"
+)
+with ZipFile(apk) as archive:
+    if not required.issubset(archive.namelist()):
+        sys.exit("Missing native libraries or license notices")
+    for entry in archive.infolist():
+        if private_name.search(entry.filename) or sensitive.search(archive.read(entry)):
+            sys.exit("Possible private configuration or credentials in the APK")
+print(f"Verified {package} ({version}), alignment, notices and sensitive-file scan")

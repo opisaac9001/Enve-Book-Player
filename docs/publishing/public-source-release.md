@@ -10,7 +10,7 @@ Keep real server accounts, developer settings, signing material, diagnostics and
 
 At 08:23 UTC, the [nightly workflow](../../.github/workflows/nightly.yml) checks the latest push to `develop`. It advances `nightly` only when that exact commit passed the iOS, Android and public source workflows. It leaves the previous build in place when checks fail or are incomplete. A maintainer can rerun the workflow from `main`. Never push to `nightly` manually.
 
-To test Android, open [Android CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml?query=branch%3Adevelop), match the commit to `nightly` and download the debug APK artifact. Artifacts expire after 14 days. Use a test device or emulator. The debug package can coexist with the stable app, but runner-generated signing keys can change between builds. Removing a debug installation erases its local data.
+[Android nightlies](../../android/docs/release/android-nightlies.md) build independently from `main` at 08:43 UTC. Download the signed APK from [GitHub prereleases](https://github.com/opisaac9001/Enve-Book-Player/releases?q=android-nightly).
 
 For iOS, check out `nightly` with its submodules and use the [simulator instructions](../../ios/DEVELOPMENT.md). The [iOS release checklist](../../ios/RELEASES.md) describes how to connect `nightly` to TestFlight in Xcode Cloud. GitHub updates the branch only. It does not sign builds or upload them to either store.
 

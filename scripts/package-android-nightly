@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+out=${1:?Specify the output directory}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+git diff --quiet HEAD -- android
+foliate=android/ThirdParty/foliate-js
+pin=$(git rev-parse "HEAD:$foliate")
+test "$(git -C "$foliate" rev-parse HEAD)" = "$pin"
+git -C "$foliate" diff --quiet HEAD
+
+mkdir "$scratch/source"
+git archive HEAD android LICENSE.md NOTICE.md THIRD_PARTY_NOTICES.md | tar -x -C "$scratch/source"
+mkdir -p "$scratch/source/$foliate"
+git -C "$foliate" archive "$pin" | tar -x -C "$scratch/source/$foliate"
+tar -czf "$out/Enve-Android-source.tar.gz" -C "$scratch" source
+
+download() {
+    local url=$1 file=$2 digest=$3
+    curl --fail --location --silent --show-error --retry 3 --max-time 180 "$url" -o "$out/$file"
+    (cd "$out" && printf '%s  %s\n' "$digest" "$file" | shasum -a 256 -c -)
+}
+
+download https://github.com/bfabiszewski/libmobi/archive/906274205c11944b628da1c553b255acb1af7c55.tar.gz \
+    libmobi-source.tar.gz ec260e472d4db1bcbf8c479ee470bd2a2b2b822f14313604c76e667a684e1dfa
+download https://github.com/AgNO3/jcifs-ng/archive/refs/tags/jcifs-ng-2.1.10.tar.gz \
+    jcifs-ng-2.1.10-source.tar.gz 5f7de1c111d1d5dbe74ea5838bbd77b5a4e757a059c72992dea52c7056d567e7
+
+cp android/app/build/reports/release/dependencies.tsv "$out/"
+cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$out/unsigned.apk"
