@@ -54,7 +54,7 @@ Maintainers can add labels to expand a PR's coverage. Adding or removing a label
 | `test:reader` | Reader, narration and sync suites on iOS, Android debug build and unit tests |
 | `test:playback` | Playback, narration and sync suites on iOS, Android debug build and unit tests |
 
-The iOS job compiles once and runs the selected groups in separate simulator launches. Each group checks the identifiers in its result bundle against Xcode's test list. A failed group can retry once without repeating other groups. The job summary shows the final counts and duration for each group.
+The iOS job compiles once and selects suites from Xcode’s compiled test plan. Selected areas share a simulator launch, with separate launches for two speech suites that need independent audio sessions. Xcode can retry failures once. The job checks each result bundle against the selected test identifiers and reports the number selected by area and the final results for each launch.
 
 PRs into `main`, manual platform workflow runs and pushes to `develop` and `main` use full checks. The [nightly workflow](.github/workflows/nightly.yml) still requires all three workflows to pass on the exact `develop` commit. Run `python3 -B -m unittest discover -s scripts/ci` to check selection changes locally.
 

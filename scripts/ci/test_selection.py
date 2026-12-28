@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from ios_tests import partition, result_ids
+from ios_tests import batches, partition, result_ids
 from plan import plan, select
 
 
@@ -83,6 +83,17 @@ class SimulatorGroups(unittest.TestCase):
                 partition(self.tests, scope)
         with self.assertRaises(ValueError):
             partition([], "all")
+
+    def test_speech_suites_are_isolated_only_when_selected(self):
+        engine = "enveTests/AnchoredAVTTSEngineTests/a()"
+        playback = "enveTests/EbookTTSServicePlaybackTests/b()"
+        tests = self.tests | {engine, playback}
+        full = list(batches(partition(tests, "all")))
+        self.assertEqual([batch for _, batch in full], [{engine}, {playback}, self.tests])
+        focused = list(batches(partition(tests, "sync,servers")))
+        self.assertEqual([batch for _, batch in focused],
+                         [{"enveTests/SiloV2ContractTests/a()", "enveTests/ReaderSyncTests/b()"}])
+        self.assertEqual(len(list(batches(partition({engine}, "narration")))), 1)
 
     def test_retries_count_once(self):
         test = {"nodeType": "Test Case", "nodeIdentifier": "ReaderTests/page()"}

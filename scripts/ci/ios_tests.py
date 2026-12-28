@@ -51,6 +51,18 @@ def partition(identifiers, scope):
     return {name: tests for name, tests in groups.items() if tests}
 
 
+def batches(groups):
+    remaining = set().union(*groups.values())
+    # Give the two speech fixtures separate app processes and audio sessions.
+    for suite in ("AnchoredAVTTSEngineTests", "EbookTTSServicePlaybackTests"):
+        tests = {test for test in remaining if test.startswith(f"enveTests/{suite}/")}
+        if tests:
+            yield suite, tests
+            remaining -= tests
+    if remaining:
+        yield "Selected suites", remaining
+
+
 def result_ids(node):
     if node.get("nodeType") == "Test Case":
         yield "enveTests/" + node["nodeIdentifier"]
@@ -58,7 +70,7 @@ def result_ids(node):
         yield from result_ids(child)
 
 
-def run_group(command, folder, name, expected):
+def run_batch(command, folder, name, expected):
     result = folder / f"{name}.xcresult"
     suites = sorted({identifier.rsplit("/", 1)[0] for identifier in expected})
     args = [f"-only-testing:{suite}" for suite in suites]
@@ -115,7 +127,12 @@ def main(scope, options):
         tests = [test["identifier"] for test in plan["values"][0]["enabledTests"]]
         groups = partition(tests, scope)
         print(f"Selected {sum(map(len, groups.values()))} of {len(tests)} tests", flush=True)
-        results = [run_group(command, folder, name, group) for name, group in groups.items()]
+        counts = ", ".join(f"{name} {len(group)}" for name, group in groups.items())
+        print(counts, flush=True)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+                print(f"Selected tests by area — {counts}\n", file=output)
+        results = [run_batch(command, folder, name, batch) for name, batch in batches(groups)]
         return 0 if all(results) else 1
 
 

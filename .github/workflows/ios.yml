@@ -56,16 +56,20 @@ jobs:
           xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
             -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -quiet build-for-testing
 
       - name: Run selected simulator suites
         env:
           SCOPE: ${{ needs.plan.outputs.ios }}
         run: |
-          python3 -B ../scripts/ci/ios_tests.py "$SCOPE" \
-            -project enve.xcodeproj -scheme enve -testPlan AllTests \
-            -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages"
+          plans=("$RUNNER_TEMP"/DerivedData/Build/Products/*.xctestrun)
+          if [[ ${#plans[@]} != 1 || ! -f "${plans[0]}" ]]; then
+            echo "::error::Expected one compiled simulator test plan"
+            exit 1
+          fi
+          python3 -B ../scripts/ci/ios_tests.py "$SCOPE" -xctestrun "${plans[0]}" \
+            -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest'
 
   required:
     name: Build and test
