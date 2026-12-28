@@ -1167,7 +1167,7 @@ final class SyncCoordinator {
         if let pending, pending.domain != position.domain || pending.updatedAt > cutoff.timeIntervalSince1970 { return false }
 
         func unchanged(_ book: Book) -> Bool {
-            book.stableId == stableID && book.providerId == submitted.providerId && book.source == .enveLibrary
+            book.stableId == stableID && book.providerId == submitted.providerId && book.source == submitted.source
                 && book.audioFileIno == position.fileID && book.matchesLibraryFiles(of: submitted)
                 && book.lastUpdate.timeIntervalSince1970 <= cutoff.timeIntervalSince1970
         }

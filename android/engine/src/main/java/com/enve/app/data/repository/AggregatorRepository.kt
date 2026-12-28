@@ -825,7 +825,7 @@ class AggregatorRepository @Inject constructor(
     suspend fun stageGrimmoryReaderCheckpoint(book: Book, percentage: Float, locator: String?, observedAt: Long) {
         if (!serverSync.accepts(observedAt)) return
         if (book.source != BookSource.GRIMMORY && book.source != BookSource.STORYTELLER) {
-            if (enveReadingProgress.supports(book)) {
+            if (enveReadingProgress.handlesPush(book)) {
                 enveReadingProgress.stage(book, percentage, locator, observedAt, queue = true)
             }
             uploadLinks.stage(book, percentage, providerEbookLocator(locator), observedAt)
@@ -856,7 +856,7 @@ class AggregatorRepository @Inject constructor(
         val connection = selectConnectionForSource(source, connectionId, connections)
 
         val book = Book(bookId, "", source = source, connectionId = connectionId, mediaType = AppMediaType.EBOOK)
-        val nativeBook = book.copy(connectionId = connection?.id ?: connectionId).takeIf(enveReadingProgress::supports)
+        val nativeBook = book.copy(connectionId = connection?.id ?: connectionId).takeIf(enveReadingProgress::handlesPush)
         if (persistLocalProgress) runSuspendCatching<Unit> {
             if (nativeBook != null) {
                 return@runSuspendCatching enveReadingProgress.stage(

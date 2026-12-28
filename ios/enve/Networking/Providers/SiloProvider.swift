@@ -993,15 +993,28 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         )
 
         var request = try makeRequest(path: "/ebooks/\(Self.pathSegment(book.id))/progress", method: "PUT")
-        request.httpBody = try encoder.encode(
-            SiloEbookProgressUpdateRequest(
-                fileID: version.fileID,
-                location: location,
-                progress: boundedProgress,
-                updatedAt: Self.rfc3339Formatter.string(from: eventDate)
-            )
+        let event = SiloEbookProgressUpdateRequest(
+            fileID: version.fileID,
+            location: location,
+            progress: boundedProgress,
+            updatedAt: Self.rfc3339Formatter.string(from: eventDate)
         )
-        try await sendEmpty(request)
+        request.httpBody = try encoder.encode(event)
+        let response = try await send(request, as: SiloEbookProgressEnvelope.self)
+        guard let saved = response.progress, let storedAt = saved.updatedAt,
+            let sentAt = ISO8601Timestamp.parse(event.updatedAt), storedAt >= sentAt,
+            (0...1).contains(saved.progress), !saved.location.isEmpty
+        else { throw ProviderError.invalidResponse }
+        guard saved.fileID == event.fileID, activeEbookFileIDs[book.id] == event.fileID else {
+            throw LibraryProgressSuperseded(position: nil)
+        }
+        if storedAt == sentAt, saved.location == location,
+            abs(saved.progress - boundedProgress) < 0.000001 { return }
+
+        throw LibraryProgressSuperseded(position: .init(
+            submitted: book, fileID: book.audioFileIno, progress: saved.progress,
+            locator: ebookLocator(saved, version: version), updatedAt: storedAt, isReset: saved.progress == 0
+        ))
     }
 
     func fetchEbookProgress(for book: Book) async throws -> (progress: Double, locator: String?, updatedAt: Date?, isFinished: Bool)? {
@@ -1023,13 +1036,15 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
             return nil
         }
         activeEbookFileIDs[detail.contentID] = selectedVersion.fileID
-        let locator = readiumLocator(
-            fromSiloLocation: progress.location,
-            progress: progress.progress
-        ) ?? (ebookFormat(from: selectedVersion).flatMap(EbookFormat.from(fileExtension:)) == .epub
-            ? EpubLocationBridge.readiumLocator(href: nil, fraction: progress.progress)
-            : nil)
-        return (progress.progress, locator, progress.updatedAt, progress.progress >= Book.finishedProgressThreshold)
+        return (progress.progress, ebookLocator(progress, version: selectedVersion), progress.updatedAt,
+                progress.progress >= Book.finishedProgressThreshold)
+    }
+
+    private func ebookLocator(_ progress: SiloEbookProgress, version: SiloFileVersion) -> String? {
+        readiumLocator(fromSiloLocation: progress.location, progress: progress.progress)
+            ?? (ebookFormat(from: version).flatMap(EbookFormat.from(fileExtension:)) == .epub
+                ? EpubLocationBridge.readiumLocator(href: nil, fraction: progress.progress)
+                : nil)
     }
 
     func fetchAudiobookProgress(
