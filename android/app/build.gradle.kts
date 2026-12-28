@@ -14,6 +14,7 @@ val foliateSource = rootProject.layout.projectDirectory.dir("ThirdParty/foliate-
 val foliateMetadata = rootProject.layout.projectDirectory.dir("BuildSupport/FoliateRuntime")
 val generatedFoliateAssets = layout.buildDirectory.dir("generated/foliateRuntime/assets")
 val generatedLegalAssets = layout.buildDirectory.dir("generated/legal/assets")
+val nightlyCode = providers.gradleProperty("enve.nightlyCode").orNull?.toInt()
 val releaseKeystoreFile = providers.environmentVariable("ENVE_RELEASE_KEYSTORE_FILE").orNull
 val releaseStorePassword = providers.environmentVariable("ENVE_RELEASE_STORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("ENVE_RELEASE_KEY_ALIAS").orNull
@@ -161,13 +162,13 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "com.enve.app"
+        applicationId = if (nightlyCode == null) "com.enve.app" else "com.enve.app.nightly"
         minSdk = 26
         targetSdk = 36
         val phoneReleaseNumber = providers.gradleProperty("enve.phoneReleaseNumber").get().toInt()
         require(phoneReleaseNumber in 1..999_999) { "Phone release number must stay below Wear version-code range" }
-        versionCode = phoneReleaseNumber
-        versionName = "1.2 build $phoneReleaseNumber"
+        versionCode = nightlyCode ?: phoneReleaseNumber
+        versionName = if (nightlyCode == null) "1.2 build $phoneReleaseNumber" else "Nightly $nightlyCode"
         buildConfigField(
             "String",
             "SOURCE_PROVENANCE",
@@ -175,6 +176,12 @@ android {
         )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    if (nightlyCode != null) {
+        require(nightlyCode in 1..2_100_000_000)
+        check(!releaseSigningConfigured) { "Nightly builds must not use the release keystore" }
+        sourceSets.getByName("release").res.srcDir("src/nightly/res")
     }
 
     signingConfigs {
