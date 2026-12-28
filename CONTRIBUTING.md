@@ -29,6 +29,31 @@ gh pr create --repo opisaac9001/Enve-Book-Player --base develop
 
 You can also use GitHub's **Fork** button, clone your fork, create a focused branch, and open a pull request against this repository’s [`develop` branch](https://github.com/opisaac9001/Enve-Book-Player/tree/develop). Use the [release guide](docs/publishing/public-source-release.md) to distinguish development builds, nightlies and stable releases. Maintainers may convert an Issue into a Discussion when the topic needs exploration before it becomes tracked work.
 
+## Pull request checks
+
+PRs into `develop` run the public source scan, both platform source scans, workflow lint and CI selection tests. By default, GitHub waits until merge to build the apps and run their tests. The required **Build and test** and **Compile Android** checks confirm the selected jobs finished as expected. A green PR without a test label can still contain an app build or test failure.
+
+Add labels to run app checks before merging. Combining labels adds coverage. Removing a label recalculates the selection.
+
+| Label | Checks before merge |
+| --- | --- |
+| `test:full` | Both full platform checks |
+| `test:ios` | Full iOS simulator plan |
+| `test:android` | Android debug and minified release builds and all modules’ unit tests |
+| `test:servers` | Server and sync suites on iOS, Android debug build and unit tests |
+| `test:reader` | Reader, narration and sync suites on iOS, Android debug build and unit tests |
+| `test:playback` | Playback, narration and sync suites on iOS, Android debug build and unit tests |
+
+The iOS job builds once. Selected areas share a simulator launch except for two speech suites that need separate audio sessions. The runner compares the result identifiers with Xcode’s compiled test plan. Run `python3 -B -m unittest discover -s scripts/ci` to check selection changes locally.
+
+### Reusing local test results on develop
+
+The repository owner can run `./scripts/ci/test-and-record` from a clean, reviewed checkout of a pushed PR commit on a Mac with GitHub CLI and both [iOS](ios/DEVELOPMENT.md) and [Android](android/DEVELOPMENT.md) toolchains. Only run reviewed code on a trusted Mac. Set `DERIVED_DATA_PATH` to reuse an existing Xcode build directory. The command runs the full iPhone Air simulator plan, Android unit tests and debug and release builds. After success it posts a commit status with the tested Git tree ID. No logs or artifacts are uploaded.
+
+On a push to `develop`, GitHub still builds both apps. It skips repeating the tests only when the merged PR head has a successful **Local app tests** status from the owner for the exact merged tree. A missing result, changed tree or failed lookup runs the full suites. The [nightly workflow](.github/workflows/nightly.yml) requires all three workflows to pass on the exact `develop` commit.
+
+PRs into `main`, pushes to `main` and manual platform runs always use full checks.
+
 ## Project conventions
 
 - Follow the platform guide for the code you are changing: Swift 6 and MainActor-default isolation for Apple-platform code, or idiomatic Kotlin and structured concurrency for Android.
