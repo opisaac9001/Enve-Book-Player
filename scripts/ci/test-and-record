@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+commit=$(git rev-parse HEAD)
+tree=$(git rev-parse HEAD^{tree})
+if [[ "$(gh api user --jq .login)" != "${repo%/*}" ]]; then
+  echo "Only the repository owner can record local app tests." >&2
+  exit 1
+fi
+
+check_checkout() {
+  if [[ "$(git rev-parse HEAD)" != "$commit" || -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=none)" ]]; then
+    echo "Local test results require an unchanged, clean checkout." >&2
+    exit 1
+  fi
+}
+
+check_checkout
+(
+  cd ios
+  args=(-project enve.xcodeproj -scheme enve -testPlan AllTests
+        -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest'
+        -derivedDataPath "${DERIVED_DATA_PATH:-.build/DerivedData}")
+  xcodebuild "${args[@]}" -quiet build-for-testing
+  python3 -B ../scripts/ci/ios_tests.py all "${args[@]}"
+)
+(
+  cd android
+  ./gradlew --no-daemon :app:assembleDebug testDebugUnitTest :app:assembleRelease
+)
+check_checkout
+gh api --silent --method POST "repos/$repo/statuses/$commit" \
+  -f context='Local app tests' -f state=success -f description="Tested tree $tree"
+echo "Recorded local app tests for $commit."

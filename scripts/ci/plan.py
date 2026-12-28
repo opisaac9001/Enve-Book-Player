@@ -1,97 +1,53 @@
-"""Select pull request checks from the merge diff and additive test labels."""
+"""Choose app checks for pull requests, branch pushes and manual runs."""
 
 import json
 import os
 from pathlib import Path
 import subprocess
 
-from ios_tests import areas_for
 
-
-IOS_PATHS = {
-    "Networking/Providers/": {"servers", "sync"},
-    "Services/Sync/": {"sync", "servers", "database"},
-    "Services/Progress/": {"sync", "playback", "reader"},
-    "Services/ListeningPosition/": {"sync", "playback"},
-    "Services/Audio/": {"playback", "narration"},
-    "Services/Player/": {"playback", "sync"},
-    "Screens/Player/": {"playback"},
-    "CarPlay/": {"playback"},
-    "Services/StoryAlign/": {"narration", "reader"},
-    "Services/Reader/": {"reader", "narration", "sync"},
-    "Screens/Reader/": {"reader", "narration", "sync"},
-    "Reader/": {"reader", "narration", "sync"},
-}
 LABELS = {
     "test:reader": {"reader", "narration", "sync"},
     "test:playback": {"playback", "narration", "sync"},
     "test:servers": {"servers", "sync"},
 }
-DOCS = {"README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SUPPORT.md",
-        "DEVELOPMENT.md", "ARCHITECTURE.md", "RELEASES.md", "AGENTS.md", "CLAUDE.md"}
 
 
-def documentation(path):
-    relative = path.split("/", 1)[1] if path.startswith(("ios/", "android/")) else path
-    return relative in DOCS or (
-        relative.startswith(("docs/", "screenshots/"))
-        and relative.endswith((".md", ".png", ".jpg", ".webp"))
-    )
+def local_tests_passed(repo, sha):
+    def api(endpoint):
+        return json.loads(subprocess.check_output(
+            ["gh", "api", f"repos/{repo}/{endpoint}"], timeout=15
+        ))
 
-
-def ios_scope(path):
-    if path.startswith("ios/enveTests/") and path.endswith("Tests.swift"):
-        return areas_for(Path(path).stem) or {"all"}
-    if path.endswith(".swift"):
-        for prefix, areas in IOS_PATHS.items():
-            if path.startswith("ios/enve/" + prefix):
-                return areas | areas_for(Path(path).stem)
-    return {"all"}
-
-
-def select(paths, labels):
-    ios = set()
-    android = "none"
-    if not paths or "test:full" in labels:
-        return "all", "all"
-    for path in paths:
-        if documentation(path):
-            continue
-        if path.startswith("ios/"):
-            ios.update(ios_scope(path))
-        elif path.startswith("android/"):
-            # Keep R8 on build, manifest, library, persistence and dependency changes.
-            debug = path.endswith(".kt") and (
-                "/src/test/" in path or "/src/androidTest/" in path or
-                path.startswith("android/app/src/main/java/com/enve/app/ui/")
-            )
-            if android != "all":
-                android = "debug" if debug else "all"
-        else:
-            return "all", "all"
-    for label, areas in LABELS.items():
-        if label in labels:
-            ios.update(areas)
-            if android == "none":
-                android = "debug"
-    if "test:ios" in labels or "all" in ios:
-        ios = {"all"}
-    if "test:android" in labels:
-        android = "all"
-    return ",".join(sorted(ios)) or "none", android
+    try:
+        # A squash changes the commit ID. Compare the recorded tree with the actual checkout.
+        tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+        for pr in api(f"commits/{sha}/pulls"):
+            if not pr["merged_at"] or pr["merge_commit_sha"] != sha or pr["base"]["ref"] != "develop":
+                continue
+            head = pr["head"]["sha"]
+            for status in api(f"commits/{head}/statuses"):
+                if status["context"] == "Local app tests" and status["creator"]["login"] == repo.split("/")[0]:
+                    return status["state"] == "success" and status["description"] == f"Tested tree {tree}"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        print("Could not verify local tests. Running full checks.")
+    return False
 
 
 def plan(event, payload):
+    if event == "push" and payload["ref"] == "refs/heads/develop":
+        if local_tests_passed(payload["repository"]["full_name"], payload["after"]):
+            return "build", "build"
     pr = payload.get("pull_request")
     if event != "pull_request" or not pr or pr["base"]["ref"] != "develop":
         return "all", "all"
-    base = pr["base"]["sha"]
-    if subprocess.check_output(["git", "rev-parse", "HEAD^1"], text=True).strip() != base:
+    labels = {label["name"] for label in pr["labels"]}
+    if "test:full" in labels:
         return "all", "all"
-    # Treat renames as deletion plus addition so moves across platforms check both.
-    diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"])
-    paths = [os.fsdecode(path) for path in diff.split(b"\0") if path]
-    return select(paths, {label["name"] for label in pr["labels"]})
+    areas = set().union(*(group for label, group in LABELS.items() if label in labels))
+    ios = "all" if "test:ios" in labels else ",".join(sorted(areas)) or "none"
+    android = "all" if "test:android" in labels else "debug" if areas else "none"
+    return ios, android
 
 
 if __name__ == "__main__":
@@ -99,4 +55,9 @@ if __name__ == "__main__":
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print(f"ios={ios}", f"android={android}", sep="\n", file=output)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-        print(f"iOS `{ios}` · Android `{android}`", file=summary)
+        if ios == android == "none":
+            print("Source and CI checks only. App builds run after merge.", file=summary)
+        elif ios == android == "build":
+            print("Local tests passed on this tree. Building both apps without repeating tests.", file=summary)
+        else:
+            print(f"iOS `{ios}` · Android `{android}`", file=summary)

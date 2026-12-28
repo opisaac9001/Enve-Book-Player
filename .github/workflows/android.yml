@@ -11,6 +11,8 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
+  statuses: read
 
 concurrency:
   group: android-ci-${{ github.ref }}
@@ -49,12 +51,15 @@ jobs:
       - name: Verify Android provenance
         run: ./scripts/verify-provenance
 
-      - name: Build debug and run all modules’ unit tests
+      - name: Run selected Gradle tasks
         env:
           SCOPE: ${{ needs.plan.outputs.android }}
         run: |
-          tasks=(:app:assembleDebug testDebugUnitTest)
-          if [[ "$SCOPE" == all ]]; then
+          tasks=(:app:assembleDebug)
+          if [[ "$SCOPE" != build ]]; then
+            tasks+=(testDebugUnitTest)
+          fi
+          if [[ "$SCOPE" != debug ]]; then
             tasks+=(:app:assembleRelease)
           fi
           ./gradlew --no-daemon "${tasks[@]}"

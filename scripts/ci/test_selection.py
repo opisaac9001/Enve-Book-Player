@@ -1,66 +1,69 @@
+import json
+import subprocess
 import unittest
 from unittest.mock import patch
 
 from ios_tests import batches, partition, result_ids
-from plan import plan, select
+from plan import plan
+
+
+def pull_request(*labels, base="develop"):
+    return plan("pull_request", {"pull_request": {
+        "base": {"ref": base}, "labels": [{"name": name} for name in labels]
+    }})
 
 
 class PullRequestChecks(unittest.TestCase):
-    def test_documentation_skips_both_builds(self):
-        self.assertEqual(select(["README.md", "ios/DEVELOPMENT.md", "android/docs/guide.md"], set()),
-                         ("none", "none"))
-        self.assertEqual(select(["docs/example.sh"], set()), ("all", "all"))
+    def test_develop_defaults_to_source_checks(self):
+        self.assertEqual(pull_request(), ("none", "none"))
+        self.assertEqual(pull_request("bug"), ("none", "none"))
 
-    def test_shared_or_ambiguous_changes_run_everything(self):
-        for paths in ([], [".github/workflows/ios.yml"], ["scripts/check-public"], [".gitmodules"],
-                      ["android/gradlew", "new-file"], ["README.md", "ios/file", "android/file"]):
-            with self.subTest(paths=paths):
-                self.assertEqual(select(paths, set()), ("all", "all"))
+    def test_labels_can_select_platforms_or_areas(self):
+        self.assertEqual(pull_request("test:full"), ("all", "all"))
+        self.assertEqual(pull_request("test:ios"), ("all", "none"))
+        self.assertEqual(pull_request("test:android"), ("none", "all"))
+        self.assertEqual(pull_request("test:servers"), ("servers,sync", "debug"))
+        self.assertEqual(pull_request("test:playback", "test:reader"), ("narration,playback,reader,sync", "debug"))
+        self.assertEqual(pull_request("test:reader", "test:android"), ("narration,reader,sync", "all"))
+        self.assertEqual(pull_request("test:full", "test:servers"), ("all", "all"))
 
-    def test_platform_and_release_scope(self):
-        self.assertEqual(select(["android/gradle/wrapper/gradle-wrapper.jar"], set()), ("none", "all"))
-        self.assertEqual(select(["ios/enve.xcodeproj/project.pbxproj"], set()), ("all", "none"))
-        self.assertEqual(select(["ios/enve/Persistence/Book.swift"], set()), ("all", "none"))
-        ui = "android/app/src/main/java/com/enve/app/ui/screens/Player.kt"
-        self.assertEqual(select([ui], set()), ("none", "debug"))
-        for path in ("android/app/src/main/AndroidManifest.xml", "android/engine/build.gradle.kts",
-                     "android/core/src/main/java/Db.kt", "android/app/proguard-rules.pro"):
-            self.assertEqual(select([path, ui], set()), ("none", "all"))
-
-    def test_mixed_progress_change(self):
-        paths = ["ios/enve/Networking/Providers/SiloProvider.swift",
-                 "ios/enve/Services/Sync/SyncCoordinator.swift",
-                 "ios/enveTests/StorytellerPositionSyncTests.swift",
-                 "android/silo/src/main/java/com/enve/silo/SiloRepository.kt"]
-        self.assertEqual(select(paths, set()), ("database,servers,sync", "all"))
-
-    def test_labels_only_expand_the_plan(self):
-        docs = ["CHANGELOG.md"]
-        self.assertEqual(select(docs, {"test:full"}), ("all", "all"))
-        self.assertEqual(select(docs, {"test:ios"}), ("all", "none"))
-        self.assertEqual(select(docs, {"test:android"}), ("none", "all"))
-        for label in ("servers", "reader", "playback"):
-            ios, android = select(["android/build.gradle.kts"], {"test:" + label})
-            self.assertIn(label, ios.split(","))
-            self.assertEqual(android, "all")
-        self.assertEqual(select(["ios/enve/App/Launch.swift"], {"test:reader", "test:servers"}), ("all", "debug"))
-        self.assertEqual(select(["ios/enve/Services/Sync/A.swift"], {"test:reader", "test:playback"}),
-                         ("database,narration,playback,reader,servers,sync", "debug"))
-
-    def test_full_runs_and_release_targets_ignore_labels(self):
-        for event in ("push", "workflow_dispatch"):
-            self.assertEqual(plan(event, {}), ("all", "all"))
+    def test_release_and_manual_runs_are_full(self):
         for base in ("main", "release/v1"):
-            self.assertEqual(plan("pull_request", {"pull_request": {"base": {"ref": base}}}), ("all", "all"))
+            self.assertEqual(pull_request("test:reader", base=base), ("all", "all"))
+        self.assertEqual(plan("push", {"ref": "refs/heads/main"}), ("all", "all"))
+        self.assertEqual(plan("workflow_dispatch", {}), ("all", "all"))
 
-    @patch("plan.subprocess.check_output")
-    def test_rename_keeps_both_sides_and_newlines_do_not_split_paths(self, git):
-        payload = {"pull_request": {"base": {"ref": "develop", "sha": "abc"}, "labels": []}}
-        git.side_effect = ["abc\n", b"ios/enve/Reader/Old.swift\0android/new\nname.kt\0"]
-        self.assertEqual(plan("pull_request", payload), ("narration,reader,sync", "all"))
-        self.assertIn("--no-renames", git.call_args.args[0])
-        git.side_effect = ["other\n"]
-        self.assertEqual(plan("pull_request", payload), ("all", "all"))
+
+class DevelopmentPush(unittest.TestCase):
+    def setUp(self):
+        self.push = {"ref": "refs/heads/develop", "repository": {"full_name": "owner/app"}, "after": "merge"}
+        self.pr = {"merged_at": "now", "merge_commit_sha": "merge", "base": {"ref": "develop"}, "head": {"sha": "tested"}}
+        self.status = {"context": "Local app tests", "creator": {"login": "owner"},
+                       "state": "success", "description": "Tested tree abc"}
+
+    def check(self, pulls, statuses):
+        with patch("plan.subprocess.check_output", side_effect=["abc\n", json.dumps(pulls), json.dumps(statuses)]):
+            return plan("push", self.push)
+
+    def test_same_tree_after_squash_still_builds(self):
+        self.assertEqual(self.check([self.pr], [self.status]), ("build", "build"))
+
+    def test_only_current_owner_result_for_exact_tree_counts(self):
+        for change in ({"description": "Tested tree other"}, {"creator": {"login": "another"}},
+                       {"context": "unrelated"}, {"state": "failure"}, {"state": "pending"}):
+            with self.subTest(change=change):
+                self.assertEqual(self.check([self.pr], [{**self.status, **change}]), ("all", "all"))
+        failure = dict(self.status, state="failure")
+        self.assertEqual(self.check([self.pr], [failure, self.status]), ("all", "all"))
+
+    def test_missing_or_unrelated_merge_runs_everything(self):
+        for pulls in ([], [dict(self.pr, merged_at=None)], [dict(self.pr, merge_commit_sha="other")]):
+            self.assertEqual(self.check(pulls, [self.status]), ("all", "all"))
+        self.assertEqual(self.check([self.pr], []), ("all", "all"))
+
+    def test_lookup_failure_runs_everything(self):
+        with patch("plan.subprocess.check_output", side_effect=["abc", subprocess.TimeoutExpired("gh", 15)]):
+            self.assertEqual(plan("push", self.push), ("all", "all"))
 
 
 class SimulatorGroups(unittest.TestCase):

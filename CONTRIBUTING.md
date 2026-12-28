@@ -31,32 +31,28 @@ You can also use GitHub's **Fork** button, clone your fork, create a focused bra
 
 ## Pull request checks
 
-Every pull request runs the public source scan. For a PR into `develop`, GitHub compares the proposed merge with its base and lists the chosen checks in the Actions job summary. Changes to shared tooling and workflows run both full builds. Common documentation and screenshot changes skip both builds.
+PRs into `develop` run the public source scan, both platform source scans, workflow lint and CI selection tests. By default, GitHub waits until merge to build the apps and run their tests. The required **Build and test** and **Compile Android** checks confirm the selected jobs finished as expected. A green PR without a test label can still contain an app build or test failure.
 
-| Change | Checks |
-| --- | --- |
-| iOS providers or sync | Build once, then run server, sync and related suites |
-| iOS reader, playback or narration | Build once, then run the affected simulator groups |
-| Other iOS changes, including models, persistence or build settings | Full iOS plan |
-| Android app UI Kotlin or test Kotlin only | Debug APK and unit tests across all modules |
-| Other Android code or build changes | Debug APK, unit tests across all modules and minified release APK |
+Add labels to run app checks before merging. Combining labels adds coverage. Removing a label recalculates the selection.
 
-A cross-platform PR combines both selections. Renames check both paths. Unrecognized areas use the full platform plan, and unrecognized top-level paths run both platforms. The [selection rules](scripts/ci/plan.py) and [iOS suite groups](scripts/ci/ios_tests.py) live in the repository.
-
-Maintainers can add labels to expand a PR's coverage. Adding or removing a label recalculates the selection. Labels never remove checks required by the files.
-
-| Label | Additional coverage |
+| Label | Checks before merge |
 | --- | --- |
 | `test:full` | Both full platform checks |
 | `test:ios` | Full iOS simulator plan |
-| `test:android` | Full Android checks including the minified release build |
+| `test:android` | Android debug and minified release builds and all modules’ unit tests |
 | `test:servers` | Server and sync suites on iOS, Android debug build and unit tests |
 | `test:reader` | Reader, narration and sync suites on iOS, Android debug build and unit tests |
 | `test:playback` | Playback, narration and sync suites on iOS, Android debug build and unit tests |
 
-The iOS job compiles once and selects suites from Xcode’s compiled test plan. Selected areas share a simulator launch, with separate launches for two speech suites that need independent audio sessions. Xcode can retry failures once. The job checks each result bundle against the selected test identifiers and reports the number selected by area and the final results for each launch.
+The iOS job builds once. Selected areas share a simulator launch except for two speech suites that need separate audio sessions. The runner compares the result identifiers with Xcode’s compiled test plan. Run `python3 -B -m unittest discover -s scripts/ci` to check selection changes locally.
 
-PRs into `main`, manual platform workflow runs and pushes to `develop` and `main` use full checks. The [nightly workflow](.github/workflows/nightly.yml) still requires all three workflows to pass on the exact `develop` commit. Run `python3 -B -m unittest discover -s scripts/ci` to check selection changes locally.
+### Reusing local test results on develop
+
+The repository owner can run `./scripts/ci/test-and-record` from a clean, reviewed checkout of a pushed PR commit on a Mac with GitHub CLI and both [iOS](ios/DEVELOPMENT.md) and [Android](android/DEVELOPMENT.md) toolchains. Only run reviewed code on a trusted Mac. Set `DERIVED_DATA_PATH` to reuse an existing Xcode build directory. The command runs the full iPhone Air simulator plan, Android unit tests and debug and release builds. After success it posts a commit status with the tested Git tree ID. No logs or artifacts are uploaded.
+
+On a push to `develop`, GitHub still builds both apps. It skips repeating the tests only when the merged PR head has a successful **Local app tests** status from the owner for the exact merged tree. A missing result, changed tree or failed lookup runs the full suites. The [nightly workflow](.github/workflows/nightly.yml) requires all three workflows to pass on the exact `develop` commit.
+
+PRs into `main`, pushes to `main` and manual platform runs always use full checks.
 
 ## Project conventions
 
