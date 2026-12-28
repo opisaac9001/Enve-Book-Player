@@ -175,6 +175,14 @@ final class SiloEbookSyncStrategy: ProviderSyncStrategy {
                     case .none:
                         break
                     }
+                } catch let superseded as LibraryProgressSuperseded {
+                    guard let remote = superseded.position else { continue }
+                    conflicts.add(EbookSyncConflict(
+                        bookStableId: book.stableId, bookTitle: book.title,
+                        localProgress: book.ebookProgress ?? book.canonicalEbookProgress,
+                        serverProgress: remote.progress, serverLocator: remote.locator,
+                        serverDate: remote.updatedAt, remoteSource: connection.name
+                    ))
                 } catch {
                     if error is CancellationError || (error as? URLError)?.code == .cancelled {
                         return ProviderSyncResult(pulled: pulled, pushed: pushed, failedBackends: failedBackends, wasCancelled: true)

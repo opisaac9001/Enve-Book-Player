@@ -13,6 +13,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 
 internal class StorytellerAudioTimeline private constructor(private val entries: List<Track>) {
     private data class Track(val href: String, val type: String, val start: Long, val duration: Long)
@@ -79,6 +82,9 @@ internal fun storytellerTextLocator(locator: String?, percentage: Float): JsonOb
     val raw = checkpoint?.let(EpubBridgeCheckpointCodec::toReadiumLocatorJson) ?: locator
     val position = raw?.takeIf { it.isNotBlank() }?.let { Json.parseToJsonElement(it) as? JsonObject }
     val locations = (position?.get("locations") as? JsonObject).orEmpty().toMutableMap()
+    checkpoint?.epubCfi?.takeIf(EpubBridgeCheckpointCodec::isFullEpubCfi)?.let {
+        locations["cfi"] = JsonPrimitive(it)
+    }
     checkpoint?.narration?.audioTimeMs?.takeIf { it >= 0L }?.let {
         locations["enveSpokenTime"] = JsonPrimitive(it / 1000.0)
     }
@@ -113,5 +119,61 @@ internal fun StorytellerProgressDocument.mappedAudio(
         positionMs = time,
         source = "Storyteller",
         updatedAt = observed,
+    )
+}
+
+internal fun JsonObject.progressReference(audio: Boolean): String? {
+    val locations = get("locations") as? JsonObject ?: return null
+    val href = (get("href") as? JsonPrimitive)?.contentOrNull.orEmpty().substringBefore('?')
+    val resource = href.substringBefore('#').removePrefix("./")
+    if (resource.contains(':') || resource.startsWith('/') || ".." in resource.split('/')) return null
+    val fragments = (locations["fragments"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    if (audio) {
+        val time = fragments.firstOrNull { it.startsWith("t=") }?.drop(2)?.toDoubleOrNull() ?: return null
+        if (resource.isBlank() || !time.isFinite() || time < 0) return null
+        return "$resource#t=$time"
+    }
+    val offset = (locations["charOffset"] as? JsonPrimitive)?.longOrNull
+    if (resource.isNotBlank() && offset != null && offset >= 0) return "$resource#char=$offset"
+    val cfi = (locations["cfi"] as? JsonPrimitive)?.contentOrNull ?: fragments.firstOrNull { it.startsWith("epubcfi(") }
+    if (cfi != null && EpubBridgeCheckpointCodec.isFullEpubCfi(cfi)) return "#$cfi"
+    val anchor = fragments.firstOrNull() ?: href.substringAfter('#', "")
+    if (resource.isBlank() || anchor.isBlank() || anchor.any { it in "#=()?" }) return null
+    return "$resource#$anchor"
+}
+
+internal fun StorytellerProgressDocument.textSnapshot(): SyncSnapshot? {
+    val observed = runCatching { Instant.parse(modified).toEpochMilli() }.getOrNull() ?: return null
+    if (progression !in 0.0..1.0 || observed <= 0L) return null
+    val refs = references.filter {
+        val path = it.substringBefore('#')
+        '#' in it && ':' !in path && '?' !in it && !path.startsWith('/') && ".." !in path.split('/')
+    }
+    val cfi = refs.map { it.substringAfter('#') }.firstOrNull(EpubBridgeCheckpointCodec::isFullEpubCfi)
+    val char = refs.firstOrNull { "#char=" in it && it.substringAfter("#char=").substringBefore(',').toLongOrNull()?.let { n -> n >= 0 } == true }
+    val anchor = refs.firstOrNull { ref ->
+        val fragment = ref.substringAfter('#')
+        fragment.isNotBlank() && fragment.none { it in "#=()" }
+    }
+    val resource = (char ?: anchor)?.substringBefore('#').orEmpty()
+    if (resource.isBlank() && cfi == null) return null
+    val locations = buildJsonObject {
+        put("totalProgression", progression)
+        if (cfi != null) put("cfi", cfi)
+        if (char != null) put("charOffset", char.substringAfter("#char=").substringBefore(',').toLong())
+        if (anchor != null && anchor.substringBefore('#') == resource) {
+            val id = anchor.substringAfter('#')
+            val decoded = runCatching { URLDecoder.decode(id.replace("+", "%2B"), "UTF-8") }.getOrDefault(id)
+            put("fragments", JsonArray(listOf(JsonPrimitive(decoded))))
+        }
+    }
+    val locator = buildJsonObject {
+        put("href", resource)
+        put("type", "application/xhtml+xml")
+        put("locations", locations)
+    }
+    return SyncSnapshot(
+        percentage = progression.toFloat(), locatorJson = locator.toString(), epubCfi = cfi,
+        source = "Storyteller", updatedAt = observed,
     )
 }

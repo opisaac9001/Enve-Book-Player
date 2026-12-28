@@ -126,6 +126,10 @@ final class StorytellerSyncStrategy: ProviderSyncStrategy {
                         pushed += 1
                     }
 
+                    // A paired book's catalog locator can belong to the other format.
+                    if reconciliation.authoritative == nil, remoteBook.hasAlternateFormat, remoteBook.epubLocator != nil {
+                        continue
+                    }
                     let update = activityUpdate(
                         remoteBook: remoteBook,
                         localBook: localBook,

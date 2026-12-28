@@ -20,6 +20,7 @@ import com.enve.core.data.provider.ProviderEbookResource
 import com.enve.core.data.provider.ProviderPlaybackSession
 import com.enve.core.data.remote.ConnectionScope
 import com.enve.core.data.sync.AnnotationsPushResult
+import com.enve.core.data.sync.SupersededReadingProgress
 import com.enve.core.data.sync.SyncSnapshot
 import com.enve.core.data.util.FINISHED_PROGRESS_THRESHOLD
 import com.enve.core.data.util.reachesFinishedThreshold
@@ -81,12 +82,23 @@ internal suspend fun SiloApi.saveSiloEbookProgress(profileId: String, bookId: St
         ?: error("Silo did not return the saved ebook position")
     val observedAt = siloInstantMillis(request.updatedAt) ?: error("Silo ebook observation time is invalid")
     val storedAt = siloInstantMillis(current.updatedAt) ?: error("Silo ebook response time is invalid")
-    if (storedAt > observedAt) return
-    val kept = current.fileId == request.fileId &&
-        current.location == request.location &&
-        storedAt == observedAt
-    if (!kept) error("Silo did not acknowledge the ebook position")
+    check(storedAt >= observedAt && current.progress in 0.0..1.0 && current.location.isNotBlank()) {
+        "Silo returned an invalid ebook position"
+    }
+    if (storedAt == observedAt && current.fileId == request.fileId && current.location == request.location &&
+        kotlin.math.abs(current.progress - request.progress) < 0.000001
+    ) return
+    throw SupersededReadingProgress(current.fileId, current.takeIf { it.fileId == request.fileId }?.snapshot())
 }
+
+private fun SiloEbookProgressDto.snapshot() = SyncSnapshot(
+    percentage = progress.toFloat().coerceIn(0f, 1f),
+    locatorJson = siloNavigatorLocator(location, progress),
+    epubCfi = location.takeIf(EpubBridgeCheckpointCodec::isFullEpubCfi),
+    source = BookSource.SILO.displayName,
+    updatedAt = siloInstantMillis(updatedAt),
+    finished = progress.reachesFinishedThreshold(),
+)
 
 internal fun siloNavigatorLocator(location: String?, progress: Double): String? {
     val raw = location?.trim()?.takeIf { it.isNotBlank() } ?: return null
@@ -600,15 +612,7 @@ class SiloRepository @Inject constructor(
             savedProgressFileId = progress.fileId,
         )?.fileId
         if (selectedFileId != progress.fileId) return@runSuspendCatching null
-        val location = progress.location
-        SyncSnapshot(
-            percentage = progress.progress.toFloat().coerceIn(0f, 1f),
-            locatorJson = siloNavigatorLocator(location, progress.progress),
-            epubCfi = location.takeIf(EpubBridgeCheckpointCodec::isFullEpubCfi),
-            source = BookSource.SILO.displayName,
-            updatedAt = siloInstantMillis(progress.updatedAt),
-            finished = progress.progress.reachesFinishedThreshold(),
-        )
+        progress.snapshot()
     }
 
     suspend fun fetchChapters(book: Book): Result<List<Chapter>> = runSuspendCatching {

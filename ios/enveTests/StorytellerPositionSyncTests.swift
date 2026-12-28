@@ -117,6 +117,61 @@ struct StorytellerPositionSyncTests {
         )
     }
 
+    @Test func textAndAudioResumeIndependentlyAfterUpgradingTheLedger() {
+        withLedger { ledger, oldKey in
+            let old = position(key: oldKey, progression: 0.5, timestamp: 2_000)
+            #expect(ledger.stage(old))
+            let book = Book(id: oldKey.bookId, title: "Book", mediaType: .ebook, providerId: oldKey.providerId, source: .storyteller)
+            var audio = book
+            audio.mediaType = .audiobook
+            let reading = StorytellerPositionKey(book: book)
+            let listening = StorytellerPositionKey(book: audio)
+            #expect(ledger.pending(for: listening) == nil)
+            #expect(ledger.pending(for: reading)?.locatorJSON == old.locatorJSON)
+            #expect(ledger.pending(for: oldKey) == nil)
+            let spoken = StorytellerSyncedPosition(
+                key: listening,
+                locatorJSON: #"{"href":"two.mp3","type":"audio/mpeg","locations":{"fragments":["t=15"],"totalProgression":0.625}}"#,
+                timestampMilliseconds: 3_000
+            )!
+            ledger.mergeServer(spoken)
+            #expect(ledger.authoritative(for: listening)?.position == spoken)
+            #expect(ledger.pending(for: reading)?.progression == 0.5)
+        }
+    }
+
+    @Test func formatProgressPreservesMillisecondsAndTrackRelativeTime() throws {
+        var book = Book(id: "book", title: "Book", mediaType: .audiobook, providerId: UUID(), source: .storyteller)
+        let audio = StorytellerProgressDocument(
+            modified: "2026-12-28T17:54:07.704Z", progression: 0.625, references: ["two.mp3#t=15"], device: nil
+        )
+        let position = try #require(audio.position(for: book))
+        #expect(position.modified == audio.modified)
+        #expect(position.storytellerPosition.locatorComponents?.audioFragmentTime == 15)
+        book.mediaType = .ebook
+        #expect(audio.position(for: book) == nil)
+        let text = StorytellerProgressDocument(
+            modified: audio.modified, progression: 0.5,
+            references: ["OPS/one.xhtml#char=10", "#epubcfi(/6/2!/4/4[part.2]/1:0)", "OPS/one.xhtml#part.2"], device: nil
+        )
+        let reading = try #require(text.position(for: book))
+        let data = Data(reading.locatorJSON.utf8)
+        let locator = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(StorytellerProgressDocument.reference(for: locator, audio: false) == "OPS/one.xhtml#char=10")
+        #expect(StorytellerProgressDocument.reference(for: locator, audio: true) == nil)
+        #expect(reading.locatorJSON.contains("epubcfi("))
+    }
+
+    @Test func textReferencesOmitQueriesAndRequireAPortableTarget() {
+        let href = "OPS/one.xhtml?session=private"
+        let fraction: [String: Any] = ["href": href, "locations": ["progression": 0.3]]
+        #expect(StorytellerProgressDocument.reference(for: fraction, audio: false) == nil)
+        let anchor: [String: Any] = ["href": href, "locations": ["fragments": ["part.2"]]]
+        #expect(StorytellerProgressDocument.reference(for: anchor, audio: false) == "OPS/one.xhtml#part.2")
+        let cfi: [String: Any] = ["href": href, "locations": ["cfi": "epubcfi(/6/2!/4/2)"]]
+        #expect(StorytellerProgressDocument.reference(for: cfi, audio: false) == "#epubcfi(/6/2!/4/2)")
+    }
+
     @Test func audioLocatorUsesTheSameLedgerAsTextLocators() {
         let suiteName = "StorytellerPositionSyncTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

@@ -913,8 +913,7 @@ struct SiloV2ContractTests {
                 return (200, ["progress": ["content_id": "ebook:b", "file_id": "120", "location": location,
                                            "progress": 0.4, "updated_at": "2026-01-10T00:00:00.000Z"]])
             case ("PUT", "/api/v2/ebooks/ebook:b/progress"):
-                return (200, ["progress": ["content_id": "ebook:b", "file_id": "120", "location": "epubcfi(/6/4!/4/2)",
-                                           "progress": 0.4, "updated_at": "2026-01-10T00:00:00.000Z"]])
+                return (200, ["progress": request.body])
             case ("DELETE", "/api/v2/watched/ebook:b"):
                 return (204, nil)
             default:
@@ -947,6 +946,32 @@ struct SiloV2ContractTests {
         let reset = try #require(SiloV2Fixture.requests().last { $0.method == "PUT" })
         #expect(reset.body["progress"] as? Double == 0)
         #expect(reset.body["updated_at"] as? String == "2026-01-15T00:00:00.000Z")
+    }
+
+    @Test(arguments: [0, 90])
+    func ebookSaveReturnsTheWinningPosition(secondsAhead: Int) async throws {
+        let time = secondsAhead == 0 ? "2026-01-05T00:00:00.000Z" : "2026-01-05T00:01:30.000Z"
+        SiloV2Fixture.install { request, _ in
+            if request.path == "/api/v2/ebooks/ebook:b/progress" {
+                return (200, ["progress": ["file_id": "120", "location": "epubcfi(/6/4!/4/2)",
+                                           "progress": 0.25, "updated_at": time]])
+            }
+            return Self.catalogResponse(request) ?? (404, nil)
+        }
+        let harness = makeHarness()
+        defer { harness.cleanup() }
+        let book = Book(id: "ebook:b", title: "B", mediaType: .ebook, lastUpdate: Date(timeIntervalSince1970: 1_767_571_200),
+                        providerId: harness.provider.connection.id, source: .silo)
+        do {
+            try await harness.provider.updateEbookProgress(for: book, progress: 0.65, epubLocator: nil)
+            Issue.record("A superseded position was acknowledged")
+        } catch let conflict as LibraryProgressSuperseded {
+            let saved = try #require(conflict.position)
+            #expect(saved.progress == 0.25)
+            #expect(saved.updatedAt.timeIntervalSince(book.lastUpdate) == Double(secondsAhead))
+            #expect(EpubLocationBridge.epubCFI(from: saved.locator) == "epubcfi(/6/4!/4/2)")
+        }
+        #expect(SiloV2Fixture.requests().filter { $0.method == "PUT" }.count == 1)
     }
 
     @Test func audiobookDownloadsUseOriginalFilesWithoutStartingPlayback() async throws {

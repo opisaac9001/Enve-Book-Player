@@ -8,6 +8,8 @@ import com.enve.storyteller.dto.StorytellerBookDto
 import com.enve.storyteller.dto.StorytellerCollectionDto
 import com.enve.storyteller.dto.StorytellerPositionRequest
 import com.enve.storyteller.dto.StorytellerPositionResponse
+import com.enve.storyteller.dto.StorytellerProgressDocument
+import com.enve.storyteller.dto.StorytellerServerInfo
 import com.enve.storyteller.dto.StorytellerRatingUpdateRequest
 import com.enve.storyteller.dto.StorytellerSeriesDto
 import com.enve.storyteller.dto.StorytellerStatusDto
@@ -104,11 +106,21 @@ interface StorytellerApi {
     @GET("api/v2/books/{bookId}/listen/manifest.json")
     suspend fun getAudioManifest(@Path("bookId") bookId: String): Response<StorytellerAudioManifestDto>
 
+    @GET("api/v2/server/public")
+    suspend fun serverInfo(): Response<StorytellerServerInfo>
+
+    @POST("api/v3/books/{bookId}/progress")
+    suspend fun updateProgress(
+        @Path("bookId") bookId: String,
+        @Query("format") format: String,
+        @Body document: StorytellerProgressDocument,
+    ): Response<Unit>
+
     @GET("api/v3/books/{bookId}/progress")
     suspend fun getProgress(
         @Path("bookId") bookId: String,
         @Query("format") format: String,
-    ): Response<com.enve.storyteller.dto.StorytellerProgressDocument>
+    ): Response<StorytellerProgressDocument>
 
     @GET("api/v2/books/{bookId}/positions")
     suspend fun getPosition(@Path("bookId") bookId: String): Response<StorytellerPositionResponse>

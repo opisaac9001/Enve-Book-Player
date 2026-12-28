@@ -25,11 +25,13 @@ import javax.inject.Inject
 class EnveReadingProgressStore @Inject constructor(private val database: ReaderDatabase) {
     fun supports(book: Book): Boolean = book.source == BookSource.ENVE_LIBRARY && book.connectionId != null
 
+    fun handlesPush(book: Book): Boolean = supports(book) || (book.source == BookSource.SILO && book.connectionId != null)
+
     suspend fun stage(book: Book, percentage: Float, locator: String?, observedAt: Long, queue: Boolean = false) {
         database.withTransaction {
             val books = database.bookCacheDao()
             val current = books.getByCacheKey(book.uniqueKey) ?: return@withTransaction
-            if (!supports(book) || current.source != book.source.name || current.connectionId != book.connectionId) return@withTransaction
+            if (!handlesPush(book) || current.source != book.source.name || current.connectionId != book.connectionId) return@withTransaction
             val capturedAt = readerLocatorTime(locator) ?: observedAt
             val latest = readerLocatorTime(current.epubLocator) ?: current.readerUpdatedAt
             if (latest > capturedAt || current.readerUpdatedAt > observedAt) return@withTransaction
@@ -50,7 +52,7 @@ class EnveReadingProgressStore @Inject constructor(private val database: ReaderD
     suspend fun acknowledge(book: Book, percentage: Float, locator: String?, observedAt: Long) {
         database.withTransaction {
             val current = database.bookCacheDao().getByCacheKey(book.uniqueKey) ?: return@withTransaction
-            if (supports(book) && current.source == book.source.name && current.connectionId == book.connectionId &&
+            if (handlesPush(book) && current.source == book.source.name && current.connectionId == book.connectionId &&
                 current.epubLocator == locator && current.readerPercentage == percentage && current.readerUpdatedAt <= observedAt
             ) retire(book, percentage, observedAt)
         }
@@ -112,11 +114,15 @@ class EnveReadingProgressStore @Inject constructor(private val database: ReaderD
         database.withTransaction {
             val books = database.bookCacheDao()
             val current = books.getByCacheKey(book.uniqueKey) ?: return@withTransaction
-            if (!supports(book) || current.source != book.source.name || current.connectionId != book.connectionId ||
+            if (!handlesPush(book) || current.source != book.source.name || current.connectionId != book.connectionId ||
                 current.epubLocator != locator || current.readerPercentage != percentage || current.readerUpdatedAt > observedAt
             ) return@withTransaction
 
             val remote = result.progress
+            if (book.source == BookSource.SILO && remote == null) {
+                retire(book, percentage, observedAt)
+                return@withTransaction
+            }
             if (background?.isReaderOpen(book.id, book.connectionId) == true) return@withTransaction
             if (remote?.isReset == true && (remote.updatedAt ?: 0L) < (readerLocatorTime(locator) ?: observedAt)) return@withTransaction
             val pending = database.pendingProgressPushDao().get(book.id, book.source.name, book.connectionId.orEmpty(), AppMediaType.EBOOK.name)
