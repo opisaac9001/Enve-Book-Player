@@ -29,6 +29,35 @@ gh pr create --repo opisaac9001/Enve-Book-Player --base develop
 
 You can also use GitHub's **Fork** button, clone your fork, create a focused branch, and open a pull request against this repository’s [`develop` branch](https://github.com/opisaac9001/Enve-Book-Player/tree/develop). Use the [release guide](docs/publishing/public-source-release.md) to distinguish development builds, nightlies and stable releases. Maintainers may convert an Issue into a Discussion when the topic needs exploration before it becomes tracked work.
 
+## Pull request checks
+
+Every pull request runs the public source scan. For a PR into `develop`, GitHub compares the proposed merge with its base and lists the chosen checks in the Actions job summary. Changes to shared tooling and workflows run both full builds. Common documentation and screenshot changes skip both builds.
+
+| Change | Checks |
+| --- | --- |
+| iOS providers or sync | Build once, then run server, sync and related suites |
+| iOS reader, playback or narration | Build once, then run the affected simulator groups |
+| Other iOS changes, including models, persistence or build settings | Full iOS plan |
+| Android app UI Kotlin or test Kotlin only | Debug APK and unit tests across all modules |
+| Other Android code or build changes | Debug APK, unit tests across all modules and minified release APK |
+
+A cross-platform PR combines both selections. Renames check both paths. Unrecognized areas use the full platform plan, and unrecognized top-level paths run both platforms. The [selection rules](scripts/ci/plan.py) and [iOS suite groups](scripts/ci/ios_tests.py) live in the repository.
+
+Maintainers can add labels to expand a PR's coverage. Adding or removing a label recalculates the selection. Labels never remove checks required by the files.
+
+| Label | Additional coverage |
+| --- | --- |
+| `test:full` | Both full platform checks |
+| `test:ios` | Full iOS simulator plan |
+| `test:android` | Full Android checks including the minified release build |
+| `test:servers` | Server and sync suites on iOS, Android debug build and unit tests |
+| `test:reader` | Reader, narration and sync suites on iOS, Android debug build and unit tests |
+| `test:playback` | Playback, narration and sync suites on iOS, Android debug build and unit tests |
+
+The iOS job compiles once and runs the selected groups in separate simulator launches. Each group checks the identifiers in its result bundle against Xcode's test list. A failed group can retry once without repeating other groups. The job summary shows the final counts and duration for each group.
+
+PRs into `main`, manual platform workflow runs and pushes to `develop` and `main` use full checks. The [nightly workflow](.github/workflows/nightly.yml) still requires all three workflows to pass on the exact `develop` commit. Run `python3 -B -m unittest discover -s scripts/ci` to check selection changes locally.
+
 ## Project conventions
 
 - Follow the platform guide for the code you are changing: Swift 6 and MainActor-default isolation for Apple-platform code, or idiomatic Kotlin and structured concurrency for Android.

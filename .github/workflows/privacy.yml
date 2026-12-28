@@ -30,3 +30,5 @@ jobs:
             BASE=$(git merge-base origin/main HEAD)
           fi
           ./scripts/check-public "$BASE..HEAD"
+      - name: Test CI selection rules
+        run: python3 -B -m unittest discover -s scripts/ci
