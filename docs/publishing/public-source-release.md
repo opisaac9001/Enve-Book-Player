@@ -10,9 +10,13 @@ Keep real server accounts, developer settings, signing material, diagnostics and
 
 At 08:23 UTC, the [nightly workflow](../../.github/workflows/nightly.yml) checks the latest push to `develop`. It advances `nightly` only when that exact commit passed the iOS, Android and public source workflows. It leaves the previous build in place when checks fail or are incomplete. A maintainer can rerun the workflow from `main`. Never push to `nightly` manually.
 
-[Android nightlies](../../android/docs/release/android-nightlies.md) build independently from `main` at 08:43 UTC. Download the signed APK from [GitHub prereleases](https://github.com/opisaac9001/Enve-Book-Player/releases?q=android-nightly).
-
 For iOS, check out `nightly` with its submodules and use the [simulator instructions](../../ios/DEVELOPMENT.md). The nightly workflow does not upload builds to TestFlight or Google Play.
+
+## Android builds on main
+
+[Android CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml?query=branch%3Amain) builds and tests the standard app on every push to `main`. Pull requests and `develop` also run validation. GitHub does not sign or publish APKs automatically.
+
+For a public APK, build the exact reviewed `main` commit locally and sign it with the existing GitHub release key. Check the signing certificate against the previous GitHub APK before publishing. Follow the [Android release checklist](../../android/docs/release/production-checklist.md).
 
 ## Stable release
 
