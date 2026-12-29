@@ -31,6 +31,7 @@ struct PlayerScreen: View {
     private let listeningStore = PlayerListeningStore.shared
     @State private var readModeOn = false
     @State private var isReadAloudBook = false
+    @State private var liveCaptionsOn = false
     @State private var activeSheet: PlayerSheet?
     @State private var sleepChapterLabel: String?
     @State private var linkedEbook: Book?
@@ -116,6 +117,7 @@ struct PlayerScreen: View {
         ))
         .onChange(of: engine.playback.currentBook?.stableId) {
             scrubTime = nil
+            liveCaptionsOn = false
             playerVM.refreshFromCurrentPlayback()
             refreshReadAloudAvailability()
             rebuildChapters()
@@ -641,6 +643,15 @@ struct PlayerScreen: View {
                     ambient: ambient,
                     onSeek: { playerVM.seek(to: $0) }
                 )
+            } else if liveCaptionsOn, liveCaptionsAvailable(for: book) {
+                PlayerLiveCaptionsView(
+                    book: book,
+                    width: coverWidth,
+                    duration: totalDuration,
+                    currentTime: playerVM.progress,
+                    ambient: ambient,
+                    onSeek: { playerVM.seek(to: $0) }
+                )
             } else {
                 CoverTile(book: book, width: coverWidth)
                     .accessibilityHidden(true)
@@ -1142,6 +1153,11 @@ struct PlayerScreen: View {
                         Button("Hold my place", systemImage: "pin") { playerVM.holdPlace() }
                     }
                     Button("Rewind, resume & practice", systemImage: "repeat") { activeSheet = .practice }
+                    if #available(iOS 26.0, *) {
+                        if presentation != .dock, liveCaptionsAvailable(for: book) {
+                            Toggle("Live captions", systemImage: "captions.bubble", isOn: $liveCaptionsOn)
+                        }
+                    }
                     Menu("Timeline marks", systemImage: "flag") {
                         ForEach(PlayerLandmark.Kind.allCases, id: \.self) { kind in
                             Toggle(kind.title, systemImage: kind.systemImage, isOn: landmarkVisibility(kind))
@@ -1275,6 +1291,12 @@ struct PlayerScreen: View {
             || profileSession.playback.mediaOverlay.activeResult != nil
         isReadAloudBook = available && profileSession.preferences.readingEnabled
         if !isReadAloudBook { readModeOn = false }
+    }
+
+    /// Captions stand in for read-along only when the audiobook has no EPUB text of its own or linked to it.
+    private func liveCaptionsAvailable(for book: Book) -> Bool {
+        book.mediaType == .audiobook && !book.isPodcastEpisode && linkedEbook == nil
+            && book.epub3Features?.hasMediaOverlay != true && !isReadAloudBook
     }
 
     private var scrubScope: PlayerScrubScope {

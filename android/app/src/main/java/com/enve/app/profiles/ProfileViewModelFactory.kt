@@ -387,6 +387,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.sleepDataFacade(),
             component.library(),
             component.playerExtras(),
+            component.liveCaptions(),
             com.enve.hearth.player.PlayerRecallStore(component.storageLocations()),
         )
         com.enve.hearth.player.history.SessionHistoryViewModel::class.java -> com.enve.hearth.player.history.SessionHistoryViewModel(
