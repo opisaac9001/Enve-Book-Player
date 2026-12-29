@@ -14,6 +14,7 @@ import com.enve.engine.playback.AudiobookClip
 import com.enve.engine.playback.AudiobookClipException
 import com.enve.engine.playback.ClipShare
 import com.enve.engine.playback.ClipTranscriptionModel
+import com.enve.engine.playback.FindNarrationFacade
 import com.enve.engine.playback.NowPlaying
 import com.enve.engine.playback.PlayerExtrasFacade
 import com.enve.engine.playback.SleepAutomationSettings
@@ -67,6 +68,7 @@ class HearthPlayerViewModel @Inject constructor(
     private val library: LibraryFacade,
     private val extras: PlayerExtrasFacade,
     private val recall: PlayerRecallStore,
+    findNarration: FindNarrationFacade,
 ) : ViewModel() {
     val transport: StateFlow<PlaybackTransport> = playback.transport
     val nowPlaying: StateFlow<NowPlaying?> = playback.nowPlaying
@@ -85,6 +87,8 @@ class HearthPlayerViewModel @Inject constructor(
     val skipBackwardSeconds: StateFlow<Int> =
         prefs.skipBackwardSeconds.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 30)
     val practice = PlayerPracticeState()
+    private val find = FindNarrationState(findNarration, viewModelScope)
+    val findState: StateFlow<FindNarrationUiState> = find.state
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val nowBook: StateFlow<Book?> = playback.nowPlaying
@@ -129,6 +133,9 @@ class HearthPlayerViewModel @Inject constructor(
     }
 
     init {
+        viewModelScope.launch {
+            nowPlaying.map { it?.bookKey }.distinctUntilChanged().collect { find.bookChanged(it) }
+        }
         viewModelScope.launch {
             practice.restore(recall.load())
             val restored = practice.edits.value
@@ -179,6 +186,27 @@ class HearthPlayerViewModel @Inject constructor(
     fun nextChapter() = session.nextChapter()
     fun previousChapter() = session.previousChapter()
     fun seekToReadAloudLine(line: ReadAloudLyricLine) = session.seekToReadAloudLine(line)
+
+    fun findNarration(query: String, heardOnly: Boolean) {
+        val key = nowPlaying.value?.bookKey ?: return
+        find.search(
+            FindNarrationSource(
+                bookKey = key,
+                book = nowBook.value?.takeIf { it.uniqueKey == key },
+                positionMs = transport.value.positionMs,
+                lines = timedLines(readAloud.value, key),
+                chapters = chapters.value,
+            ),
+            query,
+            heardOnly,
+        )
+    }
+
+    fun moreNarration() = find.more()
+    fun jumpToNarration(hit: FindNarrationHit) =
+        find.jump(hit, nowPlaying.value?.bookKey, transport.value.positionMs, playback::seekTo)
+    fun returnFromNarration() = find.returnToListening(nowPlaying.value?.bookKey, playback::seekTo)
+    fun keepNarrationPlace() = find.keepHere()
 
     fun addBookmark(note: String? = null) = session.addBookmark(note)
     fun deleteBookmark(b: AudiobookBookmark) = session.deleteBookmark(b)

@@ -42,6 +42,7 @@ interface ProfileRuntimeComponent {
     fun playerSession(): com.enve.engine.playback.PlayerSessionFacade
     fun sessionHistory(): com.enve.engine.sessionhistory.SessionHistoryFacade
     fun playerExtras(): com.enve.engine.playback.PlayerExtrasFacade
+    fun findNarration(): com.enve.engine.playback.FindNarrationFacade
     fun preferencesFacade(): com.enve.engine.prefs.PreferencesFacade
     fun settingsBackup(): com.enve.engine.backup.SettingsBackupFacade
     fun settingsTransfer(): com.enve.engine.backup.SettingsTransferFacade

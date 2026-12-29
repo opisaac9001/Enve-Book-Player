@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -153,6 +154,7 @@ fun PlayerScreen(
     val palette = Hearth.palette
     var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
     var moreOpen by remember { mutableStateOf(false) }
+    var findOpen by rememberSaveable(now?.bookKey) { mutableStateOf(false) }
     var readMode by remember(now?.bookKey, startReadingKey) { mutableStateOf(startReadingKey != null && startReadingKey == now?.bookKey) }
     val readAvailable = readAloud.available && readAloud.bookKey == now?.bookKey
     val showReadMode = readMode && readAvailable
@@ -560,6 +562,11 @@ fun PlayerScreen(
                                     onClick = { moreOpen = false; openStory(transport.positionMs) },
                                 )
                             }
+                            if (transport.hasMedia) DropdownMenuItem(
+                                text = { Text("Find in audiobook", color = palette.text) },
+                                leadingIcon = { Icon(Icons.Outlined.Search, null, tint = palette.textSecondary) },
+                                onClick = { moreOpen = false; findOpen = true },
+                            )
                             if (transport.hasMedia) {
                                 val saved = held?.positionMs
                                 DropdownMenuItem(
@@ -730,6 +737,7 @@ fun PlayerScreen(
     }
 
     PlayerSheets(sheet = sheet, vm = vm, practice = practice, onDismiss = { sheet = null })
+    if (findOpen) FindNarrationSheet(vm, onDismiss = { findOpen = false })
 }
 
 @Composable
@@ -1090,7 +1098,7 @@ private fun ChapterScrubber(
     }
 }
 
-private fun fmt(ms: Long): String {
+internal fun fmt(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)

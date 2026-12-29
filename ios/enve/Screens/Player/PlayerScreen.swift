@@ -182,6 +182,18 @@ struct PlayerScreen: View {
                         ContentUnavailableView("Link an ebook first", systemImage: "books.vertical", description: Text("Link this audiobook to its ebook from book details, then download both books to find matching passages on this device."))
                             .presentationDetents([.medium])
                     }
+                case .find:
+                    if let book = engine.playback.currentBook {
+                        FindNarrationView(
+                            book: book,
+                            chapters: sortedChapters,
+                            heardThrough: max(playerVM.heldPosition ?? 0, playerVM.progress),
+                            library: enveLibraryProvider(for: book),
+                            tint: ambient
+                        )
+                        .id(book.uniqueId)
+                        .presentationDetents([.medium, .large])
+                    }
                 case .practice:
                     PlayerPracticeSheet(tint: ambient, chapters: sortedChapters)
                         .presentationDetents([.medium, .large])
@@ -856,6 +868,12 @@ struct PlayerScreen: View {
         return true
     }
 
+    // Only Enve Library receives a typed phrase; every other source searches on this device.
+    private func enveLibraryProvider(for book: Book) -> EnveLibraryProvider? {
+        guard book.source == .enveLibrary, !profileSession.isRetired else { return nil }
+        return profileSession.providerConnections.provider(for: book.providerId) as? EnveLibraryProvider
+    }
+
     private func switchToReading() {
         guard let ebook = linkedEbook else { return }
         PlatformHaptics.impact(.light)
@@ -1141,6 +1159,9 @@ struct PlayerScreen: View {
                     } else {
                         Button("Hold my place", systemImage: "pin") { playerVM.holdPlace() }
                     }
+                    if book.mediaType == .audiobook, !book.isPodcastEpisode {
+                        Button("Find in audiobook", systemImage: "magnifyingglass") { activeSheet = .find }
+                    }
                     Button("Rewind, resume & practice", systemImage: "repeat") { activeSheet = .practice }
                     Menu("Timeline marks", systemImage: "flag") {
                         ForEach(PlayerLandmark.Kind.allCases, id: \.self) { kind in
@@ -1418,7 +1439,7 @@ struct PlayerScreen: View {
 }
 
 private enum PlayerSheet: String, Identifiable {
-    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, story, passage, practice, history, positions, author, series
+    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, story, passage, find, practice, history, positions, author, series
     var id: String { rawValue }
 }
 
