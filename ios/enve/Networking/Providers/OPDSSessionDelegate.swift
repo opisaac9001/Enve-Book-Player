@@ -28,9 +28,12 @@ final class OPDSSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Se
             return
         }
 
-        if method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest,
-            let user = username, !user.isEmpty, let password,
-            origin.matches(challenge.protectionSpace)
+        if let user = username, !user.isEmpty, let password,
+            origin.acceptsPasswordChallenge(
+                challenge.protectionSpace,
+                previousFailureCount: challenge.previousFailureCount,
+                request: task.currentRequest
+            )
         {
             completionHandler(
                 .useCredential,

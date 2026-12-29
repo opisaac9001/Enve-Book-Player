@@ -98,6 +98,45 @@ struct OPDSTransportScopingTests {
         #expect(provider.feedURL().absoluteString == "http://catalog.example.invalid/opds/")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer feed-token")
     }
+
+    @Test(arguments: [ConnectionAuthMode.auto, .usernamePassword])
+    func editingAnOPDSPasswordUpdatesTheFeedRequest(mode: ConnectionAuthMode) {
+        var connection = Self.tokenConnection()
+        connection.authMode = mode
+        connection.username = "reader"
+        connection.opdsSourceSecret = "new password"
+
+        #expect(connection.password == "new password")
+        #expect(connection.token == nil)
+        #expect(connection.opdsSourceSecret == "new password")
+        let provider = OPDSProvider(connection: connection)
+        let request = provider.makeRequest(url: provider.feedURL())
+        let expected = "Basic " + Data("reader:new password".utf8).base64EncodedString()
+        #expect(request.value(forHTTPHeaderField: "Authorization") == expected)
+
+        connection.opdsSourceSecret = nil
+        #expect(connection.password == nil)
+        #expect(connection.token == nil)
+    }
+
+    @Test func aPublicCatalogCanStartRequiringAPassword() {
+        var connection = ServerConnection(name: "Catalog", url: "https://catalog.example.invalid/opds", type: .opds)
+        connection.opdsSourceSecret = "password"
+        connection.username = "reader"
+        #expect(connection.password == "password")
+        #expect(connection.token == nil)
+    }
+
+    @Test(arguments: [ConnectionAuthMode.auto, .token])
+    func editingATokenOnlyCatalogPreservesBearerAuthentication(mode: ConnectionAuthMode) {
+        var connection = Self.tokenConnection()
+        connection.authMode = mode
+        #expect(connection.opdsSourceSecret == connection.token)
+        connection.opdsSourceSecret = "replacement"
+        #expect(connection.password == nil)
+        #expect(OPDSProvider(connection: connection).authorizationHeaderValue == "Bearer replacement")
+    }
+
     @Test func aPasswordConnectionSendsBasicRatherThanABearerHeader() {
         var connection = Self.tokenConnection()
         connection.username = "reader"
@@ -223,6 +262,23 @@ struct OPDSTransportScopingTests {
         #expect(!origin.matches(Self.protectionSpace(host: "evil.example.invalid", port: 443)))
         #expect(!origin.matches(Self.protectionSpace(host: "catalog.example.invalid", port: 8443)))
         #expect(!origin.matches(Self.protectionSpace(host: "catalog.example.invalid", port: 443, scheme: "http")))
+    }
+
+    @Test func rejectedPasswordsAreNotResubmitted() {
+        let url = URL(string: "https://catalog.example.invalid/opds/")!
+        let origin = HTTPOrigin(url: url)
+        let basic = Self.protectionSpace(host: "catalog.example.invalid", port: 443)
+        let digest = URLProtectionSpace(
+            host: "catalog.example.invalid", port: 443, protocol: "https",
+            realm: nil, authenticationMethod: NSURLAuthenticationMethodHTTPDigest
+        )
+        var request = URLRequest(url: url)
+        #expect(origin.acceptsPasswordChallenge(basic, previousFailureCount: 0, request: request))
+        #expect(!origin.acceptsPasswordChallenge(basic, previousFailureCount: 1, request: request))
+        request.setValue("Basic fixture", forHTTPHeaderField: "Authorization")
+        #expect(!origin.acceptsPasswordChallenge(basic, previousFailureCount: 0, request: request))
+        #expect(origin.acceptsPasswordChallenge(digest, previousFailureCount: 0, request: request))
+        #expect(!origin.acceptsPasswordChallenge(digest, previousFailureCount: 1, request: request))
     }
 
     @Test func anOriginWithoutAHostMatchesNothing() {
