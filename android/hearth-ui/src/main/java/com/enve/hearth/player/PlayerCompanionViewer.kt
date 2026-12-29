@@ -124,7 +124,7 @@ internal fun PlayerCompanionSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                if (opening) "Opening…" else "Version ${pdf.version}",
+                                if (opening) "Opening…" else "PDF",
                                 style = HearthText.Caption,
                                 color = if (opening) palette.ember else palette.textTertiary,
                                 maxLines = 1,

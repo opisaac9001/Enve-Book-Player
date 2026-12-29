@@ -119,7 +119,7 @@ class PlayerCompanions(
     fun load(target: Book) {
         if (target.source != BookSource.ENVE_LIBRARY) return
         val current = mutableState.value
-        if (current.bookKey == target.uniqueKey && (current.loading || (current.failure == null && book != null))) return
+        if (current.bookKey == target.uniqueKey && current.loading) return
         book = target
         loadJob?.cancel()
         mutableState.update { it.copy(bookKey = target.uniqueKey, loading = true, items = emptyList(), failure = null, opening = null) }

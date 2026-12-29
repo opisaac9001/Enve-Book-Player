@@ -50,16 +50,9 @@ struct PlayerCompanionSheet: View {
                         Image(systemName: "doc.richtext")
                             .foregroundStyle(tint)
                             .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(document.title)
-                                .font(.hearthUI(16, weight: .medium))
-                                .foregroundStyle(hearth.text)
-                            if !document.version.isEmpty {
-                                Text(document.version)
-                                    .font(.hearthUI(13))
-                                    .foregroundStyle(hearth.textSecondary)
-                            }
-                        }
+                        Text(document.title)
+                            .font(.hearthUI(16, weight: .medium))
+                            .foregroundStyle(hearth.text)
                         Spacer(minLength: 0)
                         if opening == document.id { ProgressView() }
                     }
