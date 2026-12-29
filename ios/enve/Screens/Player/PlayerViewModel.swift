@@ -1181,7 +1181,7 @@ public class PlayerViewModel {
         return currentBook?.chapters ?? []
     }
 
-    private func startChapterSleepTimer(targetPosition: TimeInterval, label: String) {
+    func startChapterSleepTimer(targetPosition: TimeInterval, label: String) {
         sleepTimerService.stopTimer()
         cancelChapterSleepTimerTask()
         sleepTimerChapterTargetPosition = targetPosition
@@ -1197,7 +1197,7 @@ public class PlayerViewModel {
         )
     }
 
-    private func chapterTimerRemainingWallClockSeconds(target: TimeInterval) -> TimeInterval {
+    func chapterTimerRemainingWallClockSeconds(target: TimeInterval) -> TimeInterval {
         let speed = max(0.1, playbackSpeed)
         return max(0, (target - progress) / speed)
     }
