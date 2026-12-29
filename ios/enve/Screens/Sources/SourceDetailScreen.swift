@@ -3,6 +3,30 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+extension ServerConnection {
+    var usesOPDSPassword: Bool {
+        switch authMode {
+        case .usernamePassword: return true
+        case .auto:
+            return (token ?? "").isEmpty || !(username ?? "").isEmpty || password != nil
+        case .token, .sso: return false
+        }
+    }
+
+    var opdsSourceSecret: String? {
+        get { usesOPDSPassword ? password : token }
+        set {
+            if usesOPDSPassword {
+                password = newValue
+                token = nil
+            } else {
+                token = newValue
+                password = nil
+            }
+        }
+    }
+}
+
 struct SourceDetailScreen: View {
     let connectionId: UUID
 
@@ -648,6 +672,8 @@ struct SourceDetailScreen: View {
 
         if connection.type == .enveLibrary {
             secret = ""
+        } else if connection.type == .opds {
+            secret = connection.opdsSourceSecret ?? ""
         } else if isWebDAVLike(connection) {
             secret = connection.password ?? connection.token ?? ""
         } else if connection.type == .audiobookshelf && connection.username != nil {
@@ -752,6 +778,7 @@ struct SourceDetailScreen: View {
 
     private func secretLabel(for connection: ServerConnection) -> String {
         switch connection.type {
+        case .opds: return connection.usesOPDSPassword ? "Password" : "Token"
         case .webdav where !isTorBoxConnection(connection): return "Password"
         case .webdav, .torbox: return "API Token"
         case .audiobookshelf: return connection.username == nil ? "Token" : "Password"
@@ -767,13 +794,9 @@ struct SourceDetailScreen: View {
 
         conn.name = name
         if conn.serverAddresses == nil { conn.url = normalizedURL() }
-        if isTorBoxConnection(conn) {
-            conn.username = nil
-        } else {
-            conn.username = username.isEmpty ? nil : username
-        }
-
-        if conn.type == .enveLibrary {
+        if conn.type == .opds {
+            conn.opdsSourceSecret = secret.isEmpty ? nil : secret
+        } else if conn.type == .enveLibrary {
             conn.password = nil
         } else if isTorBoxConnection(conn) {
             conn.password = nil
@@ -790,6 +813,8 @@ struct SourceDetailScreen: View {
         } else {
             conn.token = secret.isEmpty ? nil : secret
         }
+
+        conn.username = isTorBoxConnection(conn) || username.isEmpty ? nil : username
 
         var existingHeaders = conn.customHeaders
         existingHeaders = existingHeaders?.filter {
