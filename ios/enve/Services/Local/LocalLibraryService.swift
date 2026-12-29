@@ -792,6 +792,17 @@ public actor LocalLibraryService {
             )
         }
 
+        if !hasUsableChapters(metadata?.chapters),
+            let chapters = await detectedSingleFileChapters(
+                at: url,
+                knownDuration: metadata?.duration,
+                includeFolderSheets: includeFolderMetadata
+            )
+        {
+            metadata?.chapters = chapters
+            if (metadata?.duration ?? 0) <= 0 { metadata?.duration = chapters.last?.endTime }
+        }
+
         return LocalBookFile(
             id: stableId,
             fileName: fileName,
@@ -1297,6 +1308,8 @@ public actor LocalLibraryService {
             dir.appendingPathComponent("\(fullName).json").path,
             dir.appendingPathComponent("\(baseName).chapters.json").path,
             dir.appendingPathComponent("\(fullName).chapters.json").path,
+            dir.appendingPathComponent("\(baseName).cue").path,
+            dir.appendingPathComponent("\(fullName).cue").path,
         ]
     }
 
@@ -1735,6 +1748,17 @@ public actor LocalLibraryService {
             localMetadata?.coverImagePath = companionCoverPath(forAudioFilePath: filePath)
         }
 
+        if !hasUsableChapters(localMetadata?.chapters),
+            let chapters = await detectedSingleFileChapters(
+                at: audioURL,
+                knownDuration: localMetadata?.duration,
+                includeFolderSheets: false
+            )
+        {
+            localMetadata?.chapters = chapters
+            if (localMetadata?.duration ?? 0) <= 0 { localMetadata?.duration = chapters.last?.endTime }
+        }
+
         let stableId = "\(LocalLibraryService.fileSharingLibraryId):\(fileHash ?? UUID().uuidString)"
 
         return LocalBookFile(
@@ -2025,6 +2049,17 @@ public actor LocalLibraryService {
                 metadata?.coverImagePath = discoveredCoverPath
             }
 
+            if !hasUsableChapters(metadata?.chapters),
+                let chapters = await detectedSingleFileChapters(
+                    at: audioFile,
+                    knownDuration: metadata?.duration,
+                    includeFolderSheets: true
+                )
+            {
+                metadata?.chapters = chapters
+                if (metadata?.duration ?? 0) <= 0 { metadata?.duration = chapters.last?.endTime }
+            }
+
             let stableId = "\(LocalLibraryService.fileSharingLibraryId):\(fileHash ?? "unknown")"
 
             return LocalBookFile(
@@ -2120,6 +2155,15 @@ public actor LocalLibraryService {
             || primaryMetadata?.title == primaryFile.url.deletingPathExtension().lastPathComponent
         {
             primaryMetadata?.title = folderURL.lastPathComponent
+        }
+
+        if !hasUsableChapters(primaryMetadata?.chapters),
+            let chapters = await detectedChapters(
+                for: zip(sortedFiles, audioFileInfos).map { (url: $0.url, duration: $1.duration ?? 0) },
+                includeFolderSheets: true
+            )
+        {
+            primaryMetadata?.chapters = chapters
         }
 
         if primaryMetadata?.chapters == nil || primaryMetadata?.chapters?.isEmpty == true {

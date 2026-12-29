@@ -193,12 +193,18 @@ extension LocalLibraryService {
             }
         }
 
-        let hasValidChapters =
-            metadata.chapters?.contains(where: { chapter in
-                chapter.duration > 0 && chapter.endTime > chapter.startTime
-            }) ?? false
-
+        let hasValidChapters = hasUsableChapters(metadata.chapters)
+        var sheetChapters: [LocalChapter]?
         if !hasValidChapters {
+            sheetChapters = await detectedChapters(
+                for: zip(audiobook.files, audioFiles).map { (url: $0.url, duration: $1.duration ?? 0) },
+                includeFolderSheets: audiobook.allowsFolderMetadata
+            )
+        }
+
+        if let sheetChapters {
+            metadata.chapters = sheetChapters
+        } else if !hasValidChapters {
             var chapters: [LocalChapter] = []
             var cumulativeOffset: TimeInterval = 0
             let fallbackPerFileDuration: TimeInterval = {
