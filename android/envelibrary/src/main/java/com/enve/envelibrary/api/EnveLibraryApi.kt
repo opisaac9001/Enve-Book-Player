@@ -3,18 +3,22 @@ package com.enve.envelibrary.api
 import com.enve.envelibrary.dto.EnveBookDetailDto
 import com.enve.envelibrary.dto.EnveBooksPageDto
 import com.enve.envelibrary.dto.EnveBooksPageRequest
+import com.enve.envelibrary.dto.EnveCompanionsDto
 import com.enve.envelibrary.dto.EnveLibraryDto
 import com.enve.envelibrary.dto.EnveRatingRequest
 import com.enve.envelibrary.dto.EnveReadingGoalDto
 import com.enve.envelibrary.dto.EnveReadingGoalUpdate
 import com.enve.envelibrary.dto.EnveStatusRequest
 import com.enve.envelibrary.dto.EnveUserDto
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
+import retrofit2.http.Query
+import retrofit2.http.Streaming
 
 interface EnveLibraryApi {
     @GET("api/v1/auth/me")
@@ -49,4 +53,14 @@ interface EnveLibraryApi {
         @Path("bookId") bookId: Int,
         @Body request: EnveStatusRequest,
     ): Response<Unit>
+
+    @GET("api/v1/enve/companions")
+    suspend fun companions(@Query("book") bookId: Int): Response<EnveCompanionsDto>
+
+    @Streaming
+    @GET("api/v1/books/{bookId}/files/{fileId}/content")
+    suspend fun bookFileContent(
+        @Path("bookId") bookId: Int,
+        @Path("fileId") fileId: Int,
+    ): Response<ResponseBody>
 }

@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -97,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import com.enve.hearth.shell.profileViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.AppMediaType
+import com.enve.core.data.model.BookSource
 import com.enve.engine.clubs.ClubsFacade
 import com.enve.engine.playback.ReadAloudLyricLine
 import com.enve.hearth.design.CoverTile
@@ -150,6 +152,8 @@ fun PlayerScreen(
     val skipForwardSeconds by vm.skipForwardSeconds.collectAsStateWithLifecycle()
     val skipBackwardSeconds by vm.skipBackwardSeconds.collectAsStateWithLifecycle()
     val readAloud by vm.readAloud.collectAsStateWithLifecycle()
+    val companionState by vm.companions.state.collectAsStateWithLifecycle()
+    var companionsOpen by remember { mutableStateOf(false) }
     val palette = Hearth.palette
     var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
     var moreOpen by remember { mutableStateOf(false) }
@@ -593,6 +597,16 @@ fun PlayerScreen(
                                 leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = if (stops.isNotEmpty() && practice.autoStop) palette.ember else palette.textSecondary) },
                                 onClick = { moreOpen = false; sheet = PlayerSheet.STOPS },
                             )
+                            val companionBook = nowBook?.takeIf { it.source == BookSource.ENVE_LIBRARY && it.uniqueKey == now?.bookKey }
+                            if (companionBook != null) DropdownMenuItem(
+                                text = { Text("Companion PDFs", color = palette.text) },
+                                leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, null, tint = palette.textSecondary) },
+                                onClick = {
+                                    moreOpen = false
+                                    companionsOpen = true
+                                    vm.companions.load(companionBook)
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text("Session history", color = palette.text) },
                                 leadingIcon = { Icon(Icons.Outlined.History, null, tint = palette.textSecondary) },
@@ -730,6 +744,26 @@ fun PlayerScreen(
     }
 
     PlayerSheets(sheet = sheet, vm = vm, practice = practice, onDismiss = { sheet = null })
+    val companionDocument = companionState.document
+    if (companionDocument != null) {
+        PlayerCompanionViewer(
+            document = companionDocument,
+            view = companionState.view,
+            playing = transport.isPlaying,
+            onTogglePlay = vm::togglePlay,
+            onView = vm.companions::updateView,
+            onClose = {
+                companionsOpen = false
+                vm.companions.close()
+            },
+        )
+    } else if (companionsOpen) {
+        PlayerCompanionSheet(
+            state = companionState,
+            onOpen = vm.companions::open,
+            onDismiss = { companionsOpen = false },
+        )
+    }
 }
 
 @Composable
