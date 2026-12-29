@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import com.enve.hearth.listeningposition.ListeningPositionScanScreen
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -120,6 +121,11 @@ fun HearthLibraryScreen(
     var showPositionScanner by rememberSaveable { mutableStateOf(false) }
     if (showPositionScanner) {
         ListeningPositionScanScreen { showPositionScanner = false }
+        return
+    }
+    var showNarrationSearch by rememberSaveable { mutableStateOf(false) }
+    if (showNarrationSearch) {
+        NarrationSearchScreen(onClose = { showNarrationSearch = false }, onPlaybackStarted = onPlaybackStarted)
         return
     }
     var showPersonalCollections by rememberSaveable { mutableStateOf(false) }
@@ -353,6 +359,13 @@ fun HearthLibraryScreen(
                         MoreMenuItem(Icons.Outlined.QrCodeScanner, "Scan book position") {
                             moreMenuOpen = false
                             showPositionScanner = true
+                        }
+                        if (BookSource.ENVE_LIBRARY in connectedSources) {
+                            MoreMenuItem(Icons.Outlined.RecordVoiceOver, "Search narration", tag = "library-narration-search") {
+                                moreMenuOpen = false
+                                keyboard?.hide()
+                                showNarrationSearch = true
+                            }
                         }
                         MoreMenuItem(Icons.Outlined.Refresh, "Refresh sources", enabled = !refreshing) {
                             moreMenuOpen = false

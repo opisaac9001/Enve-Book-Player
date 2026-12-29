@@ -7,6 +7,7 @@ import com.enve.envelibrary.dto.EnveLibraryDto
 import com.enve.envelibrary.dto.EnveRatingRequest
 import com.enve.envelibrary.dto.EnveReadingGoalDto
 import com.enve.envelibrary.dto.EnveReadingGoalUpdate
+import com.enve.envelibrary.dto.EnveSpokenPageDto
 import com.enve.envelibrary.dto.EnveStatusRequest
 import com.enve.envelibrary.dto.EnveUserDto
 import retrofit2.Response
@@ -15,6 +16,7 @@ import retrofit2.http.GET
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
+import retrofit2.http.Query
 
 interface EnveLibraryApi {
     @GET("api/v1/auth/me")
@@ -49,4 +51,10 @@ interface EnveLibraryApi {
         @Path("bookId") bookId: Int,
         @Body request: EnveStatusRequest,
     ): Response<Unit>
+
+    @GET("api/v1/enve/spoken")
+    suspend fun spoken(
+        @Query("q") query: String,
+        @Query("after") after: Long?,
+    ): Response<EnveSpokenPageDto>
 }
