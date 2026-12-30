@@ -210,6 +210,12 @@ struct PlayerScreen: View {
                         }
                         .presentationDetents([.large])
                     }
+                case .companions:
+                    if let book = engine.playback.currentBook, let provider = companionProvider(for: book) {
+                        PlayerCompanionSheet(book: book, provider: provider, tint: ambient)
+                            .id(book.uniqueId)
+                            .presentationDetents([.medium, .large])
+                    }
                 }
             }
             .hearthPresentationBackground()
@@ -811,6 +817,11 @@ struct PlayerScreen: View {
         }
     }
 
+    private func companionProvider(for book: Book) -> EnveLibraryProvider? {
+        guard book.source == .enveLibrary, book.mediaType == .audiobook, !profileSession.isRetired else { return nil }
+        return profileSession.providerConnections.provider(for: book.providerId) as? EnveLibraryProvider
+    }
+
     private func keepStorytellerPosition() {
         let playback = profileSession.playback
         let snapshot = playback.controller.snapshot
@@ -1168,6 +1179,9 @@ struct PlayerScreen: View {
                 } label: {
                     Label("Bookmarks", systemImage: "bookmark")
                 }
+                if companionProvider(for: book) != nil {
+                    Button("Companion PDFs", systemImage: "doc.richtext") { activeSheet = .companions }
+                }
                 Button {
                     activeSheet = .ambient
                 } label: {
@@ -1418,7 +1432,8 @@ struct PlayerScreen: View {
 }
 
 private enum PlayerSheet: String, Identifiable {
-    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, story, passage, practice, history, positions, author, series
+    case speed, sleep, chapters, bookmarks, audio, queue, ambient, librarian, story, passage, practice, history, positions, author, series,
+        companions
     var id: String { rawValue }
 }
 

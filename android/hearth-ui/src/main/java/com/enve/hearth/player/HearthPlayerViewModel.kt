@@ -7,6 +7,7 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.AudiobookBookmark
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.Chapter
+import com.enve.engine.companions.CompanionFacade
 import com.enve.engine.library.LibraryDownloadState
 import com.enve.engine.library.LibraryFacade
 import com.enve.engine.playback.AmbientAudioState
@@ -67,7 +68,10 @@ class HearthPlayerViewModel @Inject constructor(
     private val library: LibraryFacade,
     private val extras: PlayerExtrasFacade,
     private val recall: PlayerRecallStore,
+    companionFacade: CompanionFacade,
+    companionStore: PlayerCompanionStore,
 ) : ViewModel() {
+    val companions = PlayerCompanions(companionFacade, companionStore, viewModelScope)
     val transport: StateFlow<PlaybackTransport> = playback.transport
     val nowPlaying: StateFlow<NowPlaying?> = playback.nowPlaying
     val queue: StateFlow<List<PlaybackQueueItem>> = playback.queue

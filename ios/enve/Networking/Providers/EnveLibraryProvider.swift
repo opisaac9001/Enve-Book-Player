@@ -322,4 +322,37 @@ final class EnveLibraryProvider: LibraryServiceProvider, @unchecked Sendable {
     private func nativeBookmarkPath(for book: Book) throws -> String {
         return "audiobooks/\(try playbackBookID(for: book))/bookmarks"
     }
+
+    struct CompanionDocument: Decodable, Hashable, Identifiable, Sendable {
+        let bookId: Int
+        let fileId: Int
+        let title: String
+        let version: String
+
+        var id: String { "\(bookId)/\(fileId)" }
+    }
+
+    static let companionLimit = 50
+
+    func companionDocuments(for book: Book) async throws -> [CompanionDocument] {
+        struct Page: Decodable { let items: [CompanionDocument] }
+        let query = [URLQueryItem(name: "book", value: String(try playbackBookID(for: book)))]
+        let page: Page
+        do {
+            page = try await requestJSON("enve/companions", query: query)
+        } catch FeatureError.unavailable {
+            return []
+        }
+        var seen = Set<String>()
+        return Array(page.items.filter {
+            $0.bookId > 0 && $0.fileId > 0 && !$0.title.isEmpty && seen.insert($0.id).inserted
+        }.prefix(Self.companionLimit))
+    }
+
+    /// Fetched into memory so the authenticated file route never reaches a URL-based viewer or disk cache.
+    func companionPDF(_ document: CompanionDocument) async throws -> Data {
+        let (data, _) = try await requestRaw("books/\(document.bookId)/files/\(document.fileId)/content")
+        guard data.starts(with: Data("%PDF-".utf8)) else { throw ProviderError.invalidResponse }
+        return data
+    }
 }
