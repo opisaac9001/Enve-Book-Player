@@ -43,6 +43,7 @@ extension BookloreProvider {
         struct CatalogMetadata: Decodable {
             let title: String?
             let authors: [String]?
+            let seriesName: String?
         }
         struct CatalogBook: Decodable {
             let id: FlexibleID
@@ -61,7 +62,7 @@ extension BookloreProvider {
             let fallbackPath = fallbackCoverPath(for: book.id.stringValue, mediaType: mediaType)
             let resolvedTitle =
                 mediaType == .audiobook
-                ? (BookloreBookMapper.title(fromPrimaryFileName: book.primaryFile?.fileName) ?? book.metadata?.title ?? "Unknown")
+                ? BookloreCatalogMapper.audiobookTitle(book.metadata?.title, series: book.metadata?.seriesName, fileName: book.primaryFile?.fileName) ?? "Unknown"
                 : (book.metadata?.title ?? "Unknown")
             return GrimmoryRecentBook(
                 bookId: Int(book.id.stringValue) ?? 0,
@@ -139,7 +140,7 @@ extension BookloreProvider {
         let mediaType = BookloreBookMapper.mediaType(from: BookloreCatalogMapper.resolvedFileType(file: book.primaryFile))
         let title =
             mediaType == .audiobook
-            ? (BookloreBookMapper.title(fromPrimaryFileName: book.primaryFile?.fileName) ?? book.metadata?.title ?? "Unknown")
+            ? BookloreCatalogMapper.audiobookTitle(book.metadata?.title, series: book.metadata?.seriesName, fileName: book.primaryFile?.fileName) ?? "Unknown"
             : (book.metadata?.title ?? "Unknown")
         let bookId = book.id.stringValue
         return GrimmoryRecentBook(

@@ -14,6 +14,7 @@ import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.PeekModeStore
 import com.enve.core.data.local.PreferencesManager
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.BookSource
 import com.enve.core.data.sync.AudiobookCheckpointOrder
 import com.enve.engine.playback.NowPlaying
 import com.enve.engine.playback.PlaybackFacade
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.mapLatest
@@ -74,6 +76,16 @@ class PlaybackFacadeImpl @Inject constructor(
 
     init {
         audioManager.connect()
+        scope.launch {
+            audioManager.state.map { state ->
+                state.mediaId?.takeIf { state.errorMessage?.startsWith("ERROR_CODE_") == true }
+            }.distinctUntilChanged().collect { mediaId ->
+                val key = mediaId?.let(AutoMediaBrowserHelper::cacheKeyFrom) ?: return@collect
+                if (bookCache.getByCacheKey(key)?.source == BookSource.SILO.name) {
+                    _errors.emit("Silo playback stopped. Check your connection and try again.")
+                }
+            }
+        }
     }
 
     override fun armStops(bookKey: String, positionsMs: List<Long>) {

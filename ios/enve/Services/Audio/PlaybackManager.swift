@@ -1630,7 +1630,7 @@ final class PlaybackManager {
         AppLogger.player.info("No local download, starting playback session...")
         let session: PlaybackSessionInfo
         do {
-            session = try await provider.startPlaybackSession(for: book)
+            session = try await startStreamingSession(for: book, provider: provider)
             do {
                 guard !isRetired, generation == playbackGeneration else { throw CancellationError() }
                 try Task.checkCancellation()
@@ -1751,6 +1751,13 @@ final class PlaybackManager {
         }
 
         try await loadAndPlayTrack(targetTrack, seekTime: localSeekTime)
+    }
+
+    private func startStreamingSession(for book: Book, provider: any PlaybackSessionProvider) async throws -> PlaybackSessionInfo {
+        if let silo = provider as? SiloProvider {
+            return try await silo.startOnDemandPlaybackSession(for: book)
+        }
+        return try await provider.startPlaybackSession(for: book)
     }
 
     private func clearPlaybackItemObservers() {
@@ -1889,7 +1896,7 @@ final class PlaybackManager {
     }
 
     private func loadAndPlayTrack(
-        _ track: AudioTrackInfo,
+        _ requestedTrack: AudioTrackInfo,
         seekTime: TimeInterval = 0,
         expectedSessionId: String? = nil,
         isRecovery: Bool = false
@@ -1903,12 +1910,24 @@ final class PlaybackManager {
 
         let trackIndex: Int
         if let foundIndex = currentTracks.firstIndex(where: {
-            $0.startOffset == track.startOffset && $0.contentUrl == track.contentUrl
+            $0.startOffset == requestedTrack.startOffset && $0.contentUrl == requestedTrack.contentUrl
         }) {
             trackIndex = foundIndex
         } else {
             debugLog(" [PlaybackManager] Track index fallback")
-            trackIndex = currentTracks.firstIndex(where: { $0.index == track.index }) ?? 0
+            trackIndex = currentTracks.firstIndex(where: { $0.index == requestedTrack.index }) ?? 0
+        }
+
+        let track: AudioTrackInfo
+        if let silo = currentProvider as? SiloProvider, let book = currentBook, let expectedSessionId {
+            let streamTrack = try await silo.streamTrack(
+                requestedTrack, book: book, sessionId: expectedSessionId, localTime: seekTime, recovering: isRecovery
+            )
+            try validatePlaybackSession(expectedSessionId, expectedGeneration: generation)
+            if currentTracks.indices.contains(trackIndex) { currentTracks[trackIndex] = streamTrack }
+            track = streamTrack
+        } else {
+            track = requestedTrack
         }
 
         guard let url = URL(string: track.contentUrl) else {
@@ -2274,7 +2293,7 @@ final class PlaybackManager {
             await provider.reportPlayback(.stopped, book: book, sessionId: sessionId, position: origin)
             if currentSessionId == sessionId { currentSessionId = nil }
             try validatePlaybackSession(nil, expectedGeneration: generation)
-            let session = try await provider.startPlaybackSession(for: book)
+            let session = try await startStreamingSession(for: book, provider: provider)
             let tracks = normalizedTracks(session.audioTracks)
             guard (try? validatePlaybackSession(nil, expectedGeneration: generation)) != nil,
                 tracks.map(\.startOffset) == currentTracks.map(\.startOffset),
@@ -3018,6 +3037,9 @@ final class PlaybackManager {
         }
 
         guard !isRetired, profileSession.serverSyncEnabled, profileSession.progress.syncProgressToServer else {
+            if closingSession, let silo = provider as? SiloProvider, let sessionId {
+                Task { await silo.reportPlayback(.stopped, book: book, sessionId: sessionId, position: time) }
+            }
             debugLog(" [PlaybackManager] Server sync disabled (syncProgressToServer=false)")
             return
         }

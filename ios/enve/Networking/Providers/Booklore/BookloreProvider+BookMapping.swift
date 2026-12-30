@@ -32,6 +32,7 @@ extension BookloreProvider {
     }
 
     func makeCompanionAudiobooks(forEbooks ebooks: inout [Book]) -> [Book] {
+        BookloreCatalogMapper.disambiguateAudiobooks(&ebooks)
         var companions: [Book] = []
         for index in ebooks.indices {
             let ebook = ebooks[index]

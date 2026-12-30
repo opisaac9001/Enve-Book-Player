@@ -31,7 +31,9 @@ import com.enve.app.data.repository.grimmory.shouldUseLegacyGrimmoryCatalog
 import com.enve.app.data.repository.grimmory.toGrimmoryWireStatus
 import com.enve.app.data.repository.grimmory.withLibraryBookCounts
 import com.enve.core.data.util.runSuspendCatching
-import com.enve.core.data.util.titleFromPrimaryFileName
+import com.enve.app.data.repository.grimmory.audioTitleKey
+import com.enve.app.data.repository.grimmory.duplicateAudioTitles
+import com.enve.app.data.repository.grimmory.resolveGrimmoryTitle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -162,9 +164,7 @@ class GrimmoryAppRepository @Inject constructor(
                 }
                 val list = resp.body().orEmpty()
                 if (list.isEmpty()) break
-                list.forEach { dto ->
-                    merged += dto.toBookSummaries(connectionId, serverUrl, libId.toString())
-                }
+                merged += list.toBookSummaries(connectionId, serverUrl, libId.toString())
                 libraryTotal += list.size
                 if (list.size < pageSize) break
                 legacyPage++
@@ -226,17 +226,35 @@ class GrimmoryAppRepository @Inject constructor(
         serverUrl: String,
         fallbackLibraryId: String?,
     ) = BookSummaryPage(
-        items = content.flatMap { it.toBookSummaries(connectionId, serverUrl, fallbackLibraryId) },
+        items = content.toBookSummaries(connectionId, serverUrl, fallbackLibraryId),
         page = page.number,
         totalPages = page.totalPages,
         totalElements = page.totalElements,
         hasNext = page.hasNext,
     )
 
+    private fun LegacyBookloreBookDto.audioTitleKey() =
+        if (primaryFileTypeToMediaType(primaryFile?.bookType) == AppMediaType.AUDIOBOOK) {
+            audioTitleKey(catalogTitle(), metadata?.authors?.joinToString(", "))
+        } else null
+
+    private fun LegacyBookloreBookDto.catalogTitle() =
+        listOfNotNull(title, metadata?.title, name).firstOrNull { it.isNotBlank() }.orEmpty()
+
+    private fun List<LegacyBookloreBookDto>.toBookSummaries(
+        connectionId: String,
+        serverUrl: String,
+        fallbackLibraryId: String?,
+    ): List<BookSummary> {
+        val duplicates = distinctBy { it.id }.duplicateAudioTitles { it.audioTitleKey() }
+        return flatMap { it.toBookSummaries(connectionId, serverUrl, fallbackLibraryId, it.audioTitleKey() in duplicates) }
+    }
+
     private fun LegacyBookloreBookDto.toBookSummaries(
         connectionId: String,
         serverUrl: String,
         fallbackLibraryId: String?,
+        duplicate: Boolean,
     ): List<BookSummary> {
         val primaryFileType = primaryFile?.bookType
         val mediaType = primaryFileTypeToMediaType(primaryFileType)
@@ -246,13 +264,7 @@ class GrimmoryAppRepository @Inject constructor(
         val hasEbook = mediaType == AppMediaType.EBOOK ||
             alternativeFormats.orEmpty().any { isGrimmoryEbookType(it.bookType ?: it.fileExtension) }
 
-        val metadataTitle = listOfNotNull(title, metadata?.title, name)
-            .firstOrNull { it.isNotBlank() } ?: "Untitled"
-        val resolvedTitle = if (mediaType == AppMediaType.AUDIOBOOK) {
-            titleFromPrimaryFileName(primaryFile?.fileName) ?: metadataTitle
-        } else {
-            metadataTitle
-        }
+        val resolvedTitle = resolveGrimmoryTitle(catalogTitle(), mediaType, primaryFile, metadata?.seriesName, duplicate = duplicate)
         val summary = BookSummary(
             id = id,
             connectionId = connectionId,

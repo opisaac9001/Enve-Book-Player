@@ -305,7 +305,7 @@ data class SiloPlaybackStartRequest(
     @SerialName("file_id") val fileId: String,
     @SerialName("profile_id") val profileId: String,
     @SerialName("playback_attempt_id") val playbackAttemptId: String,
-    @SerialName("quality_preference") val qualityPreference: String = "auto",
+    @SerialName("quality_preference") val qualityPreference: String = "original",
     @SerialName("subtitle_fidelity_preference") val subtitleFidelityPreference: String = "compatible",
     @SerialName("progress_persistence") val progressPersistence: String = "server",
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("start_position") val startPosition: Double? = null,
@@ -378,6 +378,9 @@ data class SiloPlaybackPlan(
     val stream: SiloPlaybackStream,
     val timeline: SiloPlaybackTimeline,
     val source: SiloPlaybackSource,
+    @SerialName("plan_id") val planId: String? = null,
+    @SerialName("plan_attempt_key") val attemptKey: String? = null,
+    @SerialName("selected_tracks") val selectedTracks: JsonElement? = null,
 )
 
 @Serializable
@@ -395,6 +398,27 @@ data class SiloPlaybackSource(@SerialName("duration_seconds") val durationSecond
 
 @Serializable
 data class SiloPlaybackTerminal(val reason: String)
+
+@Serializable
+data class SiloReplanRequest(
+    @SerialName("installation_id") val installationId: String,
+    @SerialName("playback_attempt_id") val playbackAttemptId: String,
+    @SerialName("replan_request_id") val requestId: String,
+    @SerialName("failed_plan_id") val planId: String,
+    @SerialName("plan_attempt_id") val planAttemptId: String,
+    @SerialName("plan_attempt_key") val attemptKey: String,
+    @SerialName("attempted_plan_keys") val attemptedKeys: List<String>,
+    @SerialName("attempt_count") val attemptCount: Int,
+    @SerialName("position_seconds") val position: Double,
+    @SerialName("selected_tracks") val tracks: JsonElement,
+    val failure: Map<String, String>,
+    @SerialName("protocol_version") val protocolVersion: Int = 3,
+    @SerialName("client_features") val clientFeatures: List<String> = emptyList(),
+    val operation: String = "failure_recovery",
+    @SerialName("quality_preference") val qualityPreference: String = "original",
+    @SerialName("client_capabilities") val capabilities: SiloAudioCapabilities = SiloAudioCapabilities(),
+    @SerialName("client_playback_context") val context: SiloPlaybackContext = SiloPlaybackContext(),
+)
 
 @Serializable
 data class SiloPlaybackProgressRequest(
