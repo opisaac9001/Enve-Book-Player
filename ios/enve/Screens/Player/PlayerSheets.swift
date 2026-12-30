@@ -144,6 +144,7 @@ struct PlayerSleepSheet: View {
     @State private var pane: SleepSheetPane = .timer
     @State private var insightsModel = SleepInsightsModel()
     @State private var customMinutes = 30
+    @State private var chapterCount = 3
     @State private var healthAuthorized = SleepDataService.shared.hasRequestedAuthorization
     @State private var isRequestingHealth = false
     @State private var showHealthExplainer = false
@@ -263,12 +264,12 @@ struct PlayerSleepSheet: View {
         }
 
         VStack(spacing: 0) {
-            chapterRow(title: "End of chapter", available: currentChapter != nil) {
+            chapterRow(title: "End of chapter", available: currentChapterIndex != nil) {
                 playerVM.setSleepTimerToEndOfChapter()
                 finishStart(label: "End of chapter")
             }
             Rectangle().fill(hearth.hairline).frame(height: 1)
-            chapterRow(title: "End of next chapter", available: nextChapter != nil) {
+            chapterRow(title: "End of next chapter", available: currentChapterIndex.map { $0 + 1 < chapters.count } ?? false) {
                 playerVM.setSleepTimerToEndOfNextChapter()
                 finishStart(label: "End of next chapter")
             }
@@ -277,6 +278,36 @@ struct PlayerSleepSheet: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(hearth.bg)
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(hearth.hairline, lineWidth: 1))
+        }
+
+        if let index = currentChapterIndex, chapters.count - index > 2 {
+            let available = chapters.count - index
+            let count = min(chapterCount, available)
+            let target = chapters[index + count - 1].end
+            let seconds = playerVM.chapterTimerRemainingWallClockSeconds(target: target)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Stepper(value: Binding(get: { count }, set: { chapterCount = $0 }), in: 1...available) {
+                        Text(count == 1 ? "This chapter" : "After \(count) chapters")
+                            .font(.hearthUI(15, weight: .medium).monospacedDigit())
+                            .foregroundStyle(hearth.text)
+                    }
+                    Button("Start") {
+                        playerVM.startChapterSleepTimer(targetPosition: target, label: "selected")
+                        finishStart(label: nil)
+                    }
+                    .font(.hearthUI(14, weight: .semibold))
+                    .foregroundStyle(hearth.onEmber)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(tint, in: Capsule())
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("Start chapter timer")
+                }
+                Text("Including this chapter · \(HearthFormat.duration(seconds)) · \(Date().addingTimeInterval(seconds), style: .time)")
+                    .font(.hearthUI(12))
+                    .foregroundStyle(hearth.textSecondary)
+            }
         }
 
         HStack(spacing: 14) {
@@ -408,17 +439,9 @@ struct PlayerSleepSheet: View {
         .opacity(available ? 1 : 0.4)
     }
 
-    private var currentChapter: Chapter? {
+    private var currentChapterIndex: Int? {
         let time = playerVM.progress
-        return chapters.first { $0.start <= time && $0.end > time }
-    }
-
-    private var nextChapter: Chapter? {
-        guard let current = currentChapter,
-            let index = chapters.firstIndex(where: { $0.id == current.id }),
-            index + 1 < chapters.count
-        else { return nil }
-        return chapters[index + 1]
+        return chapters.firstIndex { $0.start <= time && $0.end > time }
     }
 
     private func start(minutes: Int) {

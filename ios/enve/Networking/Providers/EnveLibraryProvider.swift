@@ -319,7 +319,126 @@ final class EnveLibraryProvider: LibraryServiceProvider, @unchecked Sendable {
         if http.statusCode != 404 { try Self.requireSuccess(http, data: data, path: path) }
     }
 
+    struct SpokenTextPage: Decodable, Sendable {
+        struct Item: Decodable, Sendable {
+            let id: Int64
+            let book: Int
+            let title: String
+            let media: String
+            let version: String
+            let text: String
+            let startMs: Int64
+            let endMs: Int64
+        }
+
+        let items: [Item]
+        let next: Int64?
+        let version: String?
+    }
+
+    // A nil bound searches the whole book. Items past the bound are rejected so a server fault cannot spoil ahead.
+    func searchSpokenText(for book: Book, phrase: String, heardThroughMs: Int64?, after cursor: Int64?) async throws -> SpokenTextPage {
+        let bookID = try playbackBookID(for: book)
+        var query = [URLQueryItem(name: "book", value: String(bookID)), URLQueryItem(name: "q", value: phrase)]
+        if let heardThroughMs { query.append(URLQueryItem(name: "until", value: String(heardThroughMs))) }
+        if let cursor { query.append(URLQueryItem(name: "after", value: String(cursor))) }
+        let page: SpokenTextPage = try await requestJSON("enve/spoken", query: query)
+        let valid = page.items.allSatisfy { item in
+            item.book == bookID && item.startMs >= 0 && item.endMs >= item.startMs
+                && heardThroughMs.map { item.endMs <= $0 } ?? true
+        }
+        guard valid else { throw ProviderError.invalidResponse }
+        return page
+    }
+
     private func nativeBookmarkPath(for book: Book) throws -> String {
         return "audiobooks/\(try playbackBookID(for: book))/bookmarks"
+    }
+
+    struct CompanionDocument: Decodable, Hashable, Identifiable, Sendable {
+        let bookId: Int
+        let fileId: Int
+        let title: String
+        let version: String
+
+        var id: String { "\(bookId)/\(fileId)" }
+    }
+
+    static let companionLimit = 50
+
+    func companionDocuments(for book: Book) async throws -> [CompanionDocument] {
+        struct Page: Decodable { let items: [CompanionDocument] }
+        let query = [URLQueryItem(name: "book", value: String(try playbackBookID(for: book)))]
+        let page: Page
+        do {
+            page = try await requestJSON("enve/companions", query: query)
+        } catch FeatureError.unavailable {
+            return []
+        }
+        var seen = Set<String>()
+        return Array(page.items.filter {
+            $0.bookId > 0 && $0.fileId > 0 && !$0.title.isEmpty && seen.insert($0.id).inserted
+        }.prefix(Self.companionLimit))
+    }
+
+    /// Fetched into memory so the authenticated file route never reaches a URL-based viewer or disk cache.
+    func companionPDF(_ document: CompanionDocument) async throws -> Data {
+        let (data, _) = try await requestRaw("books/\(document.bookId)/files/\(document.fileId)/content")
+        guard data.starts(with: Data("%PDF-".utf8)) else { throw ProviderError.invalidResponse }
+        return data
+    }
+
+    struct SpokenPhrase: Equatable, Sendable {
+        static let maximumLength = 200
+        let text: String
+
+        init?(_ raw: String) {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= Self.maximumLength else { return nil }
+            self.text = text
+        }
+    }
+
+    struct SpokenPassage: Decodable, Identifiable, Sendable {
+        let id: Int64
+        let book: Int
+        let title: String
+        let media: String
+        let version: String
+        let text: String
+        let startMs: Int64
+        let endMs: Int64
+    }
+
+    struct SpokenPassagePage: Decodable, Sendable {
+        let items: [SpokenPassage]
+        let next: Int64?
+    }
+
+    static let spokenPageLimit = 100
+
+    func searchSpokenPassages(_ phrase: SpokenPhrase, after cursor: Int64? = nil) async throws -> SpokenPassagePage {
+        var query = [URLQueryItem(name: "q", value: phrase.text)]
+        if let cursor { query.append(URLQueryItem(name: "after", value: String(cursor))) }
+        let page: SpokenPassagePage = try await requestJSON("enve/spoken", query: query)
+        guard page.items.count <= Self.spokenPageLimit, page.next == nil || page.next != cursor,
+            page.items.allSatisfy({ $0.book > 0 && !$0.media.isEmpty && $0.startMs >= 0 && $0.endMs >= $0.startMs })
+        else { throw ProviderError.invalidResponse }
+        return page
+    }
+
+    func spokenPassageStart(_ passage: SpokenPassage) async throws -> TimeInterval {
+        let manifest = try await fetchAudiobookManifest(bookId: passage.book)
+        guard let seconds = Self.playbackSeconds(for: passage, in: manifest) else {
+            throw ProgressValidationError(message: "The audio changed since this passage was indexed. Search again to find it.")
+        }
+        return seconds
+    }
+
+    // The server indexes absolute times across all assets. Text corrections only change version.
+    static func playbackSeconds(for passage: SpokenPassage, in manifest: AudiobookManifestDTO) -> TimeInterval? {
+        guard manifest.revision == passage.media, passage.startMs >= 0,
+            Double(passage.startMs) < manifest.totalDurationMs else { return nil }
+        return Double(passage.startMs) / 1000
     }
 }

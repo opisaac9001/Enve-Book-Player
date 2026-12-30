@@ -176,6 +176,9 @@ class PlaybackStarter @Inject constructor(
             }
         }
         sessionService.start(book.copy(duration = durationSec), startMs / 1000L, durationSec)
+        if (tracks.size == 1 && book.chapters.isEmpty() && book.podcastEnclosureUrl == null) {
+            probeEmbeddedChapters(book, tracks.single().uri, durationSec)
+        }
     }
 
     private suspend fun startGrimmory(book: Book, startMs: Long, mediaId: String) {
@@ -280,13 +283,14 @@ class PlaybackStarter @Inject constructor(
             }
         }
         sessionService.start(book.copy(duration = durationSec), startMs / 1000L, durationSec, session?.sessionId)
-        if (knownChapters == null && tracks.size == 1) probeEmbeddedChapters(book, tracks, durationSec)
+        if (knownChapters == null && tracks.size == 1) probeEmbeddedChapters(book, tracks.single().contentUrl.orEmpty(), durationSec)
         return true
     }
 
-    private suspend fun probeEmbeddedChapters(book: Book, tracks: List<com.enve.core.data.model.AudioTrack>, durationSec: Long) {
+    private suspend fun probeEmbeddedChapters(book: Book, url: String, durationSec: Long) {
+        if (url.isBlank()) return
         val embedded = try {
-            embeddedChapterExtractor.fetchEmbeddedChapters(tracks, durationSec)
+            embeddedChapterExtractor.fetchEmbeddedChapters(url, durationSec)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

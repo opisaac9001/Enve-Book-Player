@@ -25,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
@@ -44,6 +46,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -235,6 +238,37 @@ private fun SleepSheet(vm: HearthPlayerViewModel, onDismiss: () -> Unit) {
             HearthChip("Off", selected = false, onClick = { vm.cancelSleep(); onDismiss() })
         }
     }
+    val available = chapters.size - idx
+    if (idx in chapters.indices && available > 2) {
+        val transport by vm.transport.collectAsStateWithLifecycle()
+        var requested by remember { mutableStateOf(3) }
+        val count = requested.coerceAtMost(available)
+        val target = chapters[idx + count - 1].endTime
+        val leftMs = ((target * 1000 - transport.positionMs) / transport.speed.toDouble().coerceAtLeast(0.1))
+            .toLong().coerceAtLeast(0)
+        val stop = DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(System.currentTimeMillis() + leftMs))
+        Spacer(Modifier.size(Hearth.Spacing.M))
+        FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+            TextButton(
+                onClick = { requested = count - 1 },
+                enabled = count > 1,
+                modifier = Modifier.semantics { contentDescription = "One fewer chapter" },
+            ) { Text("−") }
+            Text(
+                if (count == 1) "This chapter" else "After $count chapters",
+                modifier = Modifier.align(Alignment.CenterVertically),
+                style = HearthText.Label,
+                color = Hearth.palette.text,
+            )
+            TextButton(
+                onClick = { requested = count + 1 },
+                enabled = count < available,
+                modifier = Modifier.semantics { contentDescription = "One more chapter" },
+            ) { Text("+") }
+            HearthChip("Start", selected = false, onClick = { vm.startChapterSleep(target); onDismiss() })
+        }
+        Text("Including this chapter · ${fmtSec(leftMs / 1000)} · $stop", style = HearthText.Caption, color = Hearth.palette.textSecondary)
+    }
     Spacer(Modifier.size(Hearth.Spacing.XL))
     SleepAutomationSection(vm)
 }
@@ -333,6 +367,10 @@ private fun ChaptersSheet(vm: HearthPlayerViewModel, onDismiss: () -> Unit) {
     val chapters by vm.chapters.collectAsStateWithLifecycle()
     val idx by vm.currentChapterIndex.collectAsStateWithLifecycle()
     val palette = Hearth.palette
+    val outline = remember(chapters) { ChapterOutline.build(chapters) }
+    var collapsed by remember(outline) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(outline, idx) { collapsed = collapsed - ChapterOutline.openPath(outline, idx).toSet() }
+    val rows = remember(outline, collapsed) { ChapterOutline.rows(outline, collapsed) }
     Overline("Chapters")
     Spacer(Modifier.size(Hearth.Spacing.S))
     if (chapters.isEmpty()) {
@@ -340,19 +378,56 @@ private fun ChaptersSheet(vm: HearthPlayerViewModel, onDismiss: () -> Unit) {
         return
     }
     LazyColumn(Modifier.heightIn(max = 420.dp)) {
-        items(chapters, key = { it.index }) { c ->
-            val isCurrent = c.index == idx
-            Row(
-                Modifier.fillMaxWidth().clickable { vm.seekToChapter(c); onDismiss() }.padding(vertical = Hearth.Spacing.M),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    c.title,
-                    style = hearthDisplay(16.sp, if (isCurrent) FontWeight.SemiBold else FontWeight.Normal),
-                    color = if (isCurrent) palette.ember else palette.text,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(fmtSec(c.startTime), style = HearthText.Caption, color = palette.textTertiary)
+        items(rows, key = { row ->
+            when (row) {
+                is ChapterRow.Header -> row.group.key
+                is ChapterRow.Item -> row.leaf.chapter.index
+            }
+        }) { row ->
+            val indent = Modifier.padding(start = 48.dp * row.depth)
+            when (row) {
+                is ChapterRow.Item -> {
+                    val c = row.leaf.chapter
+                    val isCurrent = c.index == idx
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.seekToChapter(c); onDismiss() }
+                            .then(indent).padding(vertical = Hearth.Spacing.M),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            row.leaf.title,
+                            style = hearthDisplay(16.sp, if (isCurrent) FontWeight.SemiBold else FontWeight.Normal),
+                            color = if (isCurrent) palette.ember else palette.text,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(fmtSec(c.startTime), style = HearthText.Caption, color = palette.textTertiary)
+                    }
+                }
+                is ChapterRow.Header -> {
+                    val group = row.group
+                    val toggle = { collapsed = if (row.expanded) collapsed + group.key else collapsed - group.key }
+                    val active = group.heading?.index == idx || (!row.expanded && group.contains(idx))
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            val heading = group.heading
+                            if (heading == null) toggle() else { vm.seekToChapter(heading); onDismiss() }
+                        }.then(indent),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SheetIconButton(
+                            if (row.expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                            contentDescription = (if (row.expanded) "Collapse " else "Expand ") + group.title,
+                            onClick = toggle,
+                        )
+                        Text(
+                            group.title,
+                            style = hearthDisplay(16.sp, FontWeight.SemiBold),
+                            color = if (active) palette.ember else palette.text,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(fmtSec(group.startTime), style = HearthText.Caption, color = palette.textTertiary)
+                    }
+                }
             }
         }
     }
