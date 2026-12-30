@@ -319,6 +319,38 @@ final class EnveLibraryProvider: LibraryServiceProvider, @unchecked Sendable {
         if http.statusCode != 404 { try Self.requireSuccess(http, data: data, path: path) }
     }
 
+    struct SpokenTextPage: Decodable, Sendable {
+        struct Item: Decodable, Sendable {
+            let id: Int64
+            let book: Int
+            let title: String
+            let media: String
+            let version: String
+            let text: String
+            let startMs: Int64
+            let endMs: Int64
+        }
+
+        let items: [Item]
+        let next: Int64?
+        let version: String?
+    }
+
+    // A nil bound searches the whole book. Items past the bound are rejected so a server fault cannot spoil ahead.
+    func searchSpokenText(for book: Book, phrase: String, heardThroughMs: Int64?, after cursor: Int64?) async throws -> SpokenTextPage {
+        let bookID = try playbackBookID(for: book)
+        var query = [URLQueryItem(name: "book", value: String(bookID)), URLQueryItem(name: "q", value: phrase)]
+        if let heardThroughMs { query.append(URLQueryItem(name: "until", value: String(heardThroughMs))) }
+        if let cursor { query.append(URLQueryItem(name: "after", value: String(cursor))) }
+        let page: SpokenTextPage = try await requestJSON("enve/spoken", query: query)
+        let valid = page.items.allSatisfy { item in
+            item.book == bookID && item.startMs >= 0 && item.endMs >= item.startMs
+                && heardThroughMs.map { item.endMs <= $0 } ?? true
+        }
+        guard valid else { throw ProviderError.invalidResponse }
+        return page
+    }
+
     private func nativeBookmarkPath(for book: Book) throws -> String {
         return "audiobooks/\(try playbackBookID(for: book))/bookmarks"
     }

@@ -390,6 +390,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             com.enve.hearth.player.PlayerRecallStore(component.storageLocations()),
             component.companionDocuments(),
             com.enve.hearth.player.PlayerCompanionStore(component.storageLocations()),
+            component.findNarration(),
         )
         com.enve.hearth.player.history.SessionHistoryViewModel::class.java -> com.enve.hearth.player.history.SessionHistoryViewModel(
             component.sessionHistory(),
