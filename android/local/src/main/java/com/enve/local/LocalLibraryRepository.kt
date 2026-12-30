@@ -2,6 +2,7 @@ package com.enve.local
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.os.ParcelFileDescriptor
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.enve.core.data.importing.AudiobookFileGrouping
@@ -10,7 +11,6 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.AudioTrack
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
-import com.enve.core.data.model.Chapter
 import com.enve.core.data.model.ReadStatus
 import com.enve.core.data.provider.ProviderMetadataUpdate
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -18,6 +18,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.nio.ByteBuffer
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
@@ -105,13 +108,14 @@ class LocalLibraryRepository @Inject constructor(
         val files = directory.listFiles()
         val audioGroups = audioGroups(files.toList(), forcedStandaloneIds)
         val isCollectionFolder = audioGroups.size > 1
+        val cueSheets = if (audioGroups.isEmpty()) emptyList() else readCueSheets(files)
 
         audioGroups.forEach { group ->
             coroutineContext.ensureActive()
             if (group.size == 1) {
-                mapFileToBook(group.first(), directory, allowFolderCover = !isCollectionFolder)?.let(books::add)
+                mapFileToBook(group.first(), directory, allowFolderCover = !isCollectionFolder, cueSheets = cueSheets)?.let(books::add)
             } else {
-                mapAudioFolderToBook(directory, group, useFolderIdentity = !isCollectionFolder)?.let(books::add)
+                mapAudioFolderToBook(directory, group, useFolderIdentity = !isCollectionFolder, cueSheets = cueSheets)?.let(books::add)
             }
         }
 
@@ -121,7 +125,12 @@ class LocalLibraryRepository @Inject constructor(
             .forEach { mapFileToBook(it, directory)?.let(books::add) }
     }
 
-    private suspend fun mapFileToBook(file: DocumentFile, directory: DocumentFile, allowFolderCover: Boolean = false): Book? {
+    private suspend fun mapFileToBook(
+        file: DocumentFile,
+        directory: DocumentFile,
+        allowFolderCover: Boolean = false,
+        cueSheets: List<CueSheet> = emptyList(),
+    ): Book? {
         coroutineContext.ensureActive()
         val name = file.name ?: return null
         val extension = file.extension()
@@ -151,6 +160,17 @@ class LocalLibraryRepository @Inject constructor(
             }
             else -> null
         }
+        val chapters = audioMetadata?.let { metadata ->
+            val track = AudioTrack(
+                index = 0,
+                fileName = name,
+                title = metadata.title,
+                durationMs = metadata.durationMs,
+                fileId = id,
+                contentUrl = id,
+            )
+            LocalAudiobookChapters.resolve(listOf(track), cueSheets, mediaMarkers(listOf(file)))
+        }.orEmpty()
 
         val book = Book(
             id = id,
@@ -164,6 +184,7 @@ class LocalLibraryRepository @Inject constructor(
             addedOn = file.lastModified(),
             primaryFileType = extension.uppercase(),
             coverUrl = coverUrl,
+            chapters = chapters,
         )
         return loadSidecar(directory, name)?.let { LocalBookSidecarCodec.apply(book, it) } ?: book
     }
@@ -172,18 +193,11 @@ class LocalLibraryRepository @Inject constructor(
         directory: DocumentFile,
         files: List<DocumentFile>,
         useFolderIdentity: Boolean,
+        cueSheets: List<CueSheet>,
     ): Book? {
         val primary = files.firstOrNull() ?: return null
         val tracks = readAudioTracks(files)
-        val chapters = tracks.mapIndexedNotNull { index, track ->
-            if (track.durationMs <= 0L) return@mapIndexedNotNull null
-            Chapter(
-                index = index,
-                title = track.title ?: track.fileName.substringBeforeLast("."),
-                startTime = track.cumulativeStartMs / 1_000L,
-                endTime = (track.cumulativeStartMs + track.durationMs) / 1_000L,
-            )
-        }
+        val chapters = LocalAudiobookChapters.resolve(tracks, cueSheets, mediaMarkers(files))
         val book = Book(
             id = primary.uri.toString(),
             title = if (useFolderIdentity) {
@@ -250,6 +264,63 @@ class LocalLibraryRepository @Inject constructor(
         } finally {
             retriever.release()
         }
+    }
+
+    private suspend fun readCueSheets(files: Array<DocumentFile>): List<CueSheet> =
+        files
+            .filter { !it.isDirectory && it.extension() == "cue" && it.length() in 1..CueSheetParser.MAX_BYTES.toLong() }
+            .mapNotNull { file ->
+                coroutineContext.ensureActive()
+                try {
+                    context.contentResolver.openInputStream(file.uri)?.use { input ->
+                        CueSheetParser.parse(file.name.orEmpty(), input.readAtMost(CueSheetParser.MAX_BYTES))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            .filter { it.entries.isNotEmpty() }
+
+    private suspend fun mediaMarkers(files: List<DocumentFile>): Map<String, List<MediaMarker>> =
+        files
+            .filter { it.extension() == "mp3" }
+            .mapNotNull { file ->
+                coroutineContext.ensureActive()
+                val hints = readId3ChapterHints(file)
+                hints.mediaMarkers
+                    .takeIf { !hints.hasChapterFrames && it.isNotEmpty() }
+                    ?.let { file.name.orEmpty() to it }
+            }
+            .toMap()
+
+    private fun readId3ChapterHints(file: DocumentFile): Id3ChapterHints = try {
+        context.contentResolver.openFileDescriptor(file.uri, "r")?.let { descriptor ->
+            ParcelFileDescriptor.AutoCloseInputStream(descriptor).channel.use { channel ->
+                Id3ChapterHintReader.read { offset, length ->
+                    val buffer = ByteBuffer.allocate(length)
+                    channel.position(offset)
+                    while (buffer.hasRemaining() && channel.read(buffer) != -1) Unit
+                    buffer.array().copyOf(buffer.position())
+                }
+            }
+        } ?: Id3ChapterHints()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        Id3ChapterHints()
+    }
+
+    private fun InputStream.readAtMost(limit: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8_192)
+        while (output.size() < limit) {
+            val read = read(buffer, 0, minOf(buffer.size, limit - output.size()))
+            if (read < 0) break
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
     }
 
     private fun folderCoverUri(directory: DocumentFile): String? {

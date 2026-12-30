@@ -77,6 +77,52 @@ extension LocalLibraryService {
         return candidates.first(where: { fileManager.fileExists(atPath: $0) })
     }
 
+    /// CUE sheets beside the selected audio. Folder-wide sheets are considered only when the folder is
+    /// a single book, and a candidate that resolves outside the audio's own directory is never read.
+    nonisolated func cueSheetCandidateURLs(forAudioURLs audioURLs: [URL], includeFolderSheets: Bool) -> [URL] {
+        let fileManager = FileManager.default
+        var candidates = audioURLs.flatMap { url in
+            let dir = url.deletingLastPathComponent()
+            return [
+                dir.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).cue"),
+                dir.appendingPathComponent("\(url.lastPathComponent).cue"),
+            ]
+        }
+        if includeFolderSheets, let dir = audioURLs.first?.deletingLastPathComponent(),
+            let contents = try? fileManager.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+        {
+            candidates += contents
+                .filter { $0.pathExtension.lowercased() == "cue" }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                .prefix(AudiobookChapterDetection.maximumFolderCueSheets)
+        }
+
+        let allowedDirectories = Set(audioURLs.map { $0.deletingLastPathComponent().resolvingSymlinksInPath().path })
+        var seen = Set<String>()
+        return candidates.compactMap { candidate in
+            let resolved = candidate.resolvingSymlinksInPath()
+            var isDirectory: ObjCBool = false
+            guard seen.insert(resolved.path).inserted,
+                allowedDirectories.contains(resolved.deletingLastPathComponent().path),
+                fileManager.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
+                !isDirectory.boolValue
+            else { return nil }
+            return resolved
+        }
+    }
+
+    nonisolated func cueSheetText(at url: URL) -> String? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+            size > 0, size <= AudiobookChapterDetection.maximumCueSheetBytes,
+            let data = try? Data(contentsOf: url)
+        else { return nil }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252)
+    }
+
     func loadSidecarMetadata(from sidecarPath: String) async throws -> LocalBookMetadata {
         let data = try Data(contentsOf: URL(fileURLWithPath: sidecarPath))
         AppLogger.network.debug("Loaded \(data.count) bytes from sidecar: \(URL(fileURLWithPath: sidecarPath).lastPathComponent)")
