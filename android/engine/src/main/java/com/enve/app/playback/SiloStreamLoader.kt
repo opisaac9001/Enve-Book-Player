@@ -29,7 +29,8 @@ import kotlinx.coroutines.runBlocking
 @UnstableApi
 class SiloStreamLoader(private val repository: SiloRepository) :
     DefaultLoadErrorHandlingPolicy(), ResolvingDataSource.Resolver {
-    private val outages = ConcurrentHashMap<Long, Long>()
+    private data class Outage(val started: Long, val bytesLoaded: Long)
+    private val outages = ConcurrentHashMap<Long, Outage>()
     private val recovered = ConcurrentHashMap.newKeySet<Long>()
 
     fun mediaSourceFactory(upstream: DataSource.Factory): MediaSource.Factory {
@@ -69,11 +70,12 @@ class SiloStreamLoader(private val repository: SiloRepository) :
         val route = event.dataSpec.uri.toString().substringBefore('#')
         if (!repository.ownsStream(route)) return C.TIME_UNSET
         val now = SystemClock.elapsedRealtime()
-        if (loadErrorInfo.errorCount == 1 && event.bytesLoaded > 0) {
-            outages.remove(event.loadTaskId)
+        val previous = outages[event.loadTaskId]
+        val outage = if (previous == null || event.bytesLoaded > previous.bytesLoaded) {
             recovered.remove(event.loadTaskId)
-        }
-        val elapsed = now - (outages.putIfAbsent(event.loadTaskId, now) ?: now)
+            Outage(now, event.bytesLoaded).also { outages[event.loadTaskId] = it }
+        } else previous
+        val elapsed = now - outage.started
         val error = loadErrorInfo.exception
         val status = (error as? HttpDataSource.InvalidResponseCodeException)?.responseCode ?: (error as? SiloPlaybackFailure)?.status
         val delay = siloRetryDelay(error, status, loadErrorInfo.errorCount, elapsed)

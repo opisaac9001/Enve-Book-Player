@@ -287,6 +287,14 @@ class GrimmoryAudioTitleIndex @Inject constructor() {
         }
     }
 
+    internal fun isKnownDuplicate(connectionId: String, book: Book): Boolean {
+        val titles = libraries[connectionId to book.libraryId] ?: return false
+        return synchronized(titles) {
+            val key = audioTitleKey(book.title, book.author)
+            titles.byBook[book.id] == key && (titles.books[key]?.size ?: 0) > 1
+        }
+    }
+
     fun clear() = libraries.clear()
 }
 

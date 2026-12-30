@@ -596,6 +596,11 @@ struct BookloreCatalogMapperTests {
         var windows = try [window(3, "First"), window(4, "Second"), window(3, "First"), window(5, "Elsewhere", library: 2)]
         for index in windows.indices { duplicates.disambiguate(&windows[index]) }
         #expect(windows.map { $0[0].title } == ["Saga", "Second", "First", "Saga"])
+        windows[1][0].title = "Corrected"
+        duplicates.disambiguate(&windows[1])
+        var original = try window(3, "First")
+        duplicates.disambiguate(&original)
+        #expect(original.first?.title == "Saga")
     }
 
     @Test @MainActor

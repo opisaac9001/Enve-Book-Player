@@ -874,7 +874,11 @@ class GrimmoryRepository @Inject constructor(
             val rawBookId = if (source == BookSource.GRIMMORY) bookId.grimmoryServerBookId() else bookId
             val cacheKey = BookCacheKey(ctx.cacheScope, bookId)
             if (!forceRefresh) {
-                detailedBookCache.get(cacheKey)?.let { return Result.success(serverSync.catalogBook(it)) }
+                detailedBookCache.get(cacheKey)?.let { cached ->
+                    if (source != BookSource.GRIMMORY || cached.mediaType != AppMediaType.AUDIOBOOK ||
+                        ctx.connectionId == null || !audioTitles.isKnownDuplicate(ctx.connectionId, cached)
+                    ) return Result.success(serverSync.catalogBook(cached))
+                }
             }
 
             if (source != BookSource.GRIMMORY) {

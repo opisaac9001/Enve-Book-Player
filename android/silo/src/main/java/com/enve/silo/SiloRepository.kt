@@ -574,7 +574,10 @@ class SiloRepository @Inject constructor(
             SiloSampleOutcome.INSTALLATION_CHANGED -> Unit
             SiloSampleOutcome.SESSION_GONE -> if (restartedSampleApplied(profileId, key, single, position, paused)) return@runSuspendCatching
         }
-        playbackSessions.remove(key, sessions)
+        single.lock.withLock {
+            single.session = null
+            single.failure = null
+        }
         syncProgressWithoutSession(profileId, book, position)
     }
 

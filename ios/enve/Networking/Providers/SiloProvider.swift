@@ -2334,7 +2334,7 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
                 await stopPlaybackSession(active, finalPosition: nil)
                 return
             }
-            guard sessionId.hasPrefix(Self.onDemandSessionPrefix) else { return }
+            guard sessionId.hasPrefix(Self.onDemandSessionPrefix) || multipartSessions[book.id]?.first?.sessionID == sessionId else { return }
         }
         guard !sessionId.hasPrefix("local-") else { return }
         if sessionId.hasPrefix(Self.onDemandSessionPrefix) {

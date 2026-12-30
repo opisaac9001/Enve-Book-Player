@@ -9,8 +9,8 @@ enum BookloreCatalogMapper {
     }
 
     struct AudiobookDuplicates {
-        private var firstBookID: [[String]: String] = [:]
-        private var ambiguous: Set<[String]> = []
+        private var titles: [String: [String]] = [:]
+        private var members: [[String]: Set<String>] = [:]
 
         mutating func disambiguate(_ books: inout [Book]) {
             let audiobooks = books.indices.filter { books[$0].mediaType == .audiobook }.map { index in
@@ -19,13 +19,14 @@ enum BookloreCatalogMapper {
                 return (index: index, key: [book.libraryId] + name)
             }
             for (index, key) in audiobooks {
-                if let id = firstBookID[key] {
-                    if id != books[index].id { ambiguous.insert(key) }
-                } else {
-                    firstBookID[key] = books[index].id
+                let id = books[index].id
+                if let old = titles.updateValue(key, forKey: id), old != key {
+                    members[old]?.remove(id)
+                    if members[old]?.isEmpty == true { members[old] = nil }
                 }
+                members[key, default: []].insert(id)
             }
-            for (index, key) in audiobooks where ambiguous.contains(key) {
+            for (index, key) in audiobooks where (members[key]?.count ?? 0) > 1 {
                 if let title = BookloreBookMapper.title(fromPrimaryFileName: books[index].filePath) {
                     books[index].title = title
                 }

@@ -399,11 +399,15 @@ struct SiloPlaybackLifecycleTests {
         let book = Book(id: "audiobook:single", title: "Single", duration: 90, providerId: provider.connection.id)
         let info = try await provider.startOnDemandPlaybackSession(for: book)
         await provider.reportPlayback(.stopped, book: book, sessionId: info.sessionId, position: 37)
+        let untimed = Book(id: "audiobook:untimed", title: "Untimed", duration: 140, providerId: provider.connection.id)
+        let parts = try await provider.startOnDemandPlaybackSession(for: untimed)
+        await provider.reportPlayback(.stopped, book: untimed, sessionId: parts.sessionId, position: 42)
         await profile.retire()
         let requests = SiloPlaybackFixture.requests()
         #expect(requests.first { $0.path == "/api/v2/playback/start" }?.body["progress_persistence"] as? String == "client")
-        let stop = try #require(requests.first { $0.method == "DELETE" })
-        #expect(stop.body["position"] == nil && stop.body["sequence"] == nil)
+        let stops = requests.filter { $0.method == "DELETE" }
+        #expect(stops.map(\.path) == ["/api/v2/playback/session-11", "/api/v2/playback/session-31", "/api/v2/playback/session-32"])
+        #expect(stops.allSatisfy { $0.body["position"] == nil && $0.body["sequence"] == nil })
     }
 
     @Test func onDemandStartKeepsSingleFileAndUntimedPartsOnTheExistingPath() async throws {
