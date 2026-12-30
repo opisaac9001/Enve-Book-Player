@@ -16,6 +16,8 @@ import com.enve.engine.playback.AudiobookClipException
 import com.enve.engine.playback.ClipShare
 import com.enve.engine.playback.ClipTranscriptionModel
 import com.enve.engine.playback.FindNarrationFacade
+import com.enve.engine.playback.LiveCaptionsFacade
+import com.enve.engine.playback.LiveCaptionsState
 import com.enve.engine.playback.NowPlaying
 import com.enve.engine.playback.PlayerExtrasFacade
 import com.enve.engine.playback.SleepAutomationSettings
@@ -68,6 +70,7 @@ class HearthPlayerViewModel @Inject constructor(
     private val sleepData: SleepDataFacade,
     private val library: LibraryFacade,
     private val extras: PlayerExtrasFacade,
+    private val captions: LiveCaptionsFacade,
     private val recall: PlayerRecallStore,
     companionFacade: CompanionFacade,
     companionStore: PlayerCompanionStore,
@@ -293,6 +296,26 @@ class HearthPlayerViewModel @Inject constructor(
             }
         }
     }
+
+    val liveCaptions: StateFlow<LiveCaptionsState> = captions.state
+    private val mutableCaptionMessage = MutableStateFlow<String?>(null)
+    val captionMessage: StateFlow<String?> = mutableCaptionMessage.asStateFlow()
+    fun startCaptions(bookKey: String) = captions.start(bookKey)
+    fun stopCaptions() = captions.stop()
+
+    fun installCaptionModel(bookKey: String) {
+        mutableCaptionMessage.value = null
+        viewModelScope.launch {
+            try {
+                extras.installTranscriptionModel()
+                captions.start(bookKey)
+            } catch (error: AudiobookClipException) {
+                mutableCaptionMessage.value = error.message
+            }
+        }
+    }
+
+    override fun onCleared() = captions.stop()
 
     val sleepAutomation: StateFlow<SleepAutomationSettings> = extras.sleepAutomation
     val shakeAvailable: Boolean get() = extras.shakeAvailable

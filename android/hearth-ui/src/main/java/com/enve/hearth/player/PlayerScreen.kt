@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FastRewind
 import androidx.compose.material.icons.outlined.Flag
@@ -97,10 +98,12 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.enve.hearth.shell.profileViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.BookSource
 import com.enve.engine.clubs.ClubsFacade
+import com.enve.engine.playback.LiveCaptionsState
 import com.enve.engine.playback.ReadAloudLyricLine
 import com.enve.hearth.design.CoverTile
 import com.enve.hearth.design.EmberGlow
@@ -155,6 +158,9 @@ fun PlayerScreen(
     val readAloud by vm.readAloud.collectAsStateWithLifecycle()
     val companionState by vm.companions.state.collectAsStateWithLifecycle()
     var companionsOpen by remember { mutableStateOf(false) }
+    val liveCaptions by vm.liveCaptions.collectAsStateWithLifecycle()
+    val captionMessage by vm.captionMessage.collectAsStateWithLifecycle()
+    val transcriptionModel by vm.transcriptionModel.collectAsStateWithLifecycle()
     val palette = Hearth.palette
     var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
     var moreOpen by remember { mutableStateOf(false) }
@@ -162,6 +168,14 @@ fun PlayerScreen(
     var readMode by remember(now?.bookKey, startReadingKey) { mutableStateOf(startReadingKey != null && startReadingKey == now?.bookKey) }
     val readAvailable = readAloud.available && readAloud.bookKey == now?.bookKey
     val showReadMode = readMode && readAvailable
+    var captionsOn by rememberSaveable(now?.bookKey) { mutableStateOf(false) }
+    val captionBookKey = now?.bookKey?.takeIf { captionsOn && !readAvailable && transport.hasMedia }
+    LifecycleStartEffect(captionBookKey) {
+        captionBookKey?.let(vm::startCaptions)
+        onStopOrDispose { if (captionBookKey != null) vm.stopCaptions() }
+    }
+    val captionState = liveCaptions.takeUnless { it is LiveCaptionsState.Active && it.bookKey != captionBookKey }
+        ?: LiveCaptionsState.Off
     val sentences = remember(readAloud, readAvailable) {
         if (readAvailable) PlayerPracticePolicy.reliableLines(readAloud.lines) else emptyList()
     }
@@ -235,6 +249,16 @@ fun PlayerScreen(
                     PlayerReadAloudLyrics(
                         state = readAloud,
                         onSeek = vm::seekToReadAloudLine,
+                        modifier = Modifier.fillMaxWidth().height(readModeHeight),
+                    )
+                } else if (captionBookKey != null) {
+                    PlayerLiveCaptions(
+                        state = captionState,
+                        model = transcriptionModel,
+                        message = captionMessage,
+                        positionMs = transport.positionMs,
+                        onSeek = vm::seekTo,
+                        onInstallModel = { vm.installCaptionModel(captionBookKey) },
                         modifier = Modifier.fillMaxWidth().height(readModeHeight),
                     )
                 } else {
@@ -570,6 +594,12 @@ fun PlayerScreen(
                                 text = { Text("Find in audiobook", color = palette.text) },
                                 leadingIcon = { Icon(Icons.Outlined.Search, null, tint = palette.textSecondary) },
                                 onClick = { moreOpen = false; findOpen = true },
+                            )
+                            if (transport.hasMedia && !readAvailable && now != null) DropdownMenuItem(
+                                text = { Text(if (captionsOn) "Live captions · on" else "Live captions", color = palette.text) },
+                                leadingIcon = { Icon(Icons.Outlined.ClosedCaption, null, tint = if (captionsOn) palette.ember else palette.textSecondary) },
+                                modifier = Modifier.testTag("Player.LiveCaptionsToggle"),
+                                onClick = { moreOpen = false; captionsOn = !captionsOn },
                             )
                             if (transport.hasMedia) {
                                 val saved = held?.positionMs

@@ -44,6 +44,7 @@ interface ProfileRuntimeComponent {
     fun playerExtras(): com.enve.engine.playback.PlayerExtrasFacade
     fun companionDocuments(): com.enve.engine.companions.CompanionFacade
     fun findNarration(): com.enve.engine.playback.FindNarrationFacade
+    fun liveCaptions(): com.enve.engine.playback.LiveCaptionsFacade
     fun preferencesFacade(): com.enve.engine.prefs.PreferencesFacade
     fun settingsBackup(): com.enve.engine.backup.SettingsBackupFacade
     fun settingsTransfer(): com.enve.engine.backup.SettingsTransferFacade
