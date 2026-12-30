@@ -48,6 +48,7 @@ struct BookloreCatalogMapperTests {
             """)
         let book = BookloreCatalogMapper.book(from: record, context: context)
         #expect(book.id == "42")
+        #expect(book.title == "Mixed formats")
         #expect(book.mediaType == .ebook)
         #expect(book.ebookFormat == "epub")
         #expect(book.hasAlternateFormat)
@@ -213,7 +214,7 @@ struct BookloreCatalogMapperTests {
         #expect(book.uniqueId == "\(providerId)_99")
         #expect(book.stableId == "grimmory:\(providerId.uuidString):99")
         #expect(book.mediaType == .audiobook)
-        #expect(book.title == "Invented Audio File")
+        #expect(book.title == "Series Level Title")
         #expect(book.author == "Invented Author")
         #expect(book.authors == ["Invented Author"])
         #expect(book.narrator == "Invented Narrator")
@@ -567,6 +568,20 @@ struct BookloreCatalogMapperTests {
         #expect(record.files.map { $0.id?.stringValue } == ["370", "371"])
         #expect(record.isPrimary(record.files[0]))
         #expect(!record.isPrimary(record.files[1]))
+    }
+
+    @Test func audiobookTitlesUseMetadataUnlessAmbiguous() throws {
+        let records = try [
+            #"{"id":1,"metadata":{"title":"Story"},"primaryFile":{"bookType":"EPUB","fileName":"01.epub"}}"#,
+            #"{"id":2,"metadata":{"title":"Story"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"01.m4b"}}"#,
+            #"{"id":3,"metadata":{"title":"Saga"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"First.m4b"}}"#,
+            #"{"id":4,"metadata":{"title":" saga "},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Second.m4b"}}"#,
+            #"{"id":5,"metadata":{"title":"Series","seriesName":"Series"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Third.m4b"}}"#,
+            #"{"id":6,"metadata":{"title":"Saga","authors":["Other"]},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Other.m4b"}}"#,
+        ].map { try decodeBook($0) }
+        var books = records.map { BookloreCatalogMapper.book(from: $0, context: context) }
+        BookloreCatalogMapper.disambiguateAudiobooks(&books)
+        #expect(books.map(\.title) == ["Story", "Story", "First", "Second", "Third", "Saga"])
     }
 
     @Test func audiobookTakesTitleFromFileName() throws {

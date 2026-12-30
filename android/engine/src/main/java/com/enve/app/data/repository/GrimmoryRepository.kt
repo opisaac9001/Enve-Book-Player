@@ -1896,9 +1896,10 @@ class GrimmoryRepository @Inject constructor(
     }
 
     private fun List<BookSummaryDto>.toBooks(serverUrl: String, token: String, onRejected: (() -> Unit)? = null): List<Book> {
+        val duplicates = distinctBy { it.id }.duplicateAudioTitles { it.audioTitleKey() }
         return mapNotNull { summary ->
             try {
-                summary.toBook(serverUrl, token, grimmoryPercentFraction(summary.readProgress) ?: 0f)
+                summary.toBook(serverUrl, token, grimmoryPercentFraction(summary.readProgress) ?: 0f, summary.audioTitleKey() in duplicates)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1930,7 +1931,9 @@ class GrimmoryRepository @Inject constructor(
         val durationSnapshot = synchronized(audiobookDurationOverrideCache) { audiobookDurationOverrideCache.toMap() }
         if (titleSnapshot.isEmpty() && durationSnapshot.isEmpty()) return books
         return books.map { book ->
-            val newTitle = titleSnapshot[book.id]?.takeIf { it.isNotBlank() }
+            val newTitle = titleSnapshot[book.id]?.takeIf {
+                book.mediaType == AppMediaType.AUDIOBOOK && ambiguousAudioTitle(book.title, book.seriesName) && it.isNotBlank()
+            }
             val newDuration = durationSnapshot[book.id]?.takeIf { it > 0L }
             when {
                 newTitle != null && newDuration != null -> book.copy(title = newTitle, duration = newDuration)
@@ -1950,7 +1953,7 @@ class GrimmoryRepository @Inject constructor(
     ) {
         val needsResolve = books.any { book ->
             if (book.mediaType != AppMediaType.AUDIOBOOK) return@any false
-            val titleMissing = synchronized(audiobookTitleOverrideCache) {
+            val titleMissing = ambiguousAudioTitle(book.title, book.seriesName) && synchronized(audiobookTitleOverrideCache) {
                 !audiobookTitleOverrideCache.containsKey(book.id)
             }
             val durationMissing = book.duration <= 0L && synchronized(audiobookDurationOverrideCache) {

@@ -8,18 +8,46 @@ enum BookloreCatalogMapper {
         let serverURL: String
     }
 
+    static func audiobookTitle(_ title: String?, series: String?, fileName: String?) -> String? {
+        let value = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if value.isEmpty || value.lowercased() == series?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            || ["unknown", "untitled", "unknown title"].contains(value.lowercased())
+        {
+            return BookloreBookMapper.title(fromPrimaryFileName: fileName) ?? (value.isEmpty ? nil : value)
+        }
+        return value
+    }
+
+    static func disambiguateAudiobooks(_ books: inout [Book]) {
+        let groups = Dictionary(grouping: books.indices.filter { books[$0].mediaType == .audiobook }) { index in
+            let book = books[index]
+            return [book.title, book.author ?? ""].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        }
+        for indices in groups.values where indices.count > 1 {
+            guard Set(indices.map { books[$0].id }).count > 1 else { continue }
+            for index in indices {
+                if let title = BookloreBookMapper.title(fromPrimaryFileName: books[index].filePath) {
+                    books[index].title = title
+                }
+            }
+        }
+    }
+
     static func book(from legacy: BookloreLegacyBook, context: Context) -> Book {
         let metadata = legacy.metadata
         let resolvedType = resolvedFileType(file: legacy.primaryFile)
         let mediaType = BookloreBookMapper.mediaType(from: resolvedType)
-        let title = {
-            if mediaType == .audiobook,
-                let titleFromFile = BookloreBookMapper.title(fromPrimaryFileName: legacy.primaryFile?.fileName ?? legacy.primaryFile?.filePath)
-            {
-                return titleFromFile
+        let title: String
+        if mediaType == .audiobook {
+            let candidate = [metadata?.title, legacy.title].compactMap { $0 }.first {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
-            return legacy.title ?? metadata?.title ?? legacy.name ?? "Unknown"
-        }()
+            title = audiobookTitle(
+                candidate, series: metadata?.seriesName, fileName: legacy.primaryFile?.fileName ?? legacy.primaryFile?.filePath
+            ) ?? legacy.name ?? "Unknown"
+        } else {
+            title = legacy.title ?? metadata?.title ?? legacy.name ?? "Unknown"
+        }
         let seriesInfo = BookloreBookMapper.normalizedSeriesInfo(
             name: metadata?.seriesName,
             sequence: metadata?.seriesNumber.map { String($0) }

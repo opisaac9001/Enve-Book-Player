@@ -237,14 +237,10 @@ extension BookloreProvider {
     private func mergeListedAudiobook(_ book: Book, with detail: BookloreLegacyBook) -> Book {
         var enriched = book
         let metadata = detail.metadata
-        let primaryFile = detail.files.first {
-            BookloreBookMapper.mediaType(from: BookloreCatalogMapper.resolvedFileType(file: $0)) == .audiobook
-        } ?? detail.files.first
-
-        if enriched.mediaType == .audiobook,
-            let titleFromFile = BookloreBookMapper.title(fromPrimaryFileName: primaryFile?.fileName)
-        {
-            enriched.title = titleFromFile
+        if enriched.title.isEmpty || enriched.title == "Unknown" {
+            enriched.title = BookloreCatalogMapper.audiobookTitle(
+                metadata?.title ?? detail.title, series: metadata?.seriesName, fileName: detail.primaryFile?.fileName
+            ) ?? enriched.title
         }
 
         if let detailAuthors = metadata?.authors, !detailAuthors.isEmpty,

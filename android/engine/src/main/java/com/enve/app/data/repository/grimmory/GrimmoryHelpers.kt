@@ -255,10 +255,31 @@ internal fun BookDetailDto.hasEbookFormat(): Boolean {
     return types.any(::isGrimmoryEbookType) || epubProgress != null || pdfProgress != null || cbxProgress != null
 }
 
-internal fun resolveGrimmoryTitle(defaultTitle: String, mediaType: AppMediaType, file: BookFileDto?): String {
-    val fileTitle = titleFromPrimaryFileName(file?.fileName ?: file?.filePath ?: file?.fileSubPath)
-    if (mediaType == AppMediaType.AUDIOBOOK) return fileTitle ?: defaultTitle.ifBlank { "Untitled" }
-    return defaultTitle.ifBlank { fileTitle ?: "Untitled" }
+internal fun ambiguousAudioTitle(title: String, series: String?): Boolean {
+    val value = title.trim().lowercase()
+    return value.isEmpty() || value == series?.trim()?.lowercase() ||
+        value == "unknown" || value == "unknown title" || value == "untitled"
+}
+
+internal fun audioTitleKey(title: String, author: String?) = title.trim().lowercase() to author.orEmpty().trim().lowercase()
+
+internal fun <T> Iterable<T>.duplicateAudioTitles(key: (T) -> Pair<String, String>?): Set<Pair<String, String>> =
+    mapNotNull(key).groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+
+internal fun resolveGrimmoryTitle(
+    title: String,
+    mediaType: AppMediaType,
+    file: BookFileDto?,
+    series: String?,
+    primaryFileName: String? = null,
+    duplicate: Boolean = false,
+): String {
+    if (mediaType == AppMediaType.AUDIOBOOK) {
+        if (!duplicate && !ambiguousAudioTitle(title, series)) return title.trim()
+        titleFromPrimaryFileName(primaryFileName)?.let { return it }
+    } else if (title.isNotBlank()) return title
+    return titleFromPrimaryFileName(file?.fileName ?: file?.filePath ?: file?.fileSubPath)
+        ?: title.ifBlank { "Untitled" }
 }
 
 internal fun BookDetailDto.hasEpubMediaOverlay(): Boolean {
@@ -350,14 +371,20 @@ internal fun LibraryDto.toLibrary() = Library(
     bookCount = bookCount ?: 0,
 )
 
-internal fun BookSummaryDto.toBook(serverUrl: String, token: String?, progressFraction: Float): Book {
+internal fun BookSummaryDto.audioTitleKey() =
+    if ((primaryFile?.bookType ?: primaryFileType).toMediaType() == AppMediaType.AUDIOBOOK) {
+        audioTitleKey(title, authors?.joinToString(", "))
+    } else null
+
+internal fun BookSummaryDto.toBook(
+    serverUrl: String,
+    token: String?,
+    progressFraction: Float,
+    duplicate: Boolean = false,
+): Book {
     val effectivePrimaryFileType = primaryFile?.bookType ?: primaryFileType
     val mediaType = effectivePrimaryFileType.toMediaType()
-    val resolvedTitle = if (mediaType == AppMediaType.AUDIOBOOK) {
-        titleFromPrimaryFileName(primaryFileName) ?: resolveGrimmoryTitle(title, mediaType, primaryFile)
-    } else {
-        resolveGrimmoryTitle(title, mediaType, primaryFile)
-    }
+    val resolvedTitle = resolveGrimmoryTitle(title, mediaType, primaryFile, seriesName, primaryFileName, duplicate)
     val normalizedReadStatus = readStatus?.uppercase()
     val hasAudio = mediaType == AppMediaType.AUDIOBOOK || hasAudioFormat()
     val hasEbook = mediaType == AppMediaType.EBOOK || hasEbookFormat()
@@ -403,7 +430,7 @@ internal fun BookDetailDto.toBook(serverUrl: String, token: String? = null): Boo
     val hasEbook = mediaType == AppMediaType.EBOOK || hasEbookFormat()
     return Book(
         id = id,
-        title = resolveGrimmoryTitle(title, mediaType, selectedFile()),
+        title = resolveGrimmoryTitle(title, mediaType, selectedFile(), seriesName),
         subtitle = subtitle,
         author = authors?.joinToString(", "),
         description = description,
@@ -593,16 +620,13 @@ internal fun mergeListedAudiobook(
     var enriched = book
 
     if (detail != null) {
-        val primaryFile = detail.selectedFile()
         val detailProgress = grimmoryPercentFraction(detail.audiobookProgress?.percentage) ?: 0f
         val detailCurrentTime = grimmoryAudiobookPositionSeconds(detail.audiobookProgress, info?.trackStartsByIndex())
 
-        val resolvedTitle = resolveGrimmoryTitle(detail.title, AppMediaType.AUDIOBOOK, primaryFile)
-            .takeIf { it.isNotBlank() }
-            ?: enriched.title
-
         enriched = enriched.copy(
-            title = resolvedTitle,
+            title = if (ambiguousAudioTitle(book.title, book.seriesName)) {
+                resolveGrimmoryTitle(detail.title.ifBlank { book.title }, AppMediaType.AUDIOBOOK, detail.selectedFile(), detail.seriesName)
+            } else book.title,
             author = detail.authors?.joinToString(", ")?.takeIf { it.isNotBlank() } ?: enriched.author,
             description = detail.description ?: enriched.description,
             publisher = detail.publisher ?: enriched.publisher,
@@ -663,11 +687,7 @@ internal fun mergeListedAudiobook(
 internal fun mergeListedEbook(book: Book, detail: BookDetailDto, serverUrl: String, token: String? = null): Book {
     val rawProgress = detail.progressFraction()
     val selectedFile = detail.selectedFile()
-    val resolvedTitle = selectedFile?.fileName
-        ?.substringBeforeLast('.')
-        ?.trim()
-        ?.takeIf { it.isNotBlank() }
-        ?: detail.title
+    val resolvedTitle = resolveGrimmoryTitle(detail.title.ifBlank { book.title }, AppMediaType.EBOOK, selectedFile, detail.seriesName)
     return book.copy(
         title = resolvedTitle,
         subtitle = detail.subtitle ?: book.subtitle,
@@ -710,20 +730,8 @@ internal suspend fun resolveAmbiguousAudiobookTitles(
     val audiobookBooks = books.filter { it.mediaType == AppMediaType.AUDIOBOOK }
     if (audiobookBooks.isEmpty()) return@coroutineScope books
 
-    val duplicateTitleKeys = audiobookBooks
-        .groupBy { it.title.trim().lowercase() }
-        .filter { it.value.size > 1 }
-        .keys
-
     val candidates = audiobookBooks
-        .filter { book ->
-            val titleKey = book.title.trim().lowercase()
-            val needsTitle = book.title.isBlank() ||
-                duplicateTitleKeys.contains(titleKey) ||
-                (book.seriesName?.trim()?.equals(book.title.trim(), ignoreCase = true) == true)
-            val needsDuration = book.duration <= 0L
-            needsTitle || needsDuration
-        }
+        .filter { ambiguousAudioTitle(it.title, it.seriesName) || it.duration <= 0L }
         .distinctBy { it.id }
         .take(40)
 
@@ -734,15 +742,16 @@ internal suspend fun resolveAmbiguousAudiobookTitles(
     val semaphore = Semaphore(6)
     val resolved = candidates.map { book ->
         async {
-            val cachedTitle = audiobookTitleOverrideCache[book.id]
+            val needsFallback = ambiguousAudioTitle(book.title, book.seriesName)
+            val cachedTitle = audiobookTitleOverrideCache[book.id].takeIf { needsFallback }
             val cachedDuration = audiobookDurationOverrideCache[book.id]
             if (!cachedTitle.isNullOrBlank() && cachedDuration != null && cachedDuration > 0L) {
                 return@async book.id to ResolvedFields(cachedTitle, cachedDuration)
             }
 
             semaphore.withPermit {
-                val needsTitle = cachedTitle.isNullOrBlank()
-                val needsDuration = cachedDuration == null || cachedDuration <= 0L
+                val needsTitle = needsFallback && cachedTitle.isNullOrBlank()
+                val needsDuration = book.duration <= 0L && (cachedDuration == null || cachedDuration <= 0L)
                 val rawBookId = book.id.grimmoryServerBookId()
 
                 val detail = if (needsTitle) {
@@ -751,7 +760,7 @@ internal suspend fun resolveAmbiguousAudiobookTitles(
 
                 val resolvedTitle = cachedTitle?.takeIf { it.isNotBlank() }
                     ?: detail
-                        ?.let { resolveGrimmoryTitle(it.title, AppMediaType.AUDIOBOOK, it.selectedFile()) }
+                        ?.let { resolveGrimmoryTitle(it.title, AppMediaType.AUDIOBOOK, it.selectedFile(), it.seriesName ?: book.seriesName) }
                         ?.takeIf { it.isNotBlank() }
 
                 val resolvedDurationSeconds = if (needsDuration) {
