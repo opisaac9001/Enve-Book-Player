@@ -273,9 +273,42 @@ struct ReaderInitialLocationPolicyTests {
 
     @Test func sharedCFIResolvesToTextBeforePercentageFallback() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epub = try await sharedEPUB(in: root)
+        let json = #"{"enveSharedPosition":true,"locations":{"cfi":"epubcfi(/6/4!/4/2[target]/1:4)","enveSourceEngine":"foliate","totalProgression":0.25}}"#
+        let shared = try #require(await ReaderInitialLocationResolver.sharedLocation(locatorJSON: json,
+            syncedProgress: 0.25, in: sharedPublication(), epubFileURL: epub))
+        #expect(shared.locator?.href.string == "chapter-2.xhtml")
+        let restored = try #require(SharedReadingLocator.object(shared.locatorJSON))
+        let locations = try #require(restored["locations"] as? [String: Any])
+        #expect(locations["cfi"] as? String == "epubcfi(/6/4!/4/2[target]/1:4)")
+        #expect(shared.locator?.text.before == "The ")
+        #expect(shared.locator?.text.highlight?.hasPrefix("exact sentence to restore.") == true)
+    }
+
+    @Test func storytellerCFIOnlyPositionResolvesToItsPassage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epub = try await sharedEPUB(in: root)
+        let book = Book(id: "book", title: "Book", mediaType: .ebook, providerId: UUID(), source: .storyteller)
+        let document = StorytellerProgressDocument(
+            modified: "2026-12-28T17:54:07.704Z", progression: 0.6,
+            references: ["#epubcfi(/6/4!/4/2[target]/1:4)"], device: nil
+        )
+        let stored = try #require(document.position(for: book)).locatorJSON
+        #expect((try? Locator(jsonString: stored)) == nil)
+        let locator = try #require(await ReaderInitialLocationResolver.readiumLocatorFromCFI(
+            stored, epubFileURL: epub, publication: sharedPublication()
+        ))
+        #expect(locator.href.string == "chapter-2.xhtml")
+        #expect(locator.locations.totalProgression == 0.6)
+        #expect(locator.text.before == "The ")
+        #expect(locator.text.highlight?.hasPrefix("exact sentence to restore.") == true)
+    }
+
+    private func sharedEPUB(in root: URL) async throws -> URL {
         let contents = root.appendingPathComponent("contents")
         try FileManager.default.createDirectory(at: contents.appendingPathComponent("META-INF"), withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
         let files = [
             "mimetype": "application/epub+zip",
             "META-INF/container.xml": #"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
@@ -286,15 +319,7 @@ struct ReaderInitialLocationPolicyTests {
         for (path, content) in files { try Data(content.utf8).write(to: contents.appendingPathComponent(path)) }
         let epub = root.appendingPathComponent("fixture.epub")
         try await FileManager.default.zipItem(at: contents, to: epub, shouldKeepParent: false)
-        let json = #"{"enveSharedPosition":true,"locations":{"cfi":"epubcfi(/6/4!/4/2[target]/1:4)","enveSourceEngine":"foliate","totalProgression":0.25}}"#
-        let shared = try #require(await ReaderInitialLocationResolver.sharedLocation(locatorJSON: json,
-            syncedProgress: 0.25, in: sharedPublication(), epubFileURL: epub))
-        #expect(shared.locator?.href.string == "chapter-2.xhtml")
-        let restored = try #require(SharedReadingLocator.object(shared.locatorJSON))
-        let locations = try #require(restored["locations"] as? [String: Any])
-        #expect(locations["cfi"] as? String == "epubcfi(/6/4!/4/2[target]/1:4)")
-        #expect(shared.locator?.text.before == "The ")
-        #expect(shared.locator?.text.highlight?.hasPrefix("exact sentence to restore.") == true)
+        return epub
     }
 
     @Test func sharedPercentageResolvesWithoutAResourceEvenForNarratedBooks() async throws {

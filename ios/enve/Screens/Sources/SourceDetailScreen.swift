@@ -6,9 +6,8 @@ import UniformTypeIdentifiers
 extension ServerConnection {
     var usesOPDSPassword: Bool {
         switch authMode {
-        case .usernamePassword: return true
-        case .auto:
-            return (token ?? "").isEmpty || !(username ?? "").isEmpty || password != nil
+        case .usernamePassword, .auto:
+            return (token ?? "").isEmpty || !(username ?? "").isEmpty
         case .token, .sso: return false
         }
     }

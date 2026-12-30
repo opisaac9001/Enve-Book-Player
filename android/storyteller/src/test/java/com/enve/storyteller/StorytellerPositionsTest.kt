@@ -11,6 +11,7 @@ import com.enve.storyteller.dto.StorytellerProgressDocument
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StorytellerPositionsTest {
@@ -51,6 +52,26 @@ class StorytellerPositionsTest {
         assertNull(mapped.copy(references = listOf("part3.mp3#t=10")).mappedAudio(timeline, 0))
         assertNull(mapped.copy(references = listOf("part1.mp3#t=61")).mappedAudio(timeline, 0))
         assertNull(mapped.copy(modified = "invalid").mappedAudio(timeline, 0))
+    }
+
+    @Test
+    fun aNewerLegacyListeningPositionIsNotHiddenByTheFormatPosition() {
+        val format = StorytellerProgressDocument("1970-01-01T00:00:05Z", 0.3, listOf("part1.mp3#t=30")).mappedAudio(timeline, 1L)!!
+        fun legacy(timestamp: Long) =
+            StorytellerPositionResponse(timestamp = timestamp, locator = timeline.locator(61_750L, 0.6f)).toEbookSnapshot()!!
+        assertFalse(format.supersedes(legacy(5_001L)))
+        assertTrue(format.supersedes(legacy(5_000L)))
+        assertTrue(format.supersedes(null))
+    }
+
+    @Test
+    fun aCharacterOffsetSurvivesTheReaderCheckpoint() {
+        val document = StorytellerProgressDocument("2026-01-02T03:04:05.123Z", 0.5, listOf("OPS/one.xhtml#char=500"))
+        val text = requireNotNull(document.textSnapshot())
+        val checkpoint = EpubBridgeCheckpointCodec.fromReadiumLocator(text.locatorJson!!, "private-edition", null, 7L, 3L, 900L)!!
+        val wire = storytellerTextLocator(EpubBridgeCheckpointCodec.encode(checkpoint), text.percentage)
+        assertEquals("OPS/one.xhtml#char=500", wire.progressReference(false))
+        assertFalse(wire.toString().contains("private-edition"))
     }
 
     @Test

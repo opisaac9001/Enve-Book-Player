@@ -171,7 +171,7 @@ final class ReaderInitialLocationResolver {
 
         if freshlyReset, freshestBook.source == .booklore { return .unresolved }
         if freshestBook.source == .bookOrbit, request.engineKind == .readium, !request.usesMediaOverlayPosition,
-            let locator = await Self.bookOrbitReadiumLocator(
+            let locator = await Self.readiumLocatorFromCFI(
                 freshestBook.epubLocator, epubFileURL: request.epubFileURL, publication: request.publication
             )
         {
@@ -210,7 +210,7 @@ final class ReaderInitialLocationResolver {
         return ReaderInitialLocation(locator: rawLocator ?? preferred, locatorJSON: rawLocatorJSON)
     }
 
-    static func bookOrbitReadiumLocator(_ raw: String?, epubFileURL: URL?, publication: Publication?) async -> Locator? {
+    static func readiumLocatorFromCFI(_ raw: String?, epubFileURL: URL?, publication: Publication?) async -> Locator? {
         guard let raw, let epubFileURL, let publication,
             let cfi = EpubLocationBridge.canonicalFullEPUBCFI(EpubLocationBridge.epubCFI(from: raw)),
             let converted = await EpubCFI.readiumLocatorJSON(
@@ -313,11 +313,18 @@ final class ReaderInitialLocationResolver {
         let isReadAloudLike = freshestBook.hasEPUB3MediaOverlay || readAloud.hasMediaOverlay
         let rawLocator = freshestBook.epubLocator.flatMap { $0.isEmpty ? nil : $0 }
         var parsed = rawLocator.flatMap { try? Locator(jsonString: $0) }
-        if !isReadAloudLike, freshestBook.source == .storyteller, let parsed, !freshestBook.epubLocatorIsAudio {
-            if let recovered = await ReaderMarkRecovery.resolve(locatorJSON: rawLocator, in: publication) {
-                return recovered
+        if !isReadAloudLike, freshestBook.source == .storyteller, !freshestBook.epubLocatorIsAudio {
+            if let exact = await Self.readiumLocatorFromCFI(
+                rawLocator, epubFileURL: epubFileURL, publication: publication
+            ) {
+                return exact
             }
-            return ReaderLocationController.strippingCFIFragments(parsed)
+            if let parsed {
+                if let recovered = await ReaderMarkRecovery.resolve(locatorJSON: rawLocator, in: publication) {
+                    return recovered
+                }
+                return ReaderLocationController.strippingCFIFragments(parsed)
+            }
         }
         if !isReadAloudLike, freshestBook.source == .booklore, freshestBook.isFinished, let saved = parsed {
             let validated = Self.validating(

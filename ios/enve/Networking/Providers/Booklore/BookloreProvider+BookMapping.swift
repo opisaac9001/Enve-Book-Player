@@ -32,7 +32,7 @@ extension BookloreProvider {
     }
 
     func makeCompanionAudiobooks(forEbooks ebooks: inout [Book]) -> [Book] {
-        BookloreCatalogMapper.disambiguateAudiobooks(&ebooks)
+        disambiguateAudiobooks(&ebooks)
         var companions: [Book] = []
         for index in ebooks.indices {
             let ebook = ebooks[index]
@@ -92,7 +92,9 @@ extension BookloreProvider {
     }
 
     func mapToBook(_ detail: BookloreLegacyBook, fallbackLibraryId: String) -> Book {
-        var book = BookloreCatalogMapper.book(from: detail, context: catalogMapperContext(libraryId: fallbackLibraryId))
+        var books = [BookloreCatalogMapper.book(from: detail, context: catalogMapperContext(libraryId: fallbackLibraryId))]
+        disambiguateAudiobooks(&books)
+        var book = books[0]
 
         let readAloudTags: Set<String> = ["read aloud", "readaloud", "read-aloud"]
         if book.genres?.contains(where: { readAloudTags.contains($0.lowercased()) }) == true {

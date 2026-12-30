@@ -580,8 +580,62 @@ struct BookloreCatalogMapperTests {
             #"{"id":6,"metadata":{"title":"Saga","authors":["Other"]},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Other.m4b"}}"#,
         ].map { try decodeBook($0) }
         var books = records.map { BookloreCatalogMapper.book(from: $0, context: context) }
-        BookloreCatalogMapper.disambiguateAudiobooks(&books)
+        var duplicates = BookloreCatalogMapper.AudiobookDuplicates()
+        duplicates.disambiguate(&books)
         #expect(books.map(\.title) == ["Story", "Story", "First", "Second", "Third", "Saga"])
+    }
+
+    @Test func audiobookAmbiguityPersistsAcrossRequestsWithinALibrary() throws {
+        func window(_ id: Int, _ file: String, library: Int = 1) throws -> [Book] {
+            let record = try decodeBook(
+                #"{"id":\#(id),"libraryId":\#(library),"metadata":{"title":"Saga"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"\#(file).m4b"}}"#
+            )
+            return [BookloreCatalogMapper.book(from: record, context: context)]
+        }
+        var duplicates = BookloreCatalogMapper.AudiobookDuplicates()
+        var windows = try [window(3, "First"), window(4, "Second"), window(3, "First"), window(5, "Elsewhere", library: 2)]
+        for index in windows.indices { duplicates.disambiguate(&windows[index]) }
+        #expect(windows.map { $0[0].title } == ["Saga", "Second", "First", "Saga"])
+        windows[1][0].title = "Corrected"
+        duplicates.disambiguate(&windows[1])
+        var original = try window(3, "First")
+        duplicates.disambiguate(&original)
+        #expect(original.first?.title == "Saga")
+    }
+
+    @Test @MainActor
+    func detailMappingKeepsTheBrowseAmbiguityDecision() throws {
+        let provider = BookloreProvider(
+            connection: ServerConnection(name: "Lab", url: "http://books.example:6060", type: .booklore)
+        )
+        let records = try [
+            #"{"id":3,"metadata":{"title":"Saga"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"First.m4b"}}"#,
+            #"{"id":4,"metadata":{"title":"Saga"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Second.m4b"}}"#,
+        ].map { try decodeBook($0) }
+        var listed = records.map { BookloreCatalogMapper.book(from: $0, context: provider.catalogMapperContext(libraryId: "1")) }
+        _ = provider.makeCompanionAudiobooks(forEbooks: &listed)
+        #expect(listed.map(\.title) == ["First", "Second"])
+        #expect(provider.mapToBook(records[0], fallbackLibraryId: "1").title == "First")
+    }
+
+    @Test @MainActor
+    func enrichmentRepairsPlaceholderTitlesFromTheAudiobookFile() throws {
+        let provider = BookloreProvider(
+            connection: ServerConnection(name: "Lab", url: "http://books.example:6060", type: .booklore)
+        )
+        func listed(_ title: String) -> Book {
+            Book(id: "7", title: title, source: .booklore, mediaType: .audiobook, providerId: provider.connection.id, libraryId: "1")
+        }
+        let audiobook = try decodeBook(
+            #"{"id":7,"metadata":{"title":"Untitled"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"First.m4b"}}"#
+        )
+        let dualFormat = try decodeBook("""
+            {"id":7,"metadata":{"title":"Unknown"},"primaryFile":{"bookType":"EPUB","fileName":"Document.epub"},
+             "alternativeFormats":[{"bookType":"AUDIOBOOK","fileName":"Recording.m4b"}]}
+            """)
+        #expect(provider.mergeListedAudiobook(listed("Untitled"), with: audiobook).title == "First")
+        #expect(provider.mergeListedAudiobook(listed("Unknown"), with: dualFormat).title == "Recording")
+        #expect(provider.mergeListedAudiobook(listed("Saga"), with: audiobook).title == "Saga")
     }
 
     @Test func audiobookTakesTitleFromFileName() throws {

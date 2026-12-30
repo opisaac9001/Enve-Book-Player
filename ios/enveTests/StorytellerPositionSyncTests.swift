@@ -237,6 +237,34 @@ struct StorytellerPositionSyncTests {
         #expect(!audio.canResumeReading(over: book))
     }
 
+    @Test func rejectedPairedLocatorStillAppliesServerReadStatusWithoutMovingThePosition() {
+        let listened = Date(timeIntervalSince1970: 2)
+        var local = Book(id: "book", title: "Book", mediaType: .audiobook, providerId: UUID(), source: .storyteller)
+        local.duration = 100
+        local.currentTime = 40
+        local.lastUpdate = listened
+        local.hasAlternateFormat = true
+        var remote = local
+        remote.epubLocator = #"{"href":"chapter.xhtml","type":"application/xhtml+xml","locations":{"totalProgression":0.9}}"#
+        remote.currentTime = 100
+        remote.lastUpdate = Date(timeIntervalSince1970: 3)
+        let rejected = StorytellerSnapshotReconciliation(authoritative: nil, pushedPendingPosition: false)
+
+        for (status, finished) in [("READ", true), ("TO_READ", false)] {
+            remote.serverReadStatus = status
+            let update = StorytellerSyncStrategy.activityUpdate(
+                remoteBook: remote, localBook: local, reconciliation: rejected
+            )
+            #expect(update.serverReadStatus == status)
+            #expect(update.progress.isFinished == finished)
+            #expect(update.hideFromContinue)
+            #expect(update.progress.currentTime == 40)
+            #expect(update.progress.lastUpdate == listened)
+            #expect(update.progress.ebookProgress == nil)
+            #expect(update.epubLocator == nil)
+        }
+    }
+
     private func withLedger(
         _ body: (StorytellerPositionLedger, StorytellerPositionKey) -> Void
     ) {

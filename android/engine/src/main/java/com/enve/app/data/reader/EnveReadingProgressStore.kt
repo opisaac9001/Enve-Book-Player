@@ -22,7 +22,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import javax.inject.Inject
 
-class EnveReadingProgressStore @Inject constructor(private val database: ReaderDatabase) {
+class EnveReadingProgressStore @Inject constructor(
+    private val database: ReaderDatabase,
+    private val readers: EpubBridgeCheckpointStore? = null,
+) {
     fun supports(book: Book): Boolean = book.source == BookSource.ENVE_LIBRARY && book.connectionId != null
 
     fun handlesPush(book: Book): Boolean = supports(book) || (book.source == BookSource.SILO && book.connectionId != null)
@@ -138,7 +141,8 @@ class EnveReadingProgressStore @Inject constructor(private val database: ReaderD
                 if (stored != null) {
                     if (stored.revision != checkpoint.revision || stored.observedAt > checkpoint.observedAt) return@withTransaction
                     if (stored.writerEpoch != checkpoint.writerEpoch) {
-                        if ((remote?.isReset != true && background == null) || stored.writerEpoch < checkpoint.writerEpoch ||
+                        val reopenedSilo = book.source == BookSource.SILO && readers?.isReaderOpen(book.id, book.connectionId) == false
+                        if ((!reopenedSilo && remote?.isReset != true && background == null) || stored.writerEpoch < checkpoint.writerEpoch ||
                             stored.observedAt != checkpoint.observedAt ||
                             EpubBridgeCheckpointCodec.decode(stored.checkpointJson) != checkpoint.copy(writerEpoch = stored.writerEpoch)
                         ) return@withTransaction

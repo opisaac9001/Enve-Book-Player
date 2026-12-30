@@ -8,29 +8,42 @@ enum BookloreCatalogMapper {
         let serverURL: String
     }
 
-    static func audiobookTitle(_ title: String?, series: String?, fileName: String?) -> String? {
-        let value = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if value.isEmpty || value.lowercased() == series?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            || ["unknown", "untitled", "unknown title"].contains(value.lowercased())
-        {
-            return BookloreBookMapper.title(fromPrimaryFileName: fileName) ?? (value.isEmpty ? nil : value)
-        }
-        return value
-    }
+    struct AudiobookDuplicates {
+        private var titles: [String: [String]] = [:]
+        private var members: [[String]: Set<String>] = [:]
 
-    static func disambiguateAudiobooks(_ books: inout [Book]) {
-        let groups = Dictionary(grouping: books.indices.filter { books[$0].mediaType == .audiobook }) { index in
-            let book = books[index]
-            return [book.title, book.author ?? ""].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        }
-        for indices in groups.values where indices.count > 1 {
-            guard Set(indices.map { books[$0].id }).count > 1 else { continue }
-            for index in indices {
+        mutating func disambiguate(_ books: inout [Book]) {
+            let audiobooks = books.indices.filter { books[$0].mediaType == .audiobook }.map { index in
+                let book = books[index]
+                let name = [book.title, book.author ?? ""].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                return (index: index, key: [book.libraryId] + name)
+            }
+            for (index, key) in audiobooks {
+                let id = books[index].id
+                if let old = titles.updateValue(key, forKey: id), old != key {
+                    members[old]?.remove(id)
+                    if members[old]?.isEmpty == true { members[old] = nil }
+                }
+                members[key, default: []].insert(id)
+            }
+            for (index, key) in audiobooks where (members[key]?.count ?? 0) > 1 {
                 if let title = BookloreBookMapper.title(fromPrimaryFileName: books[index].filePath) {
                     books[index].title = title
                 }
             }
         }
+    }
+
+    static func isPlaceholderAudiobookTitle(_ title: String?, series: String?) -> Bool {
+        let value = title?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return value.isEmpty || value == series?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            || ["unknown", "untitled", "unknown title"].contains(value)
+    }
+
+    static func audiobookTitle(_ title: String?, series: String?, fileName: String?) -> String? {
+        let value = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard isPlaceholderAudiobookTitle(value, series: series) else { return value }
+        return BookloreBookMapper.title(fromPrimaryFileName: fileName) ?? (value.isEmpty ? nil : value)
     }
 
     static func book(from legacy: BookloreLegacyBook, context: Context) -> Book {

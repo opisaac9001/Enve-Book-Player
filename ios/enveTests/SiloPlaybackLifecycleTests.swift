@@ -374,6 +374,42 @@ struct SiloPlaybackLifecycleTests {
         ])
     }
 
+    @Test func disablingProgressClosesSingleFileWithoutSendingPosition() async throws {
+        SiloPlaybackFixture.install(Self.standardResponse)
+        let (fixture, session, cleanup) = makeProvider()
+        defer { cleanup() }
+        let id = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let storage = ProfileStorageLocations(
+            profileID: id, documentsDirectory: root.appendingPathComponent("Documents"),
+            applicationSupportDirectory: root.appendingPathComponent("Support"), cachesDirectory: root.appendingPathComponent("Caches")
+        )
+        let profile = try ProfileSession(profile: FamilyProfile(id: id, name: "Test", role: .adult), storage: storage, defaults: UserDefaults(suiteName: id))
+        let key = fixture.connection.id.uuidString
+        profile.defaults.set("profile-1", forKey: "silo_profile_id_\(key)")
+        profile.defaults.set("fixture-user", forKey: "silo_profile_user_id_\(key)")
+        profile.defaults.set(true, forKey: "profileServerSyncEnabled")
+        profile.progress.syncProgressToServer = false
+        #expect(profile.serverSyncEnabled)
+        let provider = SiloProvider(connection: fixture.connection, session: session, profileSession: profile)
+        let book = Book(id: "audiobook:single", title: "Single", duration: 90, providerId: provider.connection.id)
+        let info = try await provider.startOnDemandPlaybackSession(for: book)
+        await provider.reportPlayback(.stopped, book: book, sessionId: info.sessionId, position: 37)
+        let untimed = Book(id: "audiobook:untimed", title: "Untimed", duration: 140, providerId: provider.connection.id)
+        let parts = try await provider.startOnDemandPlaybackSession(for: untimed)
+        await provider.reportPlayback(.stopped, book: untimed, sessionId: parts.sessionId, position: 42)
+        await profile.retire()
+        let requests = SiloPlaybackFixture.requests()
+        #expect(requests.first { $0.path == "/api/v2/playback/start" }?.body["progress_persistence"] as? String == "client")
+        let stops = requests.filter { $0.method == "DELETE" }
+        #expect(stops.map(\.path) == ["/api/v2/playback/session-11", "/api/v2/playback/session-31", "/api/v2/playback/session-32"])
+        #expect(stops.allSatisfy { $0.body["position"] == nil && $0.body["sequence"] == nil })
+    }
+
     @Test func onDemandStartKeepsSingleFileAndUntimedPartsOnTheExistingPath() async throws {
         SiloPlaybackFixture.install(Self.standardResponse)
         let (provider, _, cleanup) = makeProvider()
