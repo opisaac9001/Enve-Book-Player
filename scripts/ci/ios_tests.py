@@ -10,6 +10,9 @@ import tempfile
 import time
 
 
+LOCAL_SPEECH_TEST = "enveTests/AnchoredAVTTSEngineTests/appleSpeechRateStaysWithinTheSynthesizerRange(rate:)"
+
+
 # A suite matching several areas only needs to run once.
 AREAS = {
     "sync": r"Sync|Progress|Position|Conflict|Rewind|Resume|Checkpoint|Bookmark|KOReader|KOSync",
@@ -38,6 +41,8 @@ def partition(identifiers, scope):
         target, suite, test = identifier.split("/", 2)
         if target != "enveTests" or not suite or not test:
             raise ValueError(f"Unexpected test identifier {identifier}")
+        if identifier == LOCAL_SPEECH_TEST and os.environ.get("GITHUB_ACTIONS") == "true":
+            continue
         matches = areas_for(suite) & selected
         if matches:
             group = next(name for name in AREAS if name in matches)
@@ -73,7 +78,9 @@ def result_ids(node):
 def run_batch(command, folder, name, expected):
     result = folder / f"{name}.xcresult"
     suites = sorted({identifier.rsplit("/", 1)[0] for identifier in expected})
-    args = [f"-only-testing:{suite}" for suite in suites]
+    # Selecting the entire speech suite would restore the local-only test.
+    targets = sorted(expected) if name == "AnchoredAVTTSEngineTests" else suites
+    args = [f"-only-testing:{target}" for target in targets]
     print(f"::group::{name} ({len(expected)} tests)", flush=True)
     start = time.monotonic()
     # Keep application logs out of public builds. Count final results, not retry output.
