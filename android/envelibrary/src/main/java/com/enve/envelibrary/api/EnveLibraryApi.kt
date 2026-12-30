@@ -8,6 +8,7 @@ import com.enve.envelibrary.dto.EnveLibraryDto
 import com.enve.envelibrary.dto.EnveRatingRequest
 import com.enve.envelibrary.dto.EnveReadingGoalDto
 import com.enve.envelibrary.dto.EnveReadingGoalUpdate
+import com.enve.envelibrary.dto.EnveSpokenPageDto
 import com.enve.envelibrary.dto.EnveStatusRequest
 import com.enve.envelibrary.dto.EnveUserDto
 import okhttp3.ResponseBody
@@ -63,4 +64,10 @@ interface EnveLibraryApi {
         @Path("bookId") bookId: Int,
         @Path("fileId") fileId: Int,
     ): Response<ResponseBody>
+
+    @GET("api/v1/enve/spoken")
+    suspend fun spoken(
+        @Query("q") query: String,
+        @Query("after") after: Long?,
+    ): Response<EnveSpokenPageDto>
 }

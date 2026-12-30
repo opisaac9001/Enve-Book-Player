@@ -31,6 +31,8 @@ struct LibraryScreen: View {
     @State private var showStoryUpdates = false
     @State private var showTextSearch = false
     @State private var textSearchTarget: (Book, String?)?
+    @State private var showNarrationSearch = false
+    @State private var narrationTarget: (Book, TimeInterval)?
     #endif
     @State private var detailSplit = BookDetailSplitState()
     @State private var undoableHide: Book?
@@ -197,6 +199,19 @@ struct LibraryScreen: View {
             DownloadedBookSearchSheet(session: session, initialQuery: searchText) { book, locator in
                 textSearchTarget = (book, locator)
             }.enveEnvironment(session: session)
+        }
+        .sheet(isPresented: $showNarrationSearch, onDismiss: {
+            if let (book, start) = narrationTarget {
+                narrationTarget = nil
+                engine.playback.play(book, from: start)
+            }
+        }) {
+            let session = profileSession ?? .owner
+            LibraryNarrationSearchSheet(session: session) { book, start in
+                narrationTarget = (book, start)
+            }
+            .enveEnvironment(session: session)
+            .hearthPresentationBackground()
         }
         .sheet(isPresented: $showBookClubs, onDismiss: {
             (profileSession ?? .owner).clubs?.openQueuedBook(using: engine.playback)
@@ -376,6 +391,12 @@ struct LibraryScreen: View {
             #if os(iOS)
             Button { showTextSearch = true } label: {
                 Label("Search inside downloaded books", systemImage: "text.magnifyingglass")
+            }
+            if activeConnections.contains(where: { $0.type == .enveLibrary }) {
+                Button { showNarrationSearch = true } label: {
+                    Label("Search narration on servers", systemImage: "waveform")
+                }
+                .accessibilityIdentifier("library-narration-search")
             }
             #endif
             if model.status == .downloaded {

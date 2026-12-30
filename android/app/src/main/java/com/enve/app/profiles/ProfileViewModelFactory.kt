@@ -330,7 +330,12 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.preferencesFacade(),
             component.connections(),
         )
-        com.enve.hearth.podcasts.PodcastsViewModel::class.java -> com.enve.hearth.podcasts.PodcastsViewModel(
+        com.enve.hearth.library.NarrationSearchViewModel::class.java -> com.enve.hearth.library.NarrationSearchViewModel(
+            component.narrationSearch(),
+            component.library(),
+            component.playback(),
+        )
+        com.enve.hearth.podcasts.PodcastsViewModel::class.java ->com.enve.hearth.podcasts.PodcastsViewModel(
             component.podcasts(),
             component.library(),
         )

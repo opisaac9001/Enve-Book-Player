@@ -387,4 +387,58 @@ final class EnveLibraryProvider: LibraryServiceProvider, @unchecked Sendable {
         guard data.starts(with: Data("%PDF-".utf8)) else { throw ProviderError.invalidResponse }
         return data
     }
+
+    struct SpokenPhrase: Equatable, Sendable {
+        static let maximumLength = 200
+        let text: String
+
+        init?(_ raw: String) {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= Self.maximumLength else { return nil }
+            self.text = text
+        }
+    }
+
+    struct SpokenPassage: Decodable, Identifiable, Sendable {
+        let id: Int64
+        let book: Int
+        let title: String
+        let media: String
+        let version: String
+        let text: String
+        let startMs: Int64
+        let endMs: Int64
+    }
+
+    struct SpokenPassagePage: Decodable, Sendable {
+        let items: [SpokenPassage]
+        let next: Int64?
+    }
+
+    static let spokenPageLimit = 100
+
+    func searchSpokenPassages(_ phrase: SpokenPhrase, after cursor: Int64? = nil) async throws -> SpokenPassagePage {
+        var query = [URLQueryItem(name: "q", value: phrase.text)]
+        if let cursor { query.append(URLQueryItem(name: "after", value: String(cursor))) }
+        let page: SpokenPassagePage = try await requestJSON("enve/spoken", query: query)
+        guard page.items.count <= Self.spokenPageLimit, page.next == nil || page.next != cursor,
+            page.items.allSatisfy({ $0.book > 0 && !$0.media.isEmpty && $0.startMs >= 0 && $0.endMs >= $0.startMs })
+        else { throw ProviderError.invalidResponse }
+        return page
+    }
+
+    func spokenPassageStart(_ passage: SpokenPassage) async throws -> TimeInterval {
+        let manifest = try await fetchAudiobookManifest(bookId: passage.book)
+        guard let seconds = Self.playbackSeconds(for: passage, in: manifest) else {
+            throw ProgressValidationError(message: "The audio changed since this passage was indexed. Search again to find it.")
+        }
+        return seconds
+    }
+
+    // The server indexes absolute times across all assets. Text corrections only change version.
+    static func playbackSeconds(for passage: SpokenPassage, in manifest: AudiobookManifestDTO) -> TimeInterval? {
+        guard manifest.revision == passage.media, passage.startMs >= 0,
+            Double(passage.startMs) < manifest.totalDurationMs else { return nil }
+        return Double(passage.startMs) / 1000
+    }
 }
