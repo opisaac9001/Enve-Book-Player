@@ -39,7 +39,7 @@ extension BookloreProvider: RemoteBookMetadataProvider {
                 throw ProviderError.serverError("Failed to fetch book (HTTP \(response.statusCode))")
             }
             let book = try JSONDecoder().decode(BookloreLegacyBook.self, from: data)
-            return await finalize(BookloreCatalogMapper.book(from: book, context: catalogMapperContext(libraryId: libraryId)))
+            return await finalize(mapToBook(book, fallbackLibraryId: libraryId))
         }
         if useKomgaFallback {
             let request = try makeKomgaBasicRequest(path: "/komga/api/v1/books/\(bookId)")
@@ -62,7 +62,7 @@ extension BookloreProvider: RemoteBookMetadataProvider {
             throw ProviderError.serverError("Failed to fetch book (HTTP \(response.statusCode))")
         }
         let book = try JSONDecoder().decode(BookloreLegacyBook.self, from: data)
-        return await finalize(BookloreCatalogMapper.book(from: book, context: catalogMapperContext(libraryId: libraryId)))
+        return await finalize(mapToBook(book, fallbackLibraryId: libraryId))
     }
 
     func fetchComicReadingDirection(for book: Book) async throws -> ComicReadingDirection? {

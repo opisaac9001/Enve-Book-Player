@@ -16,7 +16,7 @@ extension BookloreProvider {
     private func browseBooks(_ records: some Sequence<BookloreLegacyBook>, libraryId: String) -> [Book] {
         let context = catalogMapperContext(libraryId: libraryId)
         var books = records.map { BookloreCatalogMapper.book(from: $0, context: context) }
-        BookloreCatalogMapper.disambiguateAudiobooks(&books)
+        disambiguateAudiobooks(&books)
         return books
     }
 

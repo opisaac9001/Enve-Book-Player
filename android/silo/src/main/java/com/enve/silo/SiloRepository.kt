@@ -457,7 +457,7 @@ class SiloRepository @Inject constructor(
             response = api.startPlayback(profileId, request(installation))
             problem = response.siloProblem()
         }
-        if (!response.isSuccessful) siloFailure("Silo playback start failed", response, problem)
+        if (!response.isSuccessful) throw SiloPlaybackFailure(response.code(), problem?.detail ?: response.message())
         val (id, plan) = (response.body() ?: error("Silo playback start failed: empty response body")).audioPlan()
         return SiloPartSession(id, installation, attempt, plan, streamUrl(plan.stream.url))
     }
@@ -515,7 +515,7 @@ class SiloRepository @Inject constructor(
             part.session = openPart(part.profile, part.fileId, part.persistence, part.position.toDouble())
             return
         }
-        if (!response.isSuccessful) siloFailure("Silo recovery failed", response, response.siloProblem())
+        if (!response.isSuccessful) throw SiloPlaybackFailure(response.code(), response.siloProblem()?.detail ?: response.message())
         val (id, next) = requireNotNull(response.body()).audioPlan()
         check(id == session.sessionId)
         session.replacement = streamUrl(next.stream.url)
@@ -574,7 +574,10 @@ class SiloRepository @Inject constructor(
             SiloSampleOutcome.INSTALLATION_CHANGED -> Unit
             SiloSampleOutcome.SESSION_GONE -> if (restartedSampleApplied(profileId, key, single, position, paused)) return@runSuspendCatching
         }
-        playbackSessions.remove(key, sessions)
+        single.lock.withLock {
+            single.session = null
+            single.failure = null
+        }
         syncProgressWithoutSession(profileId, book, position)
     }
 
@@ -719,8 +722,6 @@ class SiloRepository @Inject constructor(
     fun invalidateCaches() {
         detailCache.clear()
         seriesNumbers.clear()
-        // Multipart queue entries still need their routes after a catalog refresh.
-        playbackSessions.entries.removeIf { it.value.size == 1 }
         catalogCursors.clear()
         installations.clear()
     }
@@ -1088,3 +1089,5 @@ private fun SiloFileVersionDto.siloReaderFormat(): String {
 }
 
 private val SILO_READER_FORMATS = setOf("epub")
+
+class SiloPlaybackFailure(val status: Int, detail: String) : java.io.IOException("Silo playback failed: HTTP $status $detail")

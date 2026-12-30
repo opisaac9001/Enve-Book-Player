@@ -10,6 +10,7 @@ import com.enve.core.data.model.BookIdentity
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Retrofit
@@ -85,6 +86,55 @@ class GrimmorySummaryMappingTest {
         val duplicates = books.duplicateAudioTitles { it.audioTitleKey() }
         val titles = books.map { it.toBook("https://grimmory.test", null, 0f, it.audioTitleKey() in duplicates).title }
         assertEquals(listOf("First", "Second", "Saga"), titles)
+    }
+
+    @Test
+    fun detailKeepsTheFilenameTitleOfAKnownDuplicate() {
+        val detail = BookDetailDto(
+            id = "1", title = "Saga", authors = listOf("A"),
+            primaryFile = BookFileDto(fileName = "First.m4b", bookType = "M4B"),
+        )
+        assertEquals(audioTitleKey("Saga", "A"), detail.audioTitleKey())
+        val book = detail.toBook("https://grimmory.test", duplicate = true)
+        assertEquals("First", book.title)
+        assertEquals("First", mergeListedAudiobook(book, detail, null).title)
+        assertEquals("Saga", detail.toBook("https://grimmory.test").title)
+    }
+
+    @Test
+    fun unresolvedDuplicateAudiobooksStayEligibleForDetailTitles() = runBlocking {
+        val server = "https://grimmory.test"
+        val first = BookSummaryDto(id = "1", title = "Saga", authors = listOf("A"), primaryFileType = "M4B")
+            .toBook(server, null, 0f, duplicate = true)
+        val companion = grimmoryCompanionAudiobookId("3")
+        val books = listOf(first, first.copy(id = "2"), first.copy(id = companion))
+        assertEquals(listOf("Saga", "Saga", "Saga"), books.map { it.title })
+        assertEquals(setOf("1", "2"), unresolvedAudioTitleIds(books))
+        val resolved = resolveAmbiguousAudiobookTitles(
+            books, Retrofit.Builder().baseUrl("$server/").build().create(GrimmoryApi::class.java),
+            mutableMapOf("1" to "First", "2" to "Second", companion to "Third"),
+            mutableMapOf("1" to 1L, "2" to 1L, companion to 1L),
+        )
+        assertEquals(listOf("First", "Second", "Saga"), resolved.map { it.title })
+    }
+
+    @Test
+    fun duplicateAudiobooksAreRememberedAcrossPagesPerConnectionAndLibrary() {
+        val index = GrimmoryAudioTitleIndex()
+        val saga = audioTitleKey("Saga", "A")
+        assertFalse(index.isDuplicate("c1", "1", "1", saga))
+        assertFalse(index.isDuplicate("c2", "1", "2", saga))
+        assertFalse(index.isDuplicate("c1", "2", "2", saga))
+        assertTrue(index.isDuplicate("c1", "1", "2", saga))
+        assertTrue(index.isDuplicate("c1", "1", "1", saga))
+        val cached = BookSummaryDto(id = "1", title = "Saga", authors = listOf("A"), primaryFileType = "M4B")
+            .toBook("https://grimmory.test", null, 0f).copy(libraryId = "1")
+        assertTrue(index.isKnownDuplicate("c1", cached))
+        assertFalse(index.isDuplicate("c1", "1", "2", audioTitleKey("Saga Two", "A")))
+        assertFalse(index.isKnownDuplicate("c1", cached))
+        assertFalse(index.isDuplicate("c1", "1", "1", saga))
+        index.clear()
+        assertFalse(index.isDuplicate("c1", "1", "2", saga))
     }
 
     @Test

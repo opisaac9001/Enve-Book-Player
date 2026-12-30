@@ -107,6 +107,9 @@ internal fun SyncSnapshot.absoluteAudioMs(timeline: StorytellerAudioTimeline?): 
     return timeline?.absoluteMs(href, time)
 }
 
+internal fun SyncSnapshot.supersedes(legacy: SyncSnapshot?): Boolean =
+    legacy == null || (updatedAt ?: 0L) >= (legacy.updatedAt ?: 0L)
+
 internal fun StorytellerProgressDocument.mappedAudio(
     timeline: StorytellerAudioTimeline,
     minimumTimestamp: Long,

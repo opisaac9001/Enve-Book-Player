@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from ios_tests import batches, partition, result_ids
+from ios_tests import LOCAL_SPEECH_TEST, batches, partition, result_ids
 from plan import plan
 
 
@@ -97,6 +97,15 @@ class SimulatorGroups(unittest.TestCase):
         self.assertEqual([batch for _, batch in focused],
                          [{"enveTests/SiloV2ContractTests/a()", "enveTests/ReaderSyncTests/b()"}])
         self.assertEqual(len(list(batches(partition({engine}, "narration")))), 1)
+
+    def test_only_the_speech_rate_case_is_local_only(self):
+        other = "enveTests/AnchoredAVTTSEngineTests/anotherTest()"
+        tests = {LOCAL_SPEECH_TEST, other}
+        for scope in ("all", "narration"):
+            with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}):
+                self.assertEqual(partition(tests, scope), {"narration": {other}})
+            with patch.dict("os.environ", {"GITHUB_ACTIONS": "false"}):
+                self.assertEqual(partition(tests, scope), {"narration": tests})
 
     def test_retries_count_once(self):
         test = {"nodeType": "Test Case", "nodeIdentifier": "ReaderTests/page()"}

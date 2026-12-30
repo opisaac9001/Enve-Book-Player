@@ -127,10 +127,11 @@ struct OPDSTransportScopingTests {
         #expect(connection.token == nil)
     }
 
-    @Test(arguments: [ConnectionAuthMode.auto, .token])
+    @Test(arguments: [ConnectionAuthMode.auto, .token, .usernamePassword])
     func editingATokenOnlyCatalogPreservesBearerAuthentication(mode: ConnectionAuthMode) {
         var connection = Self.tokenConnection()
         connection.authMode = mode
+        connection.password = "stale"
         #expect(connection.opdsSourceSecret == connection.token)
         connection.opdsSourceSecret = "replacement"
         #expect(connection.password == nil)

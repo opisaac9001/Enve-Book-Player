@@ -3,6 +3,7 @@ package com.enve.core.reader
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.util.optArray
 import com.enve.core.data.util.optDouble
+import com.enve.core.data.util.optLong
 import com.enve.core.data.util.optNonBlankString
 import com.enve.core.data.util.stringOrNull
 import kotlinx.serialization.SerialName
@@ -266,7 +267,9 @@ object EpubBridgeCheckpointCodec {
             checkpoint.domRange?.let {
                 put("domRange", json.encodeToJsonElement(ReaderDomRange.serializer(), it))
             }
-            nativeHtmlIds(checkpoint.nativeReadiumLocatorJson).takeIf { it.isNotEmpty() }?.let { ids ->
+            val native = nativeLocations(checkpoint.nativeReadiumLocatorJson)
+            native?.optLong("charOffset")?.takeIf { it >= 0 }?.let { put("charOffset", it) }
+            nativeHtmlIds(native).takeIf { it.isNotEmpty() }?.let { ids ->
                 put("fragments", JsonArray(ids.map(::JsonPrimitive)))
             }
         }
@@ -284,12 +287,13 @@ object EpubBridgeCheckpointCodec {
         }.toString()
     }
 
-    private fun nativeHtmlIds(locatorJson: String?): List<String> {
-        val root = locatorJson?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() } ?: return emptyList()
-        return (root["locations"] as? JsonObject)?.optArray("fragments").orEmpty()
+    private fun nativeLocations(locatorJson: String?): JsonObject? =
+        locatorJson?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }?.get("locations") as? JsonObject
+
+    private fun nativeHtmlIds(locations: JsonObject?): List<String> =
+        locations?.optArray("fragments").orEmpty()
             .mapNotNull { it.stringOrNull() }
             .filter { it.isNotBlank() && '=' !in it && !it.startsWith("epubcfi(") }
-    }
 
     fun decodeVisibleAnchor(value: String?): ReaderVisibleAnchor? {
         val raw = value?.trim()?.takeIf { it.startsWith("{") } ?: return null
