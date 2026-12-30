@@ -563,9 +563,11 @@ class StorytellerRepository @Inject constructor(
         if (!serverSync.isEnabled) return null
         val server = scopedServerUrl()
         val formats = server != null && progressClient.supported(server)
-        if (formats && timeline != null) progressClient.read(id, "audiobook", timeline)?.let { return it }
-        val legacy = fetchPosition(id).getOrThrow()?.toEbookSnapshot()
-        return legacy?.takeIf { !formats || AudioLocatorPosition.isAudioLocator(it.locatorJson) }
+        val remote = if (formats && timeline != null) progressClient.read(id, "audiobook", timeline) else null
+        val position = fetchPosition(id)
+        val legacy = (if (remote == null) position.getOrThrow() else position.getOrNull())?.toEbookSnapshot()
+            ?.takeIf { !formats || AudioLocatorPosition.isAudioLocator(it.locatorJson) }
+        return remote?.takeIf { it.supersedes(legacy) } ?: legacy
     }
 
     suspend fun fetchEbookProgress(book: Book): Result<SyncSnapshot?> = runSuspendCatching {
@@ -578,7 +580,7 @@ class StorytellerRepository @Inject constructor(
         } else null
         val snapshot = fetchPosition(id).getOrThrow()?.toEbookSnapshot() ?: return@runSuspendCatching remote
         if (formats && AudioLocatorPosition.isAudioLocator(snapshot.locatorJson)) return@runSuspendCatching remote
-        if (remote != null && (remote.updatedAt ?: 0L) >= (snapshot.updatedAt ?: 0L)) return@runSuspendCatching remote
+        if (remote != null && remote.supersedes(snapshot)) return@runSuspendCatching remote
         if (!AudioLocatorPosition.isAudioLocator(snapshot.locatorJson)) return@runSuspendCatching snapshot
         val timeline = if (snapshot.audioHref() == null) null else runSuspendCatching { audioTimeline(id) }.getOrNull()
         snapshot.copy(positionMs = snapshot.absoluteAudioMs(timeline))

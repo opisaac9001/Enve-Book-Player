@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+import com.enve.silo.SiloPlaybackFailure
 import com.enve.silo.SiloRepository
 import java.io.EOFException
 import java.io.IOException
@@ -68,9 +69,13 @@ class SiloStreamLoader(private val repository: SiloRepository) :
         val route = event.dataSpec.uri.toString().substringBefore('#')
         if (!repository.ownsStream(route)) return C.TIME_UNSET
         val now = SystemClock.elapsedRealtime()
+        if (loadErrorInfo.errorCount == 1 && event.bytesLoaded > 0) {
+            outages.remove(event.loadTaskId)
+            recovered.remove(event.loadTaskId)
+        }
         val elapsed = now - (outages.putIfAbsent(event.loadTaskId, now) ?: now)
         val error = loadErrorInfo.exception
-        val status = (error as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        val status = (error as? HttpDataSource.InvalidResponseCodeException)?.responseCode ?: (error as? SiloPlaybackFailure)?.status
         val delay = siloRetryDelay(error, status, loadErrorInfo.errorCount, elapsed)
         if (delay != C.TIME_UNSET) return delay
         val exhausted = elapsed >= 90_000 && siloRetryDelay(error, status, 1, 0) != C.TIME_UNSET

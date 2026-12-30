@@ -102,6 +102,7 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
     private var isRetired = false
     private let ownsSession: Bool
     private let serverSyncEnabled: () -> Bool
+    private let playbackSyncEnabled: () -> Bool
 
     func retire() async {
         isRetired = true
@@ -117,8 +118,12 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         self.connection = connection
         if let profileSession {
             serverSyncEnabled = { [unowned profileSession] in profileSession.serverSyncEnabled }
+            playbackSyncEnabled = { [unowned profileSession] in
+                profileSession.serverSyncEnabled && profileSession.progress.syncProgressToServer
+            }
         } else {
             serverSyncEnabled = { true }
+            playbackSyncEnabled = { true }
         }
         ownsSession = profileSession != nil && overrideSession == nil
         keychain = profileSession?.keychain ?? .shared
@@ -769,7 +774,7 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         let response = try await startPartSession(
             fileID: version.fileID,
             profileID: profileID,
-            disableProgressPersistence: !serverSyncEnabled()
+            disableProgressPersistence: !playbackSyncEnabled()
         )
         let (sessionID, plan) = try response.audioPlan()
         singleSessionFiles[book.id] = (sessionID, version.fileID)
@@ -883,7 +888,7 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
             let previous = replacementSessionIDs[sessionId] ?? sessionId
             let response = try await startPartSession(
                 fileID: single.file, profileID: try await ensureProfile(),
-                disableProgressPersistence: !serverSyncEnabled(), startPosition: max(0, localTime)
+                disableProgressPersistence: !playbackSyncEnabled(), startPosition: max(0, localTime)
             )
             let (id, plan) = try response.audioPlan()
             guard !Task.isCancelled, singleSessionFiles[book.id]?.id == sessionId,
@@ -996,7 +1001,7 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         isFinished: Bool,
         timeListened: TimeInterval
     ) async throws {
-        guard serverSyncEnabled() else { return }
+        guard playbackSyncEnabled() else { return }
         if let sessionId, !sessionId.isEmpty {
             if sessionId.hasPrefix(Self.onDemandSessionPrefix) {
                 if let playback = onDemandPlaybacks[book.id], playback.id == sessionId {
@@ -1020,7 +1025,7 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
                             let response = try await startPartSession(
                                 fileID: fileID,
                                 profileID: profileID,
-                                disableProgressPersistence: !serverSyncEnabled(),
+                                disableProgressPersistence: !playbackSyncEnabled(),
                                 startPosition: max(0, currentTime)
                             )
                             let (newSessionID, _) = try response.audioPlan()
@@ -2321,7 +2326,7 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
     }
 
     func reportPlayback(_ event: ServerPlaybackEvent, book: Book, sessionId: String, position: TimeInterval) async {
-        if !serverSyncEnabled() {
+        if !playbackSyncEnabled() {
             guard event == .stopped else { return }
             if singleSessionFiles[book.id]?.id == sessionId {
                 singleSessionFiles[book.id] = nil

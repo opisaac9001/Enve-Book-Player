@@ -69,10 +69,23 @@ class StorytellerProgressClientTest {
 
     @Test
     fun aServiceFailureDoesNotTriggerALegacyWrite() {
-        val client = client { 503 to "{}" }
+        var posts = 0
+        val client = client { request ->
+            when (request.url.encodedPath) {
+                "/api/v2/server/public" -> 200 to enabled
+                "/api/v2/books/id" -> 200 to """{"uuid":"id"}"""
+                "/api/v3/books/id/progress" -> {
+                    assertEquals("POST", request.method)
+                    posts++
+                    503 to "{}"
+                }
+                else -> error("Unexpected request")
+            }
+        }
         assertThrows(IllegalStateException::class.java) {
             runBlocking { client.write("server", "id", text, now, null) { true } }
         }
+        assertEquals(1, posts)
     }
 
     private fun client(respond: (Request) -> Pair<Int, String>): StorytellerProgressClient {

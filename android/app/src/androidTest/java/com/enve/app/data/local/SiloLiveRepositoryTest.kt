@@ -28,6 +28,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -217,7 +218,14 @@ class SiloLiveRepositoryTest {
             assertEquals("Lab login", 200, it.code)
             JSONObject(checkNotNull(it.body).string()).getString("access_token")
         }
+        val starts = AtomicInteger()
         val client = transport.newBuilder().addInterceptor { chain ->
+            if (fileName == "silo-multipart-test.json" && chain.request().url.encodedPath.endsWith("/playback/start") &&
+                starts.incrementAndGet() == 1
+            ) {
+                return@addInterceptor okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(503).message("Unavailable").body("{}".toResponseBody("application/json".toMediaType())).build()
+            }
             chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $token").build())
         }.build()
         val api = Retrofit.Builder().baseUrl("$base/").client(client)

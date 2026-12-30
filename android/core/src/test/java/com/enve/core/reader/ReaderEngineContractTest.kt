@@ -48,6 +48,18 @@ class ReaderEngineContractTest {
     }
 
     @Test
+    fun bridgedReadiumLocatorKeepsTheCharacterOffset() {
+        val remote = """{"href":"OPS/one.xhtml","type":"application/xhtml+xml","locations":{"totalProgression":0.5,"charOffset":500}}"""
+        val checkpoint = requireNotNull(
+            EpubBridgeCheckpointCodec.fromReadiumLocator(remote, "abc", null, writerEpoch = 1, revision = 0, observedAt = 1),
+        )
+        val restored = requireNotNull(EpubBridgeCheckpointCodec.decode(EpubBridgeCheckpointCodec.encode(checkpoint)))
+        val bridged = Json.parseToJsonElement(requireNotNull(EpubBridgeCheckpointCodec.toReadiumLocatorJson(restored))).jsonObject
+
+        assertEquals(Json.parseToJsonElement(remote), bridged)
+    }
+
+    @Test
     fun ordinaryReflowableCfiBackedEpubsUseFoliate() {
         assertEquals(
             ReaderEngineKind.FOLIATE,

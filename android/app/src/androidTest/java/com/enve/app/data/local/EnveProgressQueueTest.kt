@@ -38,7 +38,7 @@ class EnveProgressQueueTest {
     ).build()
     private val checkpointStore = EpubBridgeCheckpointStore(db, ApplicationProvider.getApplicationContext<Context>())
     private val books = db.bookCacheDao()
-    private val reading = EnveReadingProgressStore(db)
+    private val reading = EnveReadingProgressStore(db, checkpointStore)
     private val pending = db.pendingProgressPushDao()
     private val order = AudiobookCheckpointOrder()
     private val push = AudiobookProgressPushService(
@@ -328,7 +328,11 @@ class EnveProgressQueueTest {
         val winner = SyncSnapshot(.25f, locatorJson = earlierPage, epubCfi = cfi, source = book.source.displayName, updatedAt = 92_000L)
         val conflict = SupersededReadingProgress("42", winner)
         reading.stage(book, .65f, submitted, 2_000L, queue = true)
-        assertEquals(2_000L, pending.get(book.id, book.source.name, "silo", "EBOOK")?.createdAt)
+        val reopened = checkpointStore.beginSession(key, "edition", "42", ReaderEngineKind.FOLIATE)
+        checkpointStore.holdReader(book.id, book.connectionId).use {
+            reading.resolve(book, .65f, submitted, 2_000L, conflict)
+            assertEquals(2_000L, pending.get(book.id, book.source.name, "silo", "EBOOK")?.createdAt)
+        }
         reading.resolve(book, .65f, submitted, 2_000L, conflict)
         val saved = requireNotNull(books.getByCacheKey(book.uniqueKey))
         assertEquals(cfi, checkpointStore.checkpoint(key)?.epubCfi)
@@ -338,7 +342,7 @@ class EnveProgressQueueTest {
         assertEquals(92_000L, saved.lastReadTime)
         assertNull(pending.get(book.id, book.source.name, "silo", "EBOOK"))
 
-        val next = requireNotNull(checkpointStore.commit(session, page.copy(observedAt = 93_000L)))
+        val next = requireNotNull(checkpointStore.commit(reopened, page.copy(observedAt = 93_000L)))
         val latest = EpubBridgeCheckpointCodec.encode(next)
         reading.stage(book, .65f, latest, 93_000L, queue = true)
         reading.resolve(book, .65f, submitted, 2_000L, conflict)

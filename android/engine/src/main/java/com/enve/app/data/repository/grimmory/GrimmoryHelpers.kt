@@ -24,6 +24,9 @@ import com.enve.core.data.util.parseServerDate
 import com.enve.core.data.util.runSuspendCatching
 import com.enve.core.data.util.titleFromPrimaryFileName
 import com.enve.core.reader.EpubBridgeCheckpointCodec
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -266,6 +269,38 @@ internal fun audioTitleKey(title: String, author: String?) = title.trim().lowerc
 internal fun <T> Iterable<T>.duplicateAudioTitles(key: (T) -> Pair<String, String>?): Set<Pair<String, String>> =
     mapNotNull(key).groupingBy { it }.eachCount().filterValues { it > 1 }.keys
 
+@Singleton
+class GrimmoryAudioTitleIndex @Inject constructor() {
+    private class Titles {
+        val byBook = HashMap<String, Pair<String, String>>()
+        val books = HashMap<Pair<String, String>, MutableSet<String>>()
+    }
+
+    private val libraries = ConcurrentHashMap<Pair<String, String?>, Titles>()
+
+    internal fun isDuplicate(connectionId: String, libraryId: String?, bookId: String, title: Pair<String, String>): Boolean {
+        val titles = libraries.getOrPut(connectionId to libraryId) { Titles() }
+        return synchronized(titles) {
+            val previous = titles.byBook.put(bookId, title)
+            if (previous != null && previous != title) titles.books[previous]?.remove(bookId)
+            titles.books.getOrPut(title) { mutableSetOf() }.apply { add(bookId) }.size > 1
+        }
+    }
+
+    fun clear() = libraries.clear()
+}
+
+internal fun unresolvedAudioTitleIds(books: List<Book>): Set<String> {
+    val audiobooks = books.filter { it.mediaType == AppMediaType.AUDIOBOOK }
+    val key = { book: Book ->
+        if (book.id.startsWith(GRIMMORY_COMPANION_AUDIOBOOK_ID_PREFIX)) null else audioTitleKey(book.title, book.author)
+    }
+    val duplicates = audiobooks.distinctBy { it.id }.duplicateAudioTitles(key)
+    return audiobooks
+        .filter { ambiguousAudioTitle(it.title, it.seriesName) || key(it) in duplicates }
+        .mapTo(mutableSetOf()) { it.id }
+}
+
 internal fun resolveGrimmoryTitle(
     title: String,
     mediaType: AppMediaType,
@@ -376,6 +411,9 @@ internal fun BookSummaryDto.audioTitleKey() =
         audioTitleKey(title, authors?.joinToString(", "))
     } else null
 
+internal fun BookDetailDto.audioTitleKey() =
+    if (resolvedMediaType() == AppMediaType.AUDIOBOOK) audioTitleKey(title, authors?.joinToString(", ")) else null
+
 internal fun BookSummaryDto.toBook(
     serverUrl: String,
     token: String?,
@@ -423,14 +461,14 @@ internal fun BookSummaryDto.toBook(
     )
 }
 
-internal fun BookDetailDto.toBook(serverUrl: String, token: String? = null): Book {
+internal fun BookDetailDto.toBook(serverUrl: String, token: String? = null, duplicate: Boolean = false): Book {
     val mediaType = resolvedMediaType()
     val normalizedReadStatus = readStatus?.uppercase()
     val hasAudio = mediaType == AppMediaType.AUDIOBOOK || hasAudioFormat()
     val hasEbook = mediaType == AppMediaType.EBOOK || hasEbookFormat()
     return Book(
         id = id,
-        title = resolveGrimmoryTitle(title, mediaType, selectedFile(), seriesName),
+        title = resolveGrimmoryTitle(title, mediaType, selectedFile(), seriesName, duplicate = duplicate),
         subtitle = subtitle,
         author = authors?.joinToString(", "),
         description = description,
@@ -730,8 +768,9 @@ internal suspend fun resolveAmbiguousAudiobookTitles(
     val audiobookBooks = books.filter { it.mediaType == AppMediaType.AUDIOBOOK }
     if (audiobookBooks.isEmpty()) return@coroutineScope books
 
+    val unresolved = unresolvedAudioTitleIds(books)
     val candidates = audiobookBooks
-        .filter { ambiguousAudioTitle(it.title, it.seriesName) || it.duration <= 0L }
+        .filter { it.id in unresolved || it.duration <= 0L }
         .distinctBy { it.id }
         .take(40)
 
@@ -742,7 +781,7 @@ internal suspend fun resolveAmbiguousAudiobookTitles(
     val semaphore = Semaphore(6)
     val resolved = candidates.map { book ->
         async {
-            val needsFallback = ambiguousAudioTitle(book.title, book.seriesName)
+            val needsFallback = book.id in unresolved
             val cachedTitle = audiobookTitleOverrideCache[book.id].takeIf { needsFallback }
             val cachedDuration = audiobookDurationOverrideCache[book.id]
             if (!cachedTitle.isNullOrBlank() && cachedDuration != null && cachedDuration > 0L) {
@@ -760,7 +799,12 @@ internal suspend fun resolveAmbiguousAudiobookTitles(
 
                 val resolvedTitle = cachedTitle?.takeIf { it.isNotBlank() }
                     ?: detail
-                        ?.let { resolveGrimmoryTitle(it.title, AppMediaType.AUDIOBOOK, it.selectedFile(), it.seriesName ?: book.seriesName) }
+                        ?.let {
+                            resolveGrimmoryTitle(
+                                it.title, AppMediaType.AUDIOBOOK, it.selectedFile(), it.seriesName ?: book.seriesName,
+                                duplicate = !ambiguousAudioTitle(book.title, book.seriesName),
+                            )
+                        }
                         ?.takeIf { it.isNotBlank() }
 
                 val resolvedDurationSeconds = if (needsDuration) {

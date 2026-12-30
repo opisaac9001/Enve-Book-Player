@@ -8,7 +8,7 @@ extension ServerConnection {
         switch authMode {
         case .usernamePassword: return true
         case .auto:
-            return (token ?? "").isEmpty || !(username ?? "").isEmpty || password != nil
+            return (token ?? "").isEmpty || !(username ?? "").isEmpty
         case .token, .sso: return false
         }
     }

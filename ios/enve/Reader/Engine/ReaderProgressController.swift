@@ -525,8 +525,8 @@ final class ReaderProgressController {
                 }
                 targetLocator = resolved
                 fallbackProgression = nil
-            } else if book.source == .bookOrbit, adapter.kind == .readium,
-                let resolved = await ReaderInitialLocationResolver.bookOrbitReadiumLocator(
+            } else if book.source == .bookOrbit || book.source == .storyteller, adapter.kind == .readium,
+                let resolved = await ReaderInitialLocationResolver.readiumLocatorFromCFI(
                     serverLocatorJSON, epubFileURL: host?.progressPublicationFileURL,
                     publication: host?.progressPublication
                 )
