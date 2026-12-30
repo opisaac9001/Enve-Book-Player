@@ -1,13 +1,22 @@
 import SwiftUI
 
 struct PlayerChaptersSheet: View {
-    let chapters: [Chapter]
     let currentIndex: Int?
     let tint: Color
+    private let outline: PlayerChapterOutline
 
     @Environment(PlayerViewModel.self) private var playerVM
     @Environment(\.hearth) private var hearth
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var collapsedGroupIDs: Set<Int> = []
+
+    init(chapters: [Chapter], currentIndex: Int?, tint: Color) {
+        self.currentIndex = currentIndex
+        self.tint = tint
+        outline = PlayerChapterOutline(chapters: chapters)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -18,40 +27,16 @@ struct PlayerChaptersSheet: View {
                         .padding(.top, 28)
                         .padding(.bottom, 12)
 
-                    ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
-                        Button {
-                            PlatformHaptics.selection()
-                            playerVM.seekToChapter(chapter)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                if index == currentIndex {
-                                    Image(systemName: "flame.fill")
-                                        .font(.hearthUI(12))
-                                        .foregroundStyle(tint)
-                                }
-                                Text(title(for: chapter, index: index))
-                                    .font(.hearthDisplay(17, weight: index == currentIndex ? .semibold : .regular))
-                                    .foregroundStyle(index == currentIndex ? tint : hearth.text)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Spacer()
-                                Text(HearthFormat.duration(chapter.duration))
-                                    .font(.hearthUI(13).monospacedDigit())
-                                    .foregroundStyle(hearth.textTertiary)
-                            }
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 14)
-                            .contentShape(Rectangle())
+                    ForEach(outline.items) { item in
+                        switch item {
+                        case .chapter(let row):
+                            chapterRow(row, leading: 24)
+                        case .group(let group):
+                            groupSection(group)
                         }
-                        .buttonStyle(PressableStyle())
-                        .id(index)
 
-                        if index < chapters.count - 1 {
-                            Rectangle()
-                                .fill(hearth.hairline)
-                                .frame(height: 1)
-                                .padding(.leading, 24)
+                        if item.id != outline.items.last?.id {
+                            hairline(leading: 24)
                         }
                     }
                 }
@@ -66,9 +51,130 @@ struct PlayerChaptersSheet: View {
         }
     }
 
-    private func title(for chapter: Chapter, index: Int) -> String {
-        let trimmed = chapter.title.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? "Chapter \(index + 1)" : trimmed
+    @ViewBuilder
+    private func groupSection(_ group: PlayerChapterOutline.Group) -> some View {
+        let isExpanded = !collapsedGroupIDs.contains(group.id)
+        groupHeader(group, isExpanded: isExpanded)
+        if isExpanded {
+            ForEach(group.members) { row in
+                hairline(leading: 40)
+                chapterRow(row, leading: 40)
+            }
+        }
+    }
+
+    private func groupHeader(_ group: PlayerChapterOutline.Group, isExpanded: Bool) -> some View {
+        let containsCurrent = currentIndex.map(group.contains) ?? false
+        let isCurrentHeading = currentIndex != nil && group.heading?.index == currentIndex
+        let chapterCount = group.members.count == 1 ? "1 chapter" : "\(group.members.count) chapters"
+
+        return HStack(spacing: 4) {
+            Button {
+                if let heading = group.heading {
+                    play(heading)
+                } else {
+                    toggle(group)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    if isCurrentHeading {
+                        Image(systemName: "flame.fill")
+                            .font(.hearthUI(12))
+                            .foregroundStyle(tint)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.title)
+                            .font(.hearthDisplay(18, weight: .semibold))
+                            .foregroundStyle(containsCurrent ? tint : hearth.text)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(chapterCount)
+                            .font(.hearthUI(12))
+                            .foregroundStyle(hearth.textTertiary)
+                    }
+                    Spacer()
+                    Text(HearthFormat.duration(group.duration))
+                        .font(.hearthUI(13).monospacedDigit())
+                        .foregroundStyle(hearth.textTertiary)
+                }
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityHint(group.heading == nil ? "Shows or hides its chapters" : "Plays from the start of this section")
+
+            if !group.members.isEmpty {
+                Button {
+                    toggle(group)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.hearthUI(13, weight: .semibold))
+                        .foregroundStyle(hearth.textSecondary)
+                        .rotationEffect(.degrees(isExpanded ? 0 : -90))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel(isExpanded ? "Collapse \(group.title)" : "Expand \(group.title)")
+            }
+        }
+        .padding(.leading, 24)
+        .padding(.trailing, group.members.isEmpty ? 24 : 12)
+        .id(group.heading.map { AnyHashable($0.index) } ?? AnyHashable("group-\(group.id)"))
+    }
+
+    private func chapterRow(_ row: PlayerChapterOutline.Row, leading: CGFloat) -> some View {
+        let isCurrent = row.index == currentIndex
+        return Button {
+            play(row)
+        } label: {
+            HStack(spacing: 12) {
+                if isCurrent {
+                    Image(systemName: "flame.fill")
+                        .font(.hearthUI(12))
+                        .foregroundStyle(tint)
+                }
+                Text(row.title)
+                    .font(.hearthDisplay(17, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? tint : hearth.text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer()
+                Text(HearthFormat.duration(row.chapter.duration))
+                    .font(.hearthUI(13).monospacedDigit())
+                    .foregroundStyle(hearth.textTertiary)
+            }
+            .padding(.leading, leading)
+            .padding(.trailing, 24)
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .id(row.index)
+    }
+
+    private func hairline(leading: CGFloat) -> some View {
+        Rectangle()
+            .fill(hearth.hairline)
+            .frame(height: 1)
+            .padding(.leading, leading)
+    }
+
+    private func play(_ row: PlayerChapterOutline.Row) {
+        PlatformHaptics.selection()
+        playerVM.seekToChapter(row.chapter)
+        dismiss()
+    }
+
+    private func toggle(_ group: PlayerChapterOutline.Group) {
+        PlatformHaptics.selection()
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            if collapsedGroupIDs.contains(group.id) {
+                collapsedGroupIDs.remove(group.id)
+            } else {
+                collapsedGroupIDs.insert(group.id)
+            }
+        }
     }
 }
 
