@@ -2,6 +2,7 @@ name: iOS CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
   push:
     branches:
       - main
@@ -10,15 +11,21 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
+  statuses: read
 
 concurrency:
   group: ios-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    # Keep this check name stable because main branch protection requires it.
-    name: Build and test
+  plan:
+    uses: ./.github/workflows/test-plan.yml
+
+  simulator:
+    name: iOS simulator
+    needs: plan
+    if: needs.plan.outputs.ios != 'none'
     runs-on: macos-26
     timeout-minutes: 75
     defaults:
@@ -38,31 +45,64 @@ jobs:
       - name: Verify repository provenance
         run: ./scripts/verify-provenance
 
+      - name: Cache Swift package downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/SourcePackages/repositories
+            ${{ runner.temp }}/SourcePackages/artifacts
+          key: swiftpm-${{ runner.arch }}-26.4.1-${{ hashFiles('ios/**/Package.resolved', 'ios/LocalPackages/*/Package.swift') }}
+
+      - name: Build the simulator app after verified local tests
+        if: needs.plan.outputs.ios == 'build'
+        run: |
+          xcodebuild -project enve.xcodeproj -scheme enve \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -quiet build
+
       - name: Compile the app and simulator tests
+        if: needs.plan.outputs.ios != 'build'
         run: |
           xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
             -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -quiet build-for-testing
 
-      - name: Run the simulator test plan
+      - name: Run selected simulator suites
+        if: needs.plan.outputs.ios != 'build'
+        env:
+          SCOPE: ${{ needs.plan.outputs.ios }}
         run: |
-          set -eo pipefail
-          result="$RUNNER_TEMP/Enve.xcresult"
-          status=0
-          xcodebuild -project enve.xcodeproj -scheme enve -testPlan AllTests \
-            -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest' \
-            -resultBundlePath "$result" -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
-            -retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES \
-            -collect-test-diagnostics never test-without-building 2>&1 |
-            perl -ne '
-              BEGIN { $| = 1 }
-              if (/recorded an issue.*? at (\w+\.swift:\d+)/) { print "::warning::Test issue at $1\n" }
-              if (/Test (\w+)\(.*?\) started .*repetition/) { print "::warning::Retried $1\n" }
-              if (/Test \w+\(.*?\).*?passed after/ && ++$passed % 250 == 0) { print "$passed tests passed\n" }
-            ' || status=$?
-          xcrun xcresulttool get test-results summary --path "$result" |
-            jq -er '"Passed \(.passedTests), skipped \(.skippedTests), failed \(.failedTests)",
-              (.testFailures[] | "Failed test: \(.testIdentifierString)"),
-              (if .passedTests > 0 and .failedTests == 0 and .result == "Passed" then "All tests passed" else false end)'
-          exit "$status"
+          plans=("$RUNNER_TEMP"/DerivedData/Build/Products/*.xctestrun)
+          if [[ ${#plans[@]} != 1 || ! -f "${plans[0]}" ]]; then
+            echo "::error::Expected one compiled simulator test plan"
+            exit 1
+          fi
+          python3 -B ../scripts/ci/ios_tests.py "$SCOPE" -xctestrun "${plans[0]}" \
+            -destination 'platform=iOS Simulator,name=iPhone Air,OS=latest'
+
+  required:
+    name: Build and test
+    if: always()
+    needs: [plan, simulator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm selected checks passed
+        env:
+          PLAN: ${{ needs.plan.result }}
+          SCOPE: ${{ needs.plan.outputs.ios }}
+          RESULT: ${{ needs.simulator.result }}
+        run: |
+          if [[ "$PLAN" != success || -z "$SCOPE" ]]; then
+            echo "::error::Test selection did not complete"
+            exit 1
+          fi
+          expected=success
+          if [[ "$SCOPE" == none ]]; then expected=skipped; fi
+          if [[ "$RESULT" != "$expected" ]]; then
+            echo "::error::Expected $expected for $SCOPE, got $RESULT"
+            exit 1
+          fi

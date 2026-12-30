@@ -30,3 +30,15 @@ jobs:
             BASE=$(git merge-base origin/main HEAD)
           fi
           ./scripts/check-public "$BASE..HEAD"
+      - name: Check both source trees
+        run: |
+          ./ios/scripts/verify-sensitive-source
+          ./android/scripts/verify-sensitive-source
+      - name: Validate GitHub Actions workflows
+        run: |
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.10/actionlint_1.7.10_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "f4c76b71db5755a713e6055cbb0857ed07e103e028bda117817660ebadb4386f  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/*.yml
+      - name: Test CI selection rules
+        run: python3 -B -m unittest discover -s scripts/ci

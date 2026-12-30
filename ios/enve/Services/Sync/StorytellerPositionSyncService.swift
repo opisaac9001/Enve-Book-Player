@@ -4,9 +4,11 @@ import Logging
 struct StorytellerPositionKey: Hashable, Codable, Sendable {
     let providerId: UUID
     let bookId: String
+    let format: String?
 
     init(book: Book) {
         providerId = book.providerId
+        format = book.isStorytellerReadAloud ? "readaloud" : (book.mediaType == .audiobook ? "audiobook" : "ebook")
         bookId =
             book.id.hasPrefix("storyalign_")
             ? String(book.id.dropFirst("storyalign_".count))
@@ -16,10 +18,11 @@ struct StorytellerPositionKey: Hashable, Codable, Sendable {
     init(providerId: UUID, bookId: String) {
         self.providerId = providerId
         self.bookId = bookId
+        format = nil
     }
 
     var storageKey: String {
-        "\(providerId.uuidString)|\(bookId)"
+        "\(providerId.uuidString)|\(bookId)" + (format.map { "|\($0)" } ?? "")
     }
 }
 
@@ -51,6 +54,11 @@ struct StorytellerSyncedPosition: Codable, Equatable, Sendable {
 
     var observedAt: Date {
         Date(timeIntervalSince1970: Double(timestampMilliseconds) / 1_000)
+    }
+
+    var modified: String {
+        let seconds = Date(timeIntervalSince1970: Double(timestampMilliseconds / 1_000))
+        return seconds.ISO8601Format().dropLast() + String(format: ".%03dZ", timestampMilliseconds % 1_000)
     }
 
     var progression: Double {
@@ -132,9 +140,25 @@ final class StorytellerPositionLedger {
             ?? [:]
     }
 
+    private func slot(for key: StorytellerPositionKey) -> Slot? {
+        if let slot = slots[key.storageKey] { return slot }
+        guard let format = key.format else { return nil }
+        let legacy = StorytellerPositionKey(providerId: key.providerId, bookId: key.bookId)
+        guard let old = slots[legacy.storageKey]?.pending,
+            StorytellerPositionSyncService.isAudioLocator(old.locatorJSON) == (format == "audiobook"),
+            let pending = StorytellerSyncedPosition(
+                key: key, locatorJSON: old.locatorJSON, timestampMilliseconds: old.timestampMilliseconds
+            )
+        else { return nil }
+        slots.removeValue(forKey: legacy.storageKey)
+        slots[key.storageKey] = Slot(pending: pending)
+        persist()
+        return slots[key.storageKey]
+    }
+
     @discardableResult
     func stage(_ position: StorytellerSyncedPosition) -> Bool {
-        var slot = slots[position.key.storageKey] ?? Slot()
+        var slot = slot(for: position.key) ?? Slot()
         if let pending = slot.pending,
             pending.timestampMilliseconds >= position.timestampMilliseconds
         {
@@ -152,7 +176,7 @@ final class StorytellerPositionLedger {
     }
 
     func mergeServer(_ position: StorytellerSyncedPosition) {
-        var slot = slots[position.key.storageKey] ?? Slot()
+        var slot = slot(for: position.key) ?? Slot()
         if position.timestampMilliseconds >= (slot.confirmed?.timestampMilliseconds ?? 0) {
             slot.confirmed = position
         }
@@ -173,7 +197,7 @@ final class StorytellerPositionLedger {
         _ position: StorytellerSyncedPosition?,
         for key: StorytellerPositionKey
     ) -> StorytellerAuthoritativePosition? {
-        guard let slot = slots[key.storageKey] else {
+        guard let slot = slot(for: key) else {
             return position.map {
                 StorytellerAuthoritativePosition(position: $0, source: .confirmed)
             }
@@ -196,7 +220,7 @@ final class StorytellerPositionLedger {
     }
 
     func markAccepted(_ position: StorytellerSyncedPosition) {
-        var slot = slots[position.key.storageKey] ?? Slot()
+        var slot = slot(for: position.key) ?? Slot()
         if position.timestampMilliseconds >= (slot.confirmed?.timestampMilliseconds ?? 0) {
             slot.confirmed = position
         }
@@ -211,7 +235,7 @@ final class StorytellerPositionLedger {
     }
 
     func pending(for key: StorytellerPositionKey) -> StorytellerSyncedPosition? {
-        slots[key.storageKey]?.pending
+        slot(for: key)?.pending
     }
 
     func discard(key: StorytellerPositionKey) {
@@ -220,7 +244,7 @@ final class StorytellerPositionLedger {
     }
 
     func authoritative(for key: StorytellerPositionKey) -> StorytellerAuthoritativePosition? {
-        guard let slot = slots[key.storageKey] else { return nil }
+        guard let slot = slot(for: key) else { return nil }
         if let pending = slot.pending,
             pending.timestampMilliseconds > (slot.confirmed?.timestampMilliseconds ?? 0)
         {
@@ -300,7 +324,10 @@ final class StorytellerPositionSyncService {
         let key = StorytellerPositionKey(book: transportBook)
 
         let serverPosition: StorytellerSyncedPosition?
-        if let locator = book.epubLocator {
+        if book.hasAlternateFormat && (book.epubLocator != nil || ledger.pending(for: key) != nil),
+            try await provider.supportsFormatProgress() {
+            serverPosition = try await provider.fetchPipelinePosition(for: transportBook)
+        } else if let locator = book.epubLocator {
             serverPosition = StorytellerSyncedPosition(
                 book: transportBook,
                 locatorJSON: locator,

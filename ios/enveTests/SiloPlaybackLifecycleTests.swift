@@ -123,7 +123,20 @@ nonisolated private func multiDetail() -> [String: Any] {
     ]
 }
 
-nonisolated private let durations: [String: Double] = ["11": 90, "21": 60, "22": 80]
+nonisolated private func untimedMultiDetail() -> [String: Any] {
+    let first: [String: Any] = ["file_id": "31", "file_name": "one.mp3", "container": "mp3", "duration": 60]
+    let second: [String: Any] = ["file_id": "32", "file_name": "two.mp3", "container": "mp3"]
+    return [
+        "content_id": "audiobook:untimed", "type": "audiobook", "title": "Untimed", "genres": [], "keywords": [], "status": "matched",
+        "versions": [first, second],
+        "playback_variants": [["variant_id": "v1", "part_count": 2, "parts": [
+            ["part_index": 0, "default_file_id": "31", "versions": [first]],
+            ["part_index": 1, "default_file_id": "32", "versions": [second]],
+        ]]],
+    ]
+}
+
+nonisolated private let durations: [String: Double] = ["11": 90, "21": 60, "22": 80, "31": 60, "32": 80]
 
 @MainActor
 @Suite(.serialized)
@@ -151,6 +164,7 @@ struct SiloPlaybackLifecycleTests {
         if path == "/api/v2/playback/capabilities" { return (200, capabilities("6f1c2d3e-0000-4000-8000-000000000001")) }
         if path == "/api/v2/catalog/items/audiobook:single" { return (200, singleDetail()) }
         if path == "/api/v2/catalog/items/audiobook:multi" { return (200, multiDetail()) }
+        if path == "/api/v2/catalog/items/audiobook:untimed" { return (200, untimedMultiDetail()) }
         if path == "/api/v2/playback/start" {
             let fileID = request.body["file_id"] as? String ?? ""
             let starts = history.filter { $0.path == path && ($0.body["file_id"] as? String) == fileID }.count
@@ -253,6 +267,170 @@ struct SiloPlaybackLifecycleTests {
         #expect(stops[0].body["sequence"] as? Int == 2)
         #expect(stops[0].body["position"] as? Double == 37)
         #expect(stops[1].body["sequence"] == nil && stops[1].body["position"] == nil)
+    }
+
+    @Test func onDemandPartsOpenAtTheRequestedOffsetAndSwitchSessionsOnSeek() async throws {
+        SiloPlaybackFixture.install(Self.standardResponse)
+        let (provider, _, cleanup) = makeProvider()
+        defer { cleanup() }
+
+        let multi = Book(id: "audiobook:multi", title: "Multi", duration: 140, providerId: provider.connection.id)
+        let info = try await provider.startOnDemandPlaybackSession(for: multi)
+        #expect(info.sessionId.hasPrefix("silo-parts-"))
+        #expect(info.audioTracks.map(\.startOffset) == [0, 60])
+        #expect(info.audioTracks.map(\.duration) == [60, 80])
+        #expect(info.audioTracks.allSatisfy { !$0.contentUrl.hasPrefix("http") })
+        #expect(info.chapters.map(\.start) == [0, 60])
+        #expect(!SiloPlaybackFixture.requests().contains { $0.path == "/api/v2/playback/start" })
+
+        let resumed = try await provider.streamTrack(info.audioTracks[1], book: multi, sessionId: info.sessionId, localTime: 15)
+        #expect(resumed.contentUrl.hasPrefix("https://silo.invalid/api/v2/stream/session-22?st=signed"))
+        #expect(resumed.startOffset == 60 && resumed.duration == 80)
+        let reused = try await provider.streamTrack(resumed, book: multi, sessionId: info.sessionId, localTime: 20)
+        #expect(reused.contentUrl == resumed.contentUrl)
+        await provider.reportPlayback(.started, book: multi, sessionId: info.sessionId, position: 75)
+        try await provider.updatePlaybackProgress(book: multi, sessionId: info.sessionId,
+                                                  currentTime: 76, isFinished: false, timeListened: 1)
+
+        let seekBack = try await provider.streamTrack(info.audioTracks[0], book: multi, sessionId: info.sessionId, localTime: 10)
+        #expect(seekBack.contentUrl.hasPrefix("https://silo.invalid/api/v2/stream/session-21?st=signed"))
+        await provider.reportPlayback(.paused, book: multi, sessionId: info.sessionId, position: 75)
+        await provider.reportPlayback(.paused, book: multi, sessionId: info.sessionId, position: 12)
+        await provider.reportPlayback(.stopped, book: multi, sessionId: info.sessionId, position: 12)
+        try await provider.updatePlaybackProgress(book: multi, sessionId: info.sessionId,
+                                                  currentTime: 12, isFinished: false, timeListened: 0)
+
+        let requests = SiloPlaybackFixture.requests()
+        let starts = requests.filter { $0.path == "/api/v2/playback/start" }
+        #expect(starts.map { $0.body["file_id"] as? String } == ["22", "21"])
+        #expect(starts.map { $0.body["start_position"] as? Double } == [15, 10])
+        #expect(starts.allSatisfy { $0.body["progress_persistence"] as? String == "client" })
+        #expect(!requests.contains { $0.path.contains("silo-parts-") })
+
+        let laterPart = requests.filter { $0.path == "/api/v2/playback/session-22/progress" }
+        #expect(laterPart.map { $0.body["position"] as? Double } == [15, 16])
+        let firstPart = requests.filter { $0.path == "/api/v2/playback/session-21/progress" }
+        #expect(firstPart.map { $0.body["position"] as? Double } == [12])
+        #expect(firstPart.first?.body["is_paused"] as? Bool == true)
+
+        let syncs = requests.filter { $0.path == "/api/v2/sync/progress" }
+        #expect(syncs.map { ($0.body["items"] as? [[String: Any]])?.first?["position_ms"] as? Int } == [76_000, 12_000])
+        #expect(requests.filter { $0.method == "DELETE" }.map(\.path) == [
+            "/api/v2/playback/session-22", "/api/v2/playback/session-21",
+        ])
+    }
+
+    @Test func stallRecoveryRefreshesTheCurrentStreamAtItsLocalPosition() async throws {
+        SiloPlaybackFixture.install(Self.standardResponse)
+        let (provider, _, cleanup) = makeProvider()
+        defer { cleanup() }
+
+        let single = Book(id: "audiobook:single", title: "Single", duration: 90, providerId: provider.connection.id)
+        let info = try await provider.startOnDemandPlaybackSession(for: single)
+        let fresh = try await provider.streamTrack(
+            info.audioTracks[0], book: single, sessionId: info.sessionId, localTime: 33, recovering: true
+        )
+        #expect(fresh.contentUrl.contains("single-restarted"))
+        await provider.reportPlayback(.stopped, book: single, sessionId: info.sessionId, position: 34)
+
+        let multi = Book(id: "audiobook:multi", title: "Multi", duration: 140, providerId: provider.connection.id)
+        let parts = try await provider.startOnDemandPlaybackSession(for: multi)
+        let second = try await provider.streamTrack(parts.audioTracks[1], book: multi, sessionId: parts.sessionId, localTime: 0)
+        _ = try await provider.streamTrack(second, book: multi, sessionId: parts.sessionId, localTime: 8, recovering: true)
+        await provider.reportPlayback(.stopped, book: multi, sessionId: parts.sessionId, position: 68)
+        let calls = SiloPlaybackFixture.requests()
+        let starts = calls.filter { $0.path == "/api/v2/playback/start" }
+        #expect(starts.compactMap { $0.body["start_position"] as? Double } == [33, 0, 8])
+        #expect(calls.filter { $0.method == "DELETE" }.map(\.path) == [
+            "/api/v2/playback/session-11", "/api/v2/playback/single-restarted", "/api/v2/playback/session-22",
+        ])
+    }
+
+    @Test func replacedOrStoppedOnDemandPlaybackNeverOpensAnotherPart() async throws {
+        SiloPlaybackFixture.install(Self.standardResponse)
+        let (provider, _, cleanup) = makeProvider()
+        defer { cleanup() }
+
+        let multi = Book(id: "audiobook:multi", title: "Multi", duration: 140, providerId: provider.connection.id)
+        let first = try await provider.startOnDemandPlaybackSession(for: multi)
+        _ = try await provider.streamTrack(first.audioTracks[0], book: multi, sessionId: first.sessionId, localTime: 5)
+        let second = try await provider.startOnDemandPlaybackSession(for: multi)
+        #expect(second.sessionId != first.sessionId)
+        await #expect(throws: CancellationError.self) {
+            try await provider.streamTrack(first.audioTracks[1], book: multi, sessionId: first.sessionId, localTime: 0)
+        }
+        await provider.reportPlayback(.stopped, book: multi, sessionId: first.sessionId, position: 5)
+
+        _ = try await provider.streamTrack(second.audioTracks[1], book: multi, sessionId: second.sessionId, localTime: 3)
+        await provider.reportPlayback(.stopped, book: multi, sessionId: second.sessionId, position: 63)
+        await #expect(throws: CancellationError.self) {
+            try await provider.streamTrack(second.audioTracks[0], book: multi, sessionId: second.sessionId, localTime: 0)
+        }
+
+        let requests = SiloPlaybackFixture.requests()
+        #expect(requests.filter { $0.path == "/api/v2/playback/start" }.map { $0.body["file_id"] as? String } == ["21", "22"])
+        #expect(requests.filter { $0.method == "DELETE" }.map(\.path) == [
+            "/api/v2/playback/session-21", "/api/v2/playback/session-22",
+        ])
+    }
+
+    @Test func disablingProgressClosesSingleFileWithoutSendingPosition() async throws {
+        SiloPlaybackFixture.install(Self.standardResponse)
+        let (fixture, session, cleanup) = makeProvider()
+        defer { cleanup() }
+        let id = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let storage = ProfileStorageLocations(
+            profileID: id, documentsDirectory: root.appendingPathComponent("Documents"),
+            applicationSupportDirectory: root.appendingPathComponent("Support"), cachesDirectory: root.appendingPathComponent("Caches")
+        )
+        let profile = try ProfileSession(profile: FamilyProfile(id: id, name: "Test", role: .adult), storage: storage, defaults: UserDefaults(suiteName: id))
+        let key = fixture.connection.id.uuidString
+        profile.defaults.set("profile-1", forKey: "silo_profile_id_\(key)")
+        profile.defaults.set("fixture-user", forKey: "silo_profile_user_id_\(key)")
+        profile.defaults.set(true, forKey: "profileServerSyncEnabled")
+        profile.progress.syncProgressToServer = false
+        #expect(profile.serverSyncEnabled)
+        let provider = SiloProvider(connection: fixture.connection, session: session, profileSession: profile)
+        let book = Book(id: "audiobook:single", title: "Single", duration: 90, providerId: provider.connection.id)
+        let info = try await provider.startOnDemandPlaybackSession(for: book)
+        await provider.reportPlayback(.stopped, book: book, sessionId: info.sessionId, position: 37)
+        let untimed = Book(id: "audiobook:untimed", title: "Untimed", duration: 140, providerId: provider.connection.id)
+        let parts = try await provider.startOnDemandPlaybackSession(for: untimed)
+        await provider.reportPlayback(.stopped, book: untimed, sessionId: parts.sessionId, position: 42)
+        await profile.retire()
+        let requests = SiloPlaybackFixture.requests()
+        #expect(requests.first { $0.path == "/api/v2/playback/start" }?.body["progress_persistence"] as? String == "client")
+        let stops = requests.filter { $0.method == "DELETE" }
+        #expect(stops.map(\.path) == ["/api/v2/playback/session-11", "/api/v2/playback/session-31", "/api/v2/playback/session-32"])
+        #expect(stops.allSatisfy { $0.body["position"] == nil && $0.body["sequence"] == nil })
+    }
+
+    @Test func onDemandStartKeepsSingleFileAndUntimedPartsOnTheExistingPath() async throws {
+        SiloPlaybackFixture.install(Self.standardResponse)
+        let (provider, _, cleanup) = makeProvider()
+        defer { cleanup() }
+
+        let single = Book(id: "audiobook:single", title: "Single", duration: 90, providerId: provider.connection.id)
+        let singleInfo = try await provider.startOnDemandPlaybackSession(for: single)
+        #expect(singleInfo.sessionId == "session-11")
+        let singleTrack = try #require(singleInfo.audioTracks.first)
+        let unchanged = try await provider.streamTrack(singleTrack, book: single, sessionId: singleInfo.sessionId, localTime: 30)
+        #expect(unchanged.contentUrl == singleTrack.contentUrl)
+
+        let untimed = Book(id: "audiobook:untimed", title: "Untimed", duration: 140, providerId: provider.connection.id)
+        let untimedInfo = try await provider.startOnDemandPlaybackSession(for: untimed)
+        #expect(untimedInfo.sessionId == "session-31")
+        #expect(untimedInfo.audioTracks.map(\.startOffset) == [0, 60])
+        #expect(untimedInfo.audioTracks.allSatisfy { $0.contentUrl.hasPrefix("https://silo.invalid/api/v2/stream/") })
+        _ = try await provider.streamTrack(untimedInfo.audioTracks[1], book: untimed, sessionId: untimedInfo.sessionId, localTime: 0)
+
+        let starts = SiloPlaybackFixture.requests().filter { $0.path == "/api/v2/playback/start" }
+        #expect(starts.map { $0.body["file_id"] as? String } == ["11", "31", "32"])
     }
 
     @Test func authRecoveryAndInstallationChangeResendTheSameSample() async throws {

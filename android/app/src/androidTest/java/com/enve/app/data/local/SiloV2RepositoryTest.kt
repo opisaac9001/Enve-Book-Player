@@ -72,8 +72,10 @@ class SiloV2RepositoryTest {
                         response("""{"items":[{"media_item_id":"audio:opaque","updated_at":"2026-02-02T00:00:00Z"}]}""")
                     "/api/v2/catalog/items/audio:opaque" -> response("""{"content_id":"audio:opaque","title":"Book","type":"audiobook","user_data":{"position_seconds":${resumePosition.get()},"duration_seconds":90},"versions":[{"file_id":"file-opaque","file_name":"audio.m4b","container":"m4b","duration":90}]}""")
                     "/api/v2/playback/capabilities" -> response("""{"state":"available","allowed":true,"installation_id":"$installation","protocol_versions":[3],"features":["sequenced_progress_v1"]}""")
-                    "/api/v2/playback/start" -> response("""{"protocol_version":3,"outcome":"playable","session_id":"$session","playback_plan":{"protocol_version":3,"plan_id":"p","delivery":"original_http","stream":{"url":"/api/v2/stream/$session","protocol":"http_progressive"},"timeline":{"source_start_seconds":0,"player_start_seconds":0,"timeline_offset_seconds":0},"source":{"media_file_id":"file-opaque","duration_seconds":90},"requested_media_file_id":"file-opaque","effective_media_file_id":"file-opaque"}}""")
+                    "/api/v2/playback/start" -> response("""{"protocol_version":3,"outcome":"playable","session_id":"$session","playback_plan":{"protocol_version":3,"plan_id":"p","plan_attempt_key":"k","delivery":"original_http","stream":{"url":"/api/v2/stream/$session","protocol":"http_progressive"},"timeline":{"source_start_seconds":0,"player_start_seconds":0,"timeline_offset_seconds":0},"source":{"media_file_id":"file-opaque","duration_seconds":90},"requested_media_file_id":"file-opaque","effective_media_file_id":"file-opaque"}}""")
+                    "/api/v2/playback/$session/replan" -> response("""{"protocol_version":3,"outcome":"playable","session_id":"$session","playback_plan":{"protocol_version":3,"plan_id":"p","delivery":"original_http","stream":{"url":"/api/v2/stream/$session?st=new","protocol":"http_progressive"},"timeline":{"source_start_seconds":0,"player_start_seconds":0,"timeline_offset_seconds":0},"source":{"media_file_id":"file-opaque","duration_seconds":90},"requested_media_file_id":"file-opaque","effective_media_file_id":"file-opaque"}}""")
                     "/api/v2/direct-download", "/api/v2/stream/$session" -> MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 2-5/8").setBody("cdef")
+                    "/api/v2/playback/$session" -> response("""{"outcome":"stopped"}""")
                     "/api/v2/playback/$session/progress" -> response("""{"outcome":"applied"}""")
                     "/api/v2/sync/progress" -> response("""{"items":[{"media_item_id":"audio:opaque","status":"success"}],"summary":{"succeeded":1,"failed":0}}""")
                     else -> MockResponse().setResponseCode(404)
@@ -121,7 +123,20 @@ class SiloV2RepositoryTest {
                 }
                 repository.setPlaybackPaused(original, 10, true).getOrThrow()
                 repository.syncAudiobookProgress(original, 20, 0.2f).getOrThrow()
+                assertTrue(repository.requestRecovery(stream, "http_failure"))
+                val recovered = checkNotNull(repository.resolveStream(stream))
+                assertTrue(recovered.first.contains("st=new"))
+                assertFalse(repository.requestRecovery(stream, "http_failure"))
+                val replan = requests.single { it.requestUrl?.encodedPath?.endsWith("/replan") == true }
+                val body = json.parseToJsonElement(replan.body.clone().readUtf8()).jsonObject
+                assertEquals("p", body["failed_plan_id"]!!.jsonPrimitive.content)
+                assertEquals("k", body["plan_attempt_key"]!!.jsonPrimitive.content)
+                assertEquals(20.0, body["position_seconds"]!!.jsonPrimitive.double, 0.0)
+                assertEquals("http_failure", body["failure"]!!.jsonObject["classification"]!!.jsonPrimitive.content)
                 repository.invalidateCaches()
+                assertEquals(recovered, repository.resolveStream(stream))
+                repository.stopPlaybackSession(original).getOrThrow()
+                assertFalse(repository.ownsStream(stream))
                 repeat(2) { repository.syncAudiobookProgress(original, 20, 0.2f).getOrThrow() }
             }
             val start = requests.single { it.requestUrl?.encodedPath == "/api/v2/playback/start" }

@@ -1,6 +1,13 @@
 package com.enve.app.data.local
 
 import android.content.Context
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import com.enve.app.playback.SiloStreamLoader
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,6 +28,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -33,36 +41,20 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 @RunWith(AndroidJUnit4::class)
 class SiloLiveRepositoryTest {
     @Test fun liveDownloadsPlaybackOfflineReplayAndAnnotations() = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val fixture = File(context.filesDir, "silo-live-test.json")
-        assumeTrue("Requires isolated Silo lab fixtures", fixture.isFile)
-        val config = JSONObject(fixture.readText())
+        withLab("silo-live-test.json", ::verifyOfflineAndAnnotations)
+    }
+
+    private suspend fun verifyOfflineAndAnnotations(
+        repository: SiloRepository,
+        identity: String,
+        config: JSONObject,
+        client: OkHttpClient,
+        api: SiloApi,
+        vault: CredentialVault,
+    ) {
         val base = config.getString("base_url")
-        val identity = "silo-live-${UUID.randomUUID()}"
-        val root = File(context.cacheDir, identity).also { it.mkdirs() }
-        val job = SupervisorJob()
-        val vault = CredentialVault.forProfile(context, identity)
-        val registry = ConnectionRegistry(PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) {
-            File(root, "connections.preferences_pb")
-        }, vault)
-        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-        val transport = OkHttpClient()
-        val login = JSONObject().put("username", config.getString("username")).put("password", config.getString("password"))
-        val token = transport.newCall(Request.Builder().url("$base/api/v2/auth/login")
-            .post(login.toString().toRequestBody("application/json".toMediaType())).build()).execute().use {
-            assertEquals("Lab login", 200, it.code)
-            JSONObject(checkNotNull(it.body).string()).getString("access_token")
-        }
-        val client = transport.newBuilder().addInterceptor { chain ->
-            chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $token").build())
-        }.build()
-        val api = Retrofit.Builder().baseUrl("$base/").client(client)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType())).build().create(SiloApi::class.java)
-        val repository = SiloRepository(api, vault, registry, SiloPlaybackInstallations(api), SiloCatalogCursors())
         var stage = "catalog"
         try {
-            registry.upsert(ProviderConnection(identity, BookSource.SILO, "Silo live verification", base, config.getString("username")))
-            vault.put(CredentialVault.accessTokenKey(identity), token)
             withContext(ConnectionScope.asContextElement(identity) + Dispatchers.IO) {
                 val libraries = repository.getLibraries().getOrThrow()
                 assertEquals(2, libraries.size)
@@ -145,6 +137,104 @@ class SiloLiveRepositoryTest {
         } catch (failure: Throwable) {
             if (failure is CancellationException) throw failure
             throw AssertionError("Silo live verification failed at $stage: ${failure.javaClass.simpleName}")
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test fun multipartStreamResumesAfterTimeoutAndSeeksAcrossParts() = runBlocking {
+        withLab("silo-multipart-test.json") { repository, identity, config, client, _, _ ->
+            withContext(ConnectionScope.asContextElement(identity) + Dispatchers.IO) {
+                val audio = repository.getLibraries().getOrThrow()
+                    .flatMap { repository.getBooks(it.id, 0, 20, "title", "asc").getOrThrow() }
+                    .first { it.title == config.getString("title") }.copy(connectionId = identity)
+                val session = repository.startPlaybackSession(audio, persistProgress = false).getOrThrow()
+                val routes = session.audioTracks.map { checkNotNull(it.contentUrl) }
+                assertEquals(2, routes.size)
+                assertTrue(routes.all { it.startsWith("silo-part://") })
+                repository.invalidateCaches()
+                val opens = AtomicInteger()
+                val streamClient = client.newBuilder().addInterceptor { chain ->
+                    if (opens.incrementAndGet() <= 4) throw SocketTimeoutException()
+                    chain.proceed(chain.request())
+                }.build()
+                val loader = SiloStreamLoader(repository)
+                val factory = loader.mediaSourceFactory(OkHttpDataSource.Factory(streamClient))
+                val context = ApplicationProvider.getApplicationContext<Context>()
+                try {
+                    withContext(Dispatchers.Main) {
+                        val player = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
+                        try {
+                            player.volume = 0f
+                            player.setMediaItems(routes.map { MediaItem.fromUri(it) }, 0, 58_000)
+                            player.prepare()
+                            player.play()
+                            withTimeout(45_000) {
+                                while (player.currentMediaItemIndex != 1 || player.currentPosition < 1_000) {
+                                    check(player.playerError == null) { "Part transition failed" }
+                                    delay(100)
+                                }
+                            }
+                            assertTrue(opens.get() >= 6)
+                            player.seekTo(0, 20_000)
+                            withTimeout(20_000) {
+                                while (!player.isPlaying || player.currentMediaItemIndex != 0 || player.currentPosition !in 20_100..24_999) {
+                                    check(player.playerError == null) { "Backward seek failed" }
+                                    delay(100)
+                                }
+                            }
+                        } finally {
+                            player.release()
+                        }
+                    }
+                } finally {
+                    repository.stopPlaybackSession(audio).getOrThrow()
+                }
+                assertTrue(routes.none(repository::ownsStream))
+            }
+        }
+    }
+
+    private suspend fun withLab(
+        fileName: String,
+        test: suspend (SiloRepository, String, JSONObject, OkHttpClient, SiloApi, CredentialVault) -> Unit,
+    ) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fixture = File(context.filesDir, fileName)
+        assumeTrue("Requires isolated Silo lab fixtures", fixture.isFile)
+        val config = JSONObject(fixture.readText())
+        val base = config.getString("base_url")
+        val identity = "silo-live-${UUID.randomUUID()}"
+        val root = File(context.cacheDir, identity).also { it.mkdirs() }
+        val job = SupervisorJob()
+        val vault = CredentialVault.forProfile(context, identity)
+        val registry = ConnectionRegistry(PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) {
+            File(root, "connections.preferences_pb")
+        }, vault)
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val transport = OkHttpClient()
+        val login = JSONObject().put("username", config.getString("username")).put("password", config.getString("password"))
+        val token = transport.newCall(Request.Builder().url("$base/api/v2/auth/login")
+            .post(login.toString().toRequestBody("application/json".toMediaType())).build()).execute().use {
+            assertEquals("Lab login", 200, it.code)
+            JSONObject(checkNotNull(it.body).string()).getString("access_token")
+        }
+        val starts = AtomicInteger()
+        val client = transport.newBuilder().addInterceptor { chain ->
+            if (fileName == "silo-multipart-test.json" && chain.request().url.encodedPath.endsWith("/playback/start") &&
+                starts.incrementAndGet() == 1
+            ) {
+                return@addInterceptor okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(503).message("Unavailable").body("{}".toResponseBody("application/json".toMediaType())).build()
+            }
+            chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $token").build())
+        }.build()
+        val api = Retrofit.Builder().baseUrl("$base/").client(client)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType())).build().create(SiloApi::class.java)
+        val repository = SiloRepository(api, vault, registry, SiloPlaybackInstallations(api), SiloCatalogCursors())
+        try {
+            registry.upsert(ProviderConnection(identity, BookSource.SILO, "Silo live verification", base, config.getString("username")))
+            vault.put(CredentialVault.accessTokenKey(identity), token)
+            test(repository, identity, config, client, api, vault)
         } finally {
             job.cancelAndJoin()
             vault.clearAll()

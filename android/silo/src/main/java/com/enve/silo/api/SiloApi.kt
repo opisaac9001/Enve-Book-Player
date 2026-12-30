@@ -20,6 +20,7 @@ import com.enve.silo.dto.SiloLoginResponse
 import com.enve.silo.dto.SiloPlaybackCapabilitiesDto
 import com.enve.silo.dto.SiloPlaybackMutationDto
 import com.enve.silo.dto.SiloPlaybackProgressRequest
+import com.enve.silo.dto.SiloReplanRequest
 import com.enve.silo.dto.SiloPlaybackStartRequest
 import com.enve.silo.dto.SiloPlaybackStartResponse
 import com.enve.silo.dto.SiloPlaybackStopRequest
@@ -176,6 +177,13 @@ interface SiloApi {
     suspend fun startPlayback(
         @Header("X-Profile-Id") profileId: String,
         @Body request: SiloPlaybackStartRequest,
+    ): Response<SiloPlaybackStartResponse>
+
+    @POST("api/v2/playback/{session_id}/replan")
+    suspend fun replanPlayback(
+        @Header("X-Profile-Id") profileId: String,
+        @Path("session_id") sessionId: String,
+        @Body request: SiloReplanRequest,
     ): Response<SiloPlaybackStartResponse>
 
     @POST("api/v2/playback/{session_id}/progress")

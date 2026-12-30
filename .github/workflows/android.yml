@@ -6,18 +6,26 @@ on:
       - main
       - develop
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
   workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: read
+  statuses: read
 
 concurrency:
   group: android-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Compile Android
+  plan:
+    uses: ./.github/workflows/test-plan.yml
+
+  gradle:
+    name: Android build and unit tests
+    needs: plan
+    if: needs.plan.outputs.android != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -43,5 +51,39 @@ jobs:
       - name: Verify Android provenance
         run: ./scripts/verify-provenance
 
-      - name: Build and test Android
-        run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:assembleRelease
+      - name: Run selected Gradle tasks
+        env:
+          SCOPE: ${{ needs.plan.outputs.android }}
+        run: |
+          tasks=(:app:assembleDebug)
+          if [[ "$SCOPE" != build ]]; then
+            tasks+=(testDebugUnitTest)
+          fi
+          if [[ "$SCOPE" != debug ]]; then
+            tasks+=(:app:assembleRelease)
+          fi
+          ./gradlew --no-daemon "${tasks[@]}"
+
+  required:
+    name: Compile Android
+    if: always()
+    needs: [plan, gradle]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm selected checks passed
+        env:
+          PLAN: ${{ needs.plan.result }}
+          SCOPE: ${{ needs.plan.outputs.android }}
+          RESULT: ${{ needs.gradle.result }}
+        run: |
+          if [[ "$PLAN" != success || -z "$SCOPE" ]]; then
+            echo "::error::Test selection did not complete"
+            exit 1
+          fi
+          expected=success
+          if [[ "$SCOPE" == none ]]; then expected=skipped; fi
+          if [[ "$RESULT" != "$expected" ]]; then
+            echo "::error::Expected $expected for $SCOPE, got $RESULT"
+            exit 1
+          fi

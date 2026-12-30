@@ -118,6 +118,12 @@ class BookloreProvider: IncrementalCatalogProvider, RecentCatalogPagingProvider,
     var activeRefreshTask: Task<String?, Error>?
     var credentialLoginBlockedUntil: Date?
     var cachedEbookResources: [String: GrimmoryEbookResource] = [:]
+    private var audiobookDuplicates = BookloreCatalogMapper.AudiobookDuplicates()
+
+    func disambiguateAudiobooks(_ books: inout [Book]) {
+        audiobookDuplicates.disambiguate(&books)
+    }
+
     func lockLoginTask() { os_unfair_lock_lock(&unfairLock) }
     func unlockLoginTask() { os_unfair_lock_unlock(&unfairLock) }
 

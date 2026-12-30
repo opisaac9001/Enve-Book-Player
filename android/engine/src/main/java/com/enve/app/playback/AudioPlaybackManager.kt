@@ -632,13 +632,14 @@ class AudioPlaybackManager @Inject constructor(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 syncPlaybackSnapshot(player)
+                if (playbackState == Player.STATE_READY) _state.value = _state.value.copy(errorMessage = null)
                 if (playbackState == Player.STATE_ENDED) {
                     _state.value = _state.value.copy(playbackCompleted = true)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.e("AudioPlaybackManager", "Playback failed: ${error.errorCodeName}", error)
+                Log.e("AudioPlaybackManager", "Playback failed: ${error.errorCodeName}")
                 _state.value = _state.value.copy(
                     isPlaying = false,
                     isBuffering = false,

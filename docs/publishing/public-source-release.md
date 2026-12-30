@@ -2,7 +2,7 @@
 
 ## Everyday changes
 
-Start from the latest `develop` and open a focused pull request back to it. Both apps live here, so a change that crosses platforms can ship in one review. Use the [contribution guide](../../CONTRIBUTING.md) for setup. Squash routine feature and fix branches after the checks pass.
+GitHub opens on `main`, the stable branch. Start work from the latest `develop` and open a focused pull request back to it. Both apps live here, so a change that crosses platforms can ship in one review. Use the [contribution guide](../../CONTRIBUTING.md) for setup. Squash routine feature and fix branches after the checks pass.
 
 Keep real server accounts, developer settings, signing material, diagnostics and internal notes outside Git. Public tests use synthetic data. Pull request workflows have read-only repository access. Never run contributor code in a job that holds production credentials.
 
@@ -10,7 +10,7 @@ Keep real server accounts, developer settings, signing material, diagnostics and
 
 At 08:23 UTC, the [nightly workflow](../../.github/workflows/nightly.yml) checks the latest push to `develop`. It advances `nightly` only when that exact commit passed the iOS, Android and public source workflows. It leaves the previous build in place when checks fail or are incomplete. A maintainer can rerun the workflow from `main`. Never push to `nightly` manually.
 
-For iOS, check out `nightly` with its submodules and use the [simulator instructions](../../ios/DEVELOPMENT.md). The nightly workflow does not upload builds to TestFlight or Google Play.
+For iOS, check out `nightly` with its submodules and use the [simulator instructions](../../ios/DEVELOPMENT.md). The [iOS release checklist](../../ios/RELEASES.md) describes how to connect `nightly` to TestFlight in Xcode Cloud. GitHub updates the branch only. It does not sign builds or upload them to either store.
 
 ## Android builds on main
 

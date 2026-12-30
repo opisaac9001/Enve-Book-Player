@@ -25,6 +25,7 @@ class SiloPlaybackInstallations @Inject constructor(
 
     suspend fun current(connectionKey: String, profileId: String): String =
         installations[connectionKey] ?: api.playbackCapabilities(profileId)
+            .also { if (!it.isSuccessful) throw SiloPlaybackFailure(it.code(), it.message()) }
             .siloBody("Silo playback capabilities failed")
             .installation()
             .also { installations[connectionKey] = it }

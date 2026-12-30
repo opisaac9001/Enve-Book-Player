@@ -38,7 +38,7 @@ class EnveProgressQueueTest {
     ).build()
     private val checkpointStore = EpubBridgeCheckpointStore(db, ApplicationProvider.getApplicationContext<Context>())
     private val books = db.bookCacheDao()
-    private val reading = EnveReadingProgressStore(db)
+    private val reading = EnveReadingProgressStore(db, checkpointStore)
     private val pending = db.pendingProgressPushDao()
     private val order = AudiobookCheckpointOrder()
     private val push = AudiobookProgressPushService(
@@ -307,6 +307,49 @@ class EnveProgressQueueTest {
         assertEquals(text, books.getByCacheKey(mixed.uniqueKey)?.epubLocator)
         pending.upsert(audio)
         reading.acknowledge(mixed, .55f, text, 260L)
+        assertEquals(audio, pending.getAll().single())
+    }
+
+    @Test fun siloReconcilesTheWinningPageWithoutRetiringANewerTurn() = runBlocking {
+        val book = Book(
+            "ebook:42", "Winter Atlas", source = BookSource.SILO, connectionId = "silo",
+            mediaType = AppMediaType.EBOOK, hasEbook = true, lastReadTime = 1_000L,
+        )
+        books.upsert(listOf(book.toCachedBook()))
+        val key = ReaderCheckpointIdentity.key(book.source, book.connectionId, book.id, "42", "edition")
+        val session = checkpointStore.beginSession(key, "edition", "42", ReaderEngineKind.FOLIATE)
+        val page = requireNotNull(checkpointStore.commit(session, EpubBridgeCheckpoint(
+            publicationSha256 = "edition", providerFileId = "42", observedAt = 2_000L,
+            sourceEngine = ReaderEngineKind.FOLIATE, epubCfi = "epubcfi(/6/6!/4/2:1)", totalProgression = .65,
+        )))
+        val submitted = EpubBridgeCheckpointCodec.encode(page)
+        val cfi = "epubcfi(/6/2!/4/2:1)"
+        val earlierPage = """{"href":"","type":"application/xhtml+xml","locations":{"cfi":"$cfi","enveSourceEngine":"foliate","totalProgression":0.25}}"""
+        val winner = SyncSnapshot(.25f, locatorJson = earlierPage, epubCfi = cfi, source = book.source.displayName, updatedAt = 92_000L)
+        val conflict = SupersededReadingProgress("42", winner)
+        reading.stage(book, .65f, submitted, 2_000L, queue = true)
+        val reopened = checkpointStore.beginSession(key, "edition", "42", ReaderEngineKind.FOLIATE)
+        checkpointStore.holdReader(book.id, book.connectionId).use {
+            reading.resolve(book, .65f, submitted, 2_000L, conflict)
+            assertEquals(2_000L, pending.get(book.id, book.source.name, "silo", "EBOOK")?.createdAt)
+        }
+        reading.resolve(book, .65f, submitted, 2_000L, conflict)
+        val saved = requireNotNull(books.getByCacheKey(book.uniqueKey))
+        assertEquals(cfi, checkpointStore.checkpoint(key)?.epubCfi)
+        assertEquals(92_000L, checkpointStore.checkpoint(key)?.observedAt)
+        assertEquals(earlierPage, saved.epubLocator)
+        assertEquals(.25f, saved.epubProgress)
+        assertEquals(92_000L, saved.lastReadTime)
+        assertNull(pending.get(book.id, book.source.name, "silo", "EBOOK"))
+
+        val next = requireNotNull(checkpointStore.commit(reopened, page.copy(observedAt = 93_000L)))
+        val latest = EpubBridgeCheckpointCodec.encode(next)
+        reading.stage(book, .65f, latest, 93_000L, queue = true)
+        reading.resolve(book, .65f, submitted, 2_000L, conflict)
+        assertEquals(latest, books.getByCacheKey(book.uniqueKey)?.epubLocator)
+        assertEquals(next, checkpointStore.checkpoint(key))
+        assertEquals(93_000L, pending.get(book.id, book.source.name, "silo", "EBOOK")?.createdAt)
+        reading.acknowledge(book, .65f, latest, 93_000L)
         assertEquals(audio, pending.getAll().single())
     }
 

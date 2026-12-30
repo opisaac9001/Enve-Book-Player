@@ -21,6 +21,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.enve.app.playback.upnp.Speaker
 import com.enve.app.playback.upnp.SpeakerClient
@@ -28,7 +29,6 @@ import com.enve.app.profiles.ProfileLifecycleRegistry
 import com.enve.app.profiles.ProfileSwitchCoordinator
 import com.enve.app.profiles.ActiveProfileRuntime
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -284,6 +284,8 @@ class PlaybackService : MediaLibraryService() {
             checkpointForProfileSwitch()
         }
 
+        val siloRepository = entryPoint.siloRepository()
+        val siloLoader = SiloStreamLoader(siloRepository)
         val dataSourceFactory = entryPoint.let { entry ->
             val playbackClient = entry.httpClient().newBuilder()
                 .apply { interceptors().add(0, StreamConnectionInterceptor) }
@@ -308,7 +310,11 @@ class PlaybackService : MediaLibraryService() {
                 PublicStreamRoutingDataSource(authenticatedFactory.createDataSource(), publicFactory.createDataSource())
             }
         }
-        artworkDataSourceFactory = dataSourceFactory
+        artworkDataSourceFactory = ResolvingDataSource.Factory(dataSourceFactory) { spec ->
+            if (spec.uri.scheme == "silo-part" || siloRepository.ownsStream(spec.uri.toString().substringBefore('#'))) {
+                siloLoader.resolveDataSpec(spec)
+            } else spec
+        }
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
             .setUsage(C.USAGE_MEDIA)
@@ -318,9 +324,7 @@ class PlaybackService : MediaLibraryService() {
             .setSeekForwardIncrementMs(30_000)
             .setHandleAudioBecomingNoisy(true)
             .setAudioAttributes(audioAttributes,  true)
-        playerBuilder.setMediaSourceFactory(
-            DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory),
-        )
+        playerBuilder.setMediaSourceFactory(siloLoader.mediaSourceFactory(dataSourceFactory))
 
         val exoPlayer = playerBuilder.build()
         exoPlayer.addListener(autoPrepareListener(exoPlayer))
@@ -773,7 +777,25 @@ class PlaybackService : MediaLibraryService() {
         castStreamResolver?.resolve(items)?.let { return it }
         val rewritten = ArrayList<MediaItem>(items.size)
         for (item in items) {
-            rewritten += rewriteForCast(item) ?: return null
+            val uri = item.localConfiguration?.uri
+            if (uri?.scheme != "silo-part") {
+                rewritten += rewriteForCast(item) ?: return null
+                continue
+            }
+            val repository = capturedRuntime?.component?.siloRepository() ?: return null
+            val url = try {
+                repository.resolveStream(uri.toString())?.first ?: return null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return null
+            }
+            if (!isReceiverReachableUri(Uri.parse(url)) || !CastCompatibility.receiverCanValidate(url)) return null
+            val extras = Bundle(item.requestMetadata.extras ?: Bundle.EMPTY).apply {
+                putString(CAST_ORIGINAL_URI_EXTRA, uri.toString())
+            }
+            rewritten += item.buildUpon().setUri(url)
+                .setRequestMetadata(item.requestMetadata.buildUpon().setExtras(extras).build()).build()
         }
         return rewritten
     }

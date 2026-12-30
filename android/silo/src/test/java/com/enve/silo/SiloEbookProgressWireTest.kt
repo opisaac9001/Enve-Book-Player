@@ -1,5 +1,6 @@
 package com.enve.silo
 
+import com.enve.core.data.sync.SupersededReadingProgress
 import com.enve.silo.dto.SiloEbookProgressRequest
 import com.enve.silo.dto.SiloProgressSyncItem
 import com.enve.silo.dto.SiloProgressSyncRequest
@@ -32,21 +33,38 @@ class SiloEbookProgressWireTest {
     }
 
     @Test
-    fun aNewerStoredPositionAcknowledgesTheSupersededOfflineWrite() = runBlocking {
+    fun aClockAheadByNinetySecondsReturnsTheWinningSnapshot() {
         val transport = SiloFakeTransport {
-            SiloReply(200, """{"progress":{"content_id":"book-one","file_id":"12","location":"epubcfi(/6/9)","progress":0.5,"updated_at":"2026-01-03T00:00:00.000Z"}}""")
+            SiloReply(200, """{"progress":{"content_id":"book-one","file_id":"12","location":"epubcfi(/6/4!/4/2)","progress":0.25,"updated_at":"2026-01-02T03:05:35.123Z"}}""")
         }
-        transport.api.saveSiloEbookProgress("profile-1", "book-one", request)
+        val conflict = assertThrows(SupersededReadingProgress::class.java) {
+            runBlocking { transport.api.saveSiloEbookProgress("profile-1", "book-one", request.copy(progress = 0.65)) }
+        }
+        assertEquals("12", conflict.providerFileId)
+        assertEquals(0.25f, conflict.progress?.percentage)
+        assertEquals(observedAt + 90_000L, conflict.progress?.updatedAt)
+        assertEquals("epubcfi(/6/4!/4/2)", conflict.progress?.epubCfi)
         assertEquals(1, transport.calls.size)
         assertEquals("2026-01-02T03:04:05.123Z", transport.calls.single().json()["updated_at"]!!.jsonPrimitive.content)
     }
 
     @Test
+    fun anotherFileCannotSupplyTheLocalLocator() {
+        val transport = SiloFakeTransport {
+            SiloReply(200, """{"progress":{"file_id":"other","location":"epubcfi(/6/4!/4/2)","progress":0.25,"updated_at":"2026-01-02T03:05:35.123Z"}}""")
+        }
+        val conflict = assertThrows(SupersededReadingProgress::class.java) {
+            runBlocking { transport.api.saveSiloEbookProgress("profile-1", "book-one", request) }
+        }
+        assertNull(conflict.progress)
+    }
+
+    @Test
     fun anEqualTimeWithADifferentPositionIsNotReportedAsSaved() {
         val transport = SiloFakeTransport {
-            SiloReply(200, """{"progress":{"content_id":"book-one","file_id":"12","location":"epubcfi(/6/9)","progress":0.5,"updated_at":"2026-01-02T03:04:05.123Z"}}""")
+            SiloReply(200, """{"progress":{"content_id":"book-one","file_id":"12","location":"epubcfi(/6/4!/4/2)","progress":0.5,"updated_at":"2026-01-02T03:04:05.123Z"}}""")
         }
-        assertThrows(IllegalStateException::class.java) {
+        assertThrows(SupersededReadingProgress::class.java) {
             runBlocking { transport.api.saveSiloEbookProgress("profile-1", "book-one", request) }
         }
     }

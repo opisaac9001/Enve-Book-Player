@@ -153,15 +153,15 @@ Run that `cd` from the repository root. The APK is written to `android/app/build
 | [`docs/`](docs/) | User guides and shared contributor documentation | [Documentation index](docs/README.md) |
 | [`screenshots/`](screenshots/) | Public screenshot gallery and image sources | [Gallery](screenshots/README.md) |
 
-[iOS CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/ios.yml) checks provenance and the Xcode project. [Android CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml) checks provenance and compiles debug Kotlin. Neither workflow replaces full local builds, tests, and device verification.
+[iOS CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/ios.yml) checks provenance and runs the simulator test plan. [Android CI](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/android.yml) checks provenance, runs app unit tests and builds debug and release APKs. Neither workflow replaces full local builds, tests, and device verification.
 
 ### Which branch should I use?
 
 | Branch | Use it for |
 | --- | --- |
-| [`main`](https://github.com/opisaac9001/Enve-Book-Player/tree/main) | Stable source. Use [Releases](https://github.com/opisaac9001/Enve-Book-Player/releases) for signed APKs and version tags. |
+| [`main`](https://github.com/opisaac9001/Enve-Book-Player/tree/main) | Default branch and stable source. Use [Releases](https://github.com/opisaac9001/Enve-Book-Player/releases) for signed APKs and version tags. |
 | [`develop`](https://github.com/opisaac9001/Enve-Book-Player/tree/develop) | Day-to-day work. Start here and open feature and fix pull requests here. |
-| [`nightly`](https://github.com/opisaac9001/Enve-Book-Player/tree/nightly) | The last development commit promoted by the [nightly workflow](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/nightly.yml). |
+| [`nightly`](https://github.com/opisaac9001/Enve-Book-Player/tree/nightly) | Test builds. Only the [nightly workflow](https://github.com/opisaac9001/Enve-Book-Player/actions/workflows/nightly.yml) advances this branch after all three checks pass on `develop`. |
 
 See [contributing](CONTRIBUTING.md) for setup and the [release guide](docs/publishing/public-source-release.md) for test builds and update compatibility.
 

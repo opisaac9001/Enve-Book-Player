@@ -59,7 +59,8 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
     private var detailAccessCounter: UInt64 = 0
     private var activeEbookFileIDs: [String: String] = [:]
     private var multipartSessions: [String: [MultipartPartSession]] = [:]
-    private var singleSessionFiles: [String: String] = [:]
+    private var onDemandPlaybacks: [String: OnDemandPlayback] = [:]
+    private var singleSessionFiles: [String: (id: String, file: String)] = [:]
     private var replacementSessionIDs: [String: String] = [:]
     private var pausedSessionIDs: Set<String> = []
     private var playbackInstallationID: String?
@@ -76,6 +77,17 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         let duration: Double
     }
 
+    private struct OnDemandPlayback {
+        let id: String
+        let fileIDs: [String]
+        let tracks: [AudioTrackInfo]
+        var active: (index: Int, sessionID: String, track: AudioTrackInfo)?
+        var latestRequest = 0
+    }
+
+    private static let onDemandSessionPrefix = "silo-parts-"
+    private static let unopenedPartScheme = "silo-unopened-part"
+
     private struct PendingStop {
         let stopID: String
         let sequence: Int64?
@@ -90,6 +102,7 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
     private var isRetired = false
     private let ownsSession: Bool
     private let serverSyncEnabled: () -> Bool
+    private let playbackSyncEnabled: () -> Bool
 
     func retire() async {
         isRetired = true
@@ -105,8 +118,12 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         self.connection = connection
         if let profileSession {
             serverSyncEnabled = { [unowned profileSession] in profileSession.serverSyncEnabled }
+            playbackSyncEnabled = { [unowned profileSession] in
+                profileSession.serverSyncEnabled && profileSession.progress.syncProgressToServer
+            }
         } else {
             serverSyncEnabled = { true }
+            playbackSyncEnabled = { true }
         }
         ownsSession = profileSession != nil && overrideSession == nil
         keychain = profileSession?.keychain ?? .shared
@@ -725,6 +742,18 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
     }
 
     func startPlaybackSession(for book: Book) async throws -> PlaybackSessionInfo {
+        try await startPlayback(for: book, opensPartsOnDemand: false)
+    }
+
+    func startOnDemandPlaybackSession(for book: Book) async throws -> PlaybackSessionInfo {
+        if let previous = onDemandPlaybacks.removeValue(forKey: book.id) {
+            pausedSessionIDs.remove(previous.id)
+            if let active = previous.active { await stopPlaybackSession(active.sessionID, finalPosition: nil) }
+        }
+        return try await startPlayback(for: book, opensPartsOnDemand: true)
+    }
+
+    private func startPlayback(for book: Book, opensPartsOnDemand: Bool) async throws -> PlaybackSessionInfo {
         try await ensureAuthenticated()
         let profileID = try await ensureProfile()
         await flushPendingStops()
@@ -733,6 +762,9 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         singleSessionFiles[book.id] = nil
 
         if let parts = audiobookPartVersions(for: detail) {
+            if opensPartsOnDemand, parts.allSatisfy({ ($0.duration ?? 0) > 0 }) {
+                return onDemandMultipartPlayback(parts: parts, book: book)
+            }
             return try await startMultipartPlayback(parts: parts, profileID: profileID, book: book)
         }
 
@@ -742,10 +774,10 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         let response = try await startPartSession(
             fileID: version.fileID,
             profileID: profileID,
-            disableProgressPersistence: !serverSyncEnabled()
+            disableProgressPersistence: !playbackSyncEnabled()
         )
         let (sessionID, plan) = try response.audioPlan()
-        singleSessionFiles[book.id] = version.fileID
+        singleSessionFiles[book.id] = (sessionID, version.fileID)
         let duration = plan.source.durationSeconds ?? Double(version.duration ?? detail.runtimeSeconds ?? 0)
         let streamURL = try absoluteURL(plan.stream.url).absoluteString
         let track = AudioTrackInfo(
@@ -814,6 +846,104 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         )
     }
 
+    private func onDemandMultipartPlayback(parts: [SiloFileVersion], book: Book) -> PlaybackSessionInfo {
+        var tracks: [AudioTrackInfo] = []
+        var offset = 0.0
+        for (index, part) in parts.enumerated() {
+            let duration = Double(part.duration ?? 0)
+            tracks.append(
+                AudioTrackInfo(
+                    index: index,
+                    startOffset: offset,
+                    duration: duration,
+                    contentUrl: "\(Self.unopenedPartScheme):\(index)",
+                    mimeType: mimeType(for: part.container),
+                    title: part.fileName ?? book.title
+                )
+            )
+            offset += duration
+        }
+        let playback = OnDemandPlayback(
+            id: Self.onDemandSessionPrefix + Self.canonicalUUID(),
+            fileIDs: parts.map(\.fileID),
+            tracks: tracks
+        )
+        onDemandPlaybacks[book.id] = playback
+        return PlaybackSessionInfo(
+            sessionId: playback.id,
+            audioTracks: tracks,
+            chapters: combinedChapters(for: parts),
+            serverCurrentTime: 0
+        )
+    }
+
+    func streamTrack(
+        _ track: AudioTrackInfo,
+        book: Book,
+        sessionId: String,
+        localTime: TimeInterval,
+        recovering: Bool = false
+    ) async throws -> AudioTrackInfo {
+        if recovering, let single = singleSessionFiles[book.id], single.id == sessionId {
+            let previous = replacementSessionIDs[sessionId] ?? sessionId
+            let response = try await startPartSession(
+                fileID: single.file, profileID: try await ensureProfile(),
+                disableProgressPersistence: !playbackSyncEnabled(), startPosition: max(0, localTime)
+            )
+            let (id, plan) = try response.audioPlan()
+            guard !Task.isCancelled, singleSessionFiles[book.id]?.id == sessionId,
+                (replacementSessionIDs[sessionId] ?? sessionId) == previous
+            else {
+                await stopPlaybackSession(id, finalPosition: nil)
+                throw CancellationError()
+            }
+            let url = try absoluteURL(plan.stream.url).absoluteString
+            replacementSessionIDs[sessionId] = id
+            if previous != id { await stopPlaybackSession(previous, finalPosition: nil) }
+            return AudioTrackInfo(index: track.index, startOffset: track.startOffset, duration: track.duration,
+                                  contentUrl: url, mimeType: track.mimeType, title: track.title)
+        }
+        guard let playback = onDemandPlaybacks[book.id], playback.id == sessionId else {
+            if sessionId.hasPrefix(Self.onDemandSessionPrefix) { throw CancellationError() }
+            return track
+        }
+        guard playback.tracks.indices.contains(track.index) else { throw ProviderError.invalidResponse }
+
+        let request = playback.latestRequest + 1
+        onDemandPlaybacks[book.id]?.latestRequest = request
+        if !recovering, let active = playback.active, active.index == track.index { return active.track }
+        let profileID = try await ensureProfile()
+        let response = try await startPartSession(
+            fileID: playback.fileIDs[track.index],
+            profileID: profileID,
+            disableProgressPersistence: true,
+            startPosition: max(0, localTime)
+        )
+        let (partSessionID, plan) = try response.audioPlan()
+        let streamURL = try absoluteURL(plan.stream.url).absoluteString
+        guard !Task.isCancelled, let current = onDemandPlaybacks[book.id],
+            current.id == sessionId, current.latestRequest == request
+        else {
+            await stopPlaybackSession(partSessionID, finalPosition: nil)
+            throw CancellationError()
+        }
+        let unopened = current.tracks[track.index]
+        let opened = AudioTrackInfo(
+            index: unopened.index,
+            startOffset: unopened.startOffset,
+            duration: unopened.duration,
+            contentUrl: streamURL,
+            mimeType: unopened.mimeType,
+            title: unopened.title
+        )
+        onDemandPlaybacks[book.id]?.active = (index: track.index, sessionID: partSessionID, track: opened)
+        if let previous = current.active, previous.sessionID != partSessionID {
+            await stopPlaybackSession(previous.sessionID, finalPosition: nil)
+        }
+        guard onDemandPlaybacks[book.id]?.latestRequest == request, onDemandPlaybacks[book.id]?.id == sessionId else { throw CancellationError() }
+        return opened
+    }
+
     private func startPartSession(
         fileID: String,
         profileID: String,
@@ -871,9 +1001,13 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         isFinished: Bool,
         timeListened: TimeInterval
     ) async throws {
-        guard serverSyncEnabled() else { return }
+        guard playbackSyncEnabled() else { return }
         if let sessionId, !sessionId.isEmpty {
-            if let parts = multipartSessions[book.id], parts.contains(where: { $0.sessionID == sessionId }) {
+            if sessionId.hasPrefix(Self.onDemandSessionPrefix) {
+                if let playback = onDemandPlaybacks[book.id], playback.id == sessionId {
+                    await heartbeatOnDemandPart(playback, currentTime: currentTime, isPaused: pausedSessionIDs.contains(sessionId))
+                }
+            } else if let parts = multipartSessions[book.id], parts.contains(where: { $0.sessionID == sessionId }) {
                 await heartbeatMultipartSession(parts: parts, currentTime: currentTime, isPaused: pausedSessionIDs.contains(sessionId))
             } else {
                 let activeSessionID = replacementSessionIDs[sessionId] ?? sessionId
@@ -884,13 +1018,14 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch SiloPlaybackError.sessionNotFound {
-                    if let fileID = singleSessionFiles[book.id] {
+                    if let single = singleSessionFiles[book.id], single.id == sessionId {
+                        let fileID = single.file
                         do {
                             let profileID = try await ensureProfile()
                             let response = try await startPartSession(
                                 fileID: fileID,
                                 profileID: profileID,
-                                disableProgressPersistence: !serverSyncEnabled(),
+                                disableProgressPersistence: !playbackSyncEnabled(),
                                 startPosition: max(0, currentTime)
                             )
                             let (newSessionID, _) = try response.audioPlan()
@@ -993,15 +1128,28 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
         )
 
         var request = try makeRequest(path: "/ebooks/\(Self.pathSegment(book.id))/progress", method: "PUT")
-        request.httpBody = try encoder.encode(
-            SiloEbookProgressUpdateRequest(
-                fileID: version.fileID,
-                location: location,
-                progress: boundedProgress,
-                updatedAt: Self.rfc3339Formatter.string(from: eventDate)
-            )
+        let event = SiloEbookProgressUpdateRequest(
+            fileID: version.fileID,
+            location: location,
+            progress: boundedProgress,
+            updatedAt: Self.rfc3339Formatter.string(from: eventDate)
         )
-        try await sendEmpty(request)
+        request.httpBody = try encoder.encode(event)
+        let response = try await send(request, as: SiloEbookProgressEnvelope.self)
+        guard let saved = response.progress, let storedAt = saved.updatedAt,
+            let sentAt = ISO8601Timestamp.parse(event.updatedAt), storedAt >= sentAt,
+            (0...1).contains(saved.progress), !saved.location.isEmpty
+        else { throw ProviderError.invalidResponse }
+        guard saved.fileID == event.fileID, activeEbookFileIDs[book.id] == event.fileID else {
+            throw LibraryProgressSuperseded(position: nil)
+        }
+        if storedAt == sentAt, saved.location == location,
+            abs(saved.progress - boundedProgress) < 0.000001 { return }
+
+        throw LibraryProgressSuperseded(position: .init(
+            submitted: book, fileID: book.audioFileIno, progress: saved.progress,
+            locator: ebookLocator(saved, version: version), updatedAt: storedAt, isReset: saved.progress == 0
+        ))
     }
 
     func fetchEbookProgress(for book: Book) async throws -> (progress: Double, locator: String?, updatedAt: Date?, isFinished: Bool)? {
@@ -1023,13 +1171,15 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
             return nil
         }
         activeEbookFileIDs[detail.contentID] = selectedVersion.fileID
-        let locator = readiumLocator(
-            fromSiloLocation: progress.location,
-            progress: progress.progress
-        ) ?? (ebookFormat(from: selectedVersion).flatMap(EbookFormat.from(fileExtension:)) == .epub
-            ? EpubLocationBridge.readiumLocator(href: nil, fraction: progress.progress)
-            : nil)
-        return (progress.progress, locator, progress.updatedAt, progress.progress >= Book.finishedProgressThreshold)
+        return (progress.progress, ebookLocator(progress, version: selectedVersion), progress.updatedAt,
+                progress.progress >= Book.finishedProgressThreshold)
+    }
+
+    private func ebookLocator(_ progress: SiloEbookProgress, version: SiloFileVersion) -> String? {
+        readiumLocator(fromSiloLocation: progress.location, progress: progress.progress)
+            ?? (ebookFormat(from: version).flatMap(EbookFormat.from(fileExtension:)) == .epub
+                ? EpubLocationBridge.readiumLocator(href: nil, fraction: progress.progress)
+                : nil)
     }
 
     func fetchAudiobookProgress(
@@ -2176,8 +2326,34 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
     }
 
     func reportPlayback(_ event: ServerPlaybackEvent, book: Book, sessionId: String, position: TimeInterval) async {
-        guard serverSyncEnabled() else { return }
+        if !playbackSyncEnabled() {
+            guard event == .stopped else { return }
+            if singleSessionFiles[book.id]?.id == sessionId {
+                singleSessionFiles[book.id] = nil
+                let active = replacementSessionIDs.removeValue(forKey: sessionId) ?? sessionId
+                await stopPlaybackSession(active, finalPosition: nil)
+                return
+            }
+            guard sessionId.hasPrefix(Self.onDemandSessionPrefix) || multipartSessions[book.id]?.first?.sessionID == sessionId else { return }
+        }
         guard !sessionId.hasPrefix("local-") else { return }
+        if sessionId.hasPrefix(Self.onDemandSessionPrefix) {
+            // A late report for a replaced playback must not touch the parts of the current one.
+            guard let playback = onDemandPlaybacks[book.id], playback.id == sessionId else { return }
+            switch event {
+            case .started, .resumed, .paused:
+                if event == .paused { pausedSessionIDs.insert(sessionId) } else { pausedSessionIDs.remove(sessionId) }
+                await heartbeatOnDemandPart(playback, currentTime: position, isPaused: event == .paused)
+            case .stopped:
+                pausedSessionIDs.remove(sessionId)
+                onDemandPlaybacks[book.id] = nil
+                if let active = playback.active {
+                    await stopPlaybackSession(active.sessionID, finalPosition: nil)
+                }
+            }
+            return
+        }
+        if let single = singleSessionFiles[book.id], single.id != sessionId { return }
         let parts = multipartSessions[book.id]
         let activeSessionID = replacementSessionIDs[sessionId] ?? sessionId
         let sessionIDs = parts?.map(\.sessionID) ?? [activeSessionID]
@@ -2215,6 +2391,14 @@ final class SiloProvider: RemoteBookMetadataProvider, IncrementalCatalogProvider
             return
         }
         let localPosition = min(max(currentTime - active.startOffset, 0), active.duration)
+        try? await sendProgressSample(sessionID: active.sessionID, position: localPosition, isPaused: isPaused)
+    }
+
+    // A position outside the open part belongs to a part switch still in flight, so no session receives it.
+    private func heartbeatOnDemandPart(_ playback: OnDemandPlayback, currentTime: TimeInterval, isPaused: Bool) async {
+        guard let active = playback.active else { return }
+        let localPosition = currentTime - active.track.startOffset
+        guard localPosition >= 0, localPosition <= active.track.duration else { return }
         try? await sendProgressSample(sessionID: active.sessionID, position: localPosition, isPaused: isPaused)
     }
 

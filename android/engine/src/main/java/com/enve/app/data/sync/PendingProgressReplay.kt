@@ -77,12 +77,17 @@ class PendingProgressReplay @Inject constructor(
             }
             if (adapters.none { it.source == source && it.syncCapability.supports(SyncCapabilityFlag.PUSH_PROGRESS) }) continue
             val book = cached.toBook().copy(mediaType = media)
-            if ((source == BookSource.ENVE_LIBRARY || source == BookSource.STORYTELLER) &&
+            val managed = source == BookSource.ENVE_LIBRARY || (source == BookSource.SILO && media == AppMediaType.EBOOK)
+            if ((managed || source == BookSource.STORYTELLER) &&
                 pending.get(entry.bookId, entry.source, entry.connectionKey, entry.mediaType) != entry
             ) continue
             try {
                 if (source == BookSource.STORYTELLER || (source == BookSource.GRIMMORY && media == AppMediaType.EBOOK)) {
-                    val remote = aggregator.fetchEbookProgress(book).getOrThrow()
+                    val remote = when (media) {
+                        AppMediaType.AUDIOBOOK -> aggregator.fetchAudiobookProgress(book)
+                        AppMediaType.EBOOK -> aggregator.fetchEbookProgress(book)
+                        else -> continue
+                    }.getOrThrow()
                     if (source == BookSource.STORYTELLER && (
                             books.getByCacheKey(cacheKey) != cached ||
                             pending.get(entry.bookId, entry.source, entry.connectionKey, entry.mediaType) != entry
@@ -102,7 +107,7 @@ class PendingProgressReplay @Inject constructor(
                         cached.epubProgress ?: if (cached.hasSeparateListeningPosition) entry.percentage else cached.readProgress,
                         cached.epubLocator,
                         connectionId = connectionId,
-                        observedAt = if (source == BookSource.ENVE_LIBRARY || source == BookSource.STORYTELLER) entry.createdAt
+                        observedAt = if (managed || source == BookSource.STORYTELLER) entry.createdAt
                             else cached.readerUpdatedAt.takeIf { it > 0 } ?: entry.createdAt,
                         persistLocalProgress = false,
                     )
@@ -123,7 +128,7 @@ class PendingProgressReplay @Inject constructor(
                     AppMediaType.AUDIOBOOK -> result.exceptionOrNull() is SupersededAudioProgress
                     AppMediaType.EBOOK -> result.isSuccess || result.exceptionOrNull() is SupersededReadingProgress
                 }
-                if (source == BookSource.ENVE_LIBRARY && resolved) {
+                if (managed && resolved) {
                     if (pending.get(entry.bookId, entry.source, entry.connectionKey, entry.mediaType) == null) completed++
                     continue
                 }

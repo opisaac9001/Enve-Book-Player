@@ -6,10 +6,13 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
 {
     var connection: ServerConnection {
         didSet {
+            progressLock.withLock { progressCapability = nil }
             clearAudioManifestCache()
             clearMirrorSnapshotCache()
         }
     }
+    private let progressLock = NSLock()
+    private var progressCapability: (url: String, supported: Bool, expires: Date)?
     private let ebookImporter: LocalEbookImporter
     private let rejectedContent: RejectedContentStore
     private let positions: @MainActor () -> StorytellerPositionSyncService
@@ -1152,8 +1155,10 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         else {
             throw ProviderError.invalidResponse
         }
+        var reading = book
+        reading.mediaType = .ebook
         return try await positions().submit(
-            book: book,
+            book: reading,
             locatorJSON: locatorJSON,
             observedAt: observedAt,
             through: self
@@ -1161,9 +1166,11 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
     }
 
     func fetchEbookProgress(for book: Book) async throws -> (progress: Double, locator: String?, updatedAt: Date?, isFinished: Bool)? {
+        var reading = book
+        reading.mediaType = .ebook
         guard
             let authoritative = await positions().authoritativePosition(
-                for: book,
+                for: reading,
                 through: self
             )
         else { return nil }
@@ -1597,15 +1604,67 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
         return try JSONDecoder().decode(StorytellerPosition.self, from: data)
     }
 
-    func fetchPipelinePosition(for book: Book) async throws -> StorytellerSyncedPosition? {
-        guard let position = try await fetchPosition(bookId: serverBookId(for: book)) else {
-            return nil
+    func supportsFormatProgress() async throws -> Bool {
+        let url = connection.url
+        if let cached = progressLock.withLock({ progressCapability }), cached.url == url, cached.expires > Date() {
+            return cached.supported
         }
-        return StorytellerSyncedPosition(
+        let request = try makeRequest(path: "/api/v2/server/public", includeAuth: false)
+        let (data, http) = try await send(request)
+        let supported: Bool
+        switch http.statusCode {
+        case 200:
+            struct Info: Decodable { let capabilities: [String]? }
+            supported = try JSONDecoder().decode(Info.self, from: data).capabilities?.contains("progress-sync/v3") == true
+        case 404, 405:
+            supported = false
+        default:
+            throw ProviderError.serverError("Storyteller capability check failed HTTP \(http.statusCode)")
+        }
+        progressLock.withLock { progressCapability = (url, supported, Date().addingTimeInterval(300)) }
+        return supported
+    }
+
+    private func progressPath(for book: Book) -> String {
+        let format = StorytellerPositionKey(book: book).format ?? "ebook"
+        return "/api/v3/books/\(serverBookId(for: book))/progress?format=\(format)"
+    }
+
+    private func progressDocument(for book: Book) async throws -> StorytellerProgressDocument? {
+        let request = try makeRequest(path: progressPath(for: book))
+        let (data, http) = try await authorizedSend(request)
+        if http.statusCode == 404 || http.statusCode == 204 { return nil }
+        guard http.statusCode == 200 else { throw ProviderError.serverError("Storyteller progress HTTP \(http.statusCode)") }
+        return try JSONDecoder().decode(StorytellerProgressDocument.self, from: data)
+    }
+
+    private func formatPosition(_ document: StorytellerProgressDocument?, for book: Book) async throws -> StorytellerSyncedPosition? {
+        guard let position = document?.position(for: book) else { return nil }
+        if book.mediaType == .audiobook && !book.isStorytellerReadAloud {
+            let assets = try await loadPlaybackAssets(for: book)
+            guard let locator = position.storytellerPosition.locatorComponents,
+                let resource = audioResource(matching: locator.href, in: assets),
+                let time = locator.audioFragmentTime, time <= resource.duration else { return nil }
+        }
+        return position
+    }
+
+    func fetchPipelinePosition(for book: Book) async throws -> StorytellerSyncedPosition? {
+        let supportsFormats = try await supportsFormatProgress()
+        let remote = supportsFormats ? try await formatPosition(progressDocument(for: book), for: book) : nil
+        let audio = book.mediaType == .audiobook && !book.isStorytellerReadAloud
+        if audio, let remote { return remote }
+        guard let position = try await fetchPosition(bookId: serverBookId(for: book)) else { return remote }
+        let legacy = StorytellerSyncedPosition(
             key: StorytellerPositionKey(book: book),
             locatorJSON: position.locatorJSONString,
             timestampMilliseconds: position.timestamp
         )
+        if supportsFormats, let legacy {
+            if StorytellerPositionSyncService.isAudioLocator(legacy.locatorJSON) != audio { return remote }
+            if let remote, remote.timestampMilliseconds >= legacy.timestampMilliseconds { return remote }
+        }
+        return legacy
     }
 
     func pipelineAudioLocatorJSONString(
@@ -1631,6 +1690,33 @@ class StorytellerProvider: WholeSnapshotCatalogProvider, PlaybackSessionProvider
             let locator = try? JSONSerialization.jsonObject(with: locatorData) as? [String: Any]
         else {
             throw ProviderError.invalidResponse
+        }
+        let audio = book.mediaType == .audiobook && !book.isStorytellerReadAloud
+        if let reference = StorytellerProgressDocument.reference(for: locator, audio: audio),
+            try await supportsFormatProgress() {
+            let document = StorytellerProgressDocument(
+                modified: position.modified,
+                progression: position.progression, references: [reference],
+                device: .init(id: "urn:uuid:\(connection.id.uuidString)", name: "Enve for iOS")
+            )
+            let request = try makeRequest(
+                path: progressPath(for: book), method: "POST",
+                body: try JSONEncoder().encode(document), contentType: "application/json"
+            )
+            let (_, http) = try await authorizedSend(request)
+            if http.statusCode == 409 || http.statusCode == 200 {
+                guard let stored = try await progressDocument(for: book),
+                    let current = try await formatPosition(stored, for: book) else {
+                    throw ProviderError.serverError("Storyteller conflicting position unavailable")
+                }
+                if http.statusCode == 200, current.timestampMilliseconds == position.timestampMilliseconds,
+                    current.progression == position.progression, stored.references.contains(reference) { return .accepted }
+                return .conflict(current)
+            }
+            guard http.statusCode == 201 || http.statusCode == 204 else {
+                throw ProviderError.serverError("Storyteller progress update failed HTTP \(http.statusCode)")
+            }
+            return .accepted
         }
         let payload: [String: Any] = [
             "locator": locator,
@@ -2061,4 +2147,83 @@ struct StorytellerLink: Decodable {
     let title: String?
     let duration: Double?
     let children: [StorytellerLink]?
+}
+
+struct StorytellerProgressDocument: Codable {
+    struct Device: Codable {
+        let id: String
+        let name: String
+    }
+
+    let modified: String
+    let progression: Double
+    let references: [String]
+    let device: Device?
+
+    static func reference(for locator: [String: Any], audio: Bool) -> String? {
+        guard let locations = locator["locations"] as? [String: Any] else { return nil }
+        let href = (locator["href"] as? String ?? "").components(separatedBy: "?")[0]
+        let parts = href.components(separatedBy: "#")
+        let resource = parts[0]
+        guard !resource.contains(":"), !resource.hasPrefix("/"), !resource.split(separator: "/").contains("..") else { return nil }
+        let fragments = locations["fragments"] as? [String] ?? []
+        if audio {
+            guard !resource.isEmpty, let fragment = fragments.first(where: { $0.hasPrefix("t=") }),
+                let time = Double(fragment.dropFirst(2)), time.isFinite, time >= 0 else { return nil }
+            return "\(resource)#t=\(time)"
+        }
+        if !resource.isEmpty, let offset = locations["charOffset"] as? Int, offset >= 0 {
+            return "\(resource)#char=\(offset)"
+        }
+        if let cfi = EpubLocationBridge.canonicalFullEPUBCFI(
+            locations["cfi"] as? String ?? fragments.first(where: { $0.hasPrefix("epubcfi(") })
+        ) { return "#\(cfi)" }
+        guard !resource.isEmpty, let anchor = fragments.first ?? parts.dropFirst().first,
+            !anchor.isEmpty, !anchor.contains(where: { "#=()?".contains($0) }) else { return nil }
+        return "\(resource)#\(anchor)"
+    }
+
+    func position(for book: Book) -> StorytellerSyncedPosition? {
+        guard (0...1).contains(progression), let date = ISO8601Timestamp.parse(modified) else { return nil }
+        let audio = book.mediaType == .audiobook && !book.isStorytellerReadAloud
+        var locations: [String: Any] = ["totalProgression": progression]
+        var href = ""
+        for reference in references {
+            guard let hash = reference.firstIndex(of: "#"), !reference.contains("?") else { continue }
+            let path = String(reference[..<hash])
+            guard !path.contains(":"), !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else { continue }
+            let fragment = String(reference[reference.index(after: hash)...])
+            if audio {
+                guard !path.isEmpty, fragment.hasPrefix("t="),
+                    let start = fragment.dropFirst(2).split(separator: ",").first,
+                    let seconds = Double(start), seconds.isFinite, seconds >= 0 else { continue }
+                href = path
+                locations["fragments"] = ["t=\(seconds)"]
+                break
+            }
+            if let cfi = EpubLocationBridge.canonicalFullEPUBCFI(fragment) {
+                locations["cfi"] = cfi
+            } else if !path.isEmpty, fragment.hasPrefix("char="),
+                let start = fragment.dropFirst(5).split(separator: ",").first,
+                let offset = Int(start), offset >= 0 {
+                if href != path { locations.removeValue(forKey: "fragments") }
+                href = path
+                locations["charOffset"] = offset
+            } else if !path.isEmpty, (href.isEmpty || path == href), !fragment.isEmpty,
+                !fragment.contains(where: { "#=()".contains($0) }) {
+                href = path
+                locations["fragments"] = [fragment.removingPercentEncoding ?? fragment]
+            }
+        }
+        guard !href.isEmpty || locations["cfi"] != nil else { return nil }
+        let locator: [String: Any] = [
+            "href": href, "type": audio ? "audio/mpeg" : "application/xhtml+xml", "locations": locations,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: locator),
+            let json = String(data: data, encoding: .utf8) else { return nil }
+        return StorytellerSyncedPosition(
+            key: StorytellerPositionKey(book: book), locatorJSON: json,
+            timestampMilliseconds: Int((date.timeIntervalSince1970 * 1000).rounded())
+        )
+    }
 }

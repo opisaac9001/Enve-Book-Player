@@ -19,6 +19,23 @@ nonisolated struct HTTPOrigin: Hashable {
         isResolvable && HTTPOrigin(url: url) == self
     }
 
+    func acceptsPasswordChallenge(
+        _ space: URLProtectionSpace,
+        previousFailureCount: Int,
+        request: URLRequest?
+    ) -> Bool {
+        guard previousFailureCount == 0, matches(space) else { return false }
+        switch space.authenticationMethod {
+        case NSURLAuthenticationMethodHTTPBasic:
+            // URLSession can report zero failures when the first request already sent Basic.
+            return request?.value(forHTTPHeaderField: "Authorization")?.prefix(6).lowercased() != "basic "
+        case NSURLAuthenticationMethodHTTPDigest:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Older protection spaces may omit the scheme; accept them when the remaining origin fields match.
     func matches(_ space: URLProtectionSpace) -> Bool {
         guard isResolvable,
@@ -212,8 +229,12 @@ final class URLSessionDownloadProgressDelegate: NSObject, URLSessionDownloadDele
         }
 
         if let credential,
-            method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest,
-            (allowedOrigin ?? task.originalRequest?.url.map(HTTPOrigin.init(url:)))?.matches(challenge.protectionSpace) == true
+            let origin = allowedOrigin ?? task.originalRequest?.url.map(HTTPOrigin.init(url:)),
+            origin.acceptsPasswordChallenge(
+                challenge.protectionSpace,
+                previousFailureCount: challenge.previousFailureCount,
+                request: task.currentRequest
+            )
         {
             completionHandler(.useCredential, credential)
             return

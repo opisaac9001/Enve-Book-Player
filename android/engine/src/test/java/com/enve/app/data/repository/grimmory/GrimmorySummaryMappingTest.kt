@@ -1,13 +1,19 @@
 package com.enve.app.data.repository.grimmory
 
+import com.enve.app.data.remote.GrimmoryApi
+import com.enve.app.data.remote.dto.BookDetailDto
 import com.enve.app.data.remote.dto.BookSummaryDto
 import com.enve.app.data.remote.dto.BookFileDto
 import com.enve.app.data.remote.dto.LegacyBookloreBookDto
 import com.enve.core.data.model.AppMediaType
+import com.enve.core.data.model.BookIdentity
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.Retrofit
 
 class GrimmorySummaryMappingTest {
     @Test
@@ -21,10 +27,11 @@ class GrimmorySummaryMappingTest {
     }
 
     @Test
-    fun audiobookUsesTopLevelPrimaryFileNameAndSummaryMetadata() {
+    fun seriesTitleFallsBackToTopLevelPrimaryFileName() {
         val book = BookSummaryDto(
             id = "75",
             title = "Spellmonger",
+            seriesName = "Spellmonger",
             authors = listOf("Terry Mancour"),
             primaryFileType = "M4B",
             primaryFileName = "Marshal Arcane.m4b",
@@ -41,6 +48,93 @@ class GrimmorySummaryMappingTest {
         assertEquals(listOf("Fantasy"), book.categories)
         assertEquals("en", book.language)
         assertEquals("9781039414723", book.isbn13)
+    }
+
+    @Test
+    fun pairedBooksKeepMetadataThroughDetailEnrichment() = runBlocking {
+        val server = "https://grimmory.test"
+        val file = BookFileDto(fileName = "01 - Dont look back.m4b", bookType = "M4B")
+        val audio = BookSummaryDto(
+            id = "2", title = "Dont Look Back", authors = listOf("Alex Morgan"),
+            primaryFile = file, primaryFileName = file.fileName,
+        )
+        val ebook = audio.copy(id = "1", primaryFile = BookFileDto(bookType = "EPUB", fileName = "01.epub"))
+        assertTrue(listOf(ebook, audio).duplicateAudioTitles { it.audioTitleKey() }.isEmpty())
+        val detail = BookDetailDto(id = audio.id, title = audio.title, primaryFile = file)
+        val book = audio.toBook(server, null, 0f)
+        assertTrue(BookIdentity.linkScore(ebook.toBook(server, null, 0f), book) > 0)
+        val cached = resolveAmbiguousAudiobookTitles(
+            listOf(book), Retrofit.Builder().baseUrl("$server/").build().create(GrimmoryApi::class.java),
+            mutableMapOf(book.id to "01 - Dont look back"), mutableMapOf(book.id to 123L),
+        ).single()
+        assertEquals(audio.title, cached.title)
+        assertEquals(123L, cached.duration)
+        assertEquals(audio.title, book.title)
+        assertEquals(audio.title, detail.toBook(server).title)
+        assertEquals(audio.title, mergeListedAudiobook(book, detail, null).title)
+        assertEquals("01 - Dont look back", audio.copy(title = " ").toBook(server, null, 0f).title)
+    }
+
+    @Test
+    fun onlyDuplicateAudiobooksByTheSameAuthorUseFilenames() {
+        val first = BookSummaryDto(id = "1", title = "Saga", authors = listOf("A"), primaryFileType = "M4B", primaryFileName = "First.m4b")
+        val books = listOf(
+            first,
+            first.copy(id = "2", title = " saga ", primaryFileName = "Second.m4b"),
+            first.copy(id = "3", authors = listOf("B"), primaryFileName = "Third.m4b"),
+        )
+        val duplicates = books.duplicateAudioTitles { it.audioTitleKey() }
+        val titles = books.map { it.toBook("https://grimmory.test", null, 0f, it.audioTitleKey() in duplicates).title }
+        assertEquals(listOf("First", "Second", "Saga"), titles)
+    }
+
+    @Test
+    fun detailKeepsTheFilenameTitleOfAKnownDuplicate() {
+        val detail = BookDetailDto(
+            id = "1", title = "Saga", authors = listOf("A"),
+            primaryFile = BookFileDto(fileName = "First.m4b", bookType = "M4B"),
+        )
+        assertEquals(audioTitleKey("Saga", "A"), detail.audioTitleKey())
+        val book = detail.toBook("https://grimmory.test", duplicate = true)
+        assertEquals("First", book.title)
+        assertEquals("First", mergeListedAudiobook(book, detail, null).title)
+        assertEquals("Saga", detail.toBook("https://grimmory.test").title)
+    }
+
+    @Test
+    fun unresolvedDuplicateAudiobooksStayEligibleForDetailTitles() = runBlocking {
+        val server = "https://grimmory.test"
+        val first = BookSummaryDto(id = "1", title = "Saga", authors = listOf("A"), primaryFileType = "M4B")
+            .toBook(server, null, 0f, duplicate = true)
+        val companion = grimmoryCompanionAudiobookId("3")
+        val books = listOf(first, first.copy(id = "2"), first.copy(id = companion))
+        assertEquals(listOf("Saga", "Saga", "Saga"), books.map { it.title })
+        assertEquals(setOf("1", "2"), unresolvedAudioTitleIds(books))
+        val resolved = resolveAmbiguousAudiobookTitles(
+            books, Retrofit.Builder().baseUrl("$server/").build().create(GrimmoryApi::class.java),
+            mutableMapOf("1" to "First", "2" to "Second", companion to "Third"),
+            mutableMapOf("1" to 1L, "2" to 1L, companion to 1L),
+        )
+        assertEquals(listOf("First", "Second", "Saga"), resolved.map { it.title })
+    }
+
+    @Test
+    fun duplicateAudiobooksAreRememberedAcrossPagesPerConnectionAndLibrary() {
+        val index = GrimmoryAudioTitleIndex()
+        val saga = audioTitleKey("Saga", "A")
+        assertFalse(index.isDuplicate("c1", "1", "1", saga))
+        assertFalse(index.isDuplicate("c2", "1", "2", saga))
+        assertFalse(index.isDuplicate("c1", "2", "2", saga))
+        assertTrue(index.isDuplicate("c1", "1", "2", saga))
+        assertTrue(index.isDuplicate("c1", "1", "1", saga))
+        val cached = BookSummaryDto(id = "1", title = "Saga", authors = listOf("A"), primaryFileType = "M4B")
+            .toBook("https://grimmory.test", null, 0f).copy(libraryId = "1")
+        assertTrue(index.isKnownDuplicate("c1", cached))
+        assertFalse(index.isDuplicate("c1", "1", "2", audioTitleKey("Saga Two", "A")))
+        assertFalse(index.isKnownDuplicate("c1", cached))
+        assertFalse(index.isDuplicate("c1", "1", "1", saga))
+        index.clear()
+        assertFalse(index.isDuplicate("c1", "1", "2", saga))
     }
 
     @Test
@@ -72,6 +166,7 @@ class GrimmorySummaryMappingTest {
             assertEquals(AppMediaType.EBOOK, book.mediaType)
             assertEquals(true, book.hasAudio)
             assertEquals(true, book.hasEbook)
+            assertEquals("Story", book.companionAudiobook("https://grimmory.test")?.title)
             assertEquals("grimmory-ab-42", book.companionAudiobook("https://grimmory.test")?.id)
         }
     }

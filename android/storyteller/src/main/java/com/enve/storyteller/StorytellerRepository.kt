@@ -70,6 +70,7 @@ import kotlin.math.roundToLong
 @Singleton
 class StorytellerRepository @Inject constructor(
     private val api: StorytellerApi,
+    private val progressClient: StorytellerProgressClient,
     private val prefs: PreferencesManager,
     private val connectionRegistry: ConnectionRegistry,
     private val vault: CredentialVault,
@@ -488,8 +489,9 @@ class StorytellerRepository @Inject constructor(
         val timeline = StorytellerAudioTimeline.from(manifest)
         val connection = connectionRegistry.getScopedConnectionSync()?.id
         activeAudio = if (connection != null && timeline != null) ActiveAudio(connection, serverId, timeline) else null
-        val position = fetchPosition(serverId).getOrThrow()?.toEbookSnapshot()
-        val serverCurrentTimeSec = position?.absoluteAudioMs(timeline)?.div(1000)
+        val position = runSuspendCatching { audioPosition(serverId, timeline) }.getOrNull()
+        val serverCurrentTimeSec = position?.positionMs?.div(1000)
+            ?: position?.absoluteAudioMs(timeline)?.div(1000)
             ?: position?.let { (it.percentage * totalDurationSec).roundToLong() }
 
         ProviderPlaybackSession(
@@ -532,7 +534,7 @@ class StorytellerRepository @Inject constructor(
                 ),
             )
         )
-        updatePosition(id, locator, observedAt, audio = true)
+        updatePosition(id, locator, observedAt, audio = true, timeline = timeline)
     }
 
     suspend fun syncEbookProgress(
@@ -546,13 +548,9 @@ class StorytellerRepository @Inject constructor(
     suspend fun fetchAudiobookProgress(book: Book): Result<SyncSnapshot?> = runSuspendCatching {
         if (!serverSync.isEnabled) return@runSuspendCatching null
         val id = storytellerServerBookIdOrNull(book.id) ?: return@runSuspendCatching null
-        val snapshot = fetchPosition(id).getOrThrow()?.toEbookSnapshot()
         val timeline = runSuspendCatching { audioTimeline(id) }.getOrNull()
-        if (timeline != null && !AudioLocatorPosition.isAudioLocator(snapshot?.locatorJson)) {
-            val document = runSuspendCatching { api.getProgress(id, "audiobook").body() }.getOrNull()
-            document?.mappedAudio(timeline, snapshot?.updatedAt ?: 0L)?.let { return@runSuspendCatching it }
-        }
-        if (snapshot == null) return@runSuspendCatching null
+        val snapshot = audioPosition(id, timeline) ?: return@runSuspendCatching null
+        if (snapshot.positionMs != null) return@runSuspendCatching snapshot
         val duration = timeline?.durationMs ?: book.duration * 1000L
         val exact = snapshot.absoluteAudioMs(timeline)?.takeIf { duration <= 0 || it <= duration }
         snapshot.copy(
@@ -561,10 +559,28 @@ class StorytellerRepository @Inject constructor(
         )
     }
 
+    private suspend fun audioPosition(id: String, timeline: StorytellerAudioTimeline?): SyncSnapshot? {
+        if (!serverSync.isEnabled) return null
+        val server = scopedServerUrl()
+        val formats = server != null && progressClient.supported(server)
+        val remote = if (formats && timeline != null) progressClient.read(id, "audiobook", timeline) else null
+        val position = fetchPosition(id)
+        val legacy = (if (remote == null) position.getOrThrow() else position.getOrNull())?.toEbookSnapshot()
+            ?.takeIf { !formats || AudioLocatorPosition.isAudioLocator(it.locatorJson) }
+        return remote?.takeIf { it.supersedes(legacy) } ?: legacy
+    }
+
     suspend fun fetchEbookProgress(book: Book): Result<SyncSnapshot?> = runSuspendCatching {
         if (!serverSync.isEnabled) return@runSuspendCatching null
         val id = storytellerServerBookIdOrNull(book.id) ?: return@runSuspendCatching null
-        val snapshot = fetchPosition(id).getOrThrow()?.toEbookSnapshot() ?: return@runSuspendCatching null
+        val server = scopedServerUrl()
+        val formats = server != null && progressClient.supported(server)
+        val remote = if (formats) {
+            progressClient.read(id, if (book.readAlongAvailable) "readaloud" else "ebook")
+        } else null
+        val snapshot = fetchPosition(id).getOrThrow()?.toEbookSnapshot() ?: return@runSuspendCatching remote
+        if (formats && AudioLocatorPosition.isAudioLocator(snapshot.locatorJson)) return@runSuspendCatching remote
+        if (remote != null && remote.supersedes(snapshot)) return@runSuspendCatching remote
         if (!AudioLocatorPosition.isAudioLocator(snapshot.locatorJson)) return@runSuspendCatching snapshot
         val timeline = if (snapshot.audioHref() == null) null else runSuspendCatching { audioTimeline(id) }.getOrNull()
         snapshot.copy(positionMs = snapshot.absoluteAudioMs(timeline))
@@ -572,6 +588,7 @@ class StorytellerRepository @Inject constructor(
 
     fun invalidateListCaches() {
         activeAudio = null
+        progressClient.clear()
     }
 
     private suspend fun fetchPosition(bookId: String): Result<StorytellerPositionResponse?> = runSuspendCatching {
@@ -582,7 +599,18 @@ class StorytellerRepository @Inject constructor(
         response.body()
     }
 
-    private suspend fun updatePosition(id: String, locator: JsonObject, observedAt: Long, audio: Boolean) {
+    private suspend fun updatePosition(
+        id: String,
+        locator: JsonObject,
+        observedAt: Long,
+        audio: Boolean,
+        timeline: StorytellerAudioTimeline? = null,
+    ) {
+        if (!serverSync.accepts(observedAt)) return
+        val server = scopedServerUrl()
+        if (server != null && (!audio || timeline != null) &&
+            progressClient.write(server, id, locator, observedAt, timeline) { serverSync.accepts(observedAt) }
+        ) return
         if (!serverSync.accepts(observedAt)) return
         val response = api.updatePosition(id, StorytellerPositionRequest(locator, observedAt))
         if (response.code() == 409) {

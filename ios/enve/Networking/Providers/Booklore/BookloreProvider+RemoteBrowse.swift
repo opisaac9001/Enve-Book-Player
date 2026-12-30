@@ -13,6 +13,13 @@ extension BookloreProvider {
         ).totalElements
     }
 
+    private func browseBooks(_ records: some Sequence<BookloreLegacyBook>, libraryId: String) -> [Book] {
+        let context = catalogMapperContext(libraryId: libraryId)
+        var books = records.map { BookloreCatalogMapper.book(from: $0, context: context) }
+        disambiguateAudiobooks(&books)
+        return books
+    }
+
     func remoteBooksPage(
         libraryId: String,
         offset: Int,
@@ -67,9 +74,8 @@ extension BookloreProvider {
         }
 
         let window = pages.flatMap(\.content).dropFirst(offset - firstPage * size).prefix(limit)
-        let context = catalogMapperContext(libraryId: libraryId)
         return GrimmoryRemotePage(
-            books: window.map { BookloreCatalogMapper.book(from: $0, context: context) },
+            books: browseBooks(window, libraryId: libraryId),
             totalCount: pages[0].totalElements
         )
     }
@@ -81,9 +87,8 @@ extension BookloreProvider {
             sort: facet == .series ? "seriesNumber" : "title", page: page, size: catalogPageSize
         )
         let response = try decodeLibraryPage(data, libraryId: libraryId)
-        let context = catalogMapperContext(libraryId: libraryId)
         return RemoteCatalogPage(
-            books: response.content.map { BookloreCatalogMapper.book(from: $0, context: context) },
+            books: browseBooks(response.content, libraryId: libraryId),
             nextCursor: response.hasNext ? String(response.page + 1) : nil
         )
     }
@@ -102,9 +107,7 @@ extension BookloreProvider {
         )
 
         let needle = trimmed.lowercased()
-        let context = catalogMapperContext(libraryId: libraryId)
-        return page.content
-            .map { BookloreCatalogMapper.book(from: $0, context: context) }
+        return browseBooks(page.content, libraryId: libraryId)
             .filter { book in
                 let fields: [String?] = [book.title, book.author, book.narrator, book.series]
                 return fields.contains { $0?.lowercased().contains(needle) == true }

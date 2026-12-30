@@ -126,7 +126,11 @@ final class StorytellerSyncStrategy: ProviderSyncStrategy {
                         pushed += 1
                     }
 
-                    let update = activityUpdate(
+                    if reconciliation.authoritative == nil, remoteBook.hasAlternateFormat, remoteBook.epubLocator != nil,
+                        remoteBook.serverReadStatus == nil || remoteBook.serverReadStatus == localBook.serverReadStatus {
+                        continue
+                    }
+                    let update = Self.activityUpdate(
                         remoteBook: remoteBook,
                         localBook: localBook,
                         reconciliation: reconciliation
@@ -234,7 +238,7 @@ final class StorytellerSyncStrategy: ProviderSyncStrategy {
         return (false, localBooks)
     }
 
-    private func activityUpdate(
+    static func activityUpdate(
         remoteBook: Book,
         localBook: Book,
         reconciliation: StorytellerSnapshotReconciliation
@@ -246,6 +250,7 @@ final class StorytellerSyncStrategy: ProviderSyncStrategy {
         serverReadStatus: String?
     ) {
 
+        let statusOnly = reconciliation.authoritative == nil && remoteBook.hasAlternateFormat && remoteBook.epubLocator != nil
         var authoritative = reconciliation.authoritative?.position
         if remoteBook.isStorytellerReadAloud || localBook.isStorytellerReadAloud,
             let staged = authoritative,
@@ -253,7 +258,7 @@ final class StorytellerSyncStrategy: ProviderSyncStrategy {
         {
             authoritative = nil
         }
-        let locator = authoritative?.locatorJSON ?? remoteBook.epubLocator
+        let locator = statusOnly ? localBook.epubLocator : (authoritative?.locatorJSON ?? remoteBook.epubLocator)
         let locatorProgress = Book.progressFromEbookLocator(locator) ?? 0
         var fraction =
             authoritative?.progression
@@ -269,12 +274,16 @@ final class StorytellerSyncStrategy: ProviderSyncStrategy {
         }
         fraction = min(max(fraction, 0), 1)
 
-        let isFinished = status == "READ" || fraction >= Book.finishedProgressThreshold
-        let hideFromContinue = status == "TO_READ" || isFinished
         let duration = remoteBook.duration ?? localBook.duration ?? 0
         let currentTime: TimeInterval
         let ebookProgress: Double?
-        if remoteBook.mediaType == .audiobook {
+        if statusOnly {
+            currentTime = localBook.currentTime
+            ebookProgress = localBook.ebookProgress
+            fraction = localBook.mediaType == .audiobook
+                ? (duration > 0 ? min(max(currentTime / duration, 0), 1) : 0)
+                : Book.normalizedFractionProgress(ebookProgress) ?? 0
+        } else if remoteBook.mediaType == .audiobook {
             currentTime = duration > 0 ? duration * fraction : fraction
             ebookProgress = nil
         } else {
@@ -282,6 +291,8 @@ final class StorytellerSyncStrategy: ProviderSyncStrategy {
             ebookProgress = locator == nil && status != "READ" ? nil : fraction
         }
 
+        let isFinished = status == "READ" || fraction >= Book.finishedProgressThreshold
+        let hideFromContinue = status == "TO_READ" || isFinished
         return (
             UserMediaProgress(
                 id: "storyteller-\(remoteBook.id)",
@@ -292,7 +303,7 @@ final class StorytellerSyncStrategy: ProviderSyncStrategy {
                 progress: fraction,
                 isFinished: isFinished,
                 duration: duration,
-                lastUpdate: authoritative?.observedAt ?? remoteBook.lastUpdate,
+                lastUpdate: statusOnly ? localBook.lastUpdate : (authoritative?.observedAt ?? remoteBook.lastUpdate),
                 ebookProgress: ebookProgress
             ),
             localBook,

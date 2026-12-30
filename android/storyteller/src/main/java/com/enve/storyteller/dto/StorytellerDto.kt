@@ -118,10 +118,17 @@ data class StorytellerReadaloudDto(
 }
 
 @Serializable
+data class StorytellerServerInfo(val capabilities: List<String> = emptyList())
+
+@Serializable
+data class StorytellerProgressDevice(val id: String, val name: String)
+
+@Serializable
 data class StorytellerProgressDocument(
     val modified: String,
     val progression: Double,
     val references: List<String>,
+    val device: StorytellerProgressDevice? = null,
 )
 
 @Serializable
