@@ -235,6 +235,37 @@ private fun SleepSheet(vm: HearthPlayerViewModel, onDismiss: () -> Unit) {
             HearthChip("Off", selected = false, onClick = { vm.cancelSleep(); onDismiss() })
         }
     }
+    val available = chapters.size - idx
+    if (idx in chapters.indices && available > 2) {
+        val transport by vm.transport.collectAsStateWithLifecycle()
+        var requested by remember { mutableStateOf(3) }
+        val count = requested.coerceAtMost(available)
+        val target = chapters[idx + count - 1].endTime
+        val leftMs = ((target * 1000 - transport.positionMs) / transport.speed.toDouble().coerceAtLeast(0.1))
+            .toLong().coerceAtLeast(0)
+        val stop = DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(System.currentTimeMillis() + leftMs))
+        Spacer(Modifier.size(Hearth.Spacing.M))
+        FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+            TextButton(
+                onClick = { requested = count - 1 },
+                enabled = count > 1,
+                modifier = Modifier.semantics { contentDescription = "One fewer chapter" },
+            ) { Text("−") }
+            Text(
+                if (count == 1) "This chapter" else "After $count chapters",
+                modifier = Modifier.align(Alignment.CenterVertically),
+                style = HearthText.Label,
+                color = Hearth.palette.text,
+            )
+            TextButton(
+                onClick = { requested = count + 1 },
+                enabled = count < available,
+                modifier = Modifier.semantics { contentDescription = "One more chapter" },
+            ) { Text("+") }
+            HearthChip("Start", selected = false, onClick = { vm.startChapterSleep(target); onDismiss() })
+        }
+        Text("Including this chapter · ${fmtSec(leftMs / 1000)} · $stop", style = HearthText.Caption, color = Hearth.palette.textSecondary)
+    }
     Spacer(Modifier.size(Hearth.Spacing.XL))
     SleepAutomationSection(vm)
 }
