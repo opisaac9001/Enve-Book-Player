@@ -46,7 +46,12 @@ import com.enve.silo.dto.SiloProgressStateDto
 import com.enve.silo.dto.SiloProgressSyncItem
 import com.enve.silo.dto.SiloProgressSyncRequest
 import com.enve.silo.dto.SiloSeriesGroupDto
+import com.enve.silo.dto.SiloReplanRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import retrofit2.Response
 import java.net.URI
@@ -186,16 +191,33 @@ class SiloRepository @Inject constructor(
 ) {
     private val detailCache = ConcurrentHashMap<String, SiloItemDetailDto>()
     private val seriesNumbers = SiloSeriesNumbers()
-    private val playbackSessions = ConcurrentHashMap<String, List<SiloPartSession>>()
+    private val playbackSessions = ConcurrentHashMap<String, List<SiloPart>>()
     private val pausedBooks = ConcurrentHashMap.newKeySet<String>()
 
-    private class SiloPartSession(
-        val sessionId: String,
+    private class SiloPart(
+        val connection: String,
+        val profile: String,
         val fileId: String,
         val startOffsetSec: Long,
         val durationSec: Long,
-        val installationId: String,
+        val persistence: String,
+        @Volatile var session: SiloPartSession? = null,
     ) {
+        val route = session?.url ?: "silo-part://${UUID.randomUUID()}"
+        val lock = Mutex()
+        @Volatile var position = 0L
+        @Volatile var failure: String? = null
+    }
+
+    private class SiloPartSession(
+        val sessionId: String,
+        val installationId: String,
+        val attemptId: String,
+        val plan: SiloPlaybackPlan,
+        val url: String,
+    ) {
+        @Volatile var recovery: SiloReplanRequest? = null
+        @Volatile var replacement: String? = null
         private val sequence = AtomicLong()
         val stopId: String = UUID.randomUUID().toString()
         val lastSequence: Long get() = sequence.get()
@@ -346,7 +368,6 @@ class SiloRepository @Inject constructor(
     suspend fun startPlaybackSession(book: Book, persistProgress: Boolean = true): Result<ProviderPlaybackSession> = runSuspendCatching {
         val profileId = ensureProfile()
         val detail = itemDetail(book.id)
-        playbackSessions.remove(sessionKey(book))
 
         val partVersions = audiobookPartVersions(detail)
         if (partVersions != null) {
@@ -354,22 +375,13 @@ class SiloRepository @Inject constructor(
         }
 
         val version = primaryVersion(detail) ?: error("No playable Silo file is available")
-        val (installation, response) = startAttempt(profileId) { installationId ->
-            SiloPlaybackStartRequest(
-                installationId = installationId,
-                fileId = version.fileId,
-                profileId = profileId,
-                playbackAttemptId = UUID.randomUUID().toString(),
-                progressPersistence = if (persistProgress) "server" else "client",
-                startPosition = if (persistProgress) null else 0.0,
-            )
-        }
-        val (sessionId, plan) = response.audioPlan()
+        val persistence = if (persistProgress) "server" else "client"
+        val opened = openPart(profileId, version.fileId, persistence, if (persistProgress) null else 0.0)
+        val plan = opened.plan
         val durationSec = (plan.source.durationSeconds ?: version.duration?.toDouble() ?: detail.runtimeSeconds()?.toDouble() ?: 0.0)
-            .roundToLong()
-            .coerceAtLeast(0L)
+            .roundToLong().coerceAtLeast(0L)
         playbackSessions[sessionKey(book)] = listOf(
-            SiloPartSession(sessionId, version.fileId, startOffsetSec = 0L, durationSec = durationSec, installationId = installation),
+            SiloPart(connectionKey(), profileId, version.fileId, 0L, durationSec, persistence, opened),
         )
         val track = AudioTrack(
             index = 0,
@@ -379,10 +391,10 @@ class SiloRepository @Inject constructor(
             fileSizeBytes = version.fileSize ?: 0L,
             cumulativeStartMs = 0L,
             fileId = version.fileId,
-            contentUrl = streamUrl(plan.stream.url),
+            contentUrl = opened.url,
         )
         ProviderPlaybackSession(
-            sessionId = sessionId,
+            sessionId = opened.sessionId,
             audioTracks = listOf(track),
             chapters = chaptersFrom(version, durationSec, isAudiobook = true),
             serverCurrentTimeSec = plan.timeline.sourceStartSeconds.roundToLong(),
@@ -395,24 +407,15 @@ class SiloRepository @Inject constructor(
         parts: List<SiloFileVersionDto>,
     ): ProviderPlaybackSession {
         val tracks = mutableListOf<AudioTrack>()
-        val sessions = mutableListOf<SiloPartSession>()
+        val sessions = mutableListOf<SiloPart>()
+        val connection = connectionKey()
         var offsetSec = 0L
-
         parts.forEachIndexed { index, part ->
-            val (installation, response) = startAttempt(profileId) { installationId ->
-                SiloPlaybackStartRequest(
-                    installationId = installationId,
-                    fileId = part.fileId,
-                    profileId = profileId,
-                    playbackAttemptId = UUID.randomUUID().toString(),
-                    progressPersistence = "client",
-                    startPosition = 0.0,
-                )
-            }
-            val (sessionId, plan) = response.audioPlan()
-            val partDurationSec = (plan.source.durationSeconds ?: part.duration?.toDouble() ?: 0.0)
-                .roundToLong()
-                .coerceAtLeast(0L)
+            val knownDuration = part.duration?.toDouble() ?: 0.0
+            val opened = if (knownDuration > 0) null else openPart(profileId, part.fileId, "client", 0.0)
+            val partDurationSec = (opened?.plan?.source?.durationSeconds ?: knownDuration).roundToLong().coerceAtLeast(0L)
+            val slot = SiloPart(connection, profileId, part.fileId, offsetSec, partDurationSec, "client", opened)
+            sessions += slot
             tracks += AudioTrack(
                 index = index,
                 fileName = part.fileName ?: book.title,
@@ -421,25 +424,28 @@ class SiloRepository @Inject constructor(
                 fileSizeBytes = part.fileSize ?: 0L,
                 cumulativeStartMs = offsetSec * 1000L,
                 fileId = part.fileId,
-                contentUrl = streamUrl(plan.stream.url),
+                contentUrl = slot.route,
             )
-            sessions += SiloPartSession(sessionId, part.fileId, offsetSec, partDurationSec, installation)
             offsetSec += partDurationSec
         }
 
+        val (resumePart, localTime) = sessions.activePart(book.currentTime.coerceAtLeast(0L))
+        resumePart.position = localTime
         playbackSessions[sessionKey(book)] = sessions
         return ProviderPlaybackSession(
-            sessionId = sessions.first().sessionId,
+            sessionId = sessions.first().session?.sessionId ?: UUID.randomUUID().toString(),
             audioTracks = tracks,
             chapters = combinedChapters(parts),
             serverCurrentTimeSec = 0L,
         )
     }
 
-    private suspend fun startAttempt(
-        profileId: String,
-        request: (installationId: String) -> SiloPlaybackStartRequest,
-    ): Pair<String, SiloPlaybackStartResponse> {
+    private suspend fun openPart(profileId: String, file: String, persistence: String, position: Double?): SiloPartSession {
+        var attempt = UUID.randomUUID().toString()
+        fun request(id: String) = SiloPlaybackStartRequest(
+            installationId = id, fileId = file, profileId = profileId, playbackAttemptId = attempt,
+            progressPersistence = persistence, startPosition = position,
+        )
         val key = connectionKey()
         var installation = installations.current(key, profileId)
         var response = api.startPlayback(profileId, request(installation))
@@ -447,14 +453,77 @@ class SiloRepository @Inject constructor(
         if (problem?.id == SILO_INSTALLATION_CHANGED) {
             installations.forget(key)
             installation = installations.current(key, profileId)
+            attempt = UUID.randomUUID().toString()
             response = api.startPlayback(profileId, request(installation))
             problem = response.siloProblem()
         }
         if (!response.isSuccessful) siloFailure("Silo playback start failed", response, problem)
-        return installation to (response.body() ?: error("Silo playback start failed: empty response body"))
+        val (id, plan) = (response.body() ?: error("Silo playback start failed: empty response body")).audioPlan()
+        return SiloPartSession(id, installation, attempt, plan, streamUrl(plan.stream.url))
     }
 
-    private suspend fun sendSample(profileId: String, session: SiloPartSession, positionSec: Long, paused: Boolean): SiloSampleOutcome {
+    private fun partFor(route: String): SiloPart? =
+        playbackSessions.values.firstNotNullOfOrNull { parts -> parts.firstOrNull { it.route == route } }
+
+    fun ownsStream(route: String) = partFor(route) != null
+
+    fun requestRecovery(route: String, classification: String): Boolean {
+        val part = partFor(route) ?: return false
+        val session = part.session ?: return false
+        if (session.plan.planId.isNullOrBlank() || session.plan.attemptKey.isNullOrBlank() || session.recovery != null) return false
+        part.failure = classification
+        return true
+    }
+
+    suspend fun resolveStream(route: String): Pair<String, String>? {
+        val part = partFor(route) ?: return null
+        return withContext(ConnectionScope.asContextElement(part.connection)) {
+            part.lock.withLock {
+                check(partFor(route) === part)
+                val current = part.session ?: openPart(part.profile, part.fileId, part.persistence, part.position.toDouble())
+                    .also { part.session = it }
+                val failure = part.failure
+                if (failure != null && current.replacement == null) {
+                    recover(part, current, failure)
+                    part.failure = null
+                }
+                check(partFor(route) === part)
+                val session = checkNotNull(part.session)
+                (session.replacement ?: session.url) to part.connection
+            }
+        }
+    }
+
+    private suspend fun recover(part: SiloPart, session: SiloPartSession, failure: String) {
+        val plan = session.plan
+        val key = requireNotNull(plan.attemptKey)
+        val request = session.recovery ?: SiloReplanRequest(
+            installationId = session.installationId,
+            playbackAttemptId = session.attemptId,
+            requestId = UUID.randomUUID().toString(),
+            planId = requireNotNull(plan.planId),
+            planAttemptId = UUID.randomUUID().toString(),
+            attemptKey = key,
+            attemptedKeys = listOf(key),
+            attemptCount = 1,
+            position = part.position.toDouble(),
+            tracks = plan.selectedTracks ?: JsonObject(emptyMap()),
+            failure = mapOf("classification" to failure),
+        ).also { session.recovery = it }
+        val response = api.replanPlayback(part.profile, session.sessionId, request)
+        if (response.code() == 404) {
+            part.session = openPart(part.profile, part.fileId, part.persistence, part.position.toDouble())
+            return
+        }
+        if (!response.isSuccessful) siloFailure("Silo recovery failed", response, response.siloProblem())
+        val (id, next) = requireNotNull(response.body()).audioPlan()
+        check(id == session.sessionId)
+        session.replacement = streamUrl(next.stream.url)
+    }
+
+    private suspend fun sendSample(profileId: String, part: SiloPart, positionSec: Long, paused: Boolean): SiloSampleOutcome {
+        part.position = positionSec
+        val session = part.session ?: return SiloSampleOutcome.SESSION_GONE
         val sequence = session.nextSequence()
         val outcome = api.updatePlaybackProgress(
             profileId = profileId,
@@ -465,7 +534,7 @@ class SiloRepository @Inject constructor(
         return outcome
     }
 
-    private fun List<SiloPartSession>.activePart(positionSec: Long): Pair<SiloPartSession, Long> {
+    private fun List<SiloPart>.activePart(positionSec: Long): Pair<SiloPart, Long> {
         if (size == 1) return first() to positionSec
         val active = lastOrNull { positionSec >= it.startOffsetSec } ?: first()
         return active to (positionSec - active.startOffsetSec).coerceIn(0L, active.durationSec)
@@ -505,30 +574,22 @@ class SiloRepository @Inject constructor(
             SiloSampleOutcome.INSTALLATION_CHANGED -> Unit
             SiloSampleOutcome.SESSION_GONE -> if (restartedSampleApplied(profileId, key, single, position, paused)) return@runSuspendCatching
         }
-        playbackSessions.remove(key)
+        playbackSessions.remove(key, sessions)
         syncProgressWithoutSession(profileId, book, position)
     }
 
     private suspend fun restartedSampleApplied(
         profileId: String,
         key: String,
-        previous: SiloPartSession,
+        previous: SiloPart,
         positionSec: Long,
         paused: Boolean,
     ): Boolean = try {
-        val (installation, response) = startAttempt(profileId) { installationId ->
-            SiloPlaybackStartRequest(
-                installationId = installationId,
-                fileId = previous.fileId,
-                profileId = profileId,
-                playbackAttemptId = UUID.randomUUID().toString(),
-                startPosition = positionSec.toDouble(),
-            )
+        previous.lock.withLock {
+            if (playbackSessions[key]?.firstOrNull() !== previous) return false
+            previous.session = openPart(profileId, previous.fileId, previous.persistence, positionSec.toDouble())
         }
-        val (sessionId, _) = response.audioPlan()
-        val replacement = SiloPartSession(sessionId, previous.fileId, 0L, previous.durationSec, installation)
-        playbackSessions[key] = listOf(replacement)
-        sendSample(profileId, replacement, positionSec, paused) == SiloSampleOutcome.APPLIED
+        sendSample(profileId, previous, positionSec, paused) == SiloSampleOutcome.APPLIED
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -555,7 +616,8 @@ class SiloRepository @Inject constructor(
         pausedBooks -= sessionKey(book)
         val sessions = playbackSessions.remove(sessionKey(book)) ?: return@runSuspendCatching
         val profileId = ensureProfile()
-        sessions.forEach { session ->
+        sessions.forEach { part ->
+            val session = part.lock.withLock { part.session } ?: return@forEach
             val response = api.stopPlayback(profileId, session.sessionId, SiloPlaybackStopRequest(session.installationId, session.stopId))
             if (response.isSuccessful || response.code() == 404 || response.code() == 410) return@forEach
             val problem = response.siloProblem()
@@ -657,7 +719,8 @@ class SiloRepository @Inject constructor(
     fun invalidateCaches() {
         detailCache.clear()
         seriesNumbers.clear()
-        playbackSessions.clear()
+        // Multipart queue entries still need their routes after a catalog refresh.
+        playbackSessions.entries.removeIf { it.value.size == 1 }
         catalogCursors.clear()
         installations.clear()
     }

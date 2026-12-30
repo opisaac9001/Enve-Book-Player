@@ -45,7 +45,7 @@ class SiloPlaybackV3Test {
         assertEquals(installation, body["installation_id"]!!.jsonPrimitive.content)
         assertEquals("\"42\"", body["file_id"].toString())
         assertEquals("client", body["progress_persistence"]!!.jsonPrimitive.content)
-        assertEquals("auto", body["quality_preference"]!!.jsonPrimitive.content)
+        assertEquals("original", body["quality_preference"]!!.jsonPrimitive.content)
         assertEquals("0.0", body["start_position"].toString())
         val capabilities = body["client_capabilities"]!!.jsonObject
         assertEquals("[]", capabilities["codecs_video"].toString())
