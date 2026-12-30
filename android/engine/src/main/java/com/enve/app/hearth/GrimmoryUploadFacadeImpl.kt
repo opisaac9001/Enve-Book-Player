@@ -222,6 +222,8 @@ class GrimmoryUploadFacadeImpl @Inject constructor(
             null
         } catch (_: SecurityException) {
             null
+        } catch (_: IllegalArgumentException) {
+            null
         } ?: return null
         if (length == 0L) return null
         return LocalEpub(length) { resolver.openInputStream(uri) ?: throw IOException() }
