@@ -17,7 +17,7 @@ enum LibraryFacet: String, CaseIterable {
 }
 
 enum LibraryLayout: String {
-    case grid, list
+    case grid, list, shelf
 
     static let defaultsKey = "imagine.library.layout"
 
@@ -139,6 +139,7 @@ final class LibraryModel {
     private(set) var sortDirection: LibrarySortDirection
     private(set) var sortDescriptors: [LibrarySortDescriptor]
     private(set) var layout: LibraryLayout
+    let bookshelf: LibraryBookshelfPreferencesStore
     private(set) var sourceFilter: LibrarySourceFilter
     private(set) var searchQuery = ""
     private(set) var advancedFilters: LibraryAdvancedFilters
@@ -264,6 +265,7 @@ final class LibraryModel {
         self.sourceFilter = sourceFilter
         facet = browse.facet
         layout = browse.layout
+        bookshelf = LibraryBookshelfPreferencesStore(defaults: defaults)
         let fallbackSort = LibrarySort(rawValue: defaults.string(forKey: Self.sortKey) ?? "") ?? .recent
         let fallbackDirection = LibrarySortDirection(rawValue: defaults.string(forKey: Self.sortDirectionKey) ?? "") ?? .descending
         let descriptors = Self.loadSortDescriptors(defaults: defaults, fallbackSort: fallbackSort, fallbackDirection: fallbackDirection)
@@ -1810,6 +1812,10 @@ final class LibraryModel {
         formatMembersByRepresentative = grouping.membersByRepresentative
         let visibleIds = Set(displayBooks.map(\.uniqueId))
         selectedIds = Set(selectedMembers.map { grouping.representativeByMember[$0] ?? $0 }).intersection(visibleIds)
+    }
+
+    func formatMembers(for book: Book) -> [Book] {
+        formatMembersByRepresentative[book.uniqueId] ?? [book]
     }
 
     func consolidatedWork(for book: Book) -> LibraryWorkRef? {

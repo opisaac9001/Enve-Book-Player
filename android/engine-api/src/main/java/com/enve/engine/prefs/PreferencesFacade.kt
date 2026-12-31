@@ -55,6 +55,7 @@ interface PreferencesFacade {
 
     val libraryColumns: Flow<Int>
     val bookCardStyle: Flow<BookCardStyle>
+    val libraryBookshelf: Flow<String>
 
     val librarySortStack: Flow<String>
 
@@ -89,6 +90,7 @@ interface PreferencesFacade {
     suspend fun setRestReminderMinutes(minutes: Int)
     suspend fun setRestReminderIntroShown(shown: Boolean)
     suspend fun setLibraryColumns(columns: Int)
+    suspend fun setLibraryBookshelf(encoded: String)
     suspend fun setLibrarySortStack(encoded: String)
     suspend fun setLibraryAdvancedFilters(encoded: String)
     suspend fun setLibraryMedia(encoded: String)

@@ -42,6 +42,7 @@ class PreferencesFacadeImpl @Inject constructor(
     override val restReminderIntroShown: Flow<Boolean> = hearthPrefs.restReminderIntroShown
     override val libraryColumns: Flow<Int> = hearthPrefs.libraryColumns
     override val bookCardStyle: Flow<BookCardStyle> = prefs.bookCardStyle
+    override val libraryBookshelf: Flow<String> = hearthPrefs.libraryBookshelf
     override val librarySortStack: Flow<String> = hearthPrefs.librarySortStack
     override val libraryAdvancedFilters: Flow<String> = hearthPrefs.libraryAdvancedFilters
     override val libraryMedia: Flow<String> = hearthPrefs.libraryMedia
@@ -83,6 +84,7 @@ class PreferencesFacadeImpl @Inject constructor(
     override suspend fun setRestReminderMinutes(minutes: Int) = hearthPrefs.setRestReminderMinutes(minutes)
     override suspend fun setRestReminderIntroShown(shown: Boolean) = hearthPrefs.setRestReminderIntroShown(shown)
     override suspend fun setLibraryColumns(columns: Int) = hearthPrefs.setLibraryColumns(columns)
+    override suspend fun setLibraryBookshelf(encoded: String) = hearthPrefs.setLibraryBookshelf(encoded)
     override suspend fun setLibrarySortStack(encoded: String) = hearthPrefs.setLibrarySortStack(encoded)
     override suspend fun setLibraryAdvancedFilters(encoded: String) =
         hearthPrefs.setLibraryAdvancedFilters(encoded)

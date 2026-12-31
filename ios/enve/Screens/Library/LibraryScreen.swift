@@ -80,10 +80,16 @@ struct LibraryScreen: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shelfContinuity.viewportHeight = $0 }
                     // Pins the opened or playing book where it sat, including while its detail covers the shelf, so the zoom returns to it.
                     .onChange(of: shelfOrder) { _, order in
-                        guard order.anchorIndex != nil, let target = shelfContinuity.restoringTarget() else { return }
+                        guard let index = order.anchorIndex, let target = shelfContinuity.restoringTarget() else { return }
+                        var key = target.id
+                        if model.layout == .shelf && model.displayBooks.indices.contains(index) {
+                            let metrics = LibraryBookshelfMetrics(width: contentWidth, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize)
+                            let capacity = metrics.capacity(for: model.bookshelf.style)
+                            key = "bookshelf-row-" + model.displayBooks[index - index % capacity].uniqueId
+                        }
                         var transaction = Transaction()
                         transaction.disablesAnimations = true
-                        withTransaction(transaction) { proxy.scrollTo(target.id, anchor: target.anchor) }
+                        withTransaction(transaction) { proxy.scrollTo(key, anchor: target.anchor) }
                     }
                 }
             }
@@ -383,6 +389,27 @@ struct LibraryScreen: View {
             } label: {
                 Label(displayCycleLabel(effectiveColumns: effectiveColumns, cycleRange: cycleRange), systemImage: displayGlyph)
             }
+            if model.layout == .shelf {
+                Button {
+                    PlatformHaptics.selection()
+                    model.selectLayout(.list)
+                } label: {
+                    Label("Show as list", systemImage: "list.bullet")
+                }
+                Picker("Bookshelf style", selection: bookshelfStyleBinding) {
+                    ForEach(LibraryBookshelfStyle.allCases, id: \.self) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+            } else {
+                Button {
+                    PlatformHaptics.selection()
+                    model.selectLayout(.shelf)
+                } label: {
+                    Label("Show bookshelf", systemImage: "books.vertical")
+                }
+                .accessibilityIdentifier("library-show-bookshelf")
+            }
             Button {
                 showPositionScanner = true
             } label: {
@@ -677,11 +704,15 @@ struct LibraryScreen: View {
     }
 
     private var displayGlyph: String {
-        model.layout == .grid ? "square.grid.3x3" : "list.bullet"
+        model.layout == .list ? "list.bullet" : "square.grid.3x3"
+    }
+
+    private var bookshelfStyleBinding: Binding<LibraryBookshelfStyle> {
+        Binding(get: { model.bookshelf.style }, set: { model.bookshelf.select($0) })
     }
 
     private func displayCycleLabel(effectiveColumns: Int, cycleRange: ClosedRange<Int>) -> String {
-        if model.layout == .list {
+        if model.layout != .grid {
             return "Show grid"
         }
         if effectiveColumns >= cycleRange.upperBound {
@@ -693,6 +724,8 @@ struct LibraryScreen: View {
     private func cycleDisplay(effectiveColumns: Int, cycleRange: ClosedRange<Int>) {
         if model.layout == .list {
             gridColumns = cycleRange.lowerBound
+            model.selectLayout(.grid)
+        } else if model.layout == .shelf {
             model.selectLayout(.grid)
         } else if effectiveColumns >= cycleRange.upperBound {
             model.selectLayout(.list)
@@ -1159,6 +1192,27 @@ struct LibraryScreen: View {
                 isSelected: { model.isSelected($0) },
                 onToggleSelect: { model.toggleSelected($0) },
                 onOpen: detailSplit.openHandler
+            )
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: visibleOrderKey)
+        } else if model.layout == .shelf {
+            LibraryBookshelf(
+                books: model.displayBooks,
+                width: width,
+                style: model.bookshelf.style,
+                featuredIDs: model.bookshelf.featuredIDs,
+                isSelecting: model.isSelecting,
+                actions: LibraryBookshelfActions(
+                    membersFor: { model.formatMembers(for: $0) },
+                    workRefFor: { model.consolidatedWork(for: $0) },
+                    isDownloaded: { model.isDownloaded($0) },
+                    offlineGap: { model.offlineGap(for: $0) },
+                    isSelected: { model.isSelected($0) },
+                    onToggleSelect: { model.toggleSelected($0) },
+                    onHide: { hide($0) },
+                    onSetFeatured: { model.bookshelf.setFeatured($1, bookID: $0.uniqueId) },
+                    onRowAppear: { model.loadNextPageIfNeeded(currentBookId: $0.uniqueId) },
+                    onOpen: detailSplit.openHandler
+                )
             )
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: visibleOrderKey)
         } else {

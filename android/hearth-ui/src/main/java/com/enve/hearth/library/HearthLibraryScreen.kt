@@ -22,8 +22,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.ViewWeek
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FilterList
@@ -247,6 +250,9 @@ fun HearthLibraryScreen(
         libraryActiveFilterCount(status, mediaFilter, advancedFilters)
     }
     val showsBookGrid = if (comicMode) openComic == null && comicBrowse.facet == LibraryFacet.BOOKS else facet == LibraryFacet.BOOKS
+    val shelfPrefs by vm.shelfPrefs.collectAsStateWithLifecycle()
+    val shelfAvailable = showsBookGrid && !comicMode && savedList == null && drill == null && !Hearth.eink.denseListLibrary
+    val shelfVisible = shelfAvailable && shelfPrefs.layout == LibraryLayout.BOOKSHELF
     val selectableBooks = savedList?.let { savedBooks[it].orEmpty() }
         ?: drill?.books
         ?: if (showsBookGrid) books else emptyList()
@@ -377,16 +383,46 @@ fun HearthLibraryScreen(
                                 vm.beginSelection()
                             }
                         }
-                        MoreMenuItem(
-                            if (columns == 1) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
-                            when (columns) {
-                                1 -> "Show grid"
-                                4 -> "Show list"
-                                else -> "Increase grid columns"
-                            },
-                        ) {
-                            moreMenuOpen = false
-                            vm.cycleColumns()
+                        if (shelfVisible) {
+                            MoreMenuItem(
+                                if (columns == 1) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
+                                if (columns == 1) "Show list" else "Show grid",
+                                tag = "library-layout-grid",
+                            ) {
+                                moreMenuOpen = false
+                                vm.setLibraryLayout(LibraryLayout.GRID)
+                            }
+                            val spinesOnly = shelfPrefs.style == ShelfStyle.SPINES
+                            MoreMenuItem(
+                                if (spinesOnly) Icons.Outlined.Book else Icons.Outlined.ViewWeek,
+                                if (spinesOnly) "Show covers and spines" else "Show spines only",
+                                tag = "library-shelf-style",
+                            ) {
+                                moreMenuOpen = false
+                                vm.setShelfStyle(if (spinesOnly) ShelfStyle.MIXED else ShelfStyle.SPINES)
+                            }
+                        } else {
+                            MoreMenuItem(
+                                if (columns == 1) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
+                                when (columns) {
+                                    1 -> "Show grid"
+                                    4 -> "Show list"
+                                    else -> "Increase grid columns"
+                                },
+                            ) {
+                                moreMenuOpen = false
+                                vm.cycleColumns()
+                            }
+                            if (shelfAvailable) {
+                                MoreMenuItem(
+                                    Icons.AutoMirrored.Outlined.LibraryBooks,
+                                    "Show bookshelf",
+                                    tag = "library-layout-bookshelf",
+                                ) {
+                                    moreMenuOpen = false
+                                    vm.setLibraryLayout(LibraryLayout.BOOKSHELF)
+                                }
+                            }
                         }
                         if (bookOrbitConnected) {
                             MoreMenuItem(
@@ -602,7 +638,17 @@ fun HearthLibraryScreen(
                 filteredSeries?.let { SeriesDownloadRow(vm, it, Modifier.padding(horizontal = Hearth.Spacing.XL)) }
                 Box(Modifier.weight(1f)) {
                     CompositionLocalProvider(LocalMantelInset provides if (footer) 0.dp else LocalMantelInset.current) {
-                        BookGrid(
+                        if (shelfVisible && books.isNotEmpty()) LibraryBookshelf(
+                            books = books,
+                            prefs = shelfPrefs,
+                            vm = vm,
+                            selectionMode = selectionMode,
+                            selection = selection,
+                            onOpen = onSelectBook,
+                            onPlay = play,
+                            onToggleFinished = toggleFinished,
+                            openBookKey = openBookKey,
+                        ) else BookGrid(
                             books, columns, vm, selectionMode, selection, onSelectBook, play, toggleFinished,
                             cardStyle = cardStyle,
                             hasLibraryBooks = total > 0 || catalogStatus.live,
