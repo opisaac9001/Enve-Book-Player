@@ -551,6 +551,7 @@ nonisolated private struct AudioFileAnalyzerInputSequence: AsyncSequence, Sendab
 
         mutating func next() async throws -> AnalyzerInput? {
             while true {
+                try Task.checkCancellation()
                 let file = try prepareFileIfNeeded()
                 guard currentFrame < endFrame else { return nil }
 

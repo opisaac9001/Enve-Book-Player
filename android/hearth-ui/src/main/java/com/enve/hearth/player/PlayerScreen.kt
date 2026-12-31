@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FastRewind
 import androidx.compose.material.icons.outlined.Flag
@@ -56,6 +57,8 @@ import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -95,9 +98,12 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.enve.hearth.shell.profileViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.AppMediaType
+import com.enve.core.data.model.BookSource
 import com.enve.engine.clubs.ClubsFacade
+import com.enve.engine.playback.LiveCaptionsState
 import com.enve.engine.playback.ReadAloudLyricLine
 import com.enve.hearth.design.CoverTile
 import com.enve.hearth.design.EmberGlow
@@ -150,12 +156,26 @@ fun PlayerScreen(
     val skipForwardSeconds by vm.skipForwardSeconds.collectAsStateWithLifecycle()
     val skipBackwardSeconds by vm.skipBackwardSeconds.collectAsStateWithLifecycle()
     val readAloud by vm.readAloud.collectAsStateWithLifecycle()
+    val companionState by vm.companions.state.collectAsStateWithLifecycle()
+    var companionsOpen by remember { mutableStateOf(false) }
+    val liveCaptions by vm.liveCaptions.collectAsStateWithLifecycle()
+    val captionMessage by vm.captionMessage.collectAsStateWithLifecycle()
+    val transcriptionModel by vm.transcriptionModel.collectAsStateWithLifecycle()
     val palette = Hearth.palette
     var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
     var moreOpen by remember { mutableStateOf(false) }
+    var findOpen by rememberSaveable(now?.bookKey) { mutableStateOf(false) }
     var readMode by remember(now?.bookKey, startReadingKey) { mutableStateOf(startReadingKey != null && startReadingKey == now?.bookKey) }
     val readAvailable = readAloud.available && readAloud.bookKey == now?.bookKey
     val showReadMode = readMode && readAvailable
+    var captionsOn by rememberSaveable(now?.bookKey) { mutableStateOf(false) }
+    val captionBookKey = now?.bookKey?.takeIf { captionsOn && !readAvailable && transport.hasMedia }
+    LifecycleStartEffect(captionBookKey) {
+        captionBookKey?.let(vm::startCaptions)
+        onStopOrDispose { if (captionBookKey != null) vm.stopCaptions() }
+    }
+    val captionState = liveCaptions.takeUnless { it is LiveCaptionsState.Active && it.bookKey != captionBookKey }
+        ?: LiveCaptionsState.Off
     val sentences = remember(readAloud, readAvailable) {
         if (readAvailable) PlayerPracticePolicy.reliableLines(readAloud.lines) else emptyList()
     }
@@ -229,6 +249,16 @@ fun PlayerScreen(
                     PlayerReadAloudLyrics(
                         state = readAloud,
                         onSeek = vm::seekToReadAloudLine,
+                        modifier = Modifier.fillMaxWidth().height(readModeHeight),
+                    )
+                } else if (captionBookKey != null) {
+                    PlayerLiveCaptions(
+                        state = captionState,
+                        model = transcriptionModel,
+                        message = captionMessage,
+                        positionMs = transport.positionMs,
+                        onSeek = vm::seekTo,
+                        onInstallModel = { vm.installCaptionModel(captionBookKey) },
                         modifier = Modifier.fillMaxWidth().height(readModeHeight),
                     )
                 } else {
@@ -560,6 +590,17 @@ fun PlayerScreen(
                                     onClick = { moreOpen = false; openStory(transport.positionMs) },
                                 )
                             }
+                            if (transport.hasMedia) DropdownMenuItem(
+                                text = { Text("Find in audiobook", color = palette.text) },
+                                leadingIcon = { Icon(Icons.Outlined.Search, null, tint = palette.textSecondary) },
+                                onClick = { moreOpen = false; findOpen = true },
+                            )
+                            if (transport.hasMedia && !readAvailable && now != null) DropdownMenuItem(
+                                text = { Text(if (captionsOn) "Live captions · on" else "Live captions", color = palette.text) },
+                                leadingIcon = { Icon(Icons.Outlined.ClosedCaption, null, tint = if (captionsOn) palette.ember else palette.textSecondary) },
+                                modifier = Modifier.testTag("Player.LiveCaptionsToggle"),
+                                onClick = { moreOpen = false; captionsOn = !captionsOn },
+                            )
                             if (transport.hasMedia) {
                                 val saved = held?.positionMs
                                 DropdownMenuItem(
@@ -592,6 +633,16 @@ fun PlayerScreen(
                                 },
                                 leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = if (stops.isNotEmpty() && practice.autoStop) palette.ember else palette.textSecondary) },
                                 onClick = { moreOpen = false; sheet = PlayerSheet.STOPS },
+                            )
+                            val companionBook = nowBook?.takeIf { it.source == BookSource.ENVE_LIBRARY && it.uniqueKey == now?.bookKey }
+                            if (companionBook != null) DropdownMenuItem(
+                                text = { Text("Companion PDFs", color = palette.text) },
+                                leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, null, tint = palette.textSecondary) },
+                                onClick = {
+                                    moreOpen = false
+                                    companionsOpen = true
+                                    vm.companions.load(companionBook)
+                                },
                             )
                             DropdownMenuItem(
                                 text = { Text("Session history", color = palette.text) },
@@ -730,6 +781,27 @@ fun PlayerScreen(
     }
 
     PlayerSheets(sheet = sheet, vm = vm, practice = practice, onDismiss = { sheet = null })
+    val companionDocument = companionState.document
+    if (companionDocument != null) {
+        PlayerCompanionViewer(
+            document = companionDocument,
+            view = companionState.view,
+            playing = transport.isPlaying,
+            onTogglePlay = vm::togglePlay,
+            onView = vm.companions::updateView,
+            onClose = {
+                companionsOpen = false
+                vm.companions.close()
+            },
+        )
+    } else if (companionsOpen) {
+        PlayerCompanionSheet(
+            state = companionState,
+            onOpen = vm.companions::open,
+            onDismiss = { companionsOpen = false },
+        )
+    }
+    if (findOpen) FindNarrationSheet(vm, onDismiss = { findOpen = false })
 }
 
 @Composable
@@ -1090,7 +1162,7 @@ private fun ChapterScrubber(
     }
 }
 
-private fun fmt(ms: Long): String {
+internal fun fmt(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)

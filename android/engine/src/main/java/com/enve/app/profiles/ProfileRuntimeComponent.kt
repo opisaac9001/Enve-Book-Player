@@ -17,6 +17,7 @@ import javax.inject.Singleton
         com.enve.app.data.history.HistorySessionModule::class,
         com.enve.app.data.metadata.MetadataNetworkModule::class,
         com.enve.app.hearth.FacadeModule::class,
+        com.enve.app.hearth.NarrationSearchModule::class,
         com.enve.app.readium.ReaderNarrationModule::class,
         com.enve.audiobookshelf.di.AudiobookshelfModule::class,
         com.enve.storyteller.di.StorytellerModule::class,
@@ -36,12 +37,16 @@ interface ProfileRuntimeComponent {
     fun storytellerCopy(): com.enve.engine.library.StorytellerBookCopy
     fun grimmoryUpload(): com.enve.engine.library.GrimmoryUploadFacade
     fun library(): com.enve.engine.library.LibraryFacade
+    fun narrationSearch(): com.enve.engine.library.NarrationSearchFacade
     fun savedBooks(): com.enve.engine.library.SavedBooksFacade
     fun downloadActivity(): com.enve.engine.downloads.DownloadActivityFacade
     fun playback(): com.enve.engine.playback.PlaybackFacade
     fun playerSession(): com.enve.engine.playback.PlayerSessionFacade
     fun sessionHistory(): com.enve.engine.sessionhistory.SessionHistoryFacade
     fun playerExtras(): com.enve.engine.playback.PlayerExtrasFacade
+    fun companionDocuments(): com.enve.engine.companions.CompanionFacade
+    fun findNarration(): com.enve.engine.playback.FindNarrationFacade
+    fun liveCaptions(): com.enve.engine.playback.LiveCaptionsFacade
     fun preferencesFacade(): com.enve.engine.prefs.PreferencesFacade
     fun settingsBackup(): com.enve.engine.backup.SettingsBackupFacade
     fun settingsTransfer(): com.enve.engine.backup.SettingsTransferFacade

@@ -73,7 +73,10 @@ class EmbeddedChapterExtractor @Inject constructor(
         val playableTracks = tracks.filter { !it.contentUrl.isNullOrBlank() }.sortedBy { it.index }
         if (playableTracks.isEmpty()) return emptyList()
 
-        val firstUrl = playableTracks.first().contentUrl.orEmpty()
+        return fetchEmbeddedChapters(playableTracks.first().contentUrl.orEmpty(), durationSec)
+    }
+
+    internal suspend fun fetchEmbeddedChapters(firstUrl: String, durationSec: Long): List<Chapter> {
         val mp4Chapters = probeMp4Chapters(firstUrl, durationSec)
         if (mp4Chapters.isNotEmpty()) return mp4Chapters
         if (firstUrl.isProbeableMp4Audio()) return emptyList()
@@ -376,7 +379,7 @@ class EmbeddedChapterExtractor @Inject constructor(
         walkAtoms(bytes, start, end) { atom ->
             when (atom.type) {
                 "tkhd" -> track.trackId = parseTkhdTrackId(bytes, atom.payloadStart, atom.end)
-                "hdlr" -> track.handlerType = parseHdlrType(bytes, atom.payloadStart, atom.end)
+                "hdlr" -> if (track.handlerType == null) track.handlerType = parseHdlrType(bytes, atom.payloadStart, atom.end)
                 "mdhd" -> track.timescale = parseMdhdTimescale(bytes, atom.payloadStart, atom.end)
                 "tref" -> track.chapterTrackIds += parseTrefChapterTrackIds(bytes, atom.payloadStart, atom.end)
                 "stts" -> track.sampleDeltas += parseStts(bytes, atom.payloadStart, atom.end)
@@ -543,54 +546,11 @@ class EmbeddedChapterExtractor @Inject constructor(
         return String(sample, 2, length, Charsets.UTF_8).trim()
     }
 
-    private fun parseChpl(bytes: ByteArray, start: Int, end: Int, durationSec: Long): List<Chapter>? {
-        if (start + 5 > end) return null
-        val version = bytes[start].toInt() and 0xff
-        val chapters = when (version) {
-            0 -> parseChplAt(bytes, start + 8, end, fourByteCount = true)
-            else -> parseChplAt(bytes, start + 5, end, fourByteCount = false)
-        }
-        return chapters
+    private fun parseChpl(bytes: ByteArray, start: Int, end: Int, durationSec: Long): List<Chapter>? =
+        NeroChapterList.parse(bytes, start, end, durationSec * 1000L)
+            ?.map { ChapterCandidate(id = null, title = it.title, startTimeMs = it.startMs, endTimeMs = null) }
             ?.toChapters(durationSec)
             ?.takeIf { chapters -> chapters.size > 1 || durationSec <= 0L }
-    }
-
-    private fun parseChplAt(bytes: ByteArray, countOffset: Int, end: Int, fourByteCount: Boolean): List<ChapterCandidate>? {
-        if (countOffset < 0 || countOffset >= end) return null
-        val count = if (fourByteCount) {
-            readUInt32(bytes, countOffset)?.toInt() ?: return null
-        } else {
-            bytes[countOffset].toInt() and 0xff
-        }
-        if (count <= 0 || count > 200) return null
-
-        val entries = mutableListOf<RawChapterEntry>()
-        var cursor = countOffset + if (fourByteCount) 4 else 1
-        repeat(count) {
-            if (cursor + 9 > end) return null
-            val startRaw = readUInt64(bytes, cursor) ?: return null
-            cursor += 8
-            val titleLength = bytes[cursor].toInt() and 0xff
-            cursor += 1
-            if (cursor + titleLength > end) return null
-            val title = String(bytes, cursor, titleLength, Charsets.UTF_8).trim()
-            cursor += titleLength
-            entries += RawChapterEntry(startRaw, title)
-        }
-        if (entries.size != count || entries.map { it.startRaw }.distinct().size < minOf(2, count)) return null
-
-        val scale = if (entries.maxOf { it.startRaw } > 3_600_000L) 10_000L else 1L
-        return entries
-            .sortedBy { it.startRaw }
-            .mapIndexed { index, entry ->
-                ChapterCandidate(
-                    id = null,
-                    title = entry.title.ifBlank { "Chapter ${index + 1}" },
-                    startTimeMs = entry.startRaw / scale,
-                    endTimeMs = null,
-                )
-            }
-    }
 
     private fun readLocatedAtomAt(
         bytes: ByteArray,
@@ -774,11 +734,6 @@ class EmbeddedChapterExtractor @Inject constructor(
         val title: String?,
         val startTimeMs: Long,
         val endTimeMs: Long?,
-    )
-
-    private data class RawChapterEntry(
-        val startRaw: Long,
-        val title: String,
     )
 
     private data class LocatedMp4Atom(

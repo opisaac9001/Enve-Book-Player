@@ -112,4 +112,13 @@ abstract class FacadeModule {
 
     @Binds @Singleton
     abstract fun bindPlayerExtrasFacade(impl: PlayerExtrasFacadeImpl): com.enve.engine.playback.PlayerExtrasFacade
+
+    @Binds
+    abstract fun bindCompanionFacade(impl: CompanionFacadeImpl): com.enve.engine.companions.CompanionFacade
+
+    @Binds @Singleton
+    abstract fun bindFindNarrationFacade(impl: FindNarrationFacadeImpl): com.enve.engine.playback.FindNarrationFacade
+
+    @Binds @Singleton
+    abstract fun bindLiveCaptionsFacade(impl: com.enve.app.playback.captions.LiveCaptionService): com.enve.engine.playback.LiveCaptionsFacade
 }

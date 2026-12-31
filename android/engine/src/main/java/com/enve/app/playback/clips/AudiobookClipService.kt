@@ -113,7 +113,7 @@ class AudiobookClipService @Inject constructor(
 
     private suspend fun recognize(segments: List<ClipSegment>): String = withContext(Dispatchers.Default) {
         val execution = currentCoroutineContext()
-        val whisper = WhisperContext.fromFile(models.modelFile(model).absolutePath)
+        val whisper = openSpeechContext()
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
         try {
             buildString {
@@ -139,11 +139,20 @@ class AudiobookClipService @Inject constructor(
     private suspend fun segments(book: Book, clip: AudiobookClip): List<ClipSegment> {
         if (clip.endMs <= clip.startMs) throw AudiobookClipException("The clip range is invalid.")
         if (clip.durationMs > AudiobookClip.MAX_DURATION_MS) throw AudiobookClipException("Clips are limited to one hour.")
-        val tracks = localTracks(book)?.takeIf { it.isNotEmpty() }
+        val resolved = resolvedLocalTracks(book)
             ?: throw AudiobookClipException("Download this book before creating or exporting clips.")
-        val resolved = withContext(Dispatchers.IO) { tracks.map { it.copy(durationMs = resolvedDuration(it)) } }
         return clipSegments(resolved, clip.startMs, clip.endMs)
             .ifEmpty { throw AudiobookClipException("No playable local audio files were found for this book.") }
+    }
+
+    internal suspend fun resolvedLocalTracks(book: Book): List<ClipSourceTrack>? {
+        val tracks = localTracks(book)?.takeIf { it.isNotEmpty() } ?: return null
+        return withContext(Dispatchers.IO) { tracks.map { it.copy(durationMs = resolvedDuration(it)) } }
+    }
+
+    internal fun openSpeechContext(): WhisperContext {
+        check(_transcriptionModel.value is ClipTranscriptionModel.Ready)
+        return WhisperContext.fromFile(models.modelFile(model).absolutePath)
     }
 
     private suspend fun localTracks(book: Book): List<ClipSourceTrack>? = withContext(Dispatchers.IO) {

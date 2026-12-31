@@ -330,7 +330,12 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.preferencesFacade(),
             component.connections(),
         )
-        com.enve.hearth.podcasts.PodcastsViewModel::class.java -> com.enve.hearth.podcasts.PodcastsViewModel(
+        com.enve.hearth.library.NarrationSearchViewModel::class.java -> com.enve.hearth.library.NarrationSearchViewModel(
+            component.narrationSearch(),
+            component.library(),
+            component.playback(),
+        )
+        com.enve.hearth.podcasts.PodcastsViewModel::class.java ->com.enve.hearth.podcasts.PodcastsViewModel(
             component.podcasts(),
             component.library(),
         )
@@ -387,7 +392,11 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.sleepDataFacade(),
             component.library(),
             component.playerExtras(),
+            component.liveCaptions(),
             com.enve.hearth.player.PlayerRecallStore(component.storageLocations()),
+            component.companionDocuments(),
+            com.enve.hearth.player.PlayerCompanionStore(component.storageLocations()),
+            component.findNarration(),
         )
         com.enve.hearth.player.history.SessionHistoryViewModel::class.java -> com.enve.hearth.player.history.SessionHistoryViewModel(
             component.sessionHistory(),
