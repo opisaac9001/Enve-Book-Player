@@ -82,10 +82,10 @@ struct LibraryScreen: View {
                     .onChange(of: shelfOrder) { _, order in
                         guard let index = order.anchorIndex, let target = shelfContinuity.restoringTarget() else { return }
                         var key = target.id
-                        if model.layout == .shelf && model.displayBooks.indices.contains(index) {
+                        if model.layout == .shelf && visibleShelf.indices.contains(index) {
                             let metrics = LibraryBookshelfMetrics(width: contentWidth, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize)
                             let capacity = metrics.capacity(for: model.bookshelf.style)
-                            key = "bookshelf-row-" + model.displayBooks[index - index % capacity].uniqueId
+                            key = "bookshelf-row-" + visibleShelf[index - index % capacity].uniqueId
                         }
                         var transaction = Transaction()
                         transaction.disablesAnimations = true
@@ -396,6 +396,11 @@ struct LibraryScreen: View {
                 } label: {
                     Label("Show as list", systemImage: "list.bullet")
                 }
+                Toggle("Group series", isOn: Binding(
+                    get: { model.bookshelf.groupSeries },
+                    set: { model.bookshelf.groupSeries = $0 }
+                ))
+                .disabled(!model.canBoxSeries)
                 Picker("Bookshelf style", selection: bookshelfStyleBinding) {
                     ForEach(LibraryBookshelfStyle.allCases, id: \.self) { style in
                         Text(style.title).tag(style)
@@ -471,15 +476,17 @@ struct LibraryScreen: View {
         }
     }
 
+    private var visibleShelf: [Book] { model.groupedShelf?.shelf ?? model.displayBooks }
+
     private var visibleOrderKey: [String] {
-        model.displayBooks.prefix(48).map(\.uniqueId)
+        visibleShelf.prefix(48).map(\.uniqueId)
     }
 
     private var shelfOrder: LibraryShelfOrder {
         let anchorID = shelfContinuity.anchorID
         return LibraryShelfOrder(
             leading: visibleOrderKey,
-            anchorIndex: anchorID.flatMap { id in model.displayBooks.firstIndex { $0.uniqueId == id } }
+            anchorIndex: anchorID.flatMap { id in visibleShelf.firstIndex { $0.uniqueId == id } }
         )
     }
 
@@ -1195,8 +1202,10 @@ struct LibraryScreen: View {
             )
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: visibleOrderKey)
         } else if model.layout == .shelf {
+            let grouped = model.groupedShelf
             LibraryBookshelf(
-                books: model.displayBooks,
+                books: grouped?.shelf ?? model.displayBooks,
+                boxes: grouped?.boxes ?? [:],
                 width: width,
                 style: model.bookshelf.style,
                 featuredIDs: model.bookshelf.featuredIDs,

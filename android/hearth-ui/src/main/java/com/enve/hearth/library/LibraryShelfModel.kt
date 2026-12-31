@@ -19,6 +19,7 @@ data class LibraryShelfPrefs(
     val layout: LibraryLayout = LibraryLayout.GRID,
     val style: ShelfStyle = ShelfStyle.MIXED,
     val featured: List<String> = emptyList(),
+    val groupSeries: Boolean = false,
 )
 
 private const val MAX_FEATURED = 500

@@ -108,7 +108,21 @@ final class LibraryModel {
         didSet { libraryRecollapse() }
     }
 
-    private(set) var displayBooks: [Book] = []
+    private(set) var displayBooks: [Book] = [] {
+        didSet { seriesCache = nil }
+    }
+    @ObservationIgnored private var seriesCache: (shelf: [Book], boxes: [String: BookshelfSeries])?
+
+    var canBoxSeries: Bool {
+        remoteCatalog == nil && (!isPagedMode || books.count >= resultTotalCount)
+    }
+
+    var groupedShelf: (shelf: [Book], boxes: [String: BookshelfSeries])? {
+        guard layout == .shelf, bookshelf.groupSeries, !isSelecting, canBoxSeries else { return nil }
+        let current = displayBooks
+        if seriesCache == nil { seriesCache = BookshelfSeries.group(current) }
+        return seriesCache
+    }
     private(set) var seriesAggregates: [BrowseSeriesAggregate] = []
     private(set) var authorAggregates: [BrowseAuthorAggregate] = []
     private(set) var narratorAggregates: [BrowseNarratorAggregate] = []

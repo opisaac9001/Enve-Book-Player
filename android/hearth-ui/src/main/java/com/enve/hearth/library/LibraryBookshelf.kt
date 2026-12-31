@@ -156,6 +156,7 @@ internal fun LibraryBookshelf(
     onPlay: (Book) -> Unit,
     onToggleFinished: (Book) -> Unit,
     openBookKey: String? = null,
+    canGroup: Boolean = false,
 ) {
     val palette = Hearth.palette
     val fontScale = LocalDensity.current.fontScale
@@ -163,6 +164,11 @@ internal fun LibraryBookshelf(
     val wood = rememberShelfWood()
     var anchorKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<ShelfPendingAction?>(null) }
+    val grouped = remember(books, prefs.groupSeries, selectionMode, canGroup) {
+        if (prefs.groupSeries && canGroup && !selectionMode) groupBookshelf(books) else null
+    }
+    val shelfBooks = grouped?.shelf ?: books
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val open: (Book) -> Unit = { book ->
         anchorKey = bookGridKey(book)
         onOpen(book)
@@ -171,15 +177,25 @@ internal fun LibraryBookshelf(
         anchorKey = bookGridKey(book)
         onPlay(book)
     }
+    expanded?.let { key ->
+        grouped?.boxes?.get(key)?.let { box ->
+            BookshelfSeriesSheet(box, close = { expanded = null }, open = open)
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val contentWidth = (maxWidth - (Hearth.Spacing.L + ShelfPost + ShelfInset) * 2).value - 1f
         val metrics = remember(contentWidth, fontScale) { shelfMetrics(contentWidth.coerceAtLeast(160f), fontScale) }
-        val rows = remember(books, metrics, prefs.style, prefs.featured) {
-            shelfRows(books, metrics, prefs.style, prefs.featured)
+        val rows = remember(shelfBooks, metrics, prefs.style, prefs.featured) {
+            shelfRows(shelfBooks, metrics, prefs.style, prefs.featured)
         }
         val featured = remember(prefs.featured) { prefs.featured.toSet() }
         val rowKeys = remember(rows) { rows.map(ShelfRow::key) }
-        val anchorRowKey = remember(rows, anchorKey) { shelfAnchorRowKey(rows, anchorKey) }
+        val anchorRowKey = remember(rows, anchorKey, grouped) {
+            val representative = grouped?.boxes?.values?.firstOrNull { box ->
+                box.volumes.any { bookGridKey(it) == anchorKey }
+            }?.let { box -> shelfBooks.firstOrNull { grouped.boxes[it.uniqueKey] === box } }
+            shelfAnchorRowKey(rows, representative?.let(::bookGridKey) ?: anchorKey)
+        }
         val revealAnchor = remember(books, anchorKey, openBookKey) {
             openBookKey != null && books.any { it.uniqueKey == openBookKey && bookGridKey(it) == anchorKey }
         }
@@ -198,21 +214,30 @@ internal fun LibraryBookshelf(
                     row.books.forEach { book ->
                         key(book.uniqueKey) {
                             val faceOut = book.uniqueKey == row.faceOutKey
-                            ShelfBook(
-                                book = book,
-                                faceOut = faceOut,
-                                width = if (faceOut) faceOutWidth(book, metrics).dp else (spineThickness(book, metrics) * row.spineScale).dp,
-                                height = if (faceOut) metrics.bookHeight.dp else spineHeight(book, metrics).dp,
-                                featured = (book.uniqueKey in featured).takeIf { prefs.style == ShelfStyle.MIXED },
-                                vm = vm,
-                                selectionMode = selectionMode,
-                                selected = book.uniqueKey in selection,
-                                coverVisible = book.uniqueKey != openBookKey,
-                                onOpen = open,
-                                onPlay = play,
-                                onToggleFinished = onToggleFinished,
-                                onDestructive = { action -> pending = ShelfPendingAction(book, action) },
-                            )
+                            val box = grouped?.boxes?.get(book.uniqueKey)
+                            if (box != null) {
+                                BookshelfSlipcase(
+                                    box, faceOut,
+                                    if (faceOut) faceOutWidth(book, metrics).dp else (spineThickness(book, metrics) * row.spineScale).dp,
+                                    metrics.bookHeight.dp,
+                                ) { expanded = book.uniqueKey }
+                            } else {
+                                ShelfBook(
+                                    book = book,
+                                    faceOut = faceOut,
+                                    width = if (faceOut) faceOutWidth(book, metrics).dp else (spineThickness(book, metrics) * row.spineScale).dp,
+                                    height = if (faceOut) metrics.bookHeight.dp else spineHeight(book, metrics).dp,
+                                    featured = (book.uniqueKey in featured).takeIf { prefs.style == ShelfStyle.MIXED },
+                                    vm = vm,
+                                    selectionMode = selectionMode,
+                                    selected = book.uniqueKey in selection,
+                                    coverVisible = book.uniqueKey != openBookKey,
+                                    onOpen = open,
+                                    onPlay = play,
+                                    onToggleFinished = onToggleFinished,
+                                    onDestructive = { action -> pending = ShelfPendingAction(book, action) },
+                                )
+                            }
                         }
                     }
                 }
@@ -487,7 +512,7 @@ private fun Modifier.clothTexture(colors: SpineColors): Modifier = drawWithCache
     }
 }
 
-private fun Modifier.quarterTurn(): Modifier = layout { measurable, constraints ->
+internal fun Modifier.quarterTurn(): Modifier = layout { measurable, constraints ->
     val placeable = measurable.measure(
         Constraints(
             minWidth = constraints.minHeight,

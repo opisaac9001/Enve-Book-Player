@@ -252,6 +252,7 @@ fun HearthLibraryScreen(
     val showsBookGrid = if (comicMode) openComic == null && comicBrowse.facet == LibraryFacet.BOOKS else facet == LibraryFacet.BOOKS
     val shelfPrefs by vm.shelfPrefs.collectAsStateWithLifecycle()
     val shelfAvailable = showsBookGrid && !comicMode && savedList == null && drill == null && !Hearth.eink.denseListLibrary
+    val canGroupSeries = !catalogStatus.live || (!catalogStatus.hasMore && !catalogStatus.loading && catalogStatus.error == null)
     val shelfVisible = shelfAvailable && shelfPrefs.layout == LibraryLayout.BOOKSHELF
     val selectableBooks = savedList?.let { savedBooks[it].orEmpty() }
         ?: drill?.books
@@ -391,6 +392,16 @@ fun HearthLibraryScreen(
                             ) {
                                 moreMenuOpen = false
                                 vm.setLibraryLayout(LibraryLayout.GRID)
+                            }
+                            if (canGroupSeries) {
+                                MoreMenuItem(
+                                    Icons.AutoMirrored.Outlined.LibraryBooks,
+                                    if (shelfPrefs.groupSeries) "Separate volumes" else "Group series",
+                                    tag = "library-group-series",
+                                ) {
+                                    moreMenuOpen = false
+                                    vm.setSeriesGrouping(!shelfPrefs.groupSeries)
+                                }
                             }
                             val spinesOnly = shelfPrefs.style == ShelfStyle.SPINES
                             MoreMenuItem(
@@ -641,6 +652,7 @@ fun HearthLibraryScreen(
                         if (shelfVisible && books.isNotEmpty()) LibraryBookshelf(
                             books = books,
                             prefs = shelfPrefs,
+                            canGroup = canGroupSeries,
                             vm = vm,
                             selectionMode = selectionMode,
                             selection = selection,
