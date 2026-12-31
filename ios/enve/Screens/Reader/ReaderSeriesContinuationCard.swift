@@ -5,6 +5,7 @@ struct ReaderSeriesContinuationCard: View {
     let plan: SeriesContinuation
     let isComic: Bool
     let tint: SwiftUI.Color
+    var stop: SeriesContinuation.Stop?
     let onDismiss: () -> Void
     let onOpen: (Book) -> Void
 
@@ -43,8 +44,11 @@ struct ReaderSeriesContinuationCard: View {
                 .accessibilityLabel(isComic ? "Dismiss next issue" : "Dismiss next book")
             }
 
-            if !plan.missing.isEmpty || !plan.unavailable.isEmpty {
+            if !plan.missing.isEmpty || !plan.unavailable.isEmpty || stopNotice != nil {
                 VStack(alignment: .leading, spacing: 6) {
+                    if let stopNotice {
+                        notice(systemImage: stopNotice.systemImage, text: stopNotice.text)
+                    }
                     if !plan.missing.isEmpty {
                         notice(
                             systemImage: "square.dashed",
@@ -71,6 +75,7 @@ struct ReaderSeriesContinuationCard: View {
                             onOpen(next.book)
                         }
                     }
+                    .disabled(isComic && !next.isOnDevice && !NetworkPolicyService.shared.isConnected)
                     .accessibilityHint(plan.requiresConfirmation ? "Asks before opening from another library or downloading" : "Opens \(next.book.title)")
                 }
                 QuietButton(title: plan.next == nil ? "Close" : "Not now", systemImage: plan.next == nil ? nil : "clock", action: onDismiss)
@@ -101,6 +106,21 @@ struct ReaderSeriesContinuationCard: View {
     private var headline: String {
         if plan.next == nil { return isComic ? "The next issue isn’t available" : "The next book isn’t available" }
         return isComic ? "Read the next issue?" : "Continue the series?"
+    }
+
+    // Gaps, other libraries, downloads and unreachable issues already have their own lines and confirmation.
+    private var stopNotice: (systemImage: String, text: String)? {
+        guard let next = plan.next else { return nil }
+        switch stop {
+        case .special:
+            return ("sparkles", "This one is a special, outside the numbered run.")
+        case .ambiguousEdition:
+            return ("square.on.square", "Your library holds more than one edition of this \(unitName.lowercased()).")
+        case .requiredDownload where !next.downloads:
+            return ("wifi.slash", "This \(unitName.lowercased()) isn’t downloaded, and you’re offline.")
+        default:
+            return nil
+        }
     }
 
     private func nextSummary(_ next: SeriesContinuation.Step) -> some View {

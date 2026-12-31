@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,7 +55,6 @@ import com.enve.hearth.design.LocalHearth
 import com.enve.hearth.design.LocalHearthEink
 import com.enve.hearth.design.LocalHearthReducedMotion
 import com.enve.app.ui.screens.reader.ReaderPageCurlPolicy
-import com.enve.app.ui.screens.reader.SeriesContinuationPrompt
 import com.enve.app.ui.screens.reader.comicChromePalette
 import com.enve.app.ui.screens.reader.hearthEinkFor
 import com.enve.app.ui.theme.EnveTheme
@@ -83,6 +81,7 @@ class ComicReaderActivity : ComponentActivity() {
     private val themeViewModel: ThemeViewModel by viewModels { profileBinding.factory }
     private lateinit var insetsController: WindowInsetsControllerCompat
     private var pageEntries: List<List<Int>> = emptyList()
+    private var memoryPressure by mutableIntStateOf(0)
 
     private val epdRefreshManager get() = profileBinding.runtime.component.epdRefreshManager()
     private val audioPlaybackManager get() = profileBinding.runtime.component.audioPlayback()
@@ -104,6 +103,8 @@ class ComicReaderActivity : ComponentActivity() {
         private const val EXTRA_AUTHOR = "author"
         private const val EXTRA_FORMAT = "format"
         private const val EXTRA_LOCATOR = "locator"
+        private const val STATE_PAGE = "comic.page"
+        private const val MEMORY_PRESSURE_LEVEL = 10
 
         fun createIntent(
             context: Context,
@@ -169,6 +170,7 @@ class ComicReaderActivity : ComponentActivity() {
                 author = intent.getStringExtra(EXTRA_AUTHOR).orEmpty(),
                 format = format,
                 locator = intent.getStringExtra(EXTRA_LOCATOR),
+                restoredPage = savedInstanceState?.takeIf { it.containsKey(STATE_PAGE) }?.getInt(STATE_PAGE),
             ),
         )
 
@@ -194,6 +196,15 @@ class ComicReaderActivity : ComponentActivity() {
                     insetsController.show(WindowInsetsCompat.Type.systemBars())
                 } else {
                     insetsController.hide(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+
+            LaunchedEffect(readNextEnabled) { vm.setReadNextEnabled(readNextEnabled) }
+
+            LaunchedEffect(state.pendingNextIssue) {
+                state.pendingNextIssue?.let { next ->
+                    startActivity(readerIntentForBook(next))
+                    finish()
                 }
             }
 
@@ -236,12 +247,14 @@ class ComicReaderActivity : ComponentActivity() {
                             onToggleBookmark = vm::toggleBookmark,
                             onOpenSettings = vm::openSettingsSheet,
                             onCloseSettings = vm::closeSettingsSheet,
-                            onOpenNextInSeries = { next ->
-                                startActivity(readerIntentForBook(next))
-                                finish()
-                            },
+                            onOpenNextInSeries = vm::openNextIssue,
                             onRequestSeriesFinish = vm::requestSeriesFinish,
                             onDismissSeriesPrompt = vm::dismissSeriesPrompt,
+                            onOpenIssuePanel = vm::openIssuePanel,
+                            onContinueSeriesChange = vm::setContinueSeries,
+                            onInspectPowerChange = vm::setInspectPower,
+                            onInspectContrastChange = vm::setInspectContrast,
+                            memoryPressure = memoryPressure,
                         )
                     }
                 }
@@ -257,6 +270,29 @@ class ComicReaderActivity : ComponentActivity() {
         super.onPause()
         if (!::profileBinding.isInitialized || profileBinding.retired) return
         vm.syncProgress()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!::profileBinding.isInitialized || profileBinding.retired) return
+        val state = vm.state.value
+        if (state.pages.isNotEmpty()) outState.putInt(STATE_PAGE, state.currentPage)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= MEMORY_PRESSURE_LEVEL) releaseBuffers()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        releaseBuffers()
+    }
+
+    private fun releaseBuffers() {
+        if (!::profileBinding.isInitialized || profileBinding.retired) return
+        memoryPressure++
+        vm.onMemoryPressure()
     }
 
     override fun onDestroy() {
@@ -318,6 +354,11 @@ private fun ComicReaderScreen(
     onOpenNextInSeries: (Book) -> Unit,
     onRequestSeriesFinish: () -> Unit,
     onDismissSeriesPrompt: () -> Unit,
+    onOpenIssuePanel: () -> Unit,
+    onContinueSeriesChange: (Boolean) -> Unit,
+    onInspectPowerChange: (ComicInspectPower) -> Unit,
+    onInspectContrastChange: (Boolean) -> Unit,
+    memoryPressure: Int,
 ) {
     val baseSettings = state.settings
 
@@ -353,7 +394,10 @@ private fun ComicReaderScreen(
     var showUpcoming by rememberSaveable { mutableStateOf(false) }
     var heldPage by rememberSaveable { mutableStateOf<Int?>(null) }
     var furthestPage by rememberSaveable { mutableIntStateOf(-1) }
+    var inspectPinned by rememberSaveable { mutableStateOf(false) }
+    val inspect = remember { ComicInspectState() }
     val einkActive = com.enve.app.ui.theme.EnveTheme.isEink
+    BackHandler(enabled = inspectPinned) { inspectPinned = false }
     val reduceMotion = LocalHearthReducedMotion.current
     val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
 
@@ -390,6 +434,8 @@ private fun ComicReaderScreen(
                     onPageVisible = onPageChange,
                     onToggleChrome = { showChrome = !showChrome },
                     onPagesNeeded = onPagesNeeded,
+                    inspect = inspect,
+                    inspectPinned = inspectPinned,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -419,6 +465,10 @@ private fun ComicReaderScreen(
                     tapZoneWidth = state.tapZoneWidth,
                     onPagesNeeded = onPagesNeeded,
                     onTurnPastEnd = onRequestSeriesFinish,
+                    inspect = inspect,
+                    inspectPinned = inspectPinned,
+                    onToggleInspect = { inspectPinned = !inspectPinned },
+                    memoryPressure = memoryPressure,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -435,6 +485,23 @@ private fun ComicReaderScreen(
                     }
                 }
             }
+        }
+
+        val continuation = state.seriesContinuation
+        val nextBook = continuation?.next
+        val onLastPage = state.pages.isNotEmpty() && currentEntry.max() >= state.pages.lastIndex
+        val chromePalette = comicChromePalette(settings.backgroundTheme, einkActive, paletteStyle)
+        CompositionLocalProvider(
+            LocalHearth provides chromePalette,
+            LocalHearthEink provides hearthEinkFor(chromePalette, einkActive),
+        ) {
+            ComicInspectOverlay(
+                state = inspect,
+                pinned = inspectPinned,
+                power = state.inspectPower,
+                contrast = state.inspectContrast,
+                memoryPressure = memoryPressure,
+            )
         }
 
         com.enve.app.ui.screens.reader.HearthComicChrome(
@@ -478,35 +545,33 @@ private fun ComicReaderScreen(
                 onShowUpcomingChange = { showUpcoming = it },
                 onPageTurnStyleChange = onPageTurnStyleChange,
             ),
+            inspect = com.enve.app.ui.screens.reader.ComicInspectControls(
+                pinned = inspectPinned,
+                power = state.inspectPower,
+                contrast = state.inspectContrast,
+                onPinnedChange = { inspectPinned = it },
+                onPowerChange = onInspectPowerChange,
+                onContrastChange = onInspectContrastChange,
+            ),
+            issue = com.enve.app.ui.screens.reader.ComicIssueControls(
+                panelVisible = state.seriesPromptVisible,
+                finished = onLastPage,
+                onOpenPanel = onOpenIssuePanel,
+                onDismiss = onDismissSeriesPrompt,
+                onContinue = onOpenNextInSeries,
+                onContinueSeriesChange = onContinueSeriesChange,
+            ),
         )
 
-        val continuation = state.seriesContinuation
-        val nextBook = continuation?.next
-        val onLastPage = state.pages.isNotEmpty() && currentEntry.max() >= state.pages.lastIndex
-        val promptShown = readNextEnabled && onLastPage && state.seriesPromptVisible
-        BackHandler(enabled = promptShown, onBack = onDismissSeriesPrompt)
-        if (promptShown && continuation != null) {
-            val palette = comicChromePalette(settings.backgroundTheme, einkActive, paletteStyle)
-            CompositionLocalProvider(
-                LocalHearth provides palette,
-                LocalHearthEink provides hearthEinkFor(palette, einkActive),
-            ) {
-                SeriesContinuationPrompt(
-                    continuation = continuation,
-                    onContinue = onOpenNextInSeries,
-                    onDismiss = onDismissSeriesPrompt,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 24.dp, start = 20.dp, end = 20.dp),
-                )
-            }
-        } else if (readNextEnabled && nextBook != null && onLastPage) {
+        if (continuation != null && nextBook != null && onLastPage && readNextEnabled &&
+            !state.seriesPromptVisible && !inspectPinned
+        ) {
             NextInSeriesButton(
                 book = nextBook,
                 onClick = {
-                    val confirm = continuation.needsConfirmation || continuation.hasIssues
-                    if (confirm) onRequestSeriesFinish() else onOpenNextInSeries(nextBook)
+                    val confirm = continuation.needsConfirmation || continuation.hasIssues ||
+                        state.continuation.stops.isNotEmpty() || !state.continuation.canOpen
+                    if (confirm) onOpenIssuePanel() else onOpenNextInSeries(nextBook)
                 },
                 modifier = Modifier
                     .align(

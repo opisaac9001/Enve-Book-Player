@@ -11,6 +11,10 @@ import com.enve.app.profiles.ProfileRuntimeComponent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import com.enve.app.ui.screens.reader.ComicInspectBar
+import com.enve.app.ui.screens.reader.ComicInspectControls
+import com.enve.app.viewmodel.ComicReaderSettings
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -74,6 +78,30 @@ class ReadingRoomLibraryTest {
         compose.onNodeWithTag("hearth-room-tools").performClick()
         compose.onNodeWithText("Focus timer", substring = true).performClick()
         compose.onNodeWithText("Focus timer").assertIsDisplayed()
+    }
+
+    @Test
+    fun inspectComicLettering() {
+        val power = mutableStateOf(ComicInspectPower.X2)
+        val contrast = mutableStateOf(false)
+        val pinned = mutableStateOf(true)
+        withLibrary(screen = {
+            ComicInspectBar(
+                settings = ComicReaderSettings(),
+                inspect = ComicInspectControls(
+                    pinned.value, power.value, contrast.value,
+                    { pinned.value = it }, { power.value = it }, { contrast.value = it },
+                ),
+                onSettingsChange = {},
+            )
+        }) {
+            compose.onNodeWithText("1:1").performClick()
+            compose.onNodeWithText("Contrast").performScrollTo().performClick()
+            compose.onNodeWithText("Done").performClick()
+            compose.runOnIdle {
+                check(power.value == ComicInspectPower.PIXEL && contrast.value && !pinned.value)
+            }
+        }
     }
 
     private fun withLibrary(

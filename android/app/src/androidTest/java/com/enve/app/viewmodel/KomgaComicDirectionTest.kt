@@ -65,9 +65,9 @@ class KomgaComicDirectionTest {
                 context, "issue", BookSource.KOMGA, connectionId, "Direction metadata fixture", "Enve", "CBZ", null,
             )).use {
                 compose.waitUntil(20_000) {
-                    compose.onAllNodes(androidx.compose.ui.test.hasText("Appearance")).fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodes(androidx.compose.ui.test.hasText("Display")).fetchSemanticsNodes().isNotEmpty()
                 }
-                compose.onNodeWithText("Appearance").performClick()
+                compose.onNodeWithText("Display").performClick()
                 compose.onNodeWithText("DEFAULT PAGE FLOW").assertIsDisplayed()
                 compose.onNodeWithText("Scroll").performClick()
                 compose.waitForIdle()

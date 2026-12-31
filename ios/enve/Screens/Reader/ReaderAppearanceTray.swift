@@ -662,6 +662,54 @@ struct ReaderAppearanceTray: View {
             }
         }
         VStack(alignment: .leading, spacing: 12) {
+            Overline("Small lettering")
+            VStack(spacing: 0) {
+                comicToggleRow(
+                    title: "Hold to magnify",
+                    note: model.appearance.comicOneHandedZoom && model.appearance.comicZoomEnabled
+                        ? "One-handed zoom uses the hold. Use Inspect in the toolbar instead."
+                        : "Press and hold a page to magnify the lettering under your finger.",
+                    isOn: comicToggle(\.comicHoldToInspect)
+                )
+                comicDivider
+                comicToggleRow(
+                    title: "Page overview",
+                    note: "A movable map of the page while you are zoomed in.",
+                    isOn: comicToggle(\.comicOverviewMap)
+                )
+                comicDivider
+                comicToggleRow(
+                    title: "Stronger contrast",
+                    note: "Deepens faint ink. Turning it off restores the page exactly.",
+                    isOn: comicToggle(\.comicContrastBoost)
+                )
+            }
+            .background {
+                RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
+                    .fill(hearth.bgElevated)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
+                            .strokeBorder(hearth.hairline, lineWidth: 1)
+                    }
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Overline("Next issue")
+            comicToggleRow(
+                title: "Ready the next issue",
+                note: "After the next issue is offered, fetch its opening page when your data, battery and memory allow. Nothing counts as read until you open it.",
+                isOn: comicToggle(\.comicPrepareNextIssue)
+            )
+            .background {
+                RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
+                    .fill(hearth.bgElevated)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Hearth.radiusInner, style: .continuous)
+                            .strokeBorder(hearth.hairline, lineWidth: 1)
+                    }
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
             Overline("Landscape")
             comicToggleRow(
                 title: "Two-page spread",
@@ -726,6 +774,16 @@ struct ReaderAppearanceTray: View {
         .tint(hearth.ember)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    private func comicToggle(_ keyPath: WritableKeyPath<ClassicReaderAppearance, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { model.appearance[keyPath: keyPath] },
+            set: { value in
+                PlatformHaptics.selection()
+                model.appearance[keyPath: keyPath] = value
+            }
+        )
     }
 
     private var comicDivider: some View {
