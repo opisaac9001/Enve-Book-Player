@@ -119,6 +119,9 @@ abstract class FacadeModule {
     @Binds
     abstract fun bindCompanionFacade(impl: CompanionFacadeImpl): com.enve.engine.companions.CompanionFacade
 
+    @Binds
+    abstract fun bindRoomDeliveryFacade(impl: RoomDeliveryFacadeImpl): com.enve.engine.delivery.RoomDeliveryFacade
+
     @Binds @Singleton
     abstract fun bindFindNarrationFacade(impl: FindNarrationFacadeImpl): com.enve.engine.playback.FindNarrationFacade
 

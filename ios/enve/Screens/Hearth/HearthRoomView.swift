@@ -71,6 +71,7 @@ struct HearthRoomStatus {
     var goal: ReadingGoalProgress?
     var milestone: HearthRoomMilestone?
     var passage: HearthRoomPassage?
+    var offersInbox = false
 }
 
 enum HearthRoomAction {
@@ -148,6 +149,11 @@ struct HearthRoomView<MenuItems: View>: View {
                     onAction(.object(object))
                 } label: {
                     Label(toolTitle(object), systemImage: object.systemImage)
+                }
+            }
+            if status.offersInbox {
+                Button { onAction(.object(.envelope)) } label: {
+                    Label("Reader deliveries", systemImage: "envelope")
                 }
             }
             Divider()

@@ -4,6 +4,7 @@ final class EnveLibraryProvider: LibraryServiceProvider, @unchecked Sendable {
     private var nativeRenewal: Task<Void, Error>?
     private var nativePlayback: (bookID: Int, manifest: AudiobookManifestDTO, state: AudiobookPlaybackStateDTO)?
     private var refreshTokenKey: String { EnveLibrarySession.refreshKey(for: connection.id) }
+    private var advertisesReaderDelivery = false
 
     override var usesEnveLibraryAPI: Bool { true }
     override var maximumCatalogOffset: Int { 1_000_000 }
@@ -472,5 +473,147 @@ final class EnveLibraryProvider: LibraryServiceProvider, @unchecked Sendable {
         guard manifest.revision == passage.media, passage.startMs >= 0,
             Double(passage.startMs) < manifest.totalDurationMs else { return nil }
         return Double(passage.startMs) / 1000
+    }
+}
+
+extension EnveLibraryProvider: ReaderDeliveryProvider {
+    static let readerDeliveryPageLimit = 24
+    static let readerDeliveryItemLimit = 50
+
+    func readerDeliveryOptions() async throws -> ReaderDelivery.Options? {
+        struct Reply: Decodable {
+            struct Destination: Decodable {
+                let id: Int
+                let label: String
+                let kind: String
+            }
+
+            struct Limits: Decodable {
+                let items: Int
+                let formats: [String]
+            }
+
+            let canSend: Bool
+            let items: [Destination]
+            let limits: Limits
+        }
+
+        if !advertisesReaderDelivery {
+            let identity: EnveLibrarySession.Identity = try await requestJSON("enve")
+            guard identity.product == "Enve Library", identity.apiVersion == 1,
+                identity.features.contains("room-delivery-v1")
+            else { return nil }
+            advertisesReaderDelivery = true
+        }
+        let reply: Reply = try await requestJSON("enve/room-delivery/destinations")
+        var seen = Set<Int>()
+        // Destination kinds this build cannot describe truthfully are not offered.
+        let destinations = reply.items.compactMap { item -> ReaderDelivery.Destination? in
+            let label = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard item.id > 0, !label.isEmpty, let kind = ReaderDelivery.Destination.Kind(rawValue: item.kind),
+                seen.insert(item.id).inserted
+            else { return nil }
+            return .init(id: item.id, label: label, kind: kind)
+        }
+        return .init(
+            canSend: reply.canSend,
+            destinations: destinations,
+            maximumItems: min(max(reply.limits.items, 0), Self.readerDeliveryItemLimit),
+            formats: Set(reply.limits.formats.map { $0.lowercased() })
+        )
+    }
+
+    func readerDeliveryFiles(bookID: Int) async throws -> [ReaderDelivery.File] {
+        struct Detail: Decodable {
+            struct File: Decodable {
+                let id: Int
+                let format: String?
+                let filename: String?
+            }
+
+            let id: Int
+            let files: [File]?
+        }
+
+        let detail: Detail = try await requestJSON("books/\(bookID)")
+        guard detail.id == bookID else { throw ProviderError.invalidResponse }
+        var seen = Set<Int>()
+        return (detail.files ?? []).compactMap { file -> ReaderDelivery.File? in
+            guard file.id > 0, let format = file.format?.lowercased(), !format.isEmpty,
+                seen.insert(file.id).inserted
+            else { return nil }
+            return .init(id: file.id, format: format, filename: file.filename)
+        }
+    }
+
+    func sendToReader(_ items: [ReaderDelivery.Item], destinationID: Int) async throws -> [ReaderDelivery.Outcome] {
+        struct Reply: Decodable {
+            struct Item: Decodable {
+                let key: String
+                let status: String
+                let reason: String?
+            }
+
+            let items: [Item]
+        }
+
+        let body = try JSONSerialization.data(withJSONObject: [
+            "deviceId": destinationID,
+            "items": items.map {
+                ["key": $0.key.uuidString.lowercased(), "bookId": $0.bookID, "fileId": $0.fileID] as [String: Any]
+            },
+        ] as [String: Any])
+        let reply: Reply = try await requestJSON("enve/room-delivery", method: "POST", body: body)
+        var answers: [UUID: ReaderDelivery.Outcome] = [:]
+        for item in reply.items {
+            guard let key = UUID(uuidString: item.key), let status = ReaderDelivery.Outcome.Status(rawValue: item.status),
+                answers.updateValue(.init(key: key, status: status, reason: item.reason), forKey: key) == nil
+            else { throw ProviderError.invalidResponse }
+        }
+        // An item the server did not answer keeps its key, so the next attempt cannot queue it twice.
+        guard answers.count == items.count else { throw ProviderError.invalidResponse }
+        return try items.map {
+            guard let outcome = answers[$0.key] else { throw ProviderError.invalidResponse }
+            return outcome
+        }
+    }
+
+    func readerDeliveryRequests(bookID: Int?) async throws -> ReaderDelivery.RequestPage {
+        struct Reply: Decodable {
+            struct Item: Decodable {
+                let id: Int
+                let device: String?
+                let bookId: Int
+                let title: String?
+                let filename: String?
+                let state: String
+                let reason: String?
+                let available: Bool
+                let format: String
+            }
+
+            let items: [Item]
+            let next: Int?
+        }
+
+        var query = [URLQueryItem(name: "limit", value: String(Self.readerDeliveryPageLimit))]
+        if let bookID { query.append(URLQueryItem(name: "bookId", value: String(bookID))) }
+        let reply: Reply = try await requestJSON("enve/room-delivery", query: query)
+        guard reply.items.count <= Self.readerDeliveryPageLimit,
+            Set(reply.items.map(\.id)).count == reply.items.count,
+            reply.items.allSatisfy({ $0.id > 0 && $0.bookId > 0 && (bookID == nil || $0.bookId == bookID) })
+        else { throw ProviderError.invalidResponse }
+        let requests = reply.items.map {
+            ReaderDelivery.Request(
+                id: $0.id, device: $0.device, bookID: $0.bookId, title: $0.title, filename: $0.filename,
+                state: ReaderDelivery.State(rawValue: $0.state) ?? .unrecognized, reason: $0.reason,
+                isFileAvailable: $0.available, format: $0.format.lowercased()
+            )
+        }
+        return .init(requests: requests, hasOlder: reply.next != nil)
+    }
+
+    func updateReaderDelivery(_ requestID: Int, action: ReaderDelivery.Action) async throws {
+        try await requestVoid("enve/room-delivery/\(requestID)/\(action.rawValue)", method: "POST", body: Data("{}".utf8))
     }
 }

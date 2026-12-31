@@ -4,10 +4,15 @@ import com.enve.envelibrary.dto.EnveBookDetailDto
 import com.enve.envelibrary.dto.EnveBooksPageDto
 import com.enve.envelibrary.dto.EnveBooksPageRequest
 import com.enve.envelibrary.dto.EnveCompanionsDto
+import com.enve.envelibrary.dto.EnveFeaturesDto
 import com.enve.envelibrary.dto.EnveLibraryDto
 import com.enve.envelibrary.dto.EnveRatingRequest
 import com.enve.envelibrary.dto.EnveReadingGoalDto
 import com.enve.envelibrary.dto.EnveReadingGoalUpdate
+import com.enve.envelibrary.dto.EnveRoomDestinationsDto
+import com.enve.envelibrary.dto.EnveRoomReceiptsDto
+import com.enve.envelibrary.dto.EnveRoomRequestsDto
+import com.enve.envelibrary.dto.EnveRoomSendRequest
 import com.enve.envelibrary.dto.EnveSpokenPageDto
 import com.enve.envelibrary.dto.EnveStatusRequest
 import com.enve.envelibrary.dto.EnveUserDto
@@ -70,4 +75,25 @@ interface EnveLibraryApi {
         @Query("q") query: String,
         @Query("after") after: Long?,
     ): Response<EnveSpokenPageDto>
+
+    @GET("api/v1/enve")
+    suspend fun features(): Response<EnveFeaturesDto>
+
+    @GET("api/v1/enve/room-delivery/destinations")
+    suspend fun roomDestinations(): Response<EnveRoomDestinationsDto>
+
+    @POST("api/v1/enve/room-delivery")
+    suspend fun sendToRoom(@Body request: EnveRoomSendRequest): Response<EnveRoomReceiptsDto>
+
+    @GET("api/v1/enve/room-delivery")
+    suspend fun roomRequests(
+        @Query("limit") limit: Int,
+        @Query("bookId") bookId: Int?,
+    ): Response<EnveRoomRequestsDto>
+
+    @POST("api/v1/enve/room-delivery/{id}/cancel")
+    suspend fun cancelRoomRequest(@Path("id") id: Int): Response<Unit>
+
+    @POST("api/v1/enve/room-delivery/{id}/retry")
+    suspend fun retryRoomRequest(@Path("id") id: Int): Response<Unit>
 }

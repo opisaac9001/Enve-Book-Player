@@ -107,6 +107,11 @@ object ProfileRuntimeModule {
 
     @Provides
     @Singleton
+    fun roomDeliveryStore(resources: ProfileResources): com.enve.app.data.local.RoomDeliveryStore =
+        com.enve.app.data.local.RoomDeliveryStore(resources.profilePreferences.enve)
+
+    @Provides
+    @Singleton
     fun lastOpenedBookStore(resources: ProfileResources): com.enve.core.data.local.LastOpenedBookStore =
         com.enve.core.data.local.LastOpenedBookStore(resources.profilePreferences.enve)
 

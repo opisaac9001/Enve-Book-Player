@@ -29,6 +29,8 @@ import com.enve.core.data.local.toCachedBook
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
+import com.enve.core.data.model.ProviderConnection
+import com.enve.core.data.model.UrlScheme
 import com.enve.hearth.design.HearthTheme
 import com.enve.hearth.library.HearthLibraryScreen
 import com.enve.hearth.shell.LocalProfileViewModelFactory
@@ -102,6 +104,37 @@ class ReadingRoomLibraryTest {
                 check(power.value == ComicInspectPower.PIXEL && contrast.value && !pinned.value)
             }
         }
+    }
+
+    @Test
+    fun deliveryInboxWithoutLiveConnection() = withLibrary(
+        setup = { profile ->
+            profile.hearthRoom().update { it.copy(enabled = true) }
+            val book = Book(
+                id = "42", source = BookSource.ENVE_LIBRARY, connectionId = "fixture",
+                libraryId = "fixture", libraryName = "Fixture", primaryFileType = "EPUB",
+                title = "A sea voyage", mediaType = AppMediaType.EBOOK, hasEbook = true,
+            )
+            profile.connections().upsert(ProviderConnection(
+                id = "fixture", source = BookSource.ENVE_LIBRARY, name = "Fixture",
+                serverUrl = "http://127.0.0.1:1", username = "", urlScheme = UrlScheme.HTTP,
+            ))
+            profile.bookCacheDao().upsert(listOf(book.toCachedBook()))
+        },
+        screen = {
+            HearthHomeScreen(
+                isPlaying = false, onSelectBook = {}, onPlayBook = {}, onListenBook = {}, onReadBook = {},
+                onOpenSettings = {}, onAddSource = {}, onOpenPodcasts = {}, onOpenHardcover = {},
+                onOpenDownloads = {}, onOpenSource = {},
+            )
+        },
+    ) {
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithTag("hearth-room-tools").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("hearth-room-tools").performClick()
+        compose.onNodeWithText("Reader deliveries").performClick()
+        compose.onNodeWithText("Done").assertIsDisplayed()
     }
 
     private fun withLibrary(

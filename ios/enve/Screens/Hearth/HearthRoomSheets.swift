@@ -2,7 +2,7 @@
 import SwiftUI
 
 enum HearthRoomSheet: String, Identifiable {
-    case stack, timer, day, goal, trophy, passage
+    case stack, timer, day, goal, trophy, passage, inbox
 
     var id: String { rawValue }
 }

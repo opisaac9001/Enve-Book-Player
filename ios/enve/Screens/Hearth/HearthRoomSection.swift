@@ -36,7 +36,8 @@ struct HearthRoomSection<MenuItems: View>: View {
             queueCount: engine.playback.queue.entries.count,
             goal: goal,
             milestone: milestone,
-            passage: passage
+            passage: passage,
+            offersInbox: !session.hearthRoomConnections.isEmpty
         )
     }
 
@@ -133,6 +134,8 @@ struct HearthRoomSection<MenuItems: View>: View {
     @ViewBuilder
     private func sheetContent(_ sheet: HearthRoomSheet) -> some View {
         switch sheet {
+        case .inbox:
+            ReaderDeliveryInbox(session: session)
         case .stack: HearthRoomStackSheet()
         case .timer: HearthRoomTimerSheet(session: session)
         case .day: HearthRoomDaySheet(session: session)
@@ -159,7 +162,7 @@ struct HearthRoomSection<MenuItems: View>: View {
             case .plant: sheet = .goal
             case .trophy: sheet = .trophy
             case .quote: sheet = .passage
-            case .envelope: break
+            case .envelope: sheet = .inbox
             }
         }
     }

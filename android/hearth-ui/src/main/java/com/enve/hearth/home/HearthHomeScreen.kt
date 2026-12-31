@@ -195,6 +195,17 @@ fun HearthHomeScreen(
         allBooks.filter { it.isFinished }.sortedByDescending { it.lastReadTime }.take(RoomFinishedLimit)
     }
     val room = roomSettings
+    var inboxConnection by rememberSaveable { mutableStateOf<String?>(null) }
+    val inboxBooks = remember(allBooks, room?.enabled) {
+        if (room?.enabled == true) allBooks.filter {
+            it.source == com.enve.core.data.model.BookSource.ENVE_LIBRARY && !it.connectionId.isNullOrBlank() && (it.id.toIntOrNull() ?: 0) > 0
+        }.distinctBy { it.connectionId } else emptyList()
+    }
+    inboxBooks.firstOrNull { it.connectionId == inboxConnection }?.let { representative ->
+        com.enve.hearth.detail.RoomDeliverySheet(listOf(representative), roomVm.deliveries, inboxOnly = true) {
+            inboxConnection = null
+        }
+    }
     val draft = roomDraft
     val roomFacts = room?.takeIf { it.enabled || draft != null }?.let { rememberRoomFacts(roomVm, it) }
     if (draft != null && roomFacts != null) {
@@ -458,6 +469,10 @@ fun HearthHomeScreen(
                                         onCycleLighting = roomVm::cycleLighting,
                                         onOpenAppearance = onOpenAppearance,
                                         onOpenObject = { roomObject = it },
+                                        inboxes = inboxBooks.map { book ->
+                                            val suffix = if (inboxBooks.size > 1) " · ${book.libraryName}" else ""
+                                            RoomMenuAction("Reader deliveries$suffix") { inboxConnection = book.connectionId }
+                                        },
                                         onCustomize = roomVm::beginCustomizing,
                                     ),
                                     onObject = { target ->
@@ -708,6 +723,7 @@ private fun roomMenu(
     onCycleLighting: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenObject: (RoomObject) -> Unit,
+    inboxes: List<RoomMenuAction>,
     onCustomize: () -> Unit,
 ): List<RoomMenuAction> = listOfNotNull(
     RoomMenuAction("Lighting: ${lighting.label} · Change", onCycleLighting),
@@ -719,7 +735,7 @@ private fun roomMenu(
     RoomMenuAction("Milestones", { onOpenObject(RoomObject.TROPHY) }),
     RoomMenuAction("Framed passage", { onOpenObject(RoomObject.QUOTE) }).takeIf { readingEnabled },
     RoomMenuAction("Customize room", onCustomize),
-)
+) + inboxes
 
 @Composable
 private fun BookShelf(
