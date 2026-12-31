@@ -176,7 +176,7 @@ internal fun DetailSeriesShelf(
                 itemsIndexed(run.slots, key = { index, _ -> index }) { index, slot ->
                     when (slot) {
                         is SeriesSlot.Missing -> MissingSpine(slot.whole)
-                        is SeriesSlot.Installment -> Spine(
+                        is SeriesSlot.Installment -> SeriesBoxSpine(
                             slot = slot,
                             book = slot.representative(current, unavailableKeys),
                             isCurrent = index == run.currentIndex,
@@ -208,7 +208,7 @@ private fun spineDescription(slot: SeriesSlot.Installment, book: Book, isCurrent
     ).joinToString(", ")
 
 @Composable
-private fun Spine(slot: SeriesSlot.Installment, book: Book, isCurrent: Boolean, isNext: Boolean, onOpen: (Book) -> Unit) {
+internal fun SeriesBoxSpine(slot: SeriesSlot.Installment, book: Book, isCurrent: Boolean, isNext: Boolean, onOpen: (Book) -> Unit) {
     val palette = Hearth.palette
     val eink = Hearth.eink
     val shape = RoundedCornerShape(if (eink.sharpCorners) 0.dp else 3.dp)
@@ -326,7 +326,7 @@ private fun MissingCover(number: Int) {
 }
 
 @Composable
-private fun SeriesCover(slot: SeriesSlot.Installment, book: Book, isCurrent: Boolean, isNext: Boolean, onOpen: (Book) -> Unit) {
+internal fun SeriesCover(slot: SeriesSlot.Installment, book: Book, isCurrent: Boolean, isNext: Boolean, onOpen: (Book) -> Unit) {
     val palette = Hearth.palette
     val tag = when {
         isCurrent -> "This book"

@@ -15,6 +15,7 @@ struct LibraryBookshelfActions {
 
 struct LibraryBookshelf: View {
     let books: [Book]
+    let boxes: [String: BookshelfSeries]
     let width: CGFloat
     let style: LibraryBookshelfStyle
     let featuredIDs: [String]
@@ -35,6 +36,7 @@ struct LibraryBookshelf: View {
             ForEach(LibraryBookshelfPlan.rows(of: books, capacity: capacity)) { span in
                 LibraryBookshelfRow(
                     books: Array(books[span.range]),
+                    boxes: boxes,
                     capacity: capacity,
                     metrics: metrics,
                     style: style,
@@ -58,6 +60,7 @@ struct LibraryBookshelf: View {
 
 private struct LibraryBookshelfRow: View {
     let books: [Book]
+    let boxes: [String: BookshelfSeries]
     let capacity: Int
     let metrics: LibraryBookshelfMetrics
     let style: LibraryBookshelfStyle
@@ -81,17 +84,25 @@ private struct LibraryBookshelfRow: View {
         VStack(spacing: 0) {
             HStack(alignment: .bottom, spacing: metrics.spineGap) {
                 ForEach(books, id: \.uniqueId) { book in
-                    LibraryBookshelfBook(
-                        book: book,
-                        progress: LibraryBookshelfProgress(members: actions.membersFor(book)),
-                        presentation: presentation(at: spineIndex[book.uniqueId], styles: spineStyles, widths: widths),
-                        isFeatured: featuredIDs.contains(book.uniqueId),
-                        offersFeaturing: style == .mixed,
-                        isSelecting: isSelecting,
-                        actions: actions
-                    )
-                    .id(book.uniqueId)
-                    .libraryShelfAnchor(book.uniqueId)
+                    if let box = boxes[book.uniqueId] {
+                        let index = spineIndex[book.uniqueId]
+                        BookshelfSlipcase(box: box, width: index.map { widths[$0] } ?? metrics.coverSlotSpan,
+                                          height: metrics.coverHeight, faceOut: index == nil)
+                            .id(book.uniqueId)
+                            .libraryShelfAnchor(book.uniqueId)
+                    } else {
+                        LibraryBookshelfBook(
+                            book: book,
+                            progress: LibraryBookshelfProgress(members: actions.membersFor(book)),
+                            presentation: presentation(at: spineIndex[book.uniqueId], styles: spineStyles, widths: widths),
+                            isFeatured: featuredIDs.contains(book.uniqueId),
+                            offersFeaturing: style == .mixed,
+                            isSelecting: isSelecting,
+                            actions: actions
+                        )
+                        .id(book.uniqueId)
+                        .libraryShelfAnchor(book.uniqueId)
+                    }
                 }
             }
             .padding(.horizontal, metrics.interiorInset)

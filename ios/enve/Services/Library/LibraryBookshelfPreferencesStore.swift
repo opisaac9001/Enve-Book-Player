@@ -14,6 +14,10 @@ enum LibraryBookshelfStyle: String, CaseIterable {
 
 @Observable
 final class LibraryBookshelfPreferencesStore {
+    var groupSeries: Bool {
+        didSet { defaults.set(groupSeries, forKey: Self.groupKey) }
+    }
+    private static let groupKey = "library.bookshelf.groupSeries"
     private(set) var style: LibraryBookshelfStyle
     private(set) var featuredIDs: [String]
 
@@ -24,6 +28,7 @@ final class LibraryBookshelfPreferencesStore {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        groupSeries = defaults.bool(forKey: Self.groupKey)
         style = LibraryBookshelfStyle(rawValue: defaults.string(forKey: Self.styleKey) ?? "") ?? .mixed
         featuredIDs = Array((defaults.stringArray(forKey: Self.featuredKey) ?? []).suffix(500))
     }

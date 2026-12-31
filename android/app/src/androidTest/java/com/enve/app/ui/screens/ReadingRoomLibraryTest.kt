@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -70,6 +72,14 @@ class ReadingRoomLibraryTest {
             }
             compose.onNodeWithTag("library-bookshelf").assertIsDisplayed()
             compose.onAllNodesWithContentDescription("Voyage ", substring = true)[0].assertIsDisplayed()
+            compose.onAllNodesWithContentDescription("More library options")[0].performClick()
+            compose.onNodeWithTag("library-group-series").performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription("Voyages, series", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onAllNodesWithContentDescription("Voyages, series", substring = true)[0].performClick()
+            compose.onNodeWithText("List").performClick()
+            compose.onNodeWithText("Voyage 1 ·", substring = true).assertIsDisplayed()
         } finally {
             compose.runOnIdle { visible.value = false }
             factory.retire()

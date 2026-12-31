@@ -988,6 +988,8 @@ class HearthLibraryViewModel @Inject constructor(
 
     fun setLibraryLayout(layout: LibraryLayout) = updateShelfPrefs { it.copy(layout = layout) }
 
+    fun setSeriesGrouping(enabled: Boolean) = updateShelfPrefs { it.copy(groupSeries = enabled) }
+
     fun setShelfStyle(style: ShelfStyle) = updateShelfPrefs { it.copy(style = style) }
 
     fun toggleShelfFeatured(book: Book) = updateShelfPrefs { it.togglingFeatured(book.uniqueKey) }
