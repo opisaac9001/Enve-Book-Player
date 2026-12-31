@@ -264,6 +264,9 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
         com.enve.hearth.journal.RecapMomentsViewModel::class.java -> com.enve.hearth.journal.RecapMomentsViewModel(
             component.library(), component.annotations(),
         )
+        com.enve.hearth.journal.JournalPassageViewModel::class.java -> com.enve.hearth.journal.JournalPassageViewModel(
+            component.library(), component.annotations(), component.readingGoalStore(),
+        )
         com.enve.hearth.journal.ReadingRecapViewModel::class.java -> com.enve.hearth.journal.ReadingRecapViewModel(component.library())
         com.enve.hearth.readwise.ReadwiseViewModel::class.java -> com.enve.hearth.readwise.ReadwiseViewModel(component.readwise())
         com.enve.hearth.journal.HearthInsightsViewModel::class.java -> com.enve.hearth.journal.HearthInsightsViewModel(

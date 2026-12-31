@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.util.UUID
 import kotlinx.coroutines.flow.onStart
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -77,6 +78,18 @@ data class FinishedBookReflection(val rating: Int? = null, val note: String = ""
     }
 }
 
+enum class DailyPassageSource { QUOTES, HIGHLIGHTS, ON_THIS_DAY }
+
+data class DailyPassagePreferences(
+    val source: DailyPassageSource = DailyPassageSource.QUOTES,
+    val seed: String = "",
+    val dismissedDay: LocalDate? = null,
+    val excludedPassageIds: Set<String> = emptySet(),
+    val excludedBookKeys: Set<String> = emptySet(),
+) {
+    fun dismissedOn(day: LocalDate): Boolean = dismissedDay == day
+}
+
 data class ReadingGoalTimeline(
     val goal: DailyReadingGoal,
     val changes: Map<LocalDate, Int>,
@@ -130,6 +143,53 @@ class ReadingGoalStore(private val dataStore: DataStore<Preferences>) {
         .distinctUntilChanged()
 
     val goal = timeline.map { it.goal }.distinctUntilChanged()
+
+    val dailyPassage: Flow<DailyPassagePreferences> = dataStore.data
+        .onStart {
+            dataStore.edit { preferences ->
+                if (preferences[PASSAGE_SEED] == null) preferences[PASSAGE_SEED] = UUID.randomUUID().toString()
+            }
+        }
+        .map { preferences ->
+            DailyPassagePreferences(
+                source = DailyPassageSource.entries.firstOrNull { it.name == preferences[PASSAGE_SOURCE] }
+                    ?: DailyPassageSource.QUOTES,
+                seed = preferences[PASSAGE_SEED].orEmpty(),
+                dismissedDay = preferences[PASSAGE_DISMISSED_DAY]?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                excludedPassageIds = preferences[PASSAGE_EXCLUDED_IDS].orEmpty(),
+                excludedBookKeys = preferences[PASSAGE_EXCLUDED_BOOKS].orEmpty(),
+            )
+        }
+        .distinctUntilChanged()
+
+    suspend fun saveDailyPassageSource(source: DailyPassageSource) {
+        dataStore.edit { preferences ->
+            preferences[PASSAGE_SOURCE] = source.name
+            preferences.remove(PASSAGE_DISMISSED_DAY)
+        }
+    }
+
+    suspend fun dismissDailyPassage(day: LocalDate) {
+        dataStore.edit { it[PASSAGE_DISMISSED_DAY] = day.toString() }
+    }
+
+    suspend fun excludeDailyPassage(passageId: String) {
+        require(passageId.isNotBlank())
+        dataStore.edit { it[PASSAGE_EXCLUDED_IDS] = it[PASSAGE_EXCLUDED_IDS].orEmpty() + passageId }
+    }
+
+    suspend fun excludeDailyPassageBook(bookKey: String) {
+        require(bookKey.isNotBlank())
+        dataStore.edit { it[PASSAGE_EXCLUDED_BOOKS] = it[PASSAGE_EXCLUDED_BOOKS].orEmpty() + bookKey }
+    }
+
+    suspend fun restoreDailyPassages() {
+        dataStore.edit { preferences ->
+            preferences.remove(PASSAGE_EXCLUDED_IDS)
+            preferences.remove(PASSAGE_EXCLUDED_BOOKS)
+            preferences.remove(PASSAGE_DISMISSED_DAY)
+        }
+    }
 
     fun reflection(bookKey: String): Flow<FinishedBookReflection> = dataStore.data
         .map { preferences ->
@@ -222,7 +282,12 @@ class ReadingGoalStore(private val dataStore: DataStore<Preferences>) {
     private fun noteKey(bookKey: String) = stringPreferencesKey("enve.finished.note.$bookKey")
 
     private companion object {
-        val REMINDER_ENABLED = booleanPreferencesKey("enve.readingGoal.reminderEnabled")
+        val PASSAGE_SOURCE = stringPreferencesKey("enve.dailyPassage.source")
+        val PASSAGE_SEED = stringPreferencesKey("enve.dailyPassage.seed")
+        val PASSAGE_DISMISSED_DAY = stringPreferencesKey("enve.dailyPassage.dismissedDay")
+        val PASSAGE_EXCLUDED_IDS = stringSetPreferencesKey("enve.dailyPassage.excludedPassages")
+        val PASSAGE_EXCLUDED_BOOKS = stringSetPreferencesKey("enve.dailyPassage.excludedBooks")
+        val REMINDER_ENABLED =booleanPreferencesKey("enve.readingGoal.reminderEnabled")
         val REMINDER_MINUTE = intPreferencesKey("enve.readingGoal.reminderMinute")
         val REMINDER_PAUSED_THROUGH = stringPreferencesKey("enve.readingGoal.reminderPausedThrough")
         const val ALL_WEEKDAYS = 0b111_1111

@@ -18,6 +18,39 @@ struct WidgetBookTests {
         #expect(WidgetBook.selection(from: [], pin: nil, limit: 3).isEmpty)
     }
 
+    @Test func nextUpFollowsTheOpenBookAndSkipsFinishedTitles() {
+        #expect(WidgetBook.nextUpID(in: books) == nil)
+        var shelf = books
+        shelf[0].isCurrent = true
+        shelf[1].progress = 1
+        #expect(WidgetBook.nextUpID(in: shelf) == "c")
+        shelf[2].progress = 0.995
+        #expect(WidgetBook.nextUpID(in: shelf) == nil)
+        #expect(WidgetBook.nextUpID(in: []) == nil)
+    }
+
+    @Test func journalSnapshotsAreOptInAndBoundToOneLocalDay() throws {
+        #expect(BookshelfConfiguration().content == .shelf)
+        var pacific = Calendar(identifier: .buddhist)
+        pacific.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        let instant = try #require(ISO8601DateFormatter().date(from: "2026-11-15T01:00:00Z"))
+        #expect(WidgetJournalSnapshot.dayKey(for: instant, calendar: pacific) == "2026-11-14")
+        #expect(WidgetJournalSnapshot.dayKey(for: instant, calendar: tokyo) == "2026-11-15")
+        #expect(WidgetJournalSnapshot.dayKey(for: instant, calendar: pacific) == ReadingGoalStore.dayKey(for: instant, calendar: pacific))
+
+        let snapshot = WidgetJournalSnapshot(
+            profile: WidgetBookRouter.key(type: "profile", uniqueID: FamilyProfile.ownerID), dayKey: "2026-11-14",
+            goal: WidgetJournalSnapshot.Goal(title: "Today’s reading goal", completedMinutes: 30, targetMinutes: 20, streak: 2, isPaused: false)
+        )
+        #expect(snapshot.goal?.fraction == 1)
+        #expect(snapshot.highlight == nil)
+        #expect(!snapshot.profile.contains(FamilyProfile.ownerID))
+        let decoded = try JSONDecoder().decode(WidgetJournalSnapshot.self, from: JSONEncoder().encode(snapshot))
+        #expect(decoded == snapshot)
+    }
+
     @Test func deletedPinsNeverResolveToADifferentTitle() async throws {
         let key = UUID().uuidString
         let choice = try await WidgetBookQuery().entities(for: [key])

@@ -396,24 +396,13 @@ final class ReadingGoalStore {
         let streak: Int
         let week: [ReadingGoalDay]
         if period == .day {
-            (streak, week) = dailyRun(ledger: ledger, plan: plan, today: today, monday: monday, calendar: local)
+            (streak, week) = dailyRun(ledger: ledger, plan: plan, today: today, from: monday, count: 7, calendar: local)
         } else {
             streak = periodStreak(
                 ledger: ledger, plan: plan, currentStart: periodStart,
                 currentMet: secondsRead >= Double(target) * 60, calendar: local
             )
-            week = (0..<7).map { offset in
-                let day = local.date(byAdding: .day, value: offset, to: monday)!
-                let key = Self.dayKey(for: day, calendar: local)
-                let state: ReadingGoalDay.State
-                if day > today { state = .future }
-                else if ledger.seconds(on: key, for: activity) > 0 { state = .met }
-                else if isPaused(key) { state = .paused }
-                else if !activeWeekdays.contains(local.component(.weekday, from: day)) { state = .skipped }
-                else if day == today { state = .pending }
-                else { state = .inactive }
-                return ReadingGoalDay(date: day, state: state)
-            }
+            week = activityRun(ledger: ledger, activity: activity, today: today, from: monday, count: 7, calendar: local)
         }
 
         return ReadingGoalProgress(
@@ -424,18 +413,48 @@ final class ReadingGoalStore {
         )
     }
 
+    func days(
+        ledger: ReadingGoalLedger, from start: Date, count: Int, on date: Date = .now, calendar: Calendar = .current
+    ) -> [ReadingGoalDay] {
+        guard count > 0, let plan = primaryPlan(counting: activity) else { return [] }
+        let local = Self.ledgerCalendar(calendar)
+        let today = local.startOfDay(for: date)
+        let first = local.startOfDay(for: start)
+        if plan.period == .day {
+            return dailyRun(ledger: ledger, plan: plan, today: today, from: first, count: count, calendar: local).1
+        }
+        return activityRun(ledger: ledger, activity: plan.activity, today: today, from: first, count: count, calendar: local)
+    }
+
+    private func activityRun(
+        ledger: ReadingGoalLedger, activity: ReadingGoalActivity, today: Date, from start: Date, count: Int, calendar local: Calendar
+    ) -> [ReadingGoalDay] {
+        (0..<count).map { offset in
+            let day = local.date(byAdding: .day, value: offset, to: start)!
+            let key = Self.dayKey(for: day, calendar: local)
+            let state: ReadingGoalDay.State
+            if day > today { state = .future }
+            else if ledger.seconds(on: key, for: activity) > 0 { state = .met }
+            else if isPaused(key) { state = .paused }
+            else if !activeWeekdays.contains(local.component(.weekday, from: day)) { state = .skipped }
+            else if day == today { state = .pending }
+            else { state = .inactive }
+            return ReadingGoalDay(date: day, state: state)
+        }
+    }
+
     private func dailyRun(
-        ledger: ReadingGoalLedger, plan: Plan, today: Date, monday: Date, calendar local: Calendar
+        ledger: ReadingGoalLedger, plan: Plan, today: Date, from start: Date, count: Int, calendar local: Calendar
     ) -> (Int, [ReadingGoalDay]) {
         let activity = plan.activity, dailyMinutes = plan.target, changes = plan.changes
         let first = changes.keys.min().flatMap { Self.date(fromKey: $0, calendar: local) } ?? today
-        var day = min(first, monday)
+        var day = min(first, start)
         let firstKey = Self.dayKey(for: day, calendar: local)
         var target = 0, streak = 0
         var mask = weekdayChanges.filter { $0.key < firstKey }.max { $0.key < $1.key }?.value ?? 127
         var rested = false
         var week: [ReadingGoalDay] = []
-        while week.count < 7 {
+        while week.count < count {
             if local.component(.weekday, from: day) == 2 { rested = false }
             let key = Self.dayKey(for: day, calendar: local)
             target = day == today ? dailyMinutes : changes[key] ?? target
@@ -463,7 +482,7 @@ final class ReadingGoalStore {
                 streak = 0
                 state = .missed
             }
-            if day >= monday { week.append(ReadingGoalDay(date: day, state: state)) }
+            if day >= start { week.append(ReadingGoalDay(date: day, state: state)) }
             day = local.date(byAdding: .day, value: 1, to: day)!
         }
         return (streak, week)

@@ -42,6 +42,8 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import com.enve.app.R
+import com.enve.hearth.home.HearthQuotes
+import java.time.LocalDate
 import kotlinx.coroutines.flow.combine
 
 internal data class ShelfGrid(val columns: Int, val rows: Int, val cellWidth: Dp, val coverHeight: Dp, val showTitles: Boolean)
@@ -72,15 +74,75 @@ class ShelfWidget : GlanceAppWidget() {
                 combine(
                     widgetSnapshots(context, WidgetLibraryStore.PREFS) { WidgetLibraryStore.load(context) },
                     widgetSnapshots(context, WidgetConfigStore.PREFS) { WidgetConfigStore.all(context) },
-                ) { library, _ -> library to WidgetConfigStore.shelf(context, library.profileId, appWidgetId) }
-            }.collectAsState(WidgetLibraryStore.load(context).let { it to WidgetConfigStore.shelf(context, it.profileId, appWidgetId) })
-            val (library, config) = state
+                    widgetSnapshots(context, WidgetJournalStore.PREFS) { WidgetJournalStore.load(context) },
+                ) { library, _, journal ->
+                    Triple(library, WidgetConfigStore.shelf(context, library.profileId, appWidgetId), journal)
+                }
+            }.collectAsState(
+                WidgetLibraryStore.load(context).let {
+                    Triple(it, WidgetConfigStore.shelf(context, it.profileId, appWidgetId), WidgetJournalStore.load(context))
+                },
+            )
+            val (library, config, stored) = state
+            val journal = stored.takeIf { it.visibleFor(library.profileId, LocalDate.now()) }
             val palette = widgetPalette(library.eink)
             val pinned = config.pinnedKeys.isNotEmpty()
             val books = (if (pinned) config.pinnedKeys else library.shelf).mapNotNull(library.entries::get)
             val size = LocalSize.current
             Framed(palette, GlanceModifier.fillMaxSize().background(palette.background)) {
-                if (books.isEmpty()) Empty(palette, pinned) else Shelf(context, library, books, pinned, palette, size)
+                when (config.content) {
+                    ShelfWidgetContent.GOAL -> Goal(journal?.goal, palette, size)
+                    ShelfWidgetContent.HIGHLIGHT -> Highlight(journal?.passage, palette, size)
+                    ShelfWidgetContent.BOOKS ->
+                        if (books.isEmpty()) Empty(palette, pinned) else Shelf(context, library, books, pinned, palette, size)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Goal(goal: WidgetGoalGlance?, palette: WidgetPalette, size: DpSize) {
+        val title = goal?.title ?: "Reading goal"
+        val detail = goal?.detail ?: "Open Enve to see today's progress"
+        val streak = goal?.streak?.takeIf { it > 0 }?.let { if (it == 1) "1-day streak" else "$it-day streak" }
+        Column(
+            GlanceModifier.fillMaxSize().padding(16.dp).clickable(openAppAction())
+                .semantics { contentDescription = listOfNotNull("Open Enve", title, detail, streak).joinToString(". ") },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("READING GOAL", style = TextStyle(palette.accent, 10.sp, FontWeight.Bold), maxLines = 1)
+            Spacer(GlanceModifier.height(6.dp))
+            Text(title, style = TextStyle(palette.text, 16.sp, FontWeight.Bold), maxLines = 1)
+            Text(detail, style = TextStyle(palette.secondary, 13.sp), maxLines = 1)
+            if (goal != null) {
+                Spacer(GlanceModifier.height(8.dp))
+                ProgressTrack(goal.fraction, size.width - 32.dp, 6.dp, palette)
+            }
+            if (streak != null && size.height >= 150.dp) {
+                Spacer(GlanceModifier.height(8.dp))
+                Text(streak, style = TextStyle(palette.secondary, 12.sp), maxLines = 1)
+            }
+        }
+    }
+
+    @Composable
+    private fun Highlight(passage: WidgetPassageGlance?, palette: WidgetPalette, size: DpSize) {
+        val quote = HearthQuotes.daily
+        val heading = if (passage == null) "DAILY PASSAGE" else "FROM YOUR HIGHLIGHTS"
+        val text = passage?.text ?: quote.text
+        val attribution = passage?.attribution ?: quote.author
+        val lines = ((size.height - 72.dp) / 18.dp).toInt().coerceIn(2, 10)
+        Column(
+            GlanceModifier.fillMaxSize().padding(16.dp).clickable(openAppAction())
+                .semantics { contentDescription = "Open Enve. $text. $attribution" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(heading, style = TextStyle(palette.accent, 10.sp, FontWeight.Bold), maxLines = 1)
+            Spacer(GlanceModifier.height(6.dp))
+            Text("“$text”", style = TextStyle(palette.text, 14.sp), maxLines = lines)
+            if (attribution.isNotBlank()) {
+                Spacer(GlanceModifier.height(6.dp))
+                Text(attribution, style = TextStyle(palette.secondary, 11.sp), maxLines = 1)
             }
         }
     }
@@ -144,6 +206,17 @@ class ShelfWidget : GlanceAppWidget() {
                         Image(ImageProvider(bitmap), null, GlanceModifier.fillMaxSize(), ContentScale.Crop)
                     } else {
                         MissingArtwork(entry.book.title, entry.book.author, palette, compact = true)
+                    }
+                    if (entry.book.uniqueKey in library.nextUp) {
+                        Box(GlanceModifier.fillMaxSize().padding(4.dp), contentAlignment = Alignment.TopStart) {
+                            Text(
+                                "NEXT",
+                                modifier = GlanceModifier.background(palette.scrim).cornerRadius(6.dp)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                style = TextStyle(palette.onScrim, 9.sp, FontWeight.Bold),
+                                maxLines = 1,
+                            )
+                        }
                     }
                     if (library.isLive(entry.book.uniqueKey)) {
                         Box(GlanceModifier.padding(4.dp)) {

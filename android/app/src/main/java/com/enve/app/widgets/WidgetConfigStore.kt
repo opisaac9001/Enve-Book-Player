@@ -31,18 +31,25 @@ internal data class CoverWidgetConfig(
 )
 
 @Serializable
+internal enum class ShelfWidgetContent { BOOKS, GOAL, HIGHLIGHT }
+
+@Serializable
 internal data class ShelfWidgetConfig(
     val pinnedKeys: List<String> = emptyList(),
+    val content: ShelfWidgetContent = ShelfWidgetContent.BOOKS,
 )
 
 internal data class WidgetDemand(
     val covers: List<CoverWidgetConfig> = emptyList(),
     val shelves: List<ShelfWidgetConfig> = emptyList(),
 ) {
-    val isEmpty: Boolean get() = covers.isEmpty() && shelves.isEmpty()
+    private val bookShelves: List<ShelfWidgetConfig> get() = shelves.filter { it.content == ShelfWidgetContent.BOOKS }
+    val isEmpty: Boolean get() = covers.isEmpty() && bookShelves.isEmpty()
     val needsCurrent: Boolean get() = covers.any { it.pinnedKey == null }
-    val needsAutomaticShelf: Boolean get() = shelves.any { it.pinnedKeys.isEmpty() }
-    val pinnedKeys: List<String> get() = (covers.mapNotNull { it.pinnedKey } + shelves.flatMap { it.pinnedKeys }).distinct()
+    val needsAutomaticShelf: Boolean get() = bookShelves.any { it.pinnedKeys.isEmpty() }
+    val needsGoal: Boolean get() = shelves.any { it.content == ShelfWidgetContent.GOAL }
+    val needsHighlight: Boolean get() = shelves.any { it.content == ShelfWidgetContent.HIGHLIGHT }
+    val pinnedKeys: List<String> get() = (covers.mapNotNull { it.pinnedKey } + bookShelves.flatMap { it.pinnedKeys }).distinct()
 }
 
 internal object WidgetConfigStore {

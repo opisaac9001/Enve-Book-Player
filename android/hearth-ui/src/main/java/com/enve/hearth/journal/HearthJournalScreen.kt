@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +50,8 @@ import androidx.compose.ui.unit.sp
 import com.enve.hearth.shell.profileViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.ReaderAnnotation
+import com.enve.engine.clubs.ClubsFacade
 import com.enve.hearth.design.CoverTile
 import com.enve.hearth.design.Hearth
 import com.enve.hearth.design.HearthPalette
@@ -58,6 +61,8 @@ import com.enve.hearth.design.Overline
 import com.enve.hearth.design.ScreenHeader
 import com.enve.hearth.design.ShelfHeader
 import com.enve.hearth.design.hearthDisplay
+import kotlinx.coroutines.CancellationException
+import java.time.ZoneId
 
 @Composable
 fun HearthJournalScreen(
@@ -70,6 +75,8 @@ fun HearthJournalScreen(
     onOpenSleep: () -> Unit,
     onOpenSettings: () -> Unit = {},
     onOpenNotebook: ((Book) -> Unit)? = null,
+    onOpenAnnotation: ((Book, ReaderAnnotation) -> Unit)? = null,
+    clubs: ClubsFacade? = null,
 ) {
     val vm: HearthJournalViewModel = profileViewModel()
     val stats by vm.stats.collectAsStateWithLifecycle()
@@ -85,7 +92,17 @@ fun HearthJournalScreen(
 
     if (activityOpen) {
         val books by vm.books.collectAsStateWithLifecycle()
-        JournalActivitySheet(activity, books, onDismiss = { activityOpen = false })
+        val calendar by vm.calendar.collectAsStateWithLifecycle()
+        val completions by vm.completions.collectAsStateWithLifecycle()
+        JournalActivitySheet(
+            activity = activity,
+            books = books,
+            onDismiss = { activityOpen = false },
+            calendar = calendar,
+            completions = completions,
+            goalDays = goalProgress?.takeIf { it.goal.enabled }?.history.orEmpty(),
+            clubDates = rememberClubDates(clubs, calendar.zone),
+        )
     }
 
     LazyColumn(
@@ -142,6 +159,14 @@ fun HearthJournalScreen(
             }
         }
 
+        item {
+            JournalPassageSection(
+                onOpenAnnotation = onOpenAnnotation,
+                onOpenNotebook = onOpenNotebook,
+                modifier = Modifier.padding(horizontal = Hearth.Spacing.XL),
+            )
+        }
+
         if (mantel.isNotEmpty()) {
             item {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M)) {
@@ -170,6 +195,28 @@ fun HearthJournalScreen(
         }
 
     }
+}
+
+@Composable
+private fun rememberClubDates(clubs: ClubsFacade?, zone: ZoneId): List<JournalClubDate> {
+    if (clubs == null) return emptyList()
+    val account by clubs.account.collectAsStateWithLifecycle()
+    val reminders by clubs.reminders.collectAsStateWithLifecycle()
+    val links by clubs.copyLinks.collectAsStateWithLifecycle()
+    val dates by produceState(emptyList<JournalClubDate>(), clubs, account?.id, reminders, links, zone) {
+        value = emptyList()
+        if (account == null) return@produceState
+        value = links.filter { it.clubID in reminders }.distinctBy { it.clubID to it.readID }.flatMap { link ->
+            try {
+                JournalDayPolicy.clubDates(link.clubID, clubs.read(link.clubID, link.readID), zone)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptyList<JournalClubDate>()
+            }
+        }
+    }
+    return dates
 }
 
 @Composable

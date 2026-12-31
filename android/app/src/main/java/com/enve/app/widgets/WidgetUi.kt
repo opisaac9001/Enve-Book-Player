@@ -120,7 +120,8 @@ internal fun WidgetLibrarySnapshot.accessibilityLabel(entry: WidgetBookEntry): S
         "${(entry.progress * 100).toInt()}% $mode",
         entry.remainingSeconds?.let(::formatRemaining),
     ).joinToString(", ")
-    return "$verb ${book.title}, $detail"
+    val queued = if (book.uniqueKey in nextUp) "Up next. " else ""
+    return "$queued$verb ${book.title}, $detail"
 }
 
 @Composable

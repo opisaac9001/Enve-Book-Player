@@ -28,6 +28,7 @@ data class DailyGoalProgress(
     val periodReadingSeconds: Long,
     val periodListeningSeconds: Long,
     val dailyPaceMinutes: Long?,
+    val history: Map<LocalDate, ReadingGoalDay.State> = emptyMap(),
 ) {
     val scheduledToday: Boolean get() = targetSeconds > 0L
     val complete: Boolean get() = goal.enabled && scheduledToday && progressSeconds >= targetSeconds
@@ -75,6 +76,7 @@ internal object ReadingGoalPolicy {
         var streak = 0
         var rested = false
         val week = mutableListOf<ReadingGoalDay>()
+        val history = mutableMapOf<LocalDate, ReadingGoalDay.State>()
         var date = listOfNotNull(changes.keys.minOrNull(), rules.keys.minOrNull(), monday).min()
         while (week.size < 7) {
             if (date.dayOfWeek.value == 1) rested = false
@@ -106,6 +108,7 @@ internal object ReadingGoalPolicy {
                     ReadingGoalDay.State.MISSED
                 }
             }
+            if (date <= today) history[date] = state
             if (date >= monday) week.add(ReadingGoalDay(date, state))
             date = date.plusDays(1)
         }
@@ -147,6 +150,7 @@ internal object ReadingGoalPolicy {
             } else {
                 null
             },
+            history = history,
         )
     }
 
