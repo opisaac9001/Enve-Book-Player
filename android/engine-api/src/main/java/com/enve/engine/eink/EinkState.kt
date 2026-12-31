@@ -13,6 +13,7 @@ data class EinkState(
     val mode: EinkMode,
     val boldText: Boolean,
     val refreshStrength: Int,
+    val nativeRefresh: Boolean = false,
 ) {
     companion object {
         val Inactive = EinkState(

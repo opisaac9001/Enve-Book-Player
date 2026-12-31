@@ -7,9 +7,13 @@ import com.enve.app.eink.EpdRefreshManager
 import com.enve.engine.eink.EinkFacade
 import com.enve.engine.eink.EinkMode
 import com.enve.engine.eink.EinkState
+import com.enve.engine.eink.QuietDisplayPreferences
+import com.enve.engine.eink.QuietIdleContent
+import com.enve.engine.eink.QuietPassage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -21,6 +25,7 @@ import javax.inject.Singleton
 class EinkFacadeImpl @Inject constructor(
     private val einkManager: EinkManager,
     private val epdRefreshManager: EpdRefreshManager,
+    private val hearthPrefs: HearthPreferencesStore,
 ) : EinkFacade {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -46,8 +51,11 @@ class EinkFacadeImpl @Inject constructor(
                 mode = mode.toEinkMode(),
                 boldText = bold,
                 refreshStrength = strength,
+                nativeRefresh = active && device.hasNativeEpdApi,
             )
         }.stateIn(scope, SharingStarted.WhileSubscribed(5000), EinkState.Inactive)
+
+    override val quietDisplay: Flow<QuietDisplayPreferences> = hearthPrefs.quietDisplay
 
     override fun requestFullRefresh(view: View) = epdRefreshManager.requestFullRefresh(view)
 
@@ -56,6 +64,11 @@ class EinkFacadeImpl @Inject constructor(
     override suspend fun setMode(mode: EinkMode) = einkManager.setDisplayMode(mode.toDisplayMode())
     override suspend fun setRefreshStrength(strength: Int) = einkManager.setRefreshStrength(strength)
     override suspend fun setBoldText(enabled: Boolean) = einkManager.setBoldText(enabled)
+    override suspend fun setQuietHighlightsShown(shown: Boolean) = hearthPrefs.setQuietHighlightsShown(shown)
+    override suspend fun setQuietIdleScreenEnabled(enabled: Boolean) = hearthPrefs.setQuietIdleScreenEnabled(enabled)
+    override suspend fun setQuietIdleContent(content: QuietIdleContent) = hearthPrefs.setQuietIdleContent(content)
+    override suspend fun setQuietIdleDelayMinutes(minutes: Int) = hearthPrefs.setQuietIdleDelayMinutes(minutes)
+    override suspend fun setQuietPassage(passage: QuietPassage?) = hearthPrefs.setQuietPassage(passage)
 }
 
 private fun EinkMode.toDisplayMode(): EinkDisplayMode = when (this) {

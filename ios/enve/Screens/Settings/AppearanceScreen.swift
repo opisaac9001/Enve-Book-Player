@@ -119,6 +119,10 @@ struct AppearanceScreen: View {
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.textSecondary)
             }
+
+            #if os(iOS)
+            QuietDisplaySettingsCard(session: session)
+            #endif
         }
         .onAppear { prefs = session.preferences.loadPreferences() }
     }

@@ -293,6 +293,15 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.sources(),
             component.library(),
         )
+        com.enve.hearth.quiet.QuietDisplayViewModel::class.java -> com.enve.hearth.quiet.QuietDisplayViewModel(
+            component.roomDelivery(),
+            component.library(),
+            component.einkFacade(),
+            component.preferencesFacade(),
+            component.annotations(),
+            component.sources(),
+            component.lastOpenedBookStore(),
+        )
         com.enve.hearth.home.DiscoverViewModel::class.java -> com.enve.hearth.home.DiscoverViewModel(
             component.discover(),
         )

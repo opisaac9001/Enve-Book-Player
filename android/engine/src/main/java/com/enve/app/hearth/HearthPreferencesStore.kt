@@ -10,6 +10,9 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.enve.app.readium.narrator.NarratorPack
 import com.enve.core.data.local.ProfilePreferences
+import com.enve.engine.eink.QuietDisplayPreferences
+import com.enve.engine.eink.QuietIdleContent
+import com.enve.engine.eink.QuietPassage
 import com.enve.engine.theme.HearthPaletteStyle
 import com.enve.engine.theme.HearthThemeMode
 import com.enve.engine.prefs.EbookSyncInterval
@@ -51,6 +54,13 @@ private val KEY_HOME_HIDDEN_SECTIONS = stringPreferencesKey("hearth.home.hiddenS
 private val KEY_SHOW_DOCK_BOOK_SHORTCUT = booleanPreferencesKey("hearth.dock.showBookShortcut")
 private val KEY_SHOW_TODAY_STACK = booleanPreferencesKey("hearth.home.showTodayStack")
 private val KEY_EBOOK_SYNC_INTERVAL = stringPreferencesKey("hearth.reader.ebookSyncInterval")
+private val KEY_QUIET_HIGHLIGHTS = booleanPreferencesKey("hearth.quiet.showHighlights")
+private val KEY_QUIET_IDLE_ENABLED = booleanPreferencesKey("hearth.quiet.idleEnabled")
+private val KEY_QUIET_IDLE_CONTENT = stringPreferencesKey("hearth.quiet.idleContent")
+private val KEY_QUIET_IDLE_DELAY = intPreferencesKey("hearth.quiet.idleDelayMinutes")
+private val KEY_QUIET_PASSAGE_TEXT = stringPreferencesKey("hearth.quiet.passageText")
+private val KEY_QUIET_PASSAGE_ATTRIBUTION = stringPreferencesKey("hearth.quiet.passageAttribution")
+private val KEY_QUIET_PASSAGE_CONNECTION = stringPreferencesKey("hearth.quiet.passageConnection")
 
 @Singleton
 class HearthPreferencesStore(
@@ -139,6 +149,25 @@ class HearthPreferencesStore(
     val ebookSyncInterval: Flow<EbookSyncInterval> = dataStore.data.map { prefs ->
         prefs[KEY_EBOOK_SYNC_INTERVAL]?.let { runCatching { EbookSyncInterval.valueOf(it) }.getOrNull() }
             ?: EbookSyncInterval.AUTOMATIC
+    }
+    val quietDisplay: Flow<QuietDisplayPreferences> = dataStore.data.map { prefs ->
+        QuietDisplayPreferences(
+            showHighlights = prefs[KEY_QUIET_HIGHLIGHTS] ?: false,
+            idleScreenEnabled = prefs[KEY_QUIET_IDLE_ENABLED] ?: false,
+            idleContent = prefs[KEY_QUIET_IDLE_CONTENT]
+                ?.let { runCatching { QuietIdleContent.valueOf(it) }.getOrNull() }
+                ?: QuietIdleContent.CALENDAR,
+            idleDelayMinutes = prefs[KEY_QUIET_IDLE_DELAY]
+                ?.takeIf { it in QuietDisplayPreferences.IDLE_DELAY_MINUTES }
+                ?: QuietDisplayPreferences.DEFAULT_IDLE_DELAY_MINUTES,
+            passage = prefs[KEY_QUIET_PASSAGE_TEXT]?.takeIf(String::isNotBlank)?.let { text ->
+                QuietPassage(
+                    text = text,
+                    attribution = prefs[KEY_QUIET_PASSAGE_ATTRIBUTION].orEmpty(),
+                    connectionId = prefs[KEY_QUIET_PASSAGE_CONNECTION],
+                )
+            },
+        )
     }
 
     suspend fun setThemeMode(mode: HearthThemeMode) {
@@ -268,5 +297,42 @@ class HearthPreferencesStore(
 
     suspend fun setEbookSyncInterval(interval: EbookSyncInterval) {
         dataStore.edit { it[KEY_EBOOK_SYNC_INTERVAL] = interval.name }
+    }
+
+    suspend fun setQuietHighlightsShown(shown: Boolean) {
+        dataStore.edit { it[KEY_QUIET_HIGHLIGHTS] = shown }
+    }
+
+    suspend fun setQuietIdleScreenEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_QUIET_IDLE_ENABLED] = enabled }
+    }
+
+    suspend fun setQuietIdleContent(content: QuietIdleContent) {
+        dataStore.edit { it[KEY_QUIET_IDLE_CONTENT] = content.name }
+    }
+
+    suspend fun setQuietIdleDelayMinutes(minutes: Int) {
+        if (minutes !in QuietDisplayPreferences.IDLE_DELAY_MINUTES) return
+        dataStore.edit { it[KEY_QUIET_IDLE_DELAY] = minutes }
+    }
+
+    suspend fun setQuietPassage(passage: QuietPassage?) {
+        val text = passage?.text?.trim()?.take(QuietDisplayPreferences.MAX_PASSAGE_LENGTH).orEmpty()
+        dataStore.edit { prefs ->
+            if (passage == null || text.isEmpty()) {
+                prefs.remove(KEY_QUIET_PASSAGE_TEXT)
+                prefs.remove(KEY_QUIET_PASSAGE_ATTRIBUTION)
+                prefs.remove(KEY_QUIET_PASSAGE_CONNECTION)
+            } else {
+                prefs[KEY_QUIET_PASSAGE_TEXT] = text
+                prefs[KEY_QUIET_PASSAGE_ATTRIBUTION] = passage.attribution.trim()
+                val connectionId = passage.connectionId
+                if (connectionId == null) {
+                    prefs.remove(KEY_QUIET_PASSAGE_CONNECTION)
+                } else {
+                    prefs[KEY_QUIET_PASSAGE_CONNECTION] = connectionId
+                }
+            }
+        }
     }
 }
