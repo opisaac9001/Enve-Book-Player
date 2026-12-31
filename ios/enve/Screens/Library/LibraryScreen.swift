@@ -33,6 +33,9 @@ struct LibraryScreen: View {
     @State private var textSearchTarget: (Book, String?)?
     @State private var showNarrationSearch = false
     @State private var narrationTarget: (Book, TimeInterval)?
+    @State private var showQuietDisplay = false
+    @State private var showQuietInbox = false
+    @State private var quietDisplayTarget: Book?
     #endif
     @State private var detailSplit = BookDetailSplitState()
     @State private var undoableHide: Book?
@@ -229,6 +232,27 @@ struct LibraryScreen: View {
                     .hearthPresentationBackground()
             }
         }
+        .fullScreenCover(isPresented: $showQuietDisplay, onDismiss: {
+            if let book = quietDisplayTarget {
+                quietDisplayTarget = nil
+                engine.playback.play(book)
+            }
+        }) {
+            let session = profileSession ?? .owner
+            QuietDisplayScreen(
+                session: session,
+                onOpen: { book in
+                    quietDisplayTarget = book
+                    setQuietDisplayPresented(false)
+                },
+                onClose: { setQuietDisplayPresented(false) },
+                onOpenInbox: session.hearthRoomConnections.isEmpty ? nil : { showQuietInbox = true }
+            )
+            .sheet(isPresented: $showQuietInbox) {
+                ReaderDeliveryInbox(session: session).enveEnvironment(session: session)
+            }
+            .enveEnvironment(session: session)
+        }
         #endif
         .sheet(item: $collectionSelection) { selection in
             CollectionsBatchAddSheet(books: selection.books)
@@ -389,6 +413,12 @@ struct LibraryScreen: View {
             } label: {
                 Label(displayCycleLabel(effectiveColumns: effectiveColumns, cycleRange: cycleRange), systemImage: displayGlyph)
             }
+            #if os(iOS)
+            Button { setQuietDisplayPresented(true) } label: {
+                Label("Quiet display", systemImage: "doc.plaintext")
+            }
+            .accessibilityIdentifier("library-quiet-display")
+            #endif
             if model.layout == .shelf {
                 Button {
                     PlatformHaptics.selection()
@@ -448,6 +478,15 @@ struct LibraryScreen: View {
         .accessibilityShowsLargeContentViewer()
         .accessibilityIdentifier("library-more-menu")
     }
+
+    #if os(iOS)
+    // The quiet display opens and closes without the cover's slide so it stays still from the first frame.
+    private func setQuietDisplayPresented(_ presented: Bool) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { showQuietDisplay = presented }
+    }
+    #endif
 
     private func headerMenuGlyph(_ systemImage: String) -> some View {
         Image(systemName: systemImage)

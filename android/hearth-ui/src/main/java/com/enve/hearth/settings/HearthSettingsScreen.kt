@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.PhonelinkSetup
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.ViewModule
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -76,6 +77,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import com.enve.core.data.local.StartupReopenFormat
 import com.enve.core.data.local.StartupReopenStore
+import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -88,6 +90,7 @@ import com.enve.hearth.design.HearthToggleRow
 import com.enve.hearth.design.parseHexColor
 import com.enve.hearth.bookorbit.BookOrbitTool
 import com.enve.hearth.opds.HearthOpdsCatalogScreen
+import com.enve.hearth.quiet.QuietDisplayScreen
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -171,6 +174,7 @@ fun HearthSettingsScreen(
     startInSources: Boolean = false,
     startConnectionId: String? = null,
     startupReopen: StartupReopenStore? = null,
+    onOpenBook: (Book) -> Unit = {},
 ) {
     val vm: HearthSettingsViewModel = profileViewModel()
     val connections by vm.connections.collectAsStateWithLifecycle()
@@ -186,8 +190,23 @@ fun HearthSettingsScreen(
     }
     var selectedConnectionId by rememberSaveable { mutableStateOf(startConnectionId) }
     var catalogConnectionId by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = category != null || selectedConnectionId != null) {
-        if (selectedConnectionId != null) selectedConnectionId = null else category = null
+    var quietDisplayOpen by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = quietDisplayOpen || category != null || selectedConnectionId != null) {
+        when {
+            quietDisplayOpen -> quietDisplayOpen = false
+            selectedConnectionId != null -> selectedConnectionId = null
+            else -> category = null
+        }
+    }
+
+    if (quietDisplayOpen) {
+        val inboxAvailable = connections.any { it.enabled && it.source.usesLibraryApi }
+        QuietDisplayScreen(
+            onBack = { quietDisplayOpen = false },
+            onOpenBook = onOpenBook,
+            onOpenInbox = if (inboxAvailable) ({ onOpenBookOrbitTool(BookOrbitTool.BOOK_DROP, null) }) else null,
+        )
+        return
     }
 
     catalogConnectionId?.let { id ->
@@ -255,7 +274,13 @@ fun HearthSettingsScreen(
             onManageSources = onManageSources,
             onSelectConnection = { selectedConnectionId = it },
         )
-        SettingsCategory.Appearance -> AppearancePage(vm, onBack = { category = null }, onOpenDestination, startupReopen)
+        SettingsCategory.Appearance -> AppearancePage(
+            vm,
+            onBack = { category = null },
+            onOpenDestination,
+            startupReopen,
+            onOpenQuietDisplay = { quietDisplayOpen = true },
+        )
         SettingsCategory.Library -> LibraryPage(vm, onBack = { category = null }, onOpenDestination)
         SettingsCategory.Playback -> PlaybackPage(onBack = { category = null }, onOpenDestination)
         SettingsCategory.Downloads -> DownloadsPage(vm, onBack = { category = null }, onOpenDestination)
@@ -335,6 +360,7 @@ private fun AppearancePage(
     onBack: () -> Unit,
     onOpenDestination: (HearthSettingsDestination) -> Unit,
     startupReopen: StartupReopenStore?,
+    onOpenQuietDisplay: () -> Unit,
 ) {
     val palette = Hearth.palette
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
@@ -470,6 +496,14 @@ private fun AppearancePage(
                 Spacer(Modifier.size(Hearth.Spacing.S))
                 Overline("Refresh strength")
                 ChipRow((0..3).map { it.toString() to (it == eink.refreshStrength) }) { i -> vm.setEinkStrength(i) }
+                Box(Modifier.testTag("settings-quiet-display")) {
+                    ToolRow(
+                        Icons.Outlined.ViewAgenda,
+                        "Quiet display",
+                        "Low-motion dashboard and optional idle screen",
+                        onOpenQuietDisplay,
+                    )
+                }
             }
         }
         item {

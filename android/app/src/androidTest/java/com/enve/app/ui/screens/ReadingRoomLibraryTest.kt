@@ -11,6 +11,9 @@ import com.enve.app.profiles.ProfileRuntimeComponent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasTestTag
+import com.enve.hearth.quiet.QuietDisplayScreen
 import androidx.compose.ui.test.performScrollTo
 import com.enve.app.ui.screens.reader.ComicInspectBar
 import com.enve.app.ui.screens.reader.ComicInspectControls
@@ -135,6 +138,17 @@ class ReadingRoomLibraryTest {
         compose.onNodeWithTag("hearth-room-tools").performClick()
         compose.onNodeWithText("Reader deliveries").performClick()
         compose.onNodeWithText("Done").assertIsDisplayed()
+    }
+
+    @Test
+    fun quietCalendarAndDisplayOptions() = withLibrary(
+        screen = { QuietDisplayScreen(onBack = {}, onOpenBook = {}) },
+    ) {
+        val dashboard = compose.onNodeWithTag("quiet-sections")
+        dashboard.performScrollToNode(hasTestTag("quiet-calendar"))
+        compose.onNodeWithTag("quiet-calendar").assertIsDisplayed()
+        dashboard.performScrollToNode(hasTestTag("quiet-options"))
+        compose.onNodeWithTag("quiet-options").assertIsDisplayed()
     }
 
     private fun withLibrary(

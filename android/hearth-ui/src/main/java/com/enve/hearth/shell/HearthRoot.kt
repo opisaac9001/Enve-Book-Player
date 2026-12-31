@@ -485,6 +485,11 @@ fun HearthRoot(
                     startInSources = settingsStartInSources,
                     startConnectionId = settingsStartConnectionId,
                     startupReopen = startupReopen,
+                    onOpenBook = { book ->
+                        val opensReader = book.mediaType == AppMediaType.EBOOK && readingEnabled
+                        if (!opensReader && (!book.hasPlayableAudio || book.isPodcastShow)) showSettings = false
+                        playBook(book)
+                    },
                 )
             }
             val homePane: (@Composable () -> Unit)? = when {
