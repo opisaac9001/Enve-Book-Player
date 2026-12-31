@@ -102,6 +102,7 @@ internal fun DetailSecondaryActions(
     onToggleForLater: () -> Unit,
     onCopy: (() -> Unit)?,
     onGrimmoryUpload: (() -> Unit)?,
+    onSendToReader: (() -> Unit)?,
     onDelete: () -> Unit,
     onSharePosition: () -> Unit,
 ) {
@@ -226,6 +227,12 @@ internal fun DetailSecondaryActions(
                     DropdownMenuItem(text = { Text("Upload to Grimmory") }, onClick = {
                         menu = false
                         onGrimmoryUpload()
+                    })
+                }
+                if (onSendToReader != null) {
+                    DropdownMenuItem(text = { Text("Send to reader") }, onClick = {
+                        menu = false
+                        onSendToReader()
                     })
                 }
                 DropdownMenuItem(text = { Text("Hide from library") }, onClick = { menu = false; confirmHide = true })

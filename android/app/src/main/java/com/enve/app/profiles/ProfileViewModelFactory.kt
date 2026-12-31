@@ -309,6 +309,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
         )
         com.enve.hearth.home.HearthRoomViewModel::class.java -> com.enve.hearth.home.HearthRoomViewModel(
             component.hearthRoom(),
+            component.roomDelivery(),
             component.library(),
             component.playback(),
             component.annotations(),
@@ -370,6 +371,7 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.storytellerCopy(),
             component.grimmoryUpload(),
             component.playback(),
+            component.roomDelivery(),
         )
         com.enve.hearth.bookorbit.BookOrbitHighlightsViewModel::class.java -> com.enve.hearth.bookorbit.BookOrbitHighlightsViewModel(
             component.bookOrbit(),

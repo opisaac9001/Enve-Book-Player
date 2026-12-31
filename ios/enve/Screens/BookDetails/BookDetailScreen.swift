@@ -59,6 +59,8 @@ struct BookDetailScreen: View {
     @State private var copyBook: Book?
     @State private var showBookClubs = false
     @State private var clubDiscussion: ClubActiveRead?
+    @State private var readerDeliveries: ReaderDeliveries?
+    @State private var showReaderDelivery = false
     #endif
 
     private enum DetailMetadataTool: Identifiable {
@@ -350,6 +352,20 @@ struct BookDetailScreen: View {
             if let clubs = profileSession.clubs {
                 await ClubActiveRead.refreshSummaries(for: book, in: clubs)
             }
+        }
+        .sheet(isPresented: $showReaderDelivery) {
+            if let readerDeliveries {
+                ReaderDeliverySheet(deliveries: readerDeliveries, books: readerDeliveryBooks)
+                    .enveEnvironment(session: profileSession)
+                    .hearthPresentationBackground()
+            }
+        }
+        .task(id: shown.uniqueId) {
+            readerDeliveries = nil
+            let source = shown
+            let deliveries = await ReaderDeliveries.available(in: profileSession, for: source)
+            guard !Task.isCancelled, source.uniqueId == shown.uniqueId else { return }
+            readerDeliveries = deliveries
         }
         #endif
         .sheet(isPresented: $bookOrbitCollectionsShown) {
@@ -931,6 +947,10 @@ struct BookDetailScreen: View {
         if !cachedChapters.isEmpty { value.chapters = cachedChapters }
         return value
     }
+
+    private var readerDeliveryBooks: [Book] {
+        [shown] + [counterpart].compactMap { $0 } + SeriesVolume.sorted(seriesGroups.flatMap(\.members))
+    }
     #endif
 
     private var moreMenu: some View {
@@ -1069,6 +1089,12 @@ struct BookDetailScreen: View {
             Divider()
 
             #if os(iOS)
+            if readerDeliveries != nil {
+                Button { showReaderDelivery = true } label: {
+                    Label("Send to reader", systemImage: "paperplane")
+                }
+                .accessibilityIdentifier("detail.readerDelivery")
+            }
             if !StorytellerBookCopy(session: profileSession, source: shown).destinations.isEmpty {
                 Button { copyBook = shown } label: {
                     Label("Copy to another source", systemImage: "doc.on.doc")

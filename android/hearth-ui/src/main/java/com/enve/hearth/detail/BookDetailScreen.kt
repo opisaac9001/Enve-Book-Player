@@ -17,6 +17,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -141,6 +142,15 @@ fun BookDetailScreen(
                 onDismiss = { uploadShown = false },
             )
         }
+    }
+    val roomDeliveryOffered by produceState(false, b.uniqueKey) {
+        value = false
+        value = b.source == BookSource.ENVE_LIBRARY && vm.offersRoomDelivery(b)
+    }
+    var roomDeliveryShown by rememberSaveable(b.uniqueKey) { mutableStateOf(false) }
+    if (roomDeliveryShown) {
+        val volumes = remember(b, inSeries) { roomDeliveryBooks(b, inSeries.books) }
+        RoomDeliverySheet(volumes, vm.roomDelivery) { roomDeliveryShown = false }
     }
     val favorite = remember(saved, b) { vm.isSaved(b, SavedBookList.FAVORITES) }
     val forLater = remember(saved, b) { vm.isSaved(b, SavedBookList.LATER) }
@@ -276,6 +286,7 @@ fun BookDetailScreen(
                     onGrimmoryUpload = if (uploadServers.isNotEmpty() && transfer?.active != true && b.uniqueKey == initial.uniqueKey) {
                         { vm.clearGrimmoryResult(); uploadShown = true }
                     } else null,
+                    onSendToReader = if (roomDeliveryOffered) ({ roomDeliveryShown = true }) else null,
                     onDelete = { showDeleteConfirm = true },
                     onSharePosition = { sharePositionShown = true },
                 )

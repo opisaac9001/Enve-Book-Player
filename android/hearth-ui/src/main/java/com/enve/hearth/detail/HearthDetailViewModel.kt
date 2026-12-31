@@ -67,7 +67,12 @@ class HearthDetailViewModel @Inject constructor(
     internal val storytellerCopy: com.enve.engine.library.StorytellerBookCopy,
     val grimmoryUpload: GrimmoryUploadFacade,
     internal val playback: com.enve.engine.playback.PlaybackFacade,
+    private val roomDeliveryFacade: com.enve.engine.delivery.RoomDeliveryFacade,
 ) : ViewModel() {
+    internal val roomDelivery = RoomDelivery(roomDeliveryFacade, viewModelScope)
+
+    internal suspend fun offersRoomDelivery(book: Book): Boolean = roomDeliveryFacade.isAvailable(listOf(book))
+
     val readingEnabled: StateFlow<Boolean> =
         preferences.readingEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val saved = savedBooks.saved

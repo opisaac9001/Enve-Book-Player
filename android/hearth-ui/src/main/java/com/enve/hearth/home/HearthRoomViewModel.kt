@@ -86,11 +86,13 @@ private data class AccountCopy(val revision: Int, val design: RoomDesign?)
 @HiltViewModel
 class HearthRoomViewModel @Inject constructor(
     private val room: HearthRoomFacade,
+    delivery: com.enve.engine.delivery.RoomDeliveryFacade,
     private val library: LibraryFacade,
     private val playback: PlaybackFacade,
     private val annotations: AnnotationsFacade,
     goals: ReadingGoalStore,
 ) : ViewModel() {
+    internal val deliveries = com.enve.hearth.detail.RoomDelivery(delivery, viewModelScope)
     private val zone = ZoneId.systemDefault()
 
     val settings: StateFlow<HearthRoomSettings?> =
