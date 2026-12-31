@@ -62,6 +62,11 @@ object ProfileRuntimeModule {
 
     @Provides
     @Singleton
+    fun hearthRoomStore(resources: ProfileResources): com.enve.app.hearth.HearthRoomStore =
+        com.enve.app.hearth.HearthRoomStore(resources.profilePreferences.hearth)
+
+    @Provides
+    @Singleton
     fun podcastRoutineStore(resources: ProfileResources): com.enve.app.data.podcasts.PodcastRoutineStore =
         com.enve.app.data.podcasts.PodcastRoutineStore(resources.context, resources.locations)
 

@@ -115,6 +115,8 @@ final class ProfileSession {
     }
 
     lazy var readingGoal = ReadingGoalStore(defaults: defaults)
+    lazy var hearthRoom = HearthRoomStore(defaults: defaults)
+    lazy var focusTimer = HearthFocusTimer(defaults: defaults)
 
     private var didCreateNetworkSession = false
     lazy var networkSession: URLSession = {

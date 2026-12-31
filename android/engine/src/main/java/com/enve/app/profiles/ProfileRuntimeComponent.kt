@@ -48,6 +48,7 @@ interface ProfileRuntimeComponent {
     fun findNarration(): com.enve.engine.playback.FindNarrationFacade
     fun liveCaptions(): com.enve.engine.playback.LiveCaptionsFacade
     fun preferencesFacade(): com.enve.engine.prefs.PreferencesFacade
+    fun hearthRoom(): com.enve.engine.room.HearthRoomFacade
     fun settingsBackup(): com.enve.engine.backup.SettingsBackupFacade
     fun settingsTransfer(): com.enve.engine.backup.SettingsTransferFacade
     fun sources(): com.enve.engine.sources.SourcesFacade

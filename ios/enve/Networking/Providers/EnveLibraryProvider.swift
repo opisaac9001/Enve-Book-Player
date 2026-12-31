@@ -58,6 +58,38 @@ final class EnveLibraryProvider: LibraryServiceProvider, @unchecked Sendable {
         return true
     }
 
+    static let roomSettingsFeature = "room-settings-v1"
+
+    private struct RoomSettings: Codable {
+        let revision: Int
+        let room: HearthRoom?
+
+        // The server requires each object's placement, so an incomplete or oversized room is rejected rather than repaired.
+        func envelope() throws -> HearthRoomEnvelope {
+            guard revision >= 0, room?.isWithinContract ?? true else { throw ProviderError.invalidResponse }
+            return HearthRoomEnvelope(revision: revision, room: room)
+        }
+    }
+
+    /// Returns `nil` when this server does not advertise room settings.
+    func roomSettings() async throws -> HearthRoomEnvelope? {
+        let identity: EnveLibrarySession.Identity = try await requestJSON("enve")
+        guard identity.features.contains(Self.roomSettingsFeature) else { return nil }
+        let settings: RoomSettings = try await requestJSON("enve/room")
+        return try settings.envelope()
+    }
+
+    /// `revision` is the account revision this edit started from; the server answers 409 when it has moved on.
+    func saveRoomSettings(revision: Int, room: HearthRoom) async throws -> HearthRoomSaveResult {
+        guard room.isWithinContract else { throw ProviderError.invalidResponse }
+        let path = "enve/room"
+        let body = try JSONEncoder().encode(RoomSettings(revision: revision, room: room))
+        let (data, response) = try await perform(path, method: "PUT", body: body)
+        if response.statusCode == 409 { return .conflict }
+        try Self.requireSuccess(response, data: data, path: path)
+        return .saved(try Self.decoder.decode(RoomSettings.self, from: data).envelope())
+    }
+
     override func applyCustomHeaders(_ request: inout URLRequest) {
         request.httpShouldHandleCookies = false
         super.applyCustomHeaders(&request)

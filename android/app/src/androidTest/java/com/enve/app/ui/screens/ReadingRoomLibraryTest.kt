@@ -4,7 +4,10 @@ import android.content.Context
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.enve.hearth.home.HearthHomeScreen
+import com.enve.app.profiles.ProfileRuntimeComponent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
@@ -36,7 +39,48 @@ class ReadingRoomLibraryTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun bookshelfShowsLocalBooks(): Unit = runBlocking {
+    fun bookshelfShowsLocalBooks() = withLibrary(
+        screen = { HearthLibraryScreen(covered = false, onSelectBook = {}) },
+    ) {
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithTag("library-bookshelf").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("library-bookshelf").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Voyage ", substring = true)[0].assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("More library options")[0].performClick()
+        compose.onNodeWithTag("library-group-series").performClick()
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithContentDescription("Voyages, series", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodesWithContentDescription("Voyages, series", substring = true)[0].performClick()
+        compose.onNodeWithText("List").performClick()
+        compose.onNodeWithText("Voyage 1 ·", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun openFocusTimer() = withLibrary(
+        setup = { it.hearthRoom().update { settings -> settings.copy(enabled = true) } },
+        screen = {
+            HearthHomeScreen(
+                isPlaying = false, onSelectBook = {}, onPlayBook = {}, onListenBook = {}, onReadBook = {},
+                onOpenSettings = {}, onAddSource = {}, onOpenPodcasts = {}, onOpenHardcover = {},
+                onOpenDownloads = {}, onOpenSource = {},
+            )
+        },
+    ) {
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithTag("hearth-room-tools").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("hearth-room-tools").performClick()
+        compose.onNodeWithText("Focus timer", substring = true).performClick()
+        compose.onNodeWithText("Focus timer").assertIsDisplayed()
+    }
+
+    private fun withLibrary(
+        setup: suspend (ProfileRuntimeComponent) -> Unit = {},
+        screen: @Composable () -> Unit,
+        verify: () -> Unit,
+    ): Unit = runBlocking {
         compose.activityRule.scenario.onActivity { host ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 host.setShowWhenLocked(true)
@@ -60,26 +104,15 @@ class ReadingRoomLibraryTest {
             }
             component.bookCacheDao().upsert(books.map { it.toCachedBook() })
             component.preferencesFacade().setLibraryBookshelf("""{"layout":"BOOKSHELF"}""")
+            setup(component)
             compose.setContent {
                 CompositionLocalProvider(LocalProfileViewModelFactory provides factory) {
                     HearthTheme {
-                        if (visible.value) HearthLibraryScreen(covered = false, onSelectBook = {})
+                        if (visible.value) screen()
                     }
                 }
             }
-            compose.waitUntil(15_000) {
-                compose.onAllNodesWithTag("library-bookshelf").fetchSemanticsNodes().isNotEmpty()
-            }
-            compose.onNodeWithTag("library-bookshelf").assertIsDisplayed()
-            compose.onAllNodesWithContentDescription("Voyage ", substring = true)[0].assertIsDisplayed()
-            compose.onAllNodesWithContentDescription("More library options")[0].performClick()
-            compose.onNodeWithTag("library-group-series").performClick()
-            compose.waitUntil(5000) {
-                compose.onAllNodesWithContentDescription("Voyages, series", substring = true).fetchSemanticsNodes().isNotEmpty()
-            }
-            compose.onAllNodesWithContentDescription("Voyages, series", substring = true)[0].performClick()
-            compose.onNodeWithText("List").performClick()
-            compose.onNodeWithText("Voyage 1 ·", substring = true).assertIsDisplayed()
+            verify()
         } finally {
             compose.runOnIdle { visible.value = false }
             factory.retire()
