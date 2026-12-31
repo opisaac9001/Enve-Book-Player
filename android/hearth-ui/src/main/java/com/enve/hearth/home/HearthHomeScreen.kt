@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Weekend
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -83,6 +84,7 @@ import com.enve.hearth.shell.profileViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.ReaderAnnotation
 import com.enve.engine.clubs.LibraryClubAccount
 import com.enve.engine.clubs.LibraryClubsFacade
 import com.enve.hearth.clubs.ClubThreadTarget
@@ -91,6 +93,9 @@ import com.enve.hearth.clubs.rememberClubReads
 import com.enve.engine.library.KavitaWantToReadSeries
 import com.enve.engine.library.LibrarySyncOutcome
 import com.enve.engine.prefs.HearthHomeSection
+import com.enve.engine.room.RoomLighting
+import com.enve.engine.room.RoomObject
+import com.enve.engine.room.RoomRow
 import com.enve.hearth.design.CoverTile
 import com.enve.hearth.design.coverAspectRatio
 import com.enve.hearth.design.EmberButton
@@ -139,8 +144,15 @@ fun HearthHomeScreen(
     clubAccounts: List<LibraryClubAccount> = emptyList(),
     onOpenClub: (ClubThreadTarget?) -> Unit = {},
     storyUpdates: (@Composable () -> Unit)? = null,
+    onOpenAppearance: () -> Unit = {},
+    onOpenJournal: () -> Unit = {},
+    onOpenAnnotation: (Book, ReaderAnnotation) -> Unit = { book, _ -> onSelectBook(book) },
 ) {
     val vm: HearthHomeViewModel = profileViewModel()
+    val roomVm: HearthRoomViewModel = profileViewModel()
+    val roomSettings by roomVm.settings.collectAsStateWithLifecycle()
+    val roomDraft by roomVm.draft.collectAsStateWithLifecycle()
+    var roomObject by rememberSaveable { mutableStateOf<RoomObject?>(null) }
     val continueBooks by vm.continueBooks.collectAsStateWithLifecycle()
     val lastOpenedBook by vm.lastOpenedBook.collectAsStateWithLifecycle()
     val editionLinks by vm.editionLinks.collectAsStateWithLifecycle()
@@ -179,6 +191,38 @@ fun HearthHomeScreen(
     val offlineItems = remember(downloaded, allBooks, editionLinks, readingEnabled) {
         offlineShelf(downloaded, allBooks, editionLinks, readingEnabled)
     }
+    val finishedBooks = remember(allBooks) {
+        allBooks.filter { it.isFinished }.sortedByDescending { it.lastReadTime }.take(RoomFinishedLimit)
+    }
+    val room = roomSettings
+    val draft = roomDraft
+    val roomFacts = room?.takeIf { it.enabled || draft != null }?.let { rememberRoomFacts(roomVm, it) }
+    if (draft != null && roomFacts != null) {
+        val roomSync by roomVm.sync.collectAsStateWithLifecycle()
+        val roomAccounts by roomVm.accounts.collectAsStateWithLifecycle()
+        HearthRoomCustomizer(
+            draft = draft,
+            sync = roomSync,
+            accounts = roomAccounts,
+            books = RoomShelfBooks(
+                desk = (allReading + allListening).sortedByDescending { it.lastReadTime },
+                arrivals = recent,
+                finished = finishedBooks,
+            ),
+            facts = roomFacts,
+            readingEnabled = readingEnabled,
+            onEdit = roomVm::editDraft,
+            onApply = roomVm::applyDraft,
+            onCancel = roomVm::cancelCustomizing,
+            onReset = roomVm::resetDraft,
+            onClear = roomVm::clearDecorations,
+            onSelectAccount = roomVm::selectAccount,
+            onKeepAccountCopy = roomVm::keepAccountCopy,
+            onKeepDeviceCopy = roomVm::keepDeviceCopy,
+        )
+        return
+    }
+
     val selectedSection = seeAllSection
     if (selectedSection != null) {
         val books = when (selectedSection) {
@@ -254,6 +298,18 @@ fun HearthHomeScreen(
         )
     }
 
+    if (room != null) {
+        HearthRoomSheets(
+            active = roomObject.takeIf { room.enabled },
+            vm = roomVm,
+            settings = room,
+            books = allBooks,
+            onDismiss = { roomObject = null },
+            onOpenJournal = onOpenJournal,
+            onOpenAnnotation = onOpenAnnotation,
+        )
+    }
+
     confirmUnreadBook?.let { book ->
         MarkUnreadDialog(
             book = book,
@@ -302,7 +358,7 @@ fun HearthHomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(if (Hearth.typeCompact) Hearth.Spacing.L else Hearth.Spacing.XXL),
         ) {
-            item { HomeHeader(lastSyncMillis, syncOutcome, onOpenSettings, onOpenProfiles, profileName) }
+            item { HomeHeader(lastSyncMillis, syncOutcome, onOpenSettings, onOpenProfiles, profileName, roomVm::beginCustomizing) }
             if (!networkAvailable) item {
                 OfflineBanner(
                     readyCount = offlineItems.count { it.missing == null },
@@ -374,7 +430,53 @@ fun HearthHomeScreen(
                 if (clubReads.isNotEmpty()) item(key = "library-clubs") {
                     LibraryClubShelf(clubReads, allBooks, onOpenClub)
                 }
-                homeSectionOrder.filterNot { it in hiddenHomeSections }.forEach { section ->
+                val roomOn = room?.enabled == true && roomFacts != null
+                var roomPlaced = false
+                homeSectionOrder.forEach { section ->
+                    if (roomOn && section in RoomHomeSections) {
+                        if (!roomPlaced) {
+                            roomPlaced = true
+                            item(key = "reading-room") {
+                                val shown = checkNotNull(room)
+                                HearthRoom(
+                                    design = shown.design,
+                                    device = shown.device,
+                                    books = RoomShelfBooks(
+                                        desk = (
+                                            reading.takeUnless { HearthHomeSection.CONTINUE_READING in hiddenHomeSections }.orEmpty() +
+                                                listening.takeUnless { HearthHomeSection.CONTINUE_LISTENING in hiddenHomeSections }.orEmpty()
+                                            ).sortedByDescending { it.lastReadTime },
+                                        arrivals = recent.filter {
+                                            it.uniqueKey != hero?.uniqueKey && HearthHomeSection.RECENTLY_ADDED !in hiddenHomeSections
+                                        },
+                                        finished = finishedBooks,
+                                    ),
+                                    facts = checkNotNull(roomFacts),
+                                    menu = roomMenu(
+                                        lighting = shown.device.lighting,
+                                        readingEnabled = readingEnabled,
+                                        onCycleLighting = roomVm::cycleLighting,
+                                        onOpenAppearance = onOpenAppearance,
+                                        onOpenObject = { roomObject = it },
+                                        onCustomize = roomVm::beginCustomizing,
+                                    ),
+                                    onObject = { target ->
+                                        if (target == RoomObject.LAMP) roomVm.cycleLighting() else roomObject = target
+                                    },
+                                    onOpenBook = onSelectBook,
+                                    readingEnabled = readingEnabled,
+                                    onObjectSecondary = { if (it == RoomObject.LAMP) onOpenAppearance() },
+                                    onContextBook = { book, row ->
+                                        contextBook = book
+                                        contextDismissable = row == RoomRow.DESK
+                                    },
+                                    onSeeAllArrivals = { seeAllSection = HearthHomeSection.RECENTLY_ADDED },
+                                )
+                            }
+                        }
+                        return@forEach
+                    }
+                    if (section in hiddenHomeSections) return@forEach
                     when (section) {
                         HearthHomeSection.DOORWAYS -> if (hero != null) item {
                             Doorways(
@@ -464,6 +566,7 @@ private fun HomeHeader(
     onOpenSettings: () -> Unit,
     onOpenProfiles: (() -> Unit)?,
     profileName: String?,
+    onOpenRoom: () -> Unit,
 ) {
     val palette = Hearth.palette
     ScreenHeader(
@@ -484,6 +587,14 @@ private fun HomeHeader(
             }
         },
     ) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Customize reading room", onClick = onOpenRoom)
+                .testTag("home-reading-room"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Weekend, contentDescription = "Reading room", tint = palette.textSecondary, modifier = Modifier.size(22.dp))
+        }
         if (onOpenProfiles != null) {
             Box(
                 Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onOpenProfiles),
@@ -582,6 +693,33 @@ private fun StackTile(icon: ImageVector, count: Int, label: String, tint: Color,
 }
 
 private val ShelfCoverWidth = 96.dp
+
+private const val RoomFinishedLimit = 24
+
+private val RoomHomeSections = setOf(
+    HearthHomeSection.CONTINUE_READING,
+    HearthHomeSection.CONTINUE_LISTENING,
+    HearthHomeSection.RECENTLY_ADDED,
+)
+
+private fun roomMenu(
+    lighting: RoomLighting,
+    readingEnabled: Boolean,
+    onCycleLighting: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenObject: (RoomObject) -> Unit,
+    onCustomize: () -> Unit,
+): List<RoomMenuAction> = listOfNotNull(
+    RoomMenuAction("Lighting: ${lighting.label} · Change", onCycleLighting),
+    RoomMenuAction("Appearance settings", onOpenAppearance),
+    RoomMenuAction("Up next", { onOpenObject(RoomObject.STACK) }),
+    RoomMenuAction("Focus timer", { onOpenObject(RoomObject.HOURGLASS) }),
+    RoomMenuAction("Journal day", { onOpenObject(RoomObject.CALENDAR) }),
+    RoomMenuAction("Reading goal", { onOpenObject(RoomObject.PLANT) }),
+    RoomMenuAction("Milestones", { onOpenObject(RoomObject.TROPHY) }),
+    RoomMenuAction("Framed passage", { onOpenObject(RoomObject.QUOTE) }).takeIf { readingEnabled },
+    RoomMenuAction("Customize room", onCustomize),
+)
 
 @Composable
 private fun BookShelf(

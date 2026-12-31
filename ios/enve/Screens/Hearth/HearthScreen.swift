@@ -117,9 +117,22 @@ struct HearthScreen: View {
                         HearthClubBooks(connections: clubs, session: profileSession) { clubDestination = $0 }
                     }
                     HearthKavitaShelves(model: kavita, shelf: { shelf(books: $0) }) { kavitaDestination = $0 }
+                    if loaded, profileSession.hearthRoom.isShown {
+                        HearthRoomSection(
+                            session: profileSession,
+                            desk: roomDesk,
+                            arrivals: sectionOrder.contains(.recentlyAdded) ? shelfFresh : [],
+                            goal: readingGoal,
+                            width: HearthAdaptive.contentWidth(for: geo.size.width, maximum: HearthAdaptive.wideReadableWidth)
+                        ) { book in
+                            shelfMenu(for: book, dismissable: false)
+                        }
+                        // A switched profile starts from its own room, never the previous reader's books or passage.
+                        .id(profileSession.profile.id)
+                    }
                     #endif
 
-                    ForEach(sectionOrder) { section in
+                    ForEach(shownSections) { section in
                         homeSection(section)
                     }
                 }
@@ -412,6 +425,28 @@ struct HearthScreen: View {
         guard let hero else { return fresh }
         return fresh.filter { $0.stableId != hero.stableId }
     }
+
+    // The room's shelves hold the same books as the rows it replaces, so those rows step aside.
+    private var shownSections: [UserPreferences.HomeSection] {
+        #if os(iOS)
+        if profileSession.hearthRoom.device.display == .replacesRows {
+            return sectionOrder.filter { ![.continueReading, .continueListening, .recentlyAdded].contains($0) }
+        }
+        #endif
+        return sectionOrder
+    }
+
+    #if os(iOS)
+    private var roomDesk: [Book] {
+        HearthRoomRows.unique(sectionOrder.flatMap { section -> [Book] in
+            switch section {
+            case .continueReading: shelfReading
+            case .continueListening: shelfListening
+            default: []
+            }
+        })
+    }
+    #endif
 
     private var activeBookCount: Int {
         Set((reading + listening).map(\.stableId)).count
@@ -1028,7 +1063,7 @@ private struct HearthSourceBadge: View {
     }
 }
 
-private struct HearthGoalRing: View {
+struct HearthGoalRing: View {
     let progress: ReadingGoalProgress
     let tint: Color
 

@@ -304,6 +304,13 @@ class ProfileViewModelFactory(private val component: com.enve.app.profiles.Profi
             component.sources(),
             component.playback(),
         )
+        com.enve.hearth.home.HearthRoomViewModel::class.java -> com.enve.hearth.home.HearthRoomViewModel(
+            component.hearthRoom(),
+            component.library(),
+            component.playback(),
+            component.annotations(),
+            component.readingGoalStore(),
+        )
         com.enve.hearth.opds.HearthOpdsCatalogViewModel::class.java -> com.enve.hearth.opds.HearthOpdsCatalogViewModel(
             component.opdsCatalog(),
             component.library(),

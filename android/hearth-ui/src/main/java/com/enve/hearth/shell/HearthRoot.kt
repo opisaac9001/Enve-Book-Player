@@ -560,6 +560,9 @@ fun HearthRoot(
                             showClubs = true
                         },
                         storyUpdates = storyUpdates,
+                        onOpenAppearance = { onOpenSettingsDestination(HearthSettingsDestination.Appearance) },
+                        onOpenJournal = { tab = HearthTab.JOURNAL },
+                        onOpenAnnotation = jumpToAnnotation,
                     )
                     }
                     }

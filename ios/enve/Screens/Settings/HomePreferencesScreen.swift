@@ -10,6 +10,10 @@ struct HomePreferencesScreen: View {
     @State private var preferences: UserPreferences
     @State private var dropTarget: UserPreferences.HomeSection?
     @State private var startup: StartupReopenPreferences
+    #if os(iOS)
+    @State private var roomRows = HearthRoomRows()
+    @State private var showsRoomEditor = false
+    #endif
 
     init(profileSession: ProfileSession = .owner) {
         _preferences = State(initialValue: profileSession.preferences.loadPreferences())
@@ -63,6 +67,31 @@ struct HomePreferencesScreen: View {
                         .foregroundStyle(hearth.textTertiary)
                 }
 
+                #if os(iOS)
+                VStack(alignment: .leading, spacing: 12) {
+                    Overline("Reading room")
+                    SourcesCard {
+                        Button {
+                            Task {
+                                roomRows = await HearthRoomRows.load(session: session)
+                                showsRoomEditor = true
+                            }
+                        } label: {
+                            SettingsLinkRow(
+                                title: "Customize reading room",
+                                subtitle: session.hearthRoom.device.display.title,
+                                systemImage: "lamp.desk"
+                            )
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityIdentifier("home-reading-room")
+                    }
+                    Text("A room of shelves and desk objects for Hearth. It stays off until you choose where it appears.")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textTertiary)
+                }
+                #endif
+
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Overline("Hearth shelf order")
@@ -101,6 +130,12 @@ struct HomePreferencesScreen: View {
         .background(HearthBackground())
         .toolbar(.hidden, for: .navigationBar)
         .hearthInteractiveBack()
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showsRoomEditor) {
+            HearthRoomEditor(session: session, rows: roomRows)
+                .enveEnvironment(session: session)
+        }
+        #endif
         .accessibilityIdentifier("home-preferences-screen")
     }
 

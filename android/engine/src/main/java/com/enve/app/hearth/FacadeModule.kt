@@ -42,6 +42,9 @@ abstract class FacadeModule {
     abstract fun bindPreferencesFacade(impl: PreferencesFacadeImpl): PreferencesFacade
 
     @Binds @Singleton
+    abstract fun bindHearthRoomFacade(impl: HearthRoomFacadeImpl): com.enve.engine.room.HearthRoomFacade
+
+    @Binds @Singleton
     abstract fun bindEinkFacade(impl: EinkFacadeImpl): EinkFacade
 
     @Binds @Singleton
