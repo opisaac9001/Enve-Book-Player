@@ -42,6 +42,7 @@ final class WidgetShelfPublisher {
 
     static func clear() {
         WidgetBooks.books = []
+        WidgetBooks.journal = nil
         if let directory = WidgetBooks.directory { try? FileManager.default.removeItem(at: directory) }
     }
 
@@ -72,17 +73,23 @@ final class WidgetShelfPublisher {
             updateActiveBook(session)
             return
         }
-        let configured: [String?]? = await withCheckedContinuation { continuation in
+        let placed: (pins: [String?], journal: [BookshelfContent])? = await withCheckedContinuation { continuation in
             WidgetCenter.shared.getCurrentConfigurations { result in
-                let ids = try? result.get().filter {
+                guard let widgets = try? result.get().filter({
                     $0.kind == WidgetBooks.coverKind || $0.kind == WidgetBooks.shelfKind
-                }.map {
+                }) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let shelves = widgets.compactMap { $0.widgetConfigurationIntent(of: BookshelfConfiguration.self) }
+                let ids = widgets.map {
                     $0.widgetConfigurationIntent(of: BookCoverConfiguration.self)?.book?.id ??
                         $0.widgetConfigurationIntent(of: BookshelfConfiguration.self)?.book?.id
                 }
-                continuation.resume(returning: ids)
+                continuation.resume(returning: (ids, shelves.map { $0.content }.filter { $0 != .shelf }))
             }
         }
+        let configured = placed?.pins
         let pins = Set((configured ?? []).compactMap { $0 })
         let library = session.engine.library
         let previous = session.defaults.dictionary(forKey: WidgetBookRouter.indexKey) as? [String: String] ?? [:]
@@ -140,8 +147,64 @@ final class WidgetShelfPublisher {
             WidgetBooks.books = books
             reload()
         }
+        await publishJournal(Set(placed?.journal ?? []), session: session)
         let visible = configured?.isEmpty == false ? Set(books.prefix(6).map(\.id)).union(pins) : pins
         await updateCovers(covers, visible: visible, session: session)
+    }
+
+    // Goal and highlight leave the app only while a placed Bookshelf widget is set to show them.
+    private func publishJournal(_ contents: Set<BookshelfContent>, session: ProfileSession) async {
+        // The snapshot file cannot be read or replaced while the device is locked; the widget shows generic artwork until then.
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
+        var snapshot: WidgetJournalSnapshot?
+        if !contents.isEmpty {
+            var next = WidgetJournalSnapshot(
+                profile: WidgetBookRouter.key(type: "profile", uniqueID: session.profile.id),
+                dayKey: WidgetJournalSnapshot.dayKey(for: .now)
+            )
+            if contents.contains(.goal) {
+                let ledger = await ReadingGoalLedger.load(session: session)
+                next.goal = session.readingGoal.progress(ledger: ledger).map { progress in
+                    let scope = switch progress.period {
+                    case .day: "Today’s"
+                    case .week: "This week’s"
+                    case .month: "This month’s"
+                    }
+                    let noun = switch progress.activity {
+                    case .reading: "reading"
+                    case .listening: "listening"
+                    case .combined: "reading and listening"
+                    }
+                    return WidgetJournalSnapshot.Goal(
+                        title: "\(scope) \(noun) goal", completedMinutes: progress.completedMinutes,
+                        targetMinutes: progress.targetMinutes, streak: progress.streak, isPaused: progress.isPausedToday
+                    )
+                }
+            }
+            if contents.contains(.highlight) {
+                next.highlight = await Self.highlight(for: session)
+            }
+            snapshot = next
+        }
+        guard !Task.isCancelled, session.allowsSystemAccess, WidgetBookRouter.permitted(session) else { return }
+        if snapshot != WidgetBooks.journal {
+            WidgetBooks.journal = snapshot
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetBooks.shelfKind)
+        }
+    }
+
+    private static func highlight(for session: ProfileSession) async -> WidgetJournalSnapshot.Highlight? {
+        let source = JournalHighlightResolver.source(for: session)
+        guard !JournalHighlightResolver.store(for: session).isDismissed(source) else { return nil }
+        guard source != .hearthQuotes else {
+            let quote = HearthQuotes.daily
+            return WidgetJournalSnapshot.Highlight(text: quote.text, attribution: quote.author, isPersonal: false)
+        }
+        guard let pick = await JournalHighlightResolver.today(source: source, session: session),
+              let highlight = await JournalHighlightResolver.current(pick, session: session)
+        else { return nil }
+        let text = highlight.annotation.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return WidgetJournalSnapshot.Highlight(text: String(text.prefix(280)), attribution: highlight.book.title, isPersonal: true)
     }
 
     private func updateCovers(_ covers: [(String, URL)], visible: Set<String>, session: ProfileSession) async {

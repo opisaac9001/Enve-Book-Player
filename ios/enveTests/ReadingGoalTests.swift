@@ -338,6 +338,36 @@ struct ReadingGoalTests {
         )
     }
 
+    @Test func monthRunsMarkEveryDayOnceAcrossDaylightSavingChanges() throws {
+        let f = try fixture()
+        defer { f.clean() }
+        let cal = calendar()
+        f.store.setDailyMinutes(10, on: date("2026-11-01T08:00:00Z"), calendar: cal)
+        let ledger = ReadingGoalLedger(reading: ["2026-11-01": 600, "2026-11-02": 600, "2026-11-04": 60])
+        // Pacific time falls back on 1 November 2026, so that day lasts 25 hours.
+        let days = f.store.days(
+            ledger: ledger, from: date("2026-11-01T07:00:00Z"), count: 30,
+            on: date("2026-11-05T20:00:00Z"), calendar: cal
+        )
+        #expect(days.count == 30)
+        #expect(Set(days.map { ReadingGoalStore.dayKey(for: $0.date, calendar: cal) }).count == 30)
+        #expect(days.prefix(6).map(\.state) == [.met, .met, .rest, .missed, .pending, .future])
+        #expect(days.last.map { ReadingGoalStore.dayKey(for: $0.date, calendar: cal) } == "2026-11-30")
+    }
+
+    @Test func monthRunsBeforeTheGoalExistedStayUnmarked() throws {
+        let f = try fixture()
+        defer { f.clean() }
+        let cal = calendar()
+        #expect(f.store.days(ledger: ReadingGoalLedger(), from: date("2026-10-01T07:00:00Z"), count: 31, calendar: cal).isEmpty)
+        f.store.setDailyMinutes(10, on: date("2026-11-10T20:00:00Z"), calendar: cal)
+        let october = f.store.days(
+            ledger: ReadingGoalLedger(reading: ["2026-10-03": 3600]), from: date("2026-10-01T07:00:00Z"), count: 31,
+            on: date("2026-11-10T20:00:00Z"), calendar: cal
+        )
+        #expect(october.allSatisfy { $0.state == .inactive })
+    }
+
     private struct Fixture {
         let name: String
         let defaults: UserDefaults

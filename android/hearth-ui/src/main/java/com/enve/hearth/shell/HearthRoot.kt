@@ -596,6 +596,8 @@ fun HearthRoot(
                     )
                     HearthTab.JOURNAL -> HearthJournalScreen(
                         onOpenNotebook = onOpenNotebook?.takeIf { readingEnabled },
+                        onOpenAnnotation = jumpToAnnotation.takeIf { readingEnabled },
+                        clubs = clubs?.takeIf { clubsEnabled },
                         onSelectBook = selectBook,
                         onOpenCompletions = { showCompletionCenter = true },
                         onOpenInsights = { showInsights = true },

@@ -31,6 +31,7 @@ internal data class WidgetLibrarySnapshot(
     val eink: Boolean = false,
     val currentKey: String? = null,
     val shelf: List<String> = emptyList(),
+    val nextUp: List<String> = emptyList(),
     val liveKey: String? = null,
     val isPlaying: Boolean = false,
     val readAlongSessionId: String? = null,
@@ -105,6 +106,7 @@ internal fun buildWidgetLibrary(
     val snapshot = WidgetLibrarySnapshot(
         currentKey = current,
         shelf = shelf,
+        nextUp = nextUpKeys(shelf, continuing, queue, listOfNotNull(current, last, live.key)),
         liveKey = live.key,
         isPlaying = live.isPlaying,
         readAlongSessionId = live.readAlongSessionId,
@@ -118,6 +120,17 @@ internal fun automaticShelf(continuing: List<Book>, queue: List<PlaybackQueueIte
         .map { it.uniqueKey }
         .distinct()
         .take(MAX_SHELF_BOOKS)
+
+internal fun nextUpKeys(
+    shelf: List<String>,
+    continuing: List<Book>,
+    queue: List<PlaybackQueueItem>,
+    active: List<String>,
+): List<String> {
+    val started = continuing.map { it.uniqueKey }.toSet() + active
+    val queued = queue.map { it.book.uniqueKey }.toSet()
+    return shelf.filter { it in queued && it !in started }
+}
 
 internal fun readerBookFor(book: Book, links: List<LibraryEditionLink>, byKey: Map<String, Book>): Book? =
     book.takeIf { it.supportsReading() } ?: links.firstOrNull { it.audiobookKey == book.uniqueKey }

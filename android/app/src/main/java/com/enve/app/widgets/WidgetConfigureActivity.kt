@@ -303,7 +303,9 @@ class WidgetConfigureActivity : ComponentActivity() {
 
     @Composable
     private fun ShelfConfiguration(initial: ShelfWidgetConfig, runtime: ActiveProfileRuntime, onSave: (ShelfWidgetConfig) -> Unit) {
+        var content by rememberSaveable { mutableStateOf(initial.content) }
         var pinning by rememberSaveable { mutableStateOf(initial.pinnedKeys.isNotEmpty()) }
+        val showsBooks = content == ShelfWidgetContent.BOOKS
         val pinned = rememberSaveable(saver = listSaver<SnapshotStateList<String>, String>(
             save = { it.toList() }, restore = { it.toMutableStateList() },
         )) {
@@ -316,9 +318,29 @@ class WidgetConfigureActivity : ComponentActivity() {
         val imageLoader = remember(runtime) { runtime.component.imageLoader() }
         ConfigurationScaffold(
             title = "Bookshelf",
-            saveEnabled = !pinning || pinned.isNotEmpty(),
-            onSave = { onSave(ShelfWidgetConfig(if (pinning) pinned.toList() else emptyList())) },
+            saveEnabled = !showsBooks || !pinning || pinned.isNotEmpty(),
+            onSave = { onSave(ShelfWidgetConfig(if (showsBooks && pinning) pinned.toList() else emptyList(), content)) },
         ) {
+            item { Overline("Show") }
+            item { Choice("Books with progress and Up Next", showsBooks) { content = ShelfWidgetContent.BOOKS } }
+            item { Choice("Reading goal", content == ShelfWidgetContent.GOAL) { content = ShelfWidgetContent.GOAL } }
+            item { Choice("Daily highlight", content == ShelfWidgetContent.HIGHLIGHT) { content = ShelfWidgetContent.HIGHLIGHT } }
+            if (!showsBooks) {
+                item {
+                    Text(
+                        if (content == ShelfWidgetContent.GOAL) {
+                            "Shows this profile's goal progress on the home screen. Nothing personal is shown while Enve is locked."
+                        } else {
+                            "Shows one of this profile's saved highlights on the home screen, where anyone holding the device can read it. " +
+                                "Nothing personal is shown while Enve is locked, and a quote appears when no highlight is available."
+                        },
+                        color = Hearth.palette.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+                return@ConfigurationScaffold
+            }
             item { Overline("Books") }
             item { Choice("Automatic: continue reading and listening, then Up Next", !pinning) { pinning = false } }
             item { Choice("Choose books", pinning) { pinning = true } }

@@ -233,6 +233,56 @@ class ReadingGoalStoreTest {
         }
     }
 
+    @Test
+    fun dailyPassageDefaultsToQuotesAndKeepsOneSeedPerProfileStore() = runBlocking {
+        val directory = Files.createTempDirectory("daily-passage").toFile()
+        val file = directory.resolve("settings.preferences_pb")
+        val otherFile = directory.resolve("other.preferences_pb")
+        var job = SupervisorJob()
+        val otherJob = SupervisorJob()
+        try {
+            var store = ReadingGoalStore(dataStore(job, file))
+            val initial = store.dailyPassage.first()
+            assertEquals(DailyPassageSource.QUOTES, initial.source)
+            assertTrue(initial.seed.isNotBlank())
+            assertNull(initial.dismissedDay)
+            assertTrue(initial.excludedPassageIds.isEmpty())
+
+            val today = LocalDate.of(2026, 7, 29)
+            store.saveDailyPassageSource(DailyPassageSource.ON_THIS_DAY)
+            store.dismissDailyPassage(today)
+            store.excludeDailyPassage("passage-1")
+            store.excludeDailyPassageBook("LOCAL:atlas")
+            job.cancelAndJoin()
+
+            job = SupervisorJob()
+            store = ReadingGoalStore(dataStore(job, file))
+            val saved = store.dailyPassage.first()
+            assertEquals(DailyPassageSource.ON_THIS_DAY, saved.source)
+            assertEquals(initial.seed, saved.seed)
+            assertTrue(saved.dismissedOn(today))
+            assertFalse(saved.dismissedOn(today.plusDays(1)))
+            assertEquals(setOf("passage-1"), saved.excludedPassageIds)
+            assertEquals(setOf("LOCAL:atlas"), saved.excludedBookKeys)
+
+            store.saveDailyPassageSource(DailyPassageSource.HIGHLIGHTS)
+            assertNull(store.dailyPassage.first().dismissedDay)
+            store.restoreDailyPassages()
+            val restored = store.dailyPassage.first()
+            assertTrue(restored.excludedPassageIds.isEmpty())
+            assertTrue(restored.excludedBookKeys.isEmpty())
+            assertEquals(DailyPassageSource.HIGHLIGHTS, restored.source)
+
+            val other = ReadingGoalStore(dataStore(otherJob, otherFile)).dailyPassage.first()
+            assertEquals(DailyPassageSource.QUOTES, other.source)
+            assertFalse(other.seed == initial.seed)
+        } finally {
+            job.cancelAndJoin()
+            otherJob.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
+
     private fun dataStore(job: Job, file: File) =
         PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
 }

@@ -27,6 +27,7 @@ class BookWidgetPublisher @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val libraryPublication = WidgetLibraryPublication(context)
+    private val journalPublication = WidgetJournalPublication(context)
 
     init {
         scope.launch {
@@ -36,6 +37,7 @@ class BookWidgetPublisher @Inject constructor(
             }.distinctUntilChanged().collectLatest { runtime ->
                 BookWidgetStore.save(context, BookWidgetSnapshot())
                 BookPlayerWidget().updateAll(context)
+                journalPublication.clear()
                 libraryPublication.clear()
                 if (runtime == null) return@collectLatest
                 val component = runtime.component
@@ -44,6 +46,7 @@ class BookWidgetPublisher @Inject constructor(
                 val readAloud = component.readAloud()
                 val publishing = component.resources().scope.launch {
                     launch { libraryPublication.run(runtime) }
+                    launch { journalPublication.run(runtime) }
                     val selection = combine(library.continueBooks, playback.queue, library.editionLinks, library.allBooks) {
                             continuing, queue, links, books -> selectWidgetBook(continuing, queue, links, books)
                     }
@@ -91,6 +94,7 @@ class BookWidgetPublisher @Inject constructor(
                     publishing.cancelAndJoin()
                     BookWidgetStore.save(context, BookWidgetSnapshot())
                     BookPlayerWidget().updateAll(context)
+                    journalPublication.clear()
                     libraryPublication.clear()
                 }
                 try {

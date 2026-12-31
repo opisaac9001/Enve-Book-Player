@@ -19,6 +19,52 @@ nonisolated struct WidgetBook: Codable, Equatable, Identifiable {
         guard let first = books.first(where: { $0.id == pin }) ?? catalog?.book(id: pin) else { return [] }
         return Array(([first] + books.filter { $0.id != pin }).prefix(limit))
     }
+
+    static func nextUpID(in books: [Self]) -> String? {
+        guard books.contains(where: \.isCurrent) else { return nil }
+        return books.first { !$0.isCurrent && $0.progress < 0.99 }?.id
+    }
+}
+
+nonisolated enum BookshelfContent: String, AppEnum {
+    case shelf, goal, highlight
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Bookshelf content"
+    static let caseDisplayRepresentations: [BookshelfContent: DisplayRepresentation] = [
+        .shelf: "Recent books",
+        .goal: "Reading goal",
+        .highlight: "Daily highlight",
+    ]
+}
+
+nonisolated struct WidgetJournalSnapshot: Codable, Equatable {
+    nonisolated struct Goal: Codable, Equatable {
+        var title: String
+        var completedMinutes: Int
+        var targetMinutes: Int
+        var streak: Int
+        var isPaused: Bool
+
+        var fraction: Double { targetMinutes > 0 ? min(1, Double(completedMinutes) / Double(targetMinutes)) : 0 }
+    }
+
+    nonisolated struct Highlight: Codable, Equatable {
+        var text: String
+        var attribution: String
+        var isPersonal: Bool
+    }
+
+    let profile: String
+    let dayKey: String
+    var goal: Goal?
+    var highlight: Highlight?
+
+    static func dayKey(for date: Date, calendar: Calendar = .current) -> String {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = calendar.timeZone
+        let day = local.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", day.year!, day.month!, day.day!)
+    }
 }
 
 nonisolated enum WidgetBooks {
@@ -38,6 +84,27 @@ nonisolated enum WidgetBooks {
         }
         set {
             BookWidgetShared.defaults?.set(newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue), forKey: key)
+        }
+    }
+
+    private static var journalURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: BookWidgetShared.appGroup)?
+            .appendingPathComponent("WidgetJournal.json")
+    }
+
+    static var journal: WidgetJournalSnapshot? {
+        get {
+            guard let url = journalURL, let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(WidgetJournalSnapshot.self, from: data)
+        }
+        set {
+            guard let url = journalURL else { return }
+            guard let newValue, let data = try? JSONEncoder().encode(newValue) else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            // Complete protection leaves the file unreadable while the device is locked, so the widget falls back to generic artwork.
+            try? data.write(to: url, options: [.atomic, .completeFileProtection])
         }
     }
 }
@@ -97,7 +164,9 @@ struct BookCoverConfiguration: WidgetConfigurationIntent {
 
 struct BookshelfConfiguration: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Bookshelf"
+    @Parameter(title: "Show", default: .shelf) var content: BookshelfContent
     @Parameter(title: "Pin first book") var book: WidgetBookChoice?
+    @Parameter(title: "Next up label", default: true) var nextUp: Bool
     @Parameter(title: "Progress bars", default: true) var progress: Bool
     @Parameter(title: "Percentages", default: false) var percentage: Bool
     @Parameter(title: "Time left", default: false) var remaining: Bool

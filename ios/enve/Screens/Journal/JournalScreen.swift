@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UIKit
 
 struct JournalScreen: View {
     @Environment(\.profileSession) private var profileSession
@@ -19,10 +20,21 @@ struct JournalScreen: View {
     @State private var quotes: [JournalQuote] = []
     @State private var finished: [Book] = []
     @State private var loaded = false
+    @State private var calendarData = JournalCalendarData()
+    @State private var readingStreak = JournalStreak()
+    @State private var listeningStreak = JournalStreak()
+    @State private var habits: [JournalWeekdayHabit] = []
+    @State private var month = JournalCalendarPolicy.monthStart(containing: .now, calendar: .current)
+    @State private var selectedDay: Date?
+    @State private var revision = 0
 
+    // Clock and time-zone changes move the local day boundary, so every day-keyed section is rebuilt.
     private static let refreshSignal: AnyPublisher<Void, Never> = Publishers.MergeMany(
-        [Notification.Name.bookStoreDidChange, .bookProgressDidChange, .listeningStatsDidChange, .readingStatsDidChange]
-            .map { NotificationCenter.default.publisher(for: $0).map { _ in () }.eraseToAnyPublisher() }
+        [
+            Notification.Name.bookStoreDidChange, .bookProgressDidChange, .listeningStatsDidChange, .readingStatsDidChange,
+            .NSSystemTimeZoneDidChange, UIApplication.significantTimeChangeNotification,
+        ]
+        .map { NotificationCenter.default.publisher(for: $0).map { _ in () }.eraseToAnyPublisher() }
     )
     .throttle(for: .seconds(15), scheduler: DispatchQueue.main, latest: true)
     .eraseToAnyPublisher()
@@ -47,6 +59,11 @@ struct JournalScreen: View {
                             .padding(.horizontal, 24)
                     }
 
+                    if loaded {
+                        JournalDailyHighlightCard(session: session, revision: revision)
+                            .padding(.horizontal, 24)
+                    }
+
                     if loaded && isJournalEmpty {
                         Text("The journal opens when the reading begins.")
                             .font(.hearthBody)
@@ -59,14 +76,33 @@ struct JournalScreen: View {
                         thisWeek
                     }
 
-                    if streak > 0 {
-                        streakRow
+                    if habits.contains(where: { $0.activeDays > 0 }) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            ShelfHeader(title: "Weekly habits")
+                            JournalWeekHabits(habits: habits)
+                                .padding(.horizontal, 24)
+                        }
+                    }
+
+                    if streak > 0 || readingStreak.longest > 0 || listeningStreak.longest > 0 {
+                        streaks
                     }
 
                     if hasHeatmap {
                         VStack(alignment: .leading, spacing: 14) {
                             ShelfHeader(title: "The past year")
-                            JournalHeatmap(daily: daily, width: contentWidth - 48)
+                            JournalHeatmap(daily: daily, width: contentWidth - 48, selection: selectedDay) { day in
+                                month = JournalCalendarPolicy.monthStart(containing: day, calendar: .current)
+                                selectedDay = day
+                            }
+                            .padding(.horizontal, 24)
+                        }
+                    }
+
+                    if loaded, hasCalendar {
+                        VStack(alignment: .leading, spacing: 14) {
+                            ShelfHeader(title: "Day by day")
+                            JournalCalendarSection(data: calendarData, goals: session.readingGoal, month: $month, selection: $selectedDay)
                                 .padding(.horizontal, 24)
                         }
                     }
@@ -133,14 +169,22 @@ struct JournalScreen: View {
         }
     }
 
-    private var streakRow: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "flame.fill")
-                .font(.hearthUI(14))
-                .foregroundStyle(hearth.ember)
-            Text(streak == 1 ? "1 night running" : "\(streak) nights running")
-                .font(.hearthDisplay(18, weight: .semibold))
-                .foregroundStyle(hearth.text)
+    private var streaks: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if streak > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "flame.fill")
+                        .font(.hearthUI(14))
+                        .foregroundStyle(hearth.ember)
+                    Text(streak == 1 ? "1 night running" : "\(streak) nights running")
+                        .font(.hearthDisplay(18, weight: .semibold))
+                        .foregroundStyle(hearth.text)
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                JournalStreakNumber(streak: listeningStreak, label: "Listening")
+                JournalStreakNumber(streak: readingStreak, label: "Reading")
+            }
         }
         .padding(.horizontal, 24)
     }
@@ -303,6 +347,11 @@ struct JournalScreen: View {
 
     private var session: ProfileSession { profileSession ?? .owner }
 
+    // Club dates can sit on days with no reading, so they alone are enough to show the calendar.
+    private var hasCalendar: Bool {
+        !calendarData.ledger.dayKeys.isEmpty || !calendarData.clubDates.isEmpty
+    }
+
     private var isJournalEmpty: Bool {
         weekListening <= 0 && weekReading <= 0 && streak == 0 && !hasHeatmap
             && quotes.isEmpty && finished.isEmpty
@@ -318,6 +367,11 @@ struct JournalScreen: View {
         daily = listening.dailySeconds.merging(reading.dailySecondsRead, uniquingKeysWith: +)
         streak = JournalStats.streak(daily)
         hasHeatmap = JournalStats.hasActivity(daily, withinDays: JournalHeatmap.weeks * 7)
+        readingStreak = JournalCalendarPolicy.streak(reading.dailySecondsRead)
+        listeningStreak = JournalCalendarPolicy.streak(listening.dailySeconds)
+        habits = JournalCalendarPolicy.habits(daily)
+        calendarData = await JournalCalendarData.load(session: session, ledger: goalLedger)
+        revision += 1
 
         quotes = await engine.journal.recentQuotes(limit: 5)
         finished = await engine.journal.recentlyFinishedBooks(limit: 6)
@@ -345,6 +399,26 @@ private struct JournalWeekNumber: View {
             Overline(label)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct JournalStreakNumber: View {
+    let streak: JournalStreak
+    let label: String
+
+    @Environment(\.hearth) private var hearth
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(streak.current == 1 ? "1 day" : "\(streak.current) days")
+                .font(.hearthDisplay(24, weight: .semibold))
+                .foregroundStyle(hearth.text)
+            Overline("\(label) · best \(streak.longest)")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label) streak")
+        .accessibilityValue("\(streak.current) days running, best \(streak.longest)")
     }
 }
 

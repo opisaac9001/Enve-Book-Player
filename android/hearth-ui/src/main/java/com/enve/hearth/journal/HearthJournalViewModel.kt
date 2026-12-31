@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,9 +91,10 @@ class HearthJournalViewModel @Inject constructor(
         }
     }
 
-    val stats: StateFlow<JournalStats> = combine(books, sessions) { books, history ->
-        JournalActivityPolicy.stats(books, history)
+    val stats: StateFlow<JournalStats> = combine(books, sessions, ReadingHistory.minuteTicks()) { books, history, now ->
+        JournalActivityPolicy.stats(books, history, now)
     }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JournalStats())
 
@@ -122,12 +124,29 @@ class HearthJournalViewModel @Inject constructor(
         ).take(6)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val heatmap: StateFlow<List<Float>> = sessions.map { JournalActivityPolicy.heatmap(it) }
+    internal val calendar: StateFlow<JournalCalendar> = ReadingHistory.minuteTicks()
+        .map { now -> ZoneId.systemDefault().let { zone -> JournalCalendar(zone, ReadingHistory.day(now, zone)) } }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            JournalCalendar(ZoneId.systemDefault(), LocalDate.now()),
+        )
+
+    val heatmap: StateFlow<List<Float>> = combine(sessions, calendar) { history, calendar ->
+        JournalActivityPolicy.heatmap(history, zone = calendar.zone)
+    }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), List(HEATMAP_DAYS) { 0f })
 
-    internal val dailyActivity: StateFlow<Map<LocalDate, List<HistorySession>>> = sessions
-        .map { JournalActivityPolicy.dailySessions(it) }
+    internal val dailyActivity: StateFlow<Map<LocalDate, List<HistorySession>>> = combine(sessions, calendar) { history, calendar ->
+        JournalActivityPolicy.dailySessions(history, zone = calendar.zone)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    internal val completions: StateFlow<Map<LocalDate, Set<String>>> = dailyActivity
+        .map { activity -> JournalDayPolicy.completions(activity.values.flatten(), calendar.value.zone) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
@@ -138,6 +157,8 @@ class HearthJournalViewModel @Inject constructor(
         const val HEATMAP_DAYS = 52 * 7
     }
 }
+
+internal data class JournalCalendar(val zone: ZoneId, val today: LocalDate)
 
 internal object JournalActivityPolicy {
     private const val HEATMAP_DAYS = 52 * 7
@@ -155,7 +176,8 @@ internal object JournalActivityPolicy {
             .atStartOfDay(zone)
             .toInstant()
             .toEpochMilli()
-        val thisWeek = sessions.filter { it.endTimeMs in weekStart..nowMs }
+        val valid = ReadingHistory.validSessions(sessions, nowMs)
+        val thisWeek = valid.filter { it.endTimeMs in weekStart..nowMs }
         return JournalStats(
             finished = books.count { it.isFinished },
             reading = books.count(::inProgress),
@@ -171,7 +193,7 @@ internal object JournalActivityPolicy {
             readingMinutes = (thisWeek
                 .filter { it.mediaType == AppMediaType.EBOOK }
                 .sumOf(HistorySession::activeDurationSeconds) / 60L).toInt(),
-            streakNights = streak(sessions, nowMs, zone),
+            streakNights = streak(valid, nowMs, zone),
         )
     }
 
