@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -323,6 +324,12 @@ class HearthLibraryViewModel @Inject constructor(
         prefs.libraryColumns.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 3)
     val cardStyle: StateFlow<BookCardStyle> =
         prefs.bookCardStyle.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BookCardStyle.STANDARD)
+
+    private val _shelfPrefs = MutableStateFlow(LibraryShelfPrefs())
+    val shelfPrefs: StateFlow<LibraryShelfPrefs> = _shelfPrefs.asStateFlow()
+    private val shelfPrefsLoad = viewModelScope.launch {
+        _shelfPrefs.value = decodeLibraryShelfPrefs(prefs.libraryBookshelf.first())
+    }
 
     private val libraryScope: StateFlow<String> =
         librarySelection.map { libraryScopeKey(it.source, it.libraryId) }
@@ -977,6 +984,19 @@ class HearthLibraryViewModel @Inject constructor(
         val next = if (displayColumns.value >= 4) 1 else displayColumns.value + 1
         if (effectiveMedia.value == MediaFilter.COMICS) updateComicBrowse { it.copy(columns = next) }
         else viewModelScope.launch { prefs.setLibraryColumns(next) }
+    }
+
+    fun setLibraryLayout(layout: LibraryLayout) = updateShelfPrefs { it.copy(layout = layout) }
+
+    fun setShelfStyle(style: ShelfStyle) = updateShelfPrefs { it.copy(style = style) }
+
+    fun toggleShelfFeatured(book: Book) = updateShelfPrefs { it.togglingFeatured(book.uniqueKey) }
+
+    private fun updateShelfPrefs(transform: (LibraryShelfPrefs) -> LibraryShelfPrefs) {
+        viewModelScope.launch {
+            shelfPrefsLoad.join()
+            prefs.setLibraryBookshelf(encodeLibraryShelfPrefs(_shelfPrefs.updateAndGet(transform)))
+        }
     }
 
     fun createBookOrbitCollection(connectionId: String, edit: BookOrbitCollectionEdit) = viewModelScope.launch {

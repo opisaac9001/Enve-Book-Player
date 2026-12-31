@@ -175,3 +175,12 @@ data class HearthPalette(
         }
     }
 }
+
+internal object ShelfColors {
+    val Walnut = Color(0xFF794B31)
+    val LampLight = Color(0xFFFFD9A0)
+    val GiltFoil = Color(0xFFD9B36A)
+    val ListeningSatin = Color(0xFF5B9BD5)
+    val Reading = Color(0xFFC34343)
+    val Paired = Color(0xFF9565CF)
+}

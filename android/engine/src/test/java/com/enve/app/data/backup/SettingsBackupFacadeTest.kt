@@ -212,6 +212,7 @@ private class FakePreferences : PreferencesFacade {
     override val restReminderIntroShown = MutableStateFlow(false)
     override val libraryColumns = MutableStateFlow(3)
     override val bookCardStyle: Flow<BookCardStyle> = emptyFlow()
+    override val libraryBookshelf = MutableStateFlow("")
     override val librarySortStack = MutableStateFlow("")
     override val libraryAdvancedFilters = MutableStateFlow("")
     override val libraryMedia = MutableStateFlow("")
@@ -254,6 +255,7 @@ private class FakePreferences : PreferencesFacade {
     override suspend fun setRestReminderMinutes(minutes: Int) { restReminderMinutes.value = minutes }
     override suspend fun setRestReminderIntroShown(shown: Boolean) { restReminderIntroShown.value = shown }
     override suspend fun setLibraryColumns(columns: Int) { libraryColumns.value = columns }
+    override suspend fun setLibraryBookshelf(encoded: String) { libraryBookshelf.value = encoded }
     override suspend fun setLibrarySortStack(encoded: String) { librarySortStack.value = encoded }
     override suspend fun setLibraryAdvancedFilters(encoded: String) { libraryAdvancedFilters.value = encoded }
     override suspend fun setLibraryMedia(encoded: String) { libraryMedia.value = encoded }

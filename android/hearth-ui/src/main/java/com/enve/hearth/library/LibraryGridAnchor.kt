@@ -1,6 +1,8 @@
 package com.enve.hearth.library
 
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,24 +42,57 @@ private class GridAnchorMemo {
 
 @Composable
 internal fun AnchorGridItem(state: LazyGridState, keys: List<String>, anchorKey: String?, reveal: Boolean) {
+    AnchorLazyItem(
+        state = state,
+        keys = keys,
+        anchorKey = anchorKey,
+        reveal = reveal,
+        itemCount = { state.layoutInfo.totalItemsCount },
+        offsetOf = { key -> state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset?.y },
+        scrollToItem = { state.scrollToItem(it) },
+    )
+}
+
+@Composable
+internal fun AnchorListItem(state: LazyListState, keys: List<String>, anchorKey: String?, reveal: Boolean) {
+    AnchorLazyItem(
+        state = state,
+        keys = keys,
+        anchorKey = anchorKey,
+        reveal = reveal,
+        itemCount = { state.layoutInfo.totalItemsCount },
+        offsetOf = { key -> state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset },
+        scrollToItem = { state.scrollToItem(it) },
+    )
+}
+
+@Composable
+private fun AnchorLazyItem(
+    state: ScrollableState,
+    keys: List<String>,
+    anchorKey: String?,
+    reveal: Boolean,
+    itemCount: () -> Int,
+    offsetOf: (String?) -> Int?,
+    scrollToItem: suspend (Int) -> Unit,
+) {
     val memo = remember(state) { GridAnchorMemo() }
     LaunchedEffect(state, anchorKey) {
-        snapshotFlow { state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchorKey }?.offset?.y }
-            .collect { memo.offsetPx = it }
+        snapshotFlow { offsetOf(anchorKey) }.collect { memo.offsetPx = it }
     }
     val previousOffsetPx = remember(keys) { memo.offsetPx }
     val anchorNow by rememberUpdatedState(anchorKey)
     val revealNow by rememberUpdatedState(reveal)
     LaunchedEffect(state, keys) {
-        val layout = snapshotFlow { state.layoutInfo }.first { it.totalItemsCount == keys.size }
+        snapshotFlow(itemCount).first { it == keys.size }
         if (state.isScrollInProgress) return@LaunchedEffect
-        val currentOffsetPx = layout.visibleItemsInfo.firstOrNull { it.key == anchorNow }?.offset?.y
+        val currentOffsetPx = offsetOf(anchorNow)
         when (val move = gridAnchorMove(keys, anchorNow, previousOffsetPx, currentOffsetPx, revealNow)) {
             is GridAnchorMove.Hold -> {
-                state.scrollToItem(move.index)
+                scrollToItem(move.index)
                 state.scrollBy(-move.offsetPx.toFloat())
             }
-            is GridAnchorMove.Reveal -> state.scrollToItem(move.index)
+            is GridAnchorMove.Reveal -> scrollToItem(move.index)
             null -> Unit
         }
     }

@@ -33,6 +33,7 @@ private val KEY_REST_REMINDER_ENABLED = booleanPreferencesKey("hearth.reader.res
 private val KEY_REST_REMINDER_MINUTES = intPreferencesKey("hearth.reader.restReminderMinutes")
 private val KEY_REST_REMINDER_INTRO_SHOWN = booleanPreferencesKey("hearth.reader.restReminderIntroShown")
 private val KEY_LIBRARY_COLUMNS = intPreferencesKey("hearth.library.columns")
+private val KEY_LIBRARY_BOOKSHELF = stringPreferencesKey("hearth.library.bookshelf")
 private val KEY_LIBRARY_SORT_STACK = stringPreferencesKey("hearth.library.sortStack")
 private val KEY_LIBRARY_ADVANCED_FILTERS = stringPreferencesKey("hearth.library.advancedFilters")
 private val KEY_LIBRARY_MEDIA = stringPreferencesKey("hearth.library.media")
@@ -88,6 +89,7 @@ class HearthPreferencesStore(
         dataStore.data.map { it[KEY_REST_REMINDER_INTRO_SHOWN] ?: false }
 
     val libraryColumns: Flow<Int> = dataStore.data.map { (it[KEY_LIBRARY_COLUMNS] ?: 3).coerceIn(1, 4) }
+    val libraryBookshelf: Flow<String> = dataStore.data.map { it[KEY_LIBRARY_BOOKSHELF] ?: "" }
 
     val librarySortStack: Flow<String> = dataStore.data.map { it[KEY_LIBRARY_SORT_STACK] ?: "" }
     val readerTtsVoice: Flow<String?> = dataStore.data.map { it[KEY_READER_TTS_VOICE] }
@@ -181,6 +183,10 @@ class HearthPreferencesStore(
 
     suspend fun setLibraryColumns(columns: Int) {
         dataStore.edit { it[KEY_LIBRARY_COLUMNS] = columns.coerceIn(1, 4) }
+    }
+
+    suspend fun setLibraryBookshelf(encoded: String) {
+        dataStore.edit { it[KEY_LIBRARY_BOOKSHELF] = encoded }
     }
 
     suspend fun setLibrarySortStack(encoded: String) {
