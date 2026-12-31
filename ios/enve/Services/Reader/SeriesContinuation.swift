@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import os
 
 nonisolated struct SeriesContinuation: Equatable, Sendable {
     struct Step: Equatable, Sendable {
@@ -15,9 +17,16 @@ nonisolated struct SeriesContinuation: Equatable, Sendable {
         let title: String
     }
 
+    // Why moving straight into the next comic issue waits for the reader's decision.
+    nonisolated enum Stop: Equatable, Sendable {
+        case gap, special, ambiguousEdition, newSource, deniedAccess, requiredDownload
+    }
+
     let next: Step?
     let missing: [String]
     let unavailable: [Unavailable]
+    // Another copy of the next entry ranks the same, so the choice between them is the reader's.
+    var hasAmbiguousEdition = false
 
     var requiresConfirmation: Bool {
         guard let next else { return false }
@@ -25,6 +34,67 @@ nonisolated struct SeriesContinuation: Equatable, Sendable {
     }
 
     var isEmpty: Bool { next == nil && unavailable.isEmpty }
+
+    @MainActor
+    func stop(after current: Book, isOnline: Bool) -> Stop? {
+        guard let next else { return unavailable.isEmpty ? nil : .deniedAccess }
+        if !missing.isEmpty || Self.skipsNumbers(from: current, to: next.book) { return .gap }
+        if Self.isSpecial(next.book, after: current) { return .special }
+        if hasAmbiguousEdition { return .ambiguousEdition }
+        if next.crossesSource { return .newSource }
+        if !unavailable.isEmpty { return .deniedAccess }
+        if next.downloads || (!isOnline && !next.isOnDevice) { return .requiredDownload }
+        return nil
+    }
+
+    // Longer runs than the planner lists by number are still a gap.
+    @MainActor
+    private static func skipsNumbers(from current: Book, to next: Book) -> Bool {
+        guard let start = SeriesContinuationPlanner.key(of: current), let end = SeriesContinuationPlanner.key(of: next),
+            start.volume == end.volume
+        else { return false }
+        return end.number - start.number > 1
+    }
+
+    // Specials sit outside the numbered run, either in their own section or between whole issue numbers.
+    @MainActor
+    private static func isSpecial(_ next: Book, after current: Book) -> Bool {
+        guard next.isComic else { return false }
+        if next.comicMetadata?.section == .specials, current.comicMetadata?.section != .specials { return true }
+        guard let from = current.comicMetadata?.issueOrder, let to = next.comicMetadata?.issueOrder else { return false }
+        return from == from.rounded() && to != to.rounded()
+    }
+}
+
+nonisolated struct ComicContinuationConditions: Equatable, Sendable {
+    var optedIn: Bool
+    var offerShown: Bool
+    var isOnline: Bool
+    var allowsData: Bool
+    var isLowPowerMode: Bool
+    var isUnderThermalPressure: Bool
+    // Bytes the process may still allocate, when the system reports it.
+    var availableMemory: Int?
+}
+
+enum ComicContinuationPrefetchPolicy {
+    static let minimumAvailableMemory = 96 * 1024 * 1024
+
+    // One opening page may be readied only for an issue the reader could continue into without a decision.
+    static func allowsPrefetch(
+        of plan: SeriesContinuation,
+        after current: Book,
+        conditions: ComicContinuationConditions
+    ) -> Bool {
+        guard conditions.optedIn, conditions.offerShown, current.isComic,
+            let next = plan.next, next.book.isComic, !next.isOnDevice,
+            plan.stop(after: current, isOnline: conditions.isOnline) == nil,
+            conditions.isOnline, conditions.allowsData,
+            !conditions.isLowPowerMode, !conditions.isUnderThermalPressure
+        else { return false }
+        if let available = conditions.availableMemory, available < minimumAvailableMemory { return false }
+        return true
+    }
 }
 
 struct SeriesContinuationProbe {
@@ -67,11 +137,14 @@ enum SeriesContinuationPlanner {
 
         var unavailable: [SeriesContinuation.Unavailable] = []
         var next: SeriesContinuation.Step?
+        var ambiguous = false
         for group in groups {
             guard !group.contains(where: { RediscoverPolicy.isCompleted($0) }) else { continue }
             let ranked = group.filter { $0.mediaType == .ebook }.sorted { preferred($0, over: $1, current: current, probe: probe) }
-            if let best = ranked.first(where: probe.canOpen) {
+            let openable = ranked.filter(probe.canOpen)
+            if let best = openable.first {
                 next = step(for: best, after: current, probe: probe)
+                ambiguous = openable.dropFirst().contains { ranksEqually($0, best, current: current, probe: probe) }
                 break
             }
             if let entry = ranked.first ?? group.first {
@@ -82,8 +155,17 @@ enum SeriesContinuationPlanner {
         return SeriesContinuation(
             next: next,
             missing: missingNumbers(after: current, before: next?.book ?? groups.last?.first, among: candidates),
-            unavailable: unavailable
+            unavailable: unavailable,
+            hasAmbiguousEdition: ambiguous
         )
+    }
+
+    // Copies the preference order separates only by identifier are different editions of one entry.
+    private static func ranksEqually(_ lhs: Book, _ rhs: Book, current: Book, probe: SeriesContinuationProbe) -> Bool {
+        rank(lhs, current: current, probe: probe) == rank(rhs, current: current, probe: probe)
+            && (lhs.ebookFormat?.lowercased() == current.ebookFormat?.lowercased())
+                == (rhs.ebookFormat?.lowercased() == current.ebookFormat?.lowercased())
+            && lhs.canonicalProgress == rhs.canonicalProgress
     }
 
     static func step(for book: Book, after current: Book, probe: SeriesContinuationProbe) -> SeriesContinuation.Step {
@@ -209,12 +291,53 @@ enum SeriesContinuationSource {
         return LibraryEngine.mergingRelatedBooks(stored + [book], remote: remote)
     }
 
+    // Readies the next issue's opening page in the reading cache. Cancelling the calling task abandons the
+    // fetch, and nothing here opens the issue, records it as opened or reports progress for it.
+    static func prepareOpeningPage(
+        of plan: SeriesContinuation,
+        after book: Book,
+        optedIn: Bool,
+        session: ProfileSession
+    ) async {
+        let info = ProcessInfo.processInfo
+        let downloads = session.downloads
+        let available = os_proc_available_memory()
+        let conditions = ComicContinuationConditions(
+            optedIn: optedIn,
+            offerShown: true,
+            isOnline: NetworkPolicyService.shared.isConnected,
+            allowsData: !downloads.isCellularWithDownloadsDisabled && !downloads.networkMonitorCurrentPath.isConstrained,
+            isLowPowerMode: info.isLowPowerModeEnabled,
+            isUnderThermalPressure: info.thermalState == .serious || info.thermalState == .critical,
+            availableMemory: available > 0 ? available : nil
+        )
+        guard ComicContinuationPrefetchPolicy.allowsPrefetch(of: plan, after: book, conditions: conditions),
+            let next = plan.next?.book, let pageIndex = openingPageIndex(of: next),
+            let provider = session.appState.providerConnections.capability(ServerPageProvider.self, for: next),
+            provider.capabilities.contains(.serverPageStreaming), provider.canStreamPages(for: next)
+        else { return }
+        _ = await session.comicStreamingPages.prefetchOpeningPage(pageIndex, for: next, provider: provider)
+    }
+
+    // The page the reader would open on. An issue with progress but no known page count has no certain answer.
+    static func openingPageIndex(of book: Book) -> Int? {
+        if let index = ReaderLocatorProgress.parseComicLocator(book.epubLocator) { return max(0, index) }
+        guard book.canonicalEbookProgress > 0 else { return 0 }
+        guard let pageCount = book.comicMetadata?.pageCount, pageCount > 0 else { return nil }
+        return ReaderLocatorProgress.restoreComicPageIndex(book: book, totalPages: pageCount)
+    }
+
     private static func probe(engine: EnveEngine) -> SeriesContinuationProbe {
         let reader = engine.readerOpen
         let library = engine.library
+        // Offline, only files already on the device can continue a series.
+        let isOnline = NetworkPolicyService.shared.isConnected
         return SeriesContinuationProbe(
             isOnDevice: { $0.source == .local || reader.hasLocalReaderFile($0) },
-            canOpen: { $0.source == .local || library.hasConnection(id: $0.providerId) || reader.hasLocalReaderFile($0) },
+            canOpen: {
+                $0.source == .local || reader.hasLocalReaderFile($0)
+                    || (isOnline && library.hasConnection(id: $0.providerId))
+            },
             needsDownload: { reader.requiresPreparation($0, hasLocalFile: false) },
             sourceName: { book in
                 if let name = library.sourceConnection(for: book)?.name, !name.isEmpty { return name }

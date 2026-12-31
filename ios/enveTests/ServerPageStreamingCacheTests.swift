@@ -180,6 +180,51 @@ final class ServerPageStreamingCacheTests {
         #expect(pageFiles().isEmpty)
     }
 
+    @Test func openingPagePrefetchStoresOnePageTheNextOpenReuses() async throws {
+        let provider = FakePageServer(pageCount: 3)
+        let (service, _) = makeService(byteLimit: 1_000_000)
+        let book = makeBook(provider)
+
+        #expect(await service.prefetchOpeningPage(0, for: book, provider: provider))
+        #expect(await service.prefetchOpeningPage(0, for: book, provider: provider))
+        #expect(provider.requests == [1])
+        #expect(pageFiles() == ["00000.page"])
+
+        let pages = try await service.streamedPages(for: book, provider: provider, mode: .onDemand)
+        #expect(try await service.pageData(at: pages[0]) == provider.payload)
+        service.endSession(for: book)
+        #expect(provider.requests == [1])
+    }
+
+    @Test func canceledOpeningPagePrefetchLeavesNothingBehind() async throws {
+        let provider = FakePageServer(pageCount: 3, holdsResponses: true)
+        let (service, _) = makeService(byteLimit: 1_000_000)
+        let book = makeBook(provider)
+
+        let prefetch = Task { await service.prefetchOpeningPage(0, for: book, provider: provider) }
+        #expect(await waitUntil { provider.heldCount == 1 })
+        prefetch.cancel()
+        provider.releaseAll()
+
+        #expect(await prefetch.value == false)
+        #expect(pageFiles().isEmpty)
+    }
+
+    @Test func openingPagePrefetchYieldsToAnOpenReaderAndAFullCache() async throws {
+        let provider = FakePageServer(pageCount: 3)
+        let book = makeBook(provider)
+
+        let (open, _) = makeService(byteLimit: 1_000_000)
+        _ = try await open.streamedPages(for: book, provider: provider, mode: .onDemand)
+        #expect(await open.prefetchOpeningPage(0, for: book, provider: provider) == false)
+        open.endSession(for: book)
+        #expect(provider.requests.isEmpty)
+
+        let (full, _) = makeService(byteLimit: 10)
+        #expect(await full.prefetchOpeningPage(0, for: book, provider: provider) == false)
+        #expect(pageFiles().isEmpty)
+    }
+
     private func makeService(byteLimit: Int64) -> (ServerPageStreamingService, ReadingCacheStore) {
         let cache = ReadingCacheStore(
             cachesDirectory: caches, defaults: UserDefaults(suiteName: defaultsName)!, byteLimit: byteLimit)

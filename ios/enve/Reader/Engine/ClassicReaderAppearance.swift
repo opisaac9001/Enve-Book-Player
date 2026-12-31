@@ -328,6 +328,10 @@ struct ClassicReaderAppearance: Codable, Equatable {
     var comicBackgroundColor: ComicBackgroundColor = .black
     var comicLandscapeSpread: Bool = true
     var comicPageLoadingMode: ComicPageLoadingMode = .onDemand
+    var comicHoldToInspect = true
+    var comicOverviewMap = true
+    var comicContrastBoost = false
+    var comicPrepareNextIssue = false
     var fontSize: Double = 1.0
     var lineHeight: Double = 1.45
     var pageMargins: Double = 0.5
@@ -395,6 +399,10 @@ struct ClassicReaderAppearance: Codable, Equatable {
         case comicBackgroundColor
         case comicLandscapeSpread
         case comicPageLoadingMode
+        case comicHoldToInspect
+        case comicOverviewMap
+        case comicContrastBoost
+        case comicPrepareNextIssue
         case fontSize
         case lineHeight
         case pageMargins
@@ -507,6 +515,11 @@ struct ClassicReaderAppearance: Codable, Equatable {
         {
             comicPageLoadingMode = loadingMode
         }
+
+        comicHoldToInspect = (try? c.decode(Bool.self, forKey: .comicHoldToInspect)) ?? comicHoldToInspect
+        comicOverviewMap = (try? c.decode(Bool.self, forKey: .comicOverviewMap)) ?? comicOverviewMap
+        comicContrastBoost = (try? c.decode(Bool.self, forKey: .comicContrastBoost)) ?? comicContrastBoost
+        comicPrepareNextIssue = (try? c.decode(Bool.self, forKey: .comicPrepareNextIssue)) ?? comicPrepareNextIssue
 
         if let storedFontSize = try? c.decode(Double.self, forKey: .fontSize) {
             let normalized = storedFontSize > 10 ? storedFontSize / 100.0 : storedFontSize

@@ -108,6 +108,91 @@ struct SeriesContinuationTests {
         #expect(plan.next?.label == "2")
     }
 
+    @Test func comicContinuationStopsWhereTheReaderMustDecide() {
+        let current = issue("c1", order: 1, label: "1")
+        let two = issue("c2", order: 2, label: "2")
+
+        let direct = SeriesContinuationPlanner.plan(after: current, in: [current, two], probe: probe())
+        #expect(direct.stop(after: current, isOnline: true) == nil)
+        #expect(direct.stop(after: current, isOnline: false) == .requiredDownload)
+
+        let onDevice = SeriesContinuationPlanner.plan(after: current, in: [current, two], probe: probe(onDevice: ["c2"]))
+        #expect(onDevice.stop(after: current, isOnline: false) == nil)
+
+        let gap = SeriesContinuationPlanner.plan(
+            after: current, in: [current, issue("c4", order: 4, label: "4")], probe: probe())
+        #expect(gap.stop(after: current, isOnline: true) == .gap)
+
+        let longGap = SeriesContinuationPlanner.plan(
+            after: current, in: [current, issue("c40", order: 40, label: "40")], probe: probe())
+        #expect(longGap.missing.isEmpty)
+        #expect(longGap.stop(after: current, isOnline: true) == .gap)
+
+        let special = SeriesContinuationPlanner.plan(
+            after: current, in: [current, issue("c1.5", order: 1.5, label: "1.5")], probe: probe())
+        #expect(special.stop(after: current, isOnline: true) == .special)
+
+        let editions = SeriesContinuationPlanner.plan(
+            after: current, in: [current, two, issue("c2-variant", order: 2, label: "2")], probe: probe())
+        #expect(editions.hasAmbiguousEdition)
+        #expect(editions.stop(after: current, isOnline: true) == .ambiguousEdition)
+
+        let elsewhereOnly = SeriesContinuationPlanner.plan(
+            after: current, in: [current, issue("c2-other", order: 2, label: "2", provider: elsewhere)], probe: probe())
+        #expect(elsewhereOnly.stop(after: current, isOnline: true) == .newSource)
+
+        let denied = SeriesContinuationPlanner.plan(
+            after: current, in: [current, issue("c2-lost", order: 2, label: "2", provider: elsewhere)],
+            probe: probe(reachable: [home]))
+        #expect(denied.next == nil)
+        #expect(denied.stop(after: current, isOnline: true) == .deniedAccess)
+
+        let download = SeriesContinuationPlanner.plan(after: current, in: [current, two], probe: probe(downloads: true))
+        #expect(download.stop(after: current, isOnline: true) == .requiredDownload)
+    }
+
+    @Test func aStartedCopyIsNotAnAmbiguousEdition() {
+        let current = issue("c1", order: 1, label: "1")
+        var started = issue("c2-started", order: 2, label: "2")
+        started.ebookProgress = 0.4
+        let plan = SeriesContinuationPlanner.plan(
+            after: current, in: [current, issue("c2", order: 2, label: "2"), started], probe: probe())
+        #expect(plan.next?.book.id == "c2-started")
+        #expect(!plan.hasAmbiguousEdition)
+    }
+
+    @Test func openingPagePrefetchNeedsConsentAnOfferAndEveryPolicy() {
+        let current = issue("c1", order: 1, label: "1")
+        let two = issue("c2", order: 2, label: "2")
+        let plan = SeriesContinuationPlanner.plan(after: current, in: [current, two], probe: probe())
+        let allowed = ComicContinuationConditions(
+            optedIn: true, offerShown: true, isOnline: true, allowsData: true,
+            isLowPowerMode: false, isUnderThermalPressure: false, availableMemory: nil)
+        func allows(_ plan: SeriesContinuation, _ change: (inout ComicContinuationConditions) -> Void = { _ in }) -> Bool {
+            var conditions = allowed
+            change(&conditions)
+            return ComicContinuationPrefetchPolicy.allowsPrefetch(of: plan, after: current, conditions: conditions)
+        }
+
+        #expect(allows(plan))
+        #expect(!allows(plan) { $0.optedIn = false })
+        #expect(!allows(plan) { $0.offerShown = false })
+        #expect(!allows(plan) { $0.isOnline = false })
+        #expect(!allows(plan) { $0.allowsData = false })
+        #expect(!allows(plan) { $0.isLowPowerMode = true })
+        #expect(!allows(plan) { $0.isUnderThermalPressure = true })
+        #expect(!allows(plan) { $0.availableMemory = ComicContinuationPrefetchPolicy.minimumAvailableMemory - 1 })
+        #expect(allows(plan) { $0.availableMemory = ComicContinuationPrefetchPolicy.minimumAvailableMemory })
+
+        let onDevice = SeriesContinuationPlanner.plan(after: current, in: [current, two], probe: probe(onDevice: ["c2"]))
+        #expect(!allows(onDevice))
+        let gap = SeriesContinuationPlanner.plan(
+            after: current, in: [current, issue("c4", order: 4, label: "4")], probe: probe())
+        #expect(!allows(gap))
+        let download = SeriesContinuationPlanner.plan(after: current, in: [current, two], probe: probe(downloads: true))
+        #expect(!allows(download))
+    }
+
     @Test func entriesWithoutPositionsFollowTheGivenOrder() {
         var current = member("a", "1")
         current.seriesSequence = nil
@@ -168,11 +253,13 @@ struct SeriesContinuationTests {
         return book
     }
 
-    private func issue(_ id: String, order: Double, label: String, section: ComicSection = .issues) -> Book {
+    private func issue(
+        _ id: String, order: Double, label: String, section: ComicSection = .issues, provider: UUID? = nil
+    ) -> Book {
         var book = Book(
             id: id, title: "Issue \(label)", source: .komga, mediaType: .ebook, ebookFormat: "cbz",
             comicMetadata: ComicMetadata(seriesID: "s", section: section, issueLabel: label, issueOrder: order),
-            providerId: home)
+            providerId: provider ?? home)
         book.series = "Run"
         return book
     }

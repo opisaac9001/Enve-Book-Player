@@ -1,15 +1,26 @@
 package com.enve.app.viewmodel
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.os.PowerManager
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.enve.core.data.local.BookCacheDao
 import com.enve.core.data.local.ComicReadingDirectionOverrideStore
+import com.enve.app.data.reader.ComicContinuationDecision
+import com.enve.app.data.reader.ComicContinuationFacts
+import com.enve.app.data.reader.ComicPrefetchConditions
 import com.enve.app.data.reader.SeriesContinuation
+import com.enve.app.data.reader.comicContinuationRun
+import com.enve.app.data.reader.decideComicContinuation
+import com.enve.app.data.reader.isComicAccessDenied
 import com.enve.app.data.reader.planComicContinuation
 import com.enve.app.data.reader.seriesContinuation
+import com.enve.app.data.reader.wantsOpeningPagePrefetch
+import com.enve.app.ui.screens.ComicInspectPower
 import com.enve.app.data.reader.ServerPageStreamingService
 import com.enve.app.data.reader.StreamedComicSession
 import com.enve.core.data.local.PreferencesManager
@@ -116,6 +127,11 @@ data class ComicReaderUiState(
     val showSettingsSheet: Boolean = false,
     val seriesContinuation: SeriesContinuation? = null,
     val seriesPromptVisible: Boolean = false,
+    val continueSeries: Boolean = false,
+    val continuation: ComicContinuationDecision = ComicContinuationDecision(),
+    val pendingNextIssue: Book? = null,
+    val inspectPower: ComicInspectPower = ComicInspectPower.X2,
+    val inspectContrast: Boolean = false,
     val tapZoneWidth: Float = 0.20f,
 )
 
@@ -127,6 +143,7 @@ data class ComicReaderArgs(
     val author: String,
     val format: ReaderFormat,
     val locator: String?,
+    val restoredPage: Int? = null,
 )
 
 @HiltViewModel
@@ -168,10 +185,34 @@ class ComicReaderViewModel @Inject constructor(
     private var measureJob: Job? = null
     private var resumeJob: Job? = null
     private val measuredPages = mutableSetOf<Int>()
+    private var restoredPage: Int? = null
+    private var readNextEnabled = true
+    private var continuationPlan: SeriesContinuation? = null
+    private var continuationRun: List<Book> = emptyList()
+    private var continuationJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var prefetchedPage: File? = null
+    private var prefetchAttemptedFor: String? = null
+    private var nextAccessDenied = false
+    private var memoryPressure = false
+    private var continuing = false
 
     init {
         viewModelScope.launch {
             prefs.readerTapZoneWidth.collect { width -> _state.update { it.copy(tapZoneWidth = width) } }
+        }
+        viewModelScope.launch {
+            directionOverrides.continueSeries.collect { enabled ->
+                _state.update { it.copy(continueSeries = enabled) }
+                prefetchOpeningPage()
+            }
+        }
+        viewModelScope.launch {
+            combine(directionOverrides.inspectPower, directionOverrides.inspectContrast) { power, contrast ->
+                ComicInspectPower.from(power) to contrast
+            }.collect { (power, contrast) ->
+                _state.update { it.copy(inspectPower = power, inspectContrast = contrast) }
+            }
         }
         viewModelScope.launch {
             val namesFlow = combine(
@@ -243,8 +284,21 @@ class ComicReaderViewModel @Inject constructor(
             archiveDirection = null
             pageEntries = emptyList()
             publishSettings()
-            _state.update { it.copy(seriesContinuation = null, seriesPromptVisible = false) }
+            continuationPlan = null
+            continuationRun = emptyList()
+            prefetchAttemptedFor = null
+            nextAccessDenied = false
+            continuing = false
+            _state.update {
+                it.copy(
+                    seriesContinuation = null,
+                    seriesPromptVisible = false,
+                    continuation = ComicContinuationDecision(),
+                    pendingNextIssue = null,
+                )
+            }
         }
+        restoredPage = args.restoredPage
         bookId = args.bookId
         bookSource = args.bookSource
         bookConnectionId = args.connectionId
@@ -269,17 +323,93 @@ class ComicReaderViewModel @Inject constructor(
 
     private suspend fun resolveSeriesContinuation() {
         val bookKey = currentBookKey()
-        val planned = bookCacheDao.seriesContinuation(bookId, bookConnectionId) ?: komgaContinuation() ?: return
-        val next = planned.next
-        val resolved = if (next != null && planned.needsDownload && comicOfflineService.getLocalFile(next.offlineDownloadKey) != null) {
-            planned.copy(needsDownload = false)
+        val cached = bookCacheDao.seriesContinuation(bookId, bookConnectionId)
+        val (plan, run) = if (cached != null) {
+            cached to bookCacheDao.comicContinuationRun(bookId, bookConnectionId)
         } else {
-            planned
+            komgaContinuation() ?: return
         }
-        if (currentBookKey() == bookKey) _state.update { it.copy(seriesContinuation = resolved) }
+        if (currentBookKey() != bookKey) return
+        continuationPlan = plan
+        continuationRun = run
+        evaluateContinuation()
     }
 
-    private suspend fun komgaContinuation(): SeriesContinuation? {
+    private suspend fun evaluateContinuation() {
+        val bookKey = currentBookKey()
+        val planned = continuationPlan ?: return
+        val next = planned.next
+        val downloaded = next != null && (
+            next.source == BookSource.LOCAL ||
+                next.isDownloaded ||
+                comicOfflineService.getLocalFile(next.offlineDownloadKey) != null
+            )
+        val plan = if (planned.needsDownload && downloaded) planned.copy(needsDownload = false) else planned
+        val accessible = next == null || downloaded ||
+            (!nextAccessDenied && (next.connectionId == null || next.source in aggregatorRepository.enabledSources()))
+        val decision = decideComicContinuation(
+            plan,
+            continuationRun,
+            ComicContinuationFacts(online = isOnline(), nextDownloaded = downloaded, nextAccessible = accessible),
+        )
+        if (currentBookKey() != bookKey) return
+        _state.update { it.copy(seriesContinuation = plan, continuation = decision) }
+        prefetchOpeningPage()
+    }
+
+    private fun prefetchOpeningPage() {
+        val current = _state.value
+        val plan = current.seriesContinuation
+        val next = plan?.next ?: return
+        if (prefetchJob?.isActive == true || current.pages.isEmpty()) return
+        val pagesLeft = current.pages.lastIndex - current.currentPage
+        if (!wantsOpeningPagePrefetch(current.continueSeries, plan, current.continuation, pagesLeft, prefetchAttemptedFor)) return
+        if (!prefetchConditions().allowed) return
+        prefetchAttemptedFor = next.uniqueKey
+        prefetchJob = viewModelScope.launch {
+            try {
+                val pageCount = aggregatorRepository.getComicPageCount(next).getOrThrow()
+                if (pageCount <= 0) return@launch
+                val session = pageStreamingService.openSession("${next.connectionId.orEmpty()}-${next.id}", pageCount)
+                val opening = maxOf(
+                    parseSavedPage(next.epubLocator, format),
+                    pageIndexFromProgress(next.epubProgress ?: next.readProgress, pageCount),
+                ).coerceIn(0, pageCount - 1)
+                val alreadyCached = opening in pageStreamingService.cachedPageIndices(session)
+                pageStreamingService.ensurePage(session, opening) { index, destination ->
+                    aggregatorRepository.downloadComicPage(next, index, destination).getOrThrow()
+                }
+                if (!alreadyCached) prefetchedPage = session.pages[opening]
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isComicAccessDenied(e)) {
+                    nextAccessDenied = true
+                    evaluateContinuation()
+                }
+            }
+        }
+    }
+
+    private fun prefetchConditions(): ComicPrefetchConditions {
+        val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
+        val activity = appContext.getSystemService(ActivityManager::class.java)
+        val memory = ActivityManager.MemoryInfo().also { activity?.getMemoryInfo(it) }
+        return ComicPrefetchConditions(
+            online = isOnline(),
+            metered = connectivity?.isActiveNetworkMetered != false,
+            dataSaver = connectivity?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
+            lowMemory = memoryPressure || memory.lowMemory || activity?.isLowRamDevice == true,
+            powerSave = appContext.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true,
+        )
+    }
+
+    private fun isOnline(): Boolean {
+        val connectivity = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        return connectivity.getNetworkCapabilities(connectivity.activeNetwork) != null
+    }
+
+    private suspend fun komgaContinuation(): Pair<SeriesContinuation, List<Book>>? {
         if (bookSource != BookSource.KOMGA) return null
         if (bookCacheDao.getByIdAndConnection(bookId, bookConnectionId)?.comicSeriesId != null) return null
         val seriesId = try {
@@ -297,14 +427,58 @@ class ComicReaderViewModel @Inject constructor(
             null
         }.orEmpty()
         val current = books.firstOrNull { it.id == bookId } ?: return null
-        return planComicContinuation(current, books)
+        return planComicContinuation(current, books)?.let { it to books }
+    }
+
+    fun setReadNextEnabled(enabled: Boolean) {
+        readNextEnabled = enabled
     }
 
     fun requestSeriesFinish() {
-        if (_state.value.seriesContinuation != null) _state.update { it.copy(seriesPromptVisible = true) }
+        if (!readNextEnabled || continuationPlan == null || continuationJob?.isActive == true) return
+        continuationJob = viewModelScope.launch {
+            evaluateContinuation()
+            val current = _state.value
+            val next = current.seriesContinuation?.next
+            if (next != null && current.continuation.opensWithoutAsking(current.continueSeries)) {
+                openNextIssue(next)
+            } else {
+                _state.update { it.copy(seriesPromptVisible = true) }
+            }
+        }
+    }
+
+    fun openIssuePanel() {
+        _state.update { it.copy(seriesPromptVisible = true) }
+        viewModelScope.launch { evaluateContinuation() }
+    }
+
+    fun openNextIssue(next: Book) {
+        continuing = true
+        _state.update { it.copy(pendingNextIssue = next, seriesPromptVisible = false) }
     }
 
     fun dismissSeriesPrompt() = _state.update { it.copy(seriesPromptVisible = false) }
+
+    fun setContinueSeries(enabled: Boolean) {
+        _state.update { it.copy(continueSeries = enabled) }
+        viewModelScope.launch { directionOverrides.saveContinueSeries(enabled) }
+    }
+
+    fun setInspectPower(power: ComicInspectPower) {
+        _state.update { it.copy(inspectPower = power) }
+        viewModelScope.launch { directionOverrides.saveInspectPower(power.name) }
+    }
+
+    fun setInspectContrast(enabled: Boolean) {
+        _state.update { it.copy(inspectContrast = enabled) }
+        viewModelScope.launch { directionOverrides.saveInspectContrast(enabled) }
+    }
+
+    fun onMemoryPressure() {
+        memoryPressure = true
+        prefetchJob?.cancel()
+    }
 
     fun updateSettings(settings: ComicReaderSettings) {
         preferenceSettings = settings
@@ -368,6 +542,7 @@ class ComicReaderViewModel @Inject constructor(
             requestPages(listOf(clamped))
         }
         syncProgress()
+        prefetchOpeningPage()
     }
 
     fun requestPages(pageIndices: List<Int>) {
@@ -400,6 +575,12 @@ class ComicReaderViewModel @Inject constructor(
         measuredPages.clear()
         pageJobs.values.forEach(Job::cancel)
         pageJobs.clear()
+        continuationJob?.cancel()
+        continuationJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        if (!continuing) prefetchedPage?.delete()
+        prefetchedPage = null
         val session = streamedSession
         if (session != null && pageLoadingMode == ComicPageLoadingMode.PRELOAD) {
             pageStreamingService.clear(session)
@@ -471,7 +652,7 @@ class ComicReaderViewModel @Inject constructor(
     }
 
     private suspend fun resolveInitialPage(argsLocator: String?, lastIndex: Int, includeServer: Boolean = true): Int {
-
+        restoredPage?.let { return it.coerceIn(0, lastIndex.coerceAtLeast(0)) }
         val fromArgs = parseSavedPage(argsLocator, format).coerceAtLeast(0)
         val cached = bookCacheDao.getByIdAndConnection(bookId, bookConnectionId)
             ?: if (bookSource == BookSource.ENVE_LIBRARY) null else bookCacheDao.getById(bookId)

@@ -47,6 +47,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -57,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -91,6 +93,7 @@ import com.enve.app.ui.theme.einkAwareBackground
 import com.enve.app.viewmodel.ComicPageFit
 import com.enve.app.viewmodel.ComicReaderSettings
 import com.enve.app.viewmodel.ComicReadingDirection
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.io.File
@@ -116,6 +119,10 @@ internal fun ComicHorizontalPager(
     tapZoneWidth: Float,
     onPagesNeeded: (List<Int>) -> Unit,
     onTurnPastEnd: () -> Unit,
+    inspect: ComicInspectState,
+    inspectPinned: Boolean,
+    onToggleInspect: () -> Unit,
+    memoryPressure: Int,
     modifier: Modifier = Modifier,
 ) {
     val entryIndex = remember(currentPage, entries) {
@@ -142,7 +149,35 @@ internal fun ComicHorizontalPager(
     var lockedZoom by remember { mutableStateOf<ComicLockedZoom?>(null) }
     val turnImages = remember(pages) { mutableStateMapOf<Int, ImageBitmap>() }
 
+    var liveZoom by remember { mutableStateOf(1f to Offset.Zero) }
+
     LaunchedEffect(flatReference) { if (!flatReference) lockedZoom = null }
+    LaunchedEffect(memoryPressure) { if (memoryPressure > 0) turnImages.clear() }
+
+    val inspectWanted = inspectPinned || inspect.holding
+    val inspectFiles = remember(pages, entries, entryIndex, isRtl, availablePages) {
+        spreadDisplayOrder(entries.getOrNull(entryIndex).orEmpty(), isRtl)
+            .filter { it in pages.indices }
+            .map { pages[it] to (it in availablePages) }
+    }
+    val inspectSizes by produceState(emptyList<File>() to emptyList<IntSize?>(), inspectFiles, inspectWanted) {
+        value = if (inspectWanted) {
+            inspectFiles.map { it.first } to inspectFiles.map { (file, available) -> if (available) comicImageSize(file) else null }
+        } else {
+            emptyList<File>() to emptyList()
+        }
+    }
+    LaunchedEffect(inspectSizes, inspectFiles, viewport, singleScale, liveZoom) {
+        val (files, sizes) = inspectSizes
+        inspect.viewport = viewport.toSize()
+        inspect.scale = liveZoom.first
+        inspect.offset = liveZoom.second
+        inspect.pages = if (files == inspectFiles.map { it.first }) {
+            comicInspectPages(files, sizes, viewport.toSize(), singleScale)
+        } else {
+            emptyList()
+        }
+    }
 
     LaunchedEffect(curlEnabled, entryIndex, entries, availablePages, viewport) {
         if (!curlEnabled || viewport == IntSize.Zero) {
@@ -281,6 +316,10 @@ internal fun ComicHorizontalPager(
                         customActions = listOf(
                             CustomAccessibilityAction("Next $spreadWord") { step(true, false); true },
                             CustomAccessibilityAction("Previous $spreadWord") { step(false, false); true },
+                            CustomAccessibilityAction(if (inspectPinned) "Stop inspecting" else "Inspect lettering") {
+                                onToggleInspect()
+                                true
+                            },
                         )
                     },
                 reverseLayout = isRtl,
@@ -306,6 +345,8 @@ internal fun ComicHorizontalPager(
                     onZoomChange = { scale, offset ->
                         if (flatReference) lockedZoom = if (scale <= 1.02f) null else ComicLockedZoom(shape, scale, offset)
                     },
+                    onLiveZoom = { scale, offset -> liveZoom = scale to offset },
+                    inspect = inspect,
                     onTurn = step,
                     turnGestures = gestures,
                     isRtl = isRtl,
@@ -369,6 +410,8 @@ private fun ZoomableComicSpread(
     current: Boolean,
     lockedZoom: ComicLockedZoom?,
     onZoomChange: (Float, Offset) -> Unit,
+    onLiveZoom: (Float, Offset) -> Unit,
+    inspect: ComicInspectState,
     onTurn: (forward: Boolean, curl: Boolean) -> Unit,
     turnGestures: ComicTurnGestures,
     isRtl: Boolean,
@@ -391,9 +434,14 @@ private fun ZoomableComicSpread(
         }
     }
 
+    LaunchedEffect(current, scale, offset) {
+        if (current) onLiveZoom(scale, offset)
+    }
+
     Box(
         modifier = modifier
             .background(bgColor)
+            .comicInspectHold(pageFiles, current, inspect)
             .pointerInput(pageFiles, settings.zoomEnabled, scale, isRtl, tapZoneWidth) {
                 detectTapGestures(
                     onDoubleTap = {
@@ -599,9 +647,36 @@ internal fun ComicVerticalStrip(
     onPageVisible: (Int) -> Unit,
     onToggleChrome: () -> Unit,
     onPagesNeeded: (List<Int>) -> Unit,
+    inspect: ComicInspectState,
+    inspectPinned: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage.coerceIn(0, pages.lastIndex))
+    val stripScale = fit.toStripScale()
+    var stripSize by remember { mutableStateOf(IntSize.Zero) }
+    val inspectWanted = inspectPinned || inspect.holding
+    LaunchedEffect(inspectWanted, stripSize, stripScale, availablePages, pages) {
+        if (!inspectWanted || stripSize == IntSize.Zero) {
+            inspect.clearPages()
+            return@LaunchedEffect
+        }
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { Triple(it.index, it.offset, it.size) } }
+            .collectLatest { items ->
+                val placed = items.filter { it.first in availablePages && it.first in pages.indices }.flatMap { (index, top, height) ->
+                    comicInspectPages(
+                        files = listOf(pages[index]),
+                        sizes = listOf(comicImageSize(pages[index])),
+                        viewport = Size(stripSize.width.toFloat(), height.toFloat()),
+                        singleScale = stripScale,
+                        origin = Offset(0f, top.toFloat()),
+                    )
+                }
+                inspect.viewport = stripSize.toSize()
+                inspect.scale = 1f
+                inspect.offset = Offset.Zero
+                inspect.pages = placed
+            }
+    }
     LaunchedEffect(listState) {
         snapshotFlow {
             if (listState.lastScrolledForward && !listState.canScrollForward) pages.lastIndex else listState.firstVisibleItemIndex
@@ -614,6 +689,8 @@ internal fun ComicVerticalStrip(
         state = listState,
         modifier = modifier
             .background(bgColor)
+            .onSizeChanged { stripSize = it }
+            .comicInspectHold(Unit, true, inspect)
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { onToggleChrome() })
             },
@@ -627,11 +704,7 @@ internal fun ComicVerticalStrip(
                 available = i in availablePages,
                 description = "Page ${i + 1}",
                 modifier = Modifier.fillMaxWidth(),
-                contentScale = when (fit) {
-                    ComicPageFit.FIT_HEIGHT -> ContentScale.Fit
-                    ComicPageFit.ORIGINAL_SIZE -> ContentScale.None
-                    else -> ContentScale.FillWidth
-                },
+                contentScale = stripScale,
             )
         }
     }
@@ -687,6 +760,12 @@ private fun ComicPageImage(
             CircularProgressIndicator()
         }
     }
+}
+
+private fun ComicPageFit.toStripScale(): ContentScale = when (this) {
+    ComicPageFit.FIT_HEIGHT -> ContentScale.Fit
+    ComicPageFit.ORIGINAL_SIZE -> ContentScale.None
+    else -> ContentScale.FillWidth
 }
 
 private fun ComicPageFit.toContentScale(): ContentScale = when (this) {

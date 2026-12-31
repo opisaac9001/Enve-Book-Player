@@ -114,6 +114,34 @@ final class ServerPageStreamingService: @unchecked Sendable {
         }
     }
 
+    // Stores one page of a comic nobody has opened, when the reading cache has room for it. No stream session
+    // starts, so the page is ordinary evictable cache and the next open finds it there.
+    func prefetchOpeningPage(_ pageIndex: Int, for book: Book, provider: any ServerPageProvider) async -> Bool {
+        let cacheKey = sanitize("\(book.providerId)-\(book.id)")
+        guard pageIndex >= 0, streamIDsByBook[cacheKey] == nil else { return false }
+        let directory = cacheRoot.appendingPathComponent(cacheKey, isDirectory: true)
+        let fileURL = cachedPageURL(index: pageIndex, in: directory)
+        if await cache.hasFile(at: fileURL) { return true }
+        guard !Task.isCancelled else { return false }
+
+        let lease = ReadingCacheWriteLease()
+        let generation = cache.clearGeneration
+        return await withTaskCancellationHandler {
+            do {
+                let data = try await provider.fetchPage(pageIndex + 1, for: book)
+                try Task.checkCancellation()
+                // An open reader owns this directory through its own session.
+                guard !data.isEmpty, Self.isImage(data), streamIDsByBook[cacheKey] == nil else { return false }
+                return try await cache.write(
+                    data, to: fileURL, lease: lease, generation: generation, admission: .ifRoom(sparing: directory))
+            } catch {
+                return false
+            }
+        } onCancel: {
+            lease.revoke()
+        }
+    }
+
     func endSession(for book: Book) {
         let cacheKey = sanitize("\(book.providerId)-\(book.id)")
         guard let streamID = streamIDsByBook.removeValue(forKey: cacheKey),

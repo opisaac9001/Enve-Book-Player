@@ -47,6 +47,38 @@ class ComicReadingDirectionOverrideStoreTest {
     }
 
     @Test
+    fun continuationAndInspectionStartOffAndPersist() = runBlocking {
+        val directory = Files.createTempDirectory("comic-inspection").toFile()
+        val file = directory.resolve("settings.preferences_pb")
+        var job = SupervisorJob()
+        try {
+            var store = ComicReadingDirectionOverrideStore(
+                PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file },
+            )
+            assertEquals(false, store.continueSeries.first())
+            assertEquals(false, store.inspectContrast.first())
+            assertEquals("X2", store.inspectPower.first())
+            store.saveContinueSeries(true)
+            store.saveInspectContrast(true)
+            store.saveInspectPower("PIXEL")
+            job.cancelAndJoin()
+
+            job = SupervisorJob()
+            store = ComicReadingDirectionOverrideStore(
+                PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file },
+            )
+            assertEquals(true, store.continueSeries.first())
+            assertEquals(true, store.inspectContrast.first())
+            assertEquals("PIXEL", store.inspectPower.first())
+            store.saveInspectContrast(false)
+            assertEquals(false, store.inspectContrast.first())
+        } finally {
+            job.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun clearingAnOverrideReturnsTheBookToAutomaticDirection() = runBlocking {
         val directory = Files.createTempDirectory("comic-direction-clear").toFile()
         val job = SupervisorJob()

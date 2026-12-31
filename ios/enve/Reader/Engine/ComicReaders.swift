@@ -1,3 +1,4 @@
+import Combine
 import Logging
 import SwiftUI
 import UIKit
@@ -124,11 +125,26 @@ struct ComicReaderBridge: View {
     let backgroundColor: ComicBackgroundColor
     let spreadEnabled: Bool
     var flatReference = false
+    var inspect = ComicInspectOptions()
+    var contrastBoost = false
+    var onActualPixelsEnded: () -> Void = {}
+    var onMemoryWarning: () -> Void = {}
     let onVisiblePageChange: (Int) -> Void
     let onTap: (CGPoint, CGSize) -> Void
 
-    @ViewBuilder
+    static let boostedContrast = 1.35
+
+    // Contrast is a render-time effect over the decoded pages, so turning it off restores the scan untouched.
     var body: some View {
+        reader
+            .contrast(contrastBoost ? Self.boostedContrast : 1)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                onMemoryWarning()
+            }
+    }
+
+    @ViewBuilder
+    private var reader: some View {
         if layout == .scroll {
             ComicScrollReader(
                 pages: pages,
@@ -136,6 +152,7 @@ struct ComicReaderBridge: View {
                 currentPageIndex: $currentPageIndex,
                 backgroundColor: backgroundColor,
                 zoomEnabled: zoomEnabled,
+                inspect: inspect,
                 onVisiblePageChange: onVisiblePageChange,
                 onTap: onTap
             )
@@ -150,11 +167,17 @@ struct ComicReaderBridge: View {
                 oneHandedZoom: oneHandedZoom,
                 spreadEnabled: spreadEnabled,
                 flatReference: flatReference,
+                inspect: inspect,
+                onActualPixelsEnded: onActualPixelsEnded,
                 onLayoutChange: onVisiblePageChange,
                 onTap: onTap
             )
         }
     }
+}
+
+private protocol ComicInspectablePage: AnyObject {
+    func applyInspect(_ options: ComicInspectOptions)
 }
 
 private struct ComicPagedReader: UIViewControllerRepresentable {
@@ -167,6 +190,8 @@ private struct ComicPagedReader: UIViewControllerRepresentable {
     let oneHandedZoom: Bool
     let spreadEnabled: Bool
     let flatReference: Bool
+    let inspect: ComicInspectOptions
+    let onActualPixelsEnded: () -> Void
     let onLayoutChange: (Int) -> Void
     let onTap: (CGPoint, CGSize) -> Void
 
@@ -183,11 +208,15 @@ private struct ComicPagedReader: UIViewControllerRepresentable {
             oneHandedZoom: oneHandedZoom,
             spreadEnabled: spreadEnabled,
             flatReference: flatReference,
+            inspect: inspect,
             onTap: onTap
         )
         let coordinator = context.coordinator
         vc.pageChangeHandler = { index in
             coordinator.parent.currentPageIndex = index
+        }
+        vc.actualPixelsEndedHandler = {
+            coordinator.parent.onActualPixelsEnded()
         }
         vc.layoutChangeHandler = { index in
             coordinator.parent.onLayoutChange(index)
@@ -203,6 +232,7 @@ private struct ComicPagedReader: UIViewControllerRepresentable {
             isRTL: layout == .rightToLeft,
             spreadEnabled: spreadEnabled,
             flatReference: flatReference,
+            inspect: inspect,
             onTap: onTap
         )
         if vc.currentIndex != currentPageIndex {
@@ -227,11 +257,14 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
     private var oneHandedZoom: Bool
     private var spreadEnabled: Bool
     private var flatReference: Bool
+    private var inspectOptions: ComicInspectOptions
+    private let inspectPlacement = ComicInspectPlacement()
     private var referenceZoom: ReaderReferenceZoom?
     private var isLandscape = false
     private var onTap: (CGPoint, CGSize) -> Void
     var pageChangeHandler: ((Int) -> Void)?
     var layoutChangeHandler: ((Int) -> Void)?
+    var actualPixelsEndedHandler: (() -> Void)?
 
     private var pageVC: UIPageViewController!
 
@@ -247,10 +280,12 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         oneHandedZoom: Bool,
         spreadEnabled: Bool,
         flatReference: Bool,
+        inspect: ComicInspectOptions,
         onTap: @escaping (CGPoint, CGSize) -> Void
     ) {
         self.pages = pages
         self.pageData = pageData
+        self.inspectOptions = inspect
         self.currentIndex = max(0, min(initialIndex, pages.count - 1))
         self.isRTL = isRTL
         self.bgColor = backgroundColor
@@ -339,6 +374,7 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         isRTL: Bool,
         spreadEnabled: Bool,
         flatReference: Bool,
+        inspect: ComicInspectOptions,
         onTap: @escaping (CGPoint, CGSize) -> Void
     ) {
         let rtlChanged = self.isRTL != isRTL
@@ -364,6 +400,12 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
                 backgroundColor: bgColor,
                 onTap: onTap
             )
+        }
+
+        // Preloaded neighbours follow too, so a turned page never arrives with a stale magnifier.
+        inspectOptions = inspect
+        for case let page as ComicInspectablePage in pageVC?.children ?? [] {
+            page.applyInspect(inspect)
         }
     }
 
@@ -397,6 +439,8 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
             backgroundColor: bgColor,
             zoomEnabled: zoomEnabled,
             oneHandedZoom: oneHandedZoom,
+            inspect: inspectOptions,
+            inspectPlacement: inspectPlacement,
             onTap: onTap
         )
         vc.zoomChangeHandler = { [weak self] isZoomed in
@@ -404,6 +448,9 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         }
         vc.edgePageHandler = { [weak self] edge in
             self?.turnPage(from: edge)
+        }
+        vc.actualPixelsEndedHandler = { [weak self] in
+            self?.actualPixelsEndedHandler?()
         }
         vc.carriedZoom = flatReference ? referenceZoom : nil
         vc.zoomReportHandler = { [weak self] zoom in
@@ -444,6 +491,8 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
             backgroundColor: bgColor,
             zoomEnabled: zoomEnabled,
             oneHandedZoom: oneHandedZoom,
+            inspect: inspectOptions,
+            inspectPlacement: inspectPlacement,
             onTap: onTap
         )
         vc.zoomChangeHandler = { [weak self] isZoomed in
@@ -451,6 +500,9 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
         }
         vc.edgePageHandler = { [weak self] edge in
             self?.turnPage(from: edge)
+        }
+        vc.actualPixelsEndedHandler = { [weak self] in
+            self?.actualPixelsEndedHandler?()
         }
         vc.widePageHandler = { [weak self] in
             self?.refreshSpreadsAfterWidePageDiscovery()
@@ -527,7 +579,9 @@ private final class ComicPagedViewController: UIViewController, UIPageViewContro
     }
 }
 
-private final class ComicSpreadPageViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+private final class ComicSpreadPageViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate,
+    ComicInspectablePage
+{
 
     let pageRange: ClosedRange<Int>
     private let pageData: (URL) async throws -> Data
@@ -545,6 +599,12 @@ private final class ComicSpreadPageViewController: UIViewController, UIScrollVie
     var zoomChangeHandler: ((Bool) -> Void)?
     var edgePageHandler: ((ComicHorizontalEdge) -> Void)?
     var widePageHandler: (() -> Void)?
+    var actualPixelsEndedHandler: (() -> Void)?
+
+    private var inspectOptions: ComicInspectOptions
+    private let inspectPlacement: ComicInspectPlacement
+    private var inspect: ComicInspectController?
+    private var releasedForMemory = false
 
     private var oneHandedZoomGesture: UILongPressGestureRecognizer?
     private var oneHandedZoomStartY: CGFloat = 0
@@ -565,8 +625,12 @@ private final class ComicSpreadPageViewController: UIViewController, UIScrollVie
         backgroundColor: UIColor,
         zoomEnabled: Bool,
         oneHandedZoom: Bool,
+        inspect: ComicInspectOptions,
+        inspectPlacement: ComicInspectPlacement,
         onTap: @escaping (CGPoint, CGSize) -> Void
     ) {
+        self.inspectOptions = inspect
+        self.inspectPlacement = inspectPlacement
         self.pageData = pageData
         self.leftPageURL = leftPageURL
         self.rightPageURL = rightPageURL
@@ -620,14 +684,47 @@ private final class ComicSpreadPageViewController: UIViewController, UIScrollVie
         scrollView.addGestureRecognizer(singleTap)
 
         applyOneHandedZoom()
+        let inspect = ComicInspectController(
+            scrollView: scrollView, zoomView: contentView, overlayHost: view,
+            imageViews: [leadingImageView, trailingImageView], placement: inspectPlacement)
+        inspect.onActualPixelsEnded = { [weak self] in self?.actualPixelsEndedHandler?() }
+        self.inspect = inspect
+        applyInspect(inspectOptions)
         pageLoading.install(in: view)
         loadImages()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if releasedForMemory {
+            releasedForMemory = false
+            loadImages()
+        }
+        inspect?.viewportDidChange()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard !isOneHandedZooming else { return }
         layoutSpread()
+    }
+
+    // Preloaded neighbours give their decoded pages back; the visible spread stays as it is.
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        guard (parent as? UIPageViewController)?.viewControllers?.contains(self) != true else { return }
+        imageTasks.forEach { $0.cancel() }
+        imageGeneration += 1
+        inspect?.releaseTransientContent()
+        leadingImageView.image = nil
+        trailingImageView.image = nil
+        pageLoading.hide()
+        releasedForMemory = true
+    }
+
+    func applyInspect(_ options: ComicInspectOptions) {
+        inspectOptions = options
+        inspect?.apply(options, maximumZoom: zoomEnabled ? 4 : 1, holdAllowed: !(oneHandedZoom && zoomEnabled))
     }
 
     deinit { imageTasks.forEach { $0.cancel() } }
@@ -707,6 +804,7 @@ private final class ComicSpreadPageViewController: UIViewController, UIScrollVie
         scrollView.contentSize = contentView.frame.size
         scrollView.zoomScale = 1.0
         centerContent()
+        inspect?.contentDidLayout()
     }
 
     private func centerContent() {
@@ -724,10 +822,16 @@ private final class ComicSpreadPageViewController: UIViewController, UIScrollVie
         if !isOneHandedZooming {
             zoomChangeHandler?(scrollView.zoomScale > scrollView.minimumZoomScale + 0.01)
         }
+        inspect?.viewportDidChange()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        inspect?.viewportDidChange()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        zoomChangeHandler?(scale > scrollView.minimumZoomScale + 0.01)
+        inspect?.zoomDidSettle()
+        zoomChangeHandler?(scrollView.zoomScale > scrollView.minimumZoomScale + 0.01)
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -796,6 +900,7 @@ private final class ComicSpreadPageViewController: UIViewController, UIScrollVie
                 scrollView.setZoomScale(finalScale, animated: true)
             }
             centerContent()
+            inspect?.zoomDidSettle()
             zoomChangeHandler?(finalScale > scrollView.minimumZoomScale + 0.01)
         default: break
         }
@@ -806,7 +911,9 @@ private final class ComicSpreadPageViewController: UIViewController, UIScrollVie
     }
 }
 
-private final class ComicSinglePageViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+private final class ComicSinglePageViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate,
+    ComicInspectablePage
+{
 
     let pageIndex: Int
     private let pageURL: URL
@@ -822,6 +929,12 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
     // Reapplied on every fit until the reader zooms or pans this page themselves.
     var carriedZoom: ReaderReferenceZoom?
     var zoomReportHandler: ((ReaderReferenceZoom) -> Void)?
+    var actualPixelsEndedHandler: (() -> Void)?
+
+    private var inspectOptions: ComicInspectOptions
+    private let inspectPlacement: ComicInspectPlacement
+    private var inspect: ComicInspectController?
+    private var releasedForMemory = false
 
     private var oneHandedZoomGesture: UILongPressGestureRecognizer?
     private var oneHandedZoomStartY: CGFloat = 0
@@ -839,8 +952,12 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
         backgroundColor: UIColor,
         zoomEnabled: Bool,
         oneHandedZoom: Bool,
+        inspect: ComicInspectOptions,
+        inspectPlacement: ComicInspectPlacement,
         onTap: @escaping (CGPoint, CGSize) -> Void
     ) {
+        self.inspectOptions = inspect
+        self.inspectPlacement = inspectPlacement
         self.pageURL = pageURL
         self.pageData = pageData
         self.pageIndex = pageIndex
@@ -889,14 +1006,45 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
         scrollView.addGestureRecognizer(singleTap)
 
         applyOneHandedZoom()
+        let inspect = ComicInspectController(
+            scrollView: scrollView, zoomView: imageView, overlayHost: view,
+            imageViews: [imageView], placement: inspectPlacement)
+        inspect.onActualPixelsEnded = { [weak self] in self?.actualPixelsEndedHandler?() }
+        self.inspect = inspect
+        applyInspect(inspectOptions)
         pageLoading.install(in: view)
         loadImage()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if releasedForMemory {
+            releasedForMemory = false
+            loadImage()
+        }
+        inspect?.viewportDidChange()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard !isOneHandedZooming else { return }
         layoutImageForCurrentZoom()
+    }
+
+    // Preloaded neighbours give their decoded page back; the visible page stays as it is.
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        guard (parent as? UIPageViewController)?.viewControllers?.contains(self) != true else { return }
+        imageTask?.cancel()
+        inspect?.releaseTransientContent()
+        imageView.image = nil
+        pageLoading.hide()
+        releasedForMemory = true
+    }
+
+    func applyInspect(_ options: ComicInspectOptions) {
+        inspectOptions = options
+        inspect?.apply(options, maximumZoom: zoomEnabled ? 4 : 1, holdAllowed: !(oneHandedZoom && zoomEnabled))
     }
 
     func updateSettings(
@@ -911,9 +1059,12 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
         self.onTap = onTap
         view.backgroundColor = bgColor
         scrollView.backgroundColor = bgColor
-        scrollView.maximumZoomScale = zoomEnabled ? 4.0 : 1.0
-        if !zoomEnabled && scrollView.zoomScale > 1.0 {
-            scrollView.setZoomScale(1.0, animated: true)
+        // Pixel-exact zoom owns the zoom limits until it ends.
+        if !inspectOptions.actualPixels {
+            scrollView.maximumZoomScale = zoomEnabled ? 4.0 : 1.0
+            if !zoomEnabled && scrollView.zoomScale > 1.0 {
+                scrollView.setZoomScale(1.0, animated: true)
+            }
         }
         applyOneHandedZoom()
     }
@@ -963,6 +1114,7 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
 
         centerImage()
         applyCarriedZoom(to: imageSize)
+        inspect?.contentDidLayout()
     }
 
     private func applyCarriedZoom(to imageSize: CGSize) {
@@ -1011,10 +1163,16 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
             let isZoomed = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
             zoomChangeHandler?(isZoomed)
         }
+        inspect?.viewportDidChange()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        inspect?.viewportDidChange()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        let isZoomed = scale > scrollView.minimumZoomScale + 0.01
+        inspect?.zoomDidSettle()
+        let isZoomed = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
         zoomChangeHandler?(isZoomed)
         reportZoom()
     }
@@ -1109,6 +1267,7 @@ private final class ComicSinglePageViewController: UIViewController, UIScrollVie
             }
 
             centerImage()
+            inspect?.zoomDidSettle()
             let isZoomed = finalScale > scrollView.minimumZoomScale + 0.01
             zoomChangeHandler?(isZoomed)
             carriedZoom = nil
@@ -1130,9 +1289,19 @@ private struct ComicScrollReader: View {
     @Binding var currentPageIndex: Int
     let backgroundColor: ComicBackgroundColor
     let zoomEnabled: Bool
+    let inspect: ComicInspectOptions
     let onVisiblePageChange: (Int) -> Void
     let onTap: (CGPoint, CGSize) -> Void
     @State private var visiblePageIndex: Int?
+    @State private var inspectPlacement = ComicInspectPlacement()
+
+    // Several pages share the screen here, so the pinned lens and pixel-exact zoom stay with paged layouts.
+    private var pageInspect: ComicInspectOptions {
+        var options = inspect
+        options.isLensPinned = false
+        options.actualPixels = false
+        return options
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -1144,6 +1313,8 @@ private struct ComicScrollReader: View {
                             pageData: pageData,
                             backgroundColor: backgroundColor,
                             zoomEnabled: zoomEnabled,
+                            inspect: pageInspect,
+                            inspectPlacement: inspectPlacement,
                             onTap: onTap
                         )
                         .aspectRatio(0.72, contentMode: .fit)
@@ -1190,18 +1361,36 @@ private final class ZoomScrollView: UIScrollView {
     }
 }
 
+// Keeps the magnifier and overview map still while the page zooms and pans beneath them.
+private final class ComicScrollPageContainer: UIView {
+    let scrollView = ZoomScrollView()
+
+    init() {
+        super.init(frame: .zero)
+        scrollView.frame = bounds
+        scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(scrollView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 private struct ComicScrollZoomablePageView: UIViewRepresentable {
     let pageURL: URL
     let pageData: (URL) async throws -> Data
     let backgroundColor: ComicBackgroundColor
     let zoomEnabled: Bool
+    let inspect: ComicInspectOptions
+    let inspectPlacement: ComicInspectPlacement
     let onTap: (CGPoint, CGSize) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(pageData: pageData, onTap: onTap) }
 
-    func makeUIView(context: Context) -> ZoomScrollView {
+    func makeUIView(context: Context) -> ComicScrollPageContainer {
         let coordinator = context.coordinator
-        let scrollView = ZoomScrollView()
+        let container = ComicScrollPageContainer()
+        let scrollView = container.scrollView
         scrollView.delegate = coordinator
         scrollView.minimumZoomScale = 1.0
         scrollView.maximumZoomScale = zoomEnabled ? 4.0 : 1.0
@@ -1229,18 +1418,26 @@ private struct ComicScrollZoomablePageView: UIViewRepresentable {
         scrollView.addGestureRecognizer(doubleTap)
         scrollView.addGestureRecognizer(singleTap)
 
+        let inspector = ComicInspectController(
+            scrollView: scrollView, zoomView: imageView, overlayHost: container,
+            imageViews: [imageView], placement: inspectPlacement)
+        inspector.apply(inspect, maximumZoom: zoomEnabled ? 4 : 1, holdAllowed: true)
+        coordinator.inspect = inspector
+
         coordinator.pageLoading.install(in: scrollView)
         coordinator.loadImage(from: pageURL)
-        return scrollView
+        return container
     }
 
-    func updateUIView(_ scrollView: ZoomScrollView, context: Context) {
+    func updateUIView(_ container: ComicScrollPageContainer, context: Context) {
+        let scrollView = container.scrollView
         context.coordinator.onTap = onTap
         scrollView.backgroundColor = backgroundColor.uiColor
         scrollView.maximumZoomScale = zoomEnabled ? 4.0 : 1.0
         if !zoomEnabled && scrollView.zoomScale > 1.0 {
             scrollView.setZoomScale(1.0, animated: false)
         }
+        context.coordinator.inspect?.apply(inspect, maximumZoom: zoomEnabled ? 4 : 1, holdAllowed: true)
     }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
@@ -1248,6 +1445,7 @@ private struct ComicScrollZoomablePageView: UIViewRepresentable {
         var onTap: (CGPoint, CGSize) -> Void
         weak var imageView: UIImageView?
         weak var scrollView: ZoomScrollView?
+        var inspect: ComicInspectController?
 
         init(pageData: @escaping (URL) async throws -> Data, onTap: @escaping (CGPoint, CGSize) -> Void) {
             self.pageData = pageData
@@ -1294,6 +1492,7 @@ private struct ComicScrollZoomablePageView: UIViewRepresentable {
             scrollView.contentSize = fittedSize
             scrollView.zoomScale = 1.0
             centerImage()
+            inspect?.contentDidLayout()
         }
 
         private func centerImage() {
@@ -1308,7 +1507,14 @@ private struct ComicScrollZoomablePageView: UIViewRepresentable {
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
-        func scrollViewDidZoom(_ scrollView: UIScrollView) { centerImage() }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerImage()
+            inspect?.viewportDidChange()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            inspect?.viewportDidChange()
+        }
 
         @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
             guard let scrollView else { return }

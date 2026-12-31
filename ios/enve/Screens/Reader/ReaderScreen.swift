@@ -76,6 +76,9 @@ struct ReaderScreen: View {
     @State private var librarianPassageExit: ReaderLibrarianPassage.Exit?
     @State private var librarianMessage: String?
     @State private var comicScrubTargetIndex: Int?
+    @State private var comicLensPinned = false
+    @State private var comicActualPixels = false
+    @State private var preparedNextIssueID: String?
     @State private var landing: ReaderLanding?
     @State private var epubScrubProgress: Double?
     private var heldPlace: ClassicReaderModel.HeldPlace? {
@@ -476,6 +479,7 @@ struct ReaderScreen: View {
             if let seriesContinuation, showsNextSeriesPrompt {
                 ReaderSeriesContinuationCard(
                     plan: seriesContinuation, isComic: isComicBook(book), tint: ambient,
+                    stop: comicContinuationStop(seriesContinuation),
                     onDismiss: dismissNextSeriesPrompt, onOpen: openNextIssue
                 )
                 .padding(.horizontal, 18)
@@ -857,6 +861,16 @@ struct ReaderScreen: View {
             guard !Task.isCancelled, !profileSession.isRetired else { return }
             seriesContinuation = plan
         }
+        // Tied to the offer being on screen: dismissing it or leaving the reader cancels the fetch.
+        .task(id: showsNextSeriesPrompt && model.appearance.comicPrepareNextIssue) {
+            guard showsNextSeriesPrompt, model.appearance.comicPrepareNextIssue, isComicBook(book),
+                let plan = seriesContinuation,
+                let next = plan.next, preparedNextIssueID != next.book.uniqueId
+            else { return }
+            preparedNextIssueID = next.book.uniqueId
+            await SeriesContinuationSource.prepareOpeningPage(
+                of: plan, after: book, optedIn: model.appearance.comicPrepareNextIssue, session: profileSession)
+        }
         .onChange(of: isReaderAtEnd) { _, atEnd in
             if atEnd && chapterGoal != nil {
                 chapterGoal = nil
@@ -1219,6 +1233,16 @@ struct ReaderScreen: View {
                 backgroundColor: model.appearance.comicBackgroundColor,
                 spreadEnabled: model.appearance.comicLandscapeSpread,
                 flatReference: model.appearance.flatReferenceMode,
+                inspect: ComicInspectOptions(
+                    holdToInspect: model.appearance.comicHoldToInspect,
+                    showsOverviewMap: model.appearance.comicOverviewMap,
+                    isLensPinned: comicLensPinned,
+                    actualPixels: comicActualPixels
+                ),
+                contrastBoost: model.appearance.comicContrastBoost,
+                onActualPixelsEnded: { comicActualPixels = false },
+                // A page saved here is the one restored if the system ends the app for memory.
+                onMemoryWarning: { if !model.isPeeking { model.saveProgress() } },
                 onVisiblePageChange: { index in
                     model.setComicPage(index, shouldRecordStats: false)
                 },
@@ -1505,7 +1529,7 @@ struct ReaderScreen: View {
             }
             if let plan = seriesContinuation, isComicAtEnd, !model.isPeeking, !showsNextSeriesPrompt {
                 QuietButton(title: "Next issue", systemImage: "arrow.forward.circle") {
-                    if let next = plan.next, !plan.requiresConfirmation, plan.missing.isEmpty, plan.unavailable.isEmpty {
+                    if let next = plan.next, comicContinuationStop(plan) == nil {
                         openNextIssue(next.book)
                     } else {
                         seriesPromptMode = .requested
@@ -1627,8 +1651,14 @@ struct ReaderScreen: View {
             .accessibilityLabel("Page previews")
         }
         if isComicReader {
-            Menu { toolbarMenu } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
-                .accessibilityLabel("More")
+            // Inspect lives under More so the compact bar keeps to page, issue, Display and More.
+            Menu {
+                comicInspectMenu
+                toolbarMenu
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("More")
         } else if isEPUB || isPDF || model.hasMediaOverlay {
             moreMenu
         }
@@ -1834,6 +1864,21 @@ struct ReaderScreen: View {
             .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         )
+    }
+
+    // The toolbar route to everything the hold gesture and pinch offer, for readers who cannot hold or pinch.
+    @ViewBuilder
+    private var comicInspectMenu: some View {
+        Section("Inspect") {
+            if model.effectiveComicLayout != .scroll {
+                Toggle(isOn: $comicLensPinned) { Label("Magnifier", systemImage: "magnifyingglass") }
+                Toggle(isOn: $comicActualPixels) { Label("Actual pixels", systemImage: "square.grid.3x3") }
+            }
+            Toggle(isOn: $model.appearance.comicOverviewMap) { Label("Page overview", systemImage: "map") }
+            Toggle(isOn: $model.appearance.comicContrastBoost) {
+                Label("Stronger contrast", systemImage: "circle.lefthalf.filled")
+            }
+        }
     }
 
     @ViewBuilder
@@ -2123,6 +2168,8 @@ struct ReaderScreen: View {
             && model.appearance.tapEdgesTurnPages
             && model.pendingSelection == nil
             && !model.isReadAloudMode
+            // The pinned magnifier has to reach lettering under the edge zones; comic pages route their own taps.
+            && !(isComicReader && comicLensPinned)
     }
 
     private func turnPageFromLeftEdge() {
@@ -2981,6 +3028,11 @@ struct ReaderScreen: View {
     private func dismissNextSeriesPrompt() {
         seriesPromptMode = .dismissed
         PlatformHaptics.impact(.light)
+    }
+
+    private func comicContinuationStop(_ plan: SeriesContinuation) -> SeriesContinuation.Stop? {
+        guard isComicBook(book) else { return nil }
+        return plan.stop(after: book, isOnline: NetworkPolicyService.shared.isConnected)
     }
 
     private func isComicBook(_ book: Book) -> Bool {

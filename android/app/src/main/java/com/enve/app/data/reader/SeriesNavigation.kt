@@ -47,6 +47,11 @@ internal suspend fun BookCacheDao.seriesContinuation(
     return planSeriesContinuation(current, booksWhereSeries(seriesName).map { it.toBook() })
 }
 
+internal suspend fun BookCacheDao.comicContinuationRun(bookId: String, connectionId: String?): List<Book> {
+    val current = cachedBook(bookId, connectionId) ?: return emptyList()
+    return current.comic?.let { comicRun(current, it.seriesId) }.orEmpty()
+}
+
 private suspend fun BookCacheDao.cachedBook(bookId: String, connectionId: String?): Book? =
     (getByIdAndConnection(bookId, connectionId) ?: if (connectionId == null) getById(bookId) else null)?.toBook()
 
