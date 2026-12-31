@@ -4,7 +4,7 @@ import Testing
 @testable import enve
 
 @MainActor
-private final class ReaderDeliveryStub: ReaderDeliveryProvider {
+private final class ReaderDeliveryStub: @MainActor ReaderDeliveryProvider {
     var connection: ServerConnection
     var capabilities: ProviderCapabilities { [] }
     var options: ReaderDelivery.Options?
