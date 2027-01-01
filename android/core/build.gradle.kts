@@ -43,7 +43,7 @@ dependencies {
 
     api("androidx.room:room-runtime:2.8.4")
     api("androidx.room:room-ktx:2.8.4")
-    ksp("androidx.room:room-compiler:2.8.4")
+    ksp("androidx.room:room-compiler:2.8.5")
 
     api("androidx.datastore:datastore-preferences:1.1.1")
 
