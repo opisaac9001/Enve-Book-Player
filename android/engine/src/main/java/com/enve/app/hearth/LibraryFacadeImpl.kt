@@ -732,9 +732,12 @@ class LibraryFacadeImpl @Inject constructor(
     override suspend fun searchMetadataMatches(book: Book, query: String): List<LibraryMetadataMatch> =
         metadataSearch.search(book, query).map { it.toLibraryMatch() }
 
-    override suspend fun applyMetadataMatch(book: Book, match: LibraryMetadataMatch): Book? {
-        val candidate = metadataSearch.enrichSelectedCandidate(match.toCandidate(book.mediaType))
-        val updated = matchedMetadata.saveMatch(book, candidate)
+    override suspend fun prepareMetadataMatch(book: Book, match: LibraryMetadataMatch): LibraryMetadataMatch =
+        metadataSearch.enrichSelectedCandidate(match.toCandidate(book.mediaType)).toLibraryMatch()
+
+    override suspend fun applyMetadataMatch(book: Book, match: LibraryMetadataMatch, reviewed: Boolean): Book? {
+        val candidate = match.toCandidate(book.mediaType)
+        val updated = matchedMetadata.saveMatch(book, if (reviewed) candidate else metadataSearch.enrichSelectedCandidate(candidate))
         cache.saveLocalMetadata(updated)
         return updated
     }

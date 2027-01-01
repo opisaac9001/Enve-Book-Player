@@ -9,6 +9,8 @@ struct MetadataBatchScreen: View {
     @State private var model = MatchesBatchModel()
     @State private var selectedSourceFilter: LibrarySourceFilter?
     @State private var selectedProvider = SettingsManager.shared.metadataMatchProvider
+    @AppStorage("reviewBatchMatches") private var reviewAll = false
+    @AppStorage(BookloreCatalogMapper.preferServerTitlesKey) private var preferServerTitles = false
     @State private var confidenceThreshold = Double(SettingsManager.shared.autoMatchThresholdPercent)
     @State private var isPreparing = false
     @State private var preparedBooks: [Book] = []
@@ -39,6 +41,16 @@ struct MetadataBatchScreen: View {
                 } else if let result = matchStore.lastResult {
                     lastRunCard(result)
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Overline("Grimmory audiobooks")
+                    Toggle("Prefer server metadata", isOn: $preferServerTitles)
+                        .tint(hearth.ember)
+                    Text("Keep Grimmory titles even when the same author has duplicate titles. Refresh your library to apply this change.")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                }
+                .padding(.horizontal, 24)
 
                 cellularRow
 
@@ -82,6 +94,7 @@ struct MetadataBatchScreen: View {
             }
         } message: {
             Text(
+                reviewAll ? "Suggestions will wait in Pending Matches. Matching stops when the queue reaches \(MatchQueueStorage.capacity) books." :
                 "Matches at or above \(Int(confidenceThreshold))% confidence are applied automatically. The rest go to Pending Matches for review."
             )
         }
@@ -153,6 +166,10 @@ struct MetadataBatchScreen: View {
                 }
             }
 
+            Toggle("Review every match", isOn: $reviewAll)
+                .tint(hearth.ember)
+                .disabled(matchStore.isMatching)
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Auto-match confidence")
@@ -164,11 +181,12 @@ struct MetadataBatchScreen: View {
                         .foregroundStyle(hearth.ember)
                 }
                 Slider(value: $confidenceThreshold, in: 70...95, step: 5)
+                    .disabled(reviewAll)
                     .tint(hearth.ember)
                     .onChange(of: confidenceThreshold) { _, value in
                         SettingsManager.shared.autoMatchThresholdPercent = Int(value)
                     }
-                Text("Uncertain matches wait for your review instead of changing the book.")
+                Text(reviewAll ? "Nothing is applied until you approve it in Pending Matches." : "Uncertain matches wait for your review instead of changing the book.")
                     .font(.hearthCaption)
                     .foregroundStyle(hearth.textSecondary)
             }
@@ -282,10 +300,11 @@ struct MetadataBatchScreen: View {
         matchStore.start(libraryName: libraryName, provider: selectedProvider)
         matchStore.setTotal(books.count)
 
-        let task = BatchMetadataMatcher.shared.batchMatch(
+        let task = engine.matches.batchMatcher.batchMatch(
             books: books,
             libraryName: libraryName,
             provider: selectedProvider,
+            reviewAll: reviewAll,
             onProgress: { current, total in
                 Task { @MainActor in
                     matchStore.updateProgress(current: current, total: total)

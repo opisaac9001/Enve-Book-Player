@@ -56,6 +56,22 @@ class MatchedBookMetadataStoreTest {
         assertEquals(0.25f, updated.readProgress)
     }
 
+    @Test
+    fun reviewedMatchLeavesUnselectedFieldsAloneAfterRefresh() = runBlocking {
+        val store = MatchedBookMetadataStore(FakeMatchedBookMetadataDao())
+        val book = Book(id = "42", title = "Original", narrator = "Original reader", source = BookSource.GRIMMORY,
+            mediaType = AppMediaType.AUDIOBOOK)
+        val approved = MetadataMatchCandidate(
+            id = "audio:test", externalId = "test", source = MetadataCandidateSource.AUDIOBOOK_CATALOG,
+            mediaType = book.mediaType, title = "", publisher = "New publisher", confidence = 1.0, matchReason = "Exact",
+        )
+        store.saveMatch(book, approved)
+        val refreshed = store.applyStoredMetadata(book)
+        assertEquals(book.title, refreshed.title)
+        assertEquals(book.narrator, refreshed.narrator)
+        assertEquals("New publisher", refreshed.publisher)
+    }
+
     private class FakeMatchedBookMetadataDao : MatchedBookMetadataDao {
         private val rows = mutableMapOf<String, MatchedBookMetadata>()
         private val keys = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())

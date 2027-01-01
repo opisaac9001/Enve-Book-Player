@@ -19,6 +19,22 @@ class BatchMatchingFacadeImpl @Inject constructor(
     private val prefs = context.getSharedPreferences(if (locations.profileId == DEFAULT_ADULT_PROFILE_ID) "matching_review" else "matching_review_profile_${locations.profileId}", Context.MODE_PRIVATE)
     private val mutablePending = MutableStateFlow(readPending())
     override val pending: StateFlow<List<PendingMetadataMatch>> = mutablePending
+    private val mutablePreferGrimmoryTitles = MutableStateFlow(prefs.getBoolean("prefer_grimmory_titles", false))
+    override val preferGrimmoryTitles: StateFlow<Boolean> = mutablePreferGrimmoryTitles
+
+    override fun setPreferGrimmoryTitles(enabled: Boolean) {
+        prefs.edit().putBoolean("prefer_grimmory_titles", enabled).apply()
+        mutablePreferGrimmoryTitles.value = enabled
+    }
+
+    private val mutableReviewAll = MutableStateFlow(prefs.getBoolean("review_all", false))
+    override val reviewAll: StateFlow<Boolean> = mutableReviewAll
+
+    override fun setReviewAll(enabled: Boolean) {
+        prefs.edit().putBoolean("review_all", enabled).apply()
+        mutableReviewAll.value = enabled
+    }
+
     private val mutableThreshold = MutableStateFlow(prefs.getInt("auto_threshold", 95))
     override val threshold: StateFlow<Int> = mutableThreshold
 

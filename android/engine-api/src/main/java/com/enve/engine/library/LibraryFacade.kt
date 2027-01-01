@@ -236,7 +236,8 @@ interface LibraryFacade {
     suspend fun updateMetadata(book: Book, metadata: LibraryMetadataEdit): Book?
     fun defaultMetadataMatchQuery(book: Book): String
     suspend fun searchMetadataMatches(book: Book, query: String): List<LibraryMetadataMatch>
-    suspend fun applyMetadataMatch(book: Book, match: LibraryMetadataMatch): Book?
+    suspend fun prepareMetadataMatch(book: Book, match: LibraryMetadataMatch): LibraryMetadataMatch
+    suspend fun applyMetadataMatch(book: Book, match: LibraryMetadataMatch, reviewed: Boolean = false): Book?
     suspend fun deleteFromLibrary(book: Book): Boolean
     suspend fun separateAudiobookChapter(book: Book, chapter: Chapter): Boolean
 

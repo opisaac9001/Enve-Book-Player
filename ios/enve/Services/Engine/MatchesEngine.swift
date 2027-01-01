@@ -25,6 +25,7 @@ struct MatchesManualMetadataEditValues {
     let details: String
     let publisher: String
     let genres: String
+    var cover: String? = nil
 }
 
 @MainActor
@@ -139,7 +140,7 @@ final class MatchesEngine {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
 
-        var overrides = UserOverridesLayer()
+        var overrides = UserOverridesLayer(customCoverPath: values.cover)
         if trimmedTitle != book.title { overrides.customTitle = trimmedTitle }
         if values.author.nilIfEmptyMatchesEngine != book.author { overrides.customAuthor = values.author.nilIfEmptyMatchesEngine }
         if values.narrator.nilIfEmptyMatchesEngine != book.narrator { overrides.customNarrator = values.narrator.nilIfEmptyMatchesEngine }
@@ -182,9 +183,21 @@ final class MatchesEngine {
         }
     }
 
+    var batchMatcher: BatchMetadataMatcher {
+        BatchMetadataMatcher(storage: profileSession?.metadataStorage ?? .shared, queue: profileSession?.matchQueue ?? .shared)
+    }
+
     func pendingMatches() -> [MatchQueueEntry] {
         migratePendingMatchScoreFormat()
         return (profileSession?.matchQueue ?? MatchQueueStorage.shared).getPendingMatches()
+    }
+
+    func currentBook(for entry: MatchQueueEntry) async -> Book? {
+        await appState.bookStore.book(byBookId: entry.bookId)
+    }
+
+    func finishReview(_ entry: MatchQueueEntry) {
+        (profileSession?.matchQueue ?? MatchQueueStorage.shared).removeMatchQueueEntry(entryId: entry.id)
     }
 
     func clearPendingMatches() {
@@ -271,7 +284,7 @@ final class MatchesEngine {
         }
 
         guard case .success = result else { return false }
-        (profileSession?.matchQueue ?? MatchQueueStorage.shared).removeMatchQueueEntry(entryId: entry.id)
+        finishReview(entry)
         await appState.refreshBookAfterMetadataUpdate(bookId: entry.bookId)
         return true
     }

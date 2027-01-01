@@ -3,6 +3,7 @@ import Logging
 
 final class MatchQueueStorage: @unchecked Sendable {
     static let shared = MatchQueueStorage()
+    static let capacity = 100
 
     private let userDefaults: UserDefaults
     private let matchQueueKey = "matchQueue"
@@ -30,13 +31,13 @@ final class MatchQueueStorage: @unchecked Sendable {
 
             updatedQueue.entries = updatedQueue.entries.filter { $0.status == .pending }
 
-            if updatedQueue.entries.count > 100 {
+            if updatedQueue.entries.count > Self.capacity {
                 updatedQueue.entries.sort { entry1, entry2 in
                     let date1 = ISO8601DateFormatter().date(from: entry1.createdAt) ?? Date.distantPast
                     let date2 = ISO8601DateFormatter().date(from: entry2.createdAt) ?? Date.distantPast
                     return date1 > date2
                 }
-                updatedQueue.entries = Array(updatedQueue.entries.prefix(100))
+                updatedQueue.entries = Array(updatedQueue.entries.prefix(Self.capacity))
             }
 
             let encoder = JSONEncoder()

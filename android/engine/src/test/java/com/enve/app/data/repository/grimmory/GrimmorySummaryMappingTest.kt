@@ -27,7 +27,7 @@ class GrimmorySummaryMappingTest {
     }
 
     @Test
-    fun seriesTitleFallsBackToTopLevelPrimaryFileName() {
+    fun uniqueSeriesTitleKeepsServerMetadata() {
         val book = BookSummaryDto(
             id = "75",
             title = "Spellmonger",
@@ -42,7 +42,7 @@ class GrimmorySummaryMappingTest {
             isbn13 = "9781039414723",
         ).toBook("http://grimmory.test", null, 0f)
 
-        assertEquals("Marshal Arcane", book.title)
+        assertEquals("Spellmonger", book.title)
         assertEquals("John Lee", book.narrator)
         assertEquals("Podium Audio", book.publisher)
         assertEquals(listOf("Fantasy"), book.categories)
@@ -73,6 +73,30 @@ class GrimmorySummaryMappingTest {
         assertEquals(audio.title, detail.toBook(server).title)
         assertEquals(audio.title, mergeListedAudiobook(book, detail, null).title)
         assertEquals("01 - Dont look back", audio.copy(title = " ").toBook(server, null, 0f).title)
+    }
+
+    @Test
+    fun audioFirstMixedRecordKeepsSharedTitleAndDoesNotCountAsAnAudioDuplicate() {
+        val audio = BookFileDto(bookType = "M4B", fileName = "Audio First.m4b")
+        val epub = BookFileDto(bookType = "EPUB", fileName = "Edition.epub")
+        val mixed = BookSummaryDto(
+            id = "1", title = "Saga", authors = listOf("A"), primaryFile = audio, alternativeFormats = listOf(epub),
+        )
+        val standalone = mixed.copy(id = "2", alternativeFormats = null)
+        val detail = BookDetailDto(
+            id = mixed.id, title = mixed.title, authors = mixed.authors, primaryFile = audio, files = listOf(audio, epub),
+        )
+        val summaries = listOf(mixed, standalone)
+        assertTrue(summaries.duplicateAudioTitles { it.audioTitleKey() }.isEmpty())
+        assertEquals(null, mixed.audioTitleKey())
+        assertEquals(null, detail.audioTitleKey())
+        val server = "https://grimmory.test"
+        val books = summaries.map { it.toBook(server, null, 0f) }
+        assertEquals("Saga", books.first().title)
+        assertEquals("Saga", detail.toBook(server).title)
+        assertTrue(unresolvedAudioTitleIds(books).isEmpty())
+        assertEquals(setOf("2", "3"), unresolvedAudioTitleIds(books + books.last().copy(id = "3")))
+        assertEquals("Audio First", mixed.copy(title = "Unknown").toBook(server, null, 0f).title)
     }
 
     @Test
@@ -110,6 +134,14 @@ class GrimmorySummaryMappingTest {
         val books = listOf(first, first.copy(id = "2"), first.copy(id = companion))
         assertEquals(listOf("Saga", "Saga", "Saga"), books.map { it.title })
         assertEquals(setOf("1", "2"), unresolvedAudioTitleIds(books))
+        val preferred = resolveAmbiguousAudiobookTitles(
+            books, Retrofit.Builder().baseUrl("$server/").build().create(GrimmoryApi::class.java),
+            mutableMapOf("1" to "First", "2" to "Second"), mutableMapOf("1" to 1L, "2" to 1L, companion to 1L),
+            preferServerTitles = true,
+        )
+        assertEquals(listOf("Saga", "Saga", "Saga"), preferred.map { it.title })
+        assertTrue(preferred.all { it.duration == 1L })
+        assertEquals(setOf("4"), unresolvedAudioTitleIds(books + first.copy(id = "4", title = " "), preferServerTitles = true))
         val resolved = resolveAmbiguousAudiobookTitles(
             books, Retrofit.Builder().baseUrl("$server/").build().create(GrimmoryApi::class.java),
             mutableMapOf("1" to "First", "2" to "Second", companion to "Third"),
@@ -130,6 +162,7 @@ class GrimmorySummaryMappingTest {
         val cached = BookSummaryDto(id = "1", title = "Saga", authors = listOf("A"), primaryFileType = "M4B")
             .toBook("https://grimmory.test", null, 0f).copy(libraryId = "1")
         assertTrue(index.isKnownDuplicate("c1", cached))
+        assertFalse(index.isKnownDuplicate("c1", cached.copy(hasEbook = true)))
         assertFalse(index.isDuplicate("c1", "1", "2", audioTitleKey("Saga Two", "A")))
         assertFalse(index.isKnownDuplicate("c1", cached))
         assertFalse(index.isDuplicate("c1", "1", "1", saga))

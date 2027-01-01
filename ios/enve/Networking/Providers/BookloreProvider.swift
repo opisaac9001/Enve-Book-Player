@@ -121,7 +121,10 @@ class BookloreProvider: IncrementalCatalogProvider, RecentCatalogPagingProvider,
     private var audiobookDuplicates = BookloreCatalogMapper.AudiobookDuplicates()
 
     func disambiguateAudiobooks(_ books: inout [Book]) {
-        audiobookDuplicates.disambiguate(&books)
+        audiobookDuplicates.disambiguate(
+            &books,
+            preferServerTitles: defaults.bool(forKey: BookloreCatalogMapper.preferServerTitlesKey)
+        )
     }
 
     func lockLoginTask() { os_unfair_lock_lock(&unfairLock) }

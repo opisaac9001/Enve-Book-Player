@@ -578,11 +578,16 @@ struct BookloreCatalogMapperTests {
             #"{"id":4,"metadata":{"title":" saga "},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Second.m4b"}}"#,
             #"{"id":5,"metadata":{"title":"Series","seriesName":"Series"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Third.m4b"}}"#,
             #"{"id":6,"metadata":{"title":"Saga","authors":["Other"]},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Other.m4b"}}"#,
+            #"{"id":7,"metadata":{"title":"Story"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"Mixed.m4b"},"alternativeFormats":[{"bookType":"EPUB","fileName":"Mixed.epub"}]}"#,
         ].map { try decodeBook($0) }
         var books = records.map { BookloreCatalogMapper.book(from: $0, context: context) }
         var duplicates = BookloreCatalogMapper.AudiobookDuplicates()
+        var serverBooks = books
         duplicates.disambiguate(&books)
-        #expect(books.map(\.title) == ["Story", "Story", "First", "Second", "Third", "Saga"])
+        duplicates.disambiguate(&serverBooks, preferServerTitles: true)
+        #expect(serverBooks.map(\.title) == ["Story", "Story", "Saga", "saga", "Series", "Saga", "Story"])
+        #expect(BookloreCatalogMapper.audiobookTitle(" ", fileName: "Fallback.m4b") == "Fallback")
+        #expect(books.map(\.title) == ["Story", "Story", "First", "Second", "Series", "Saga", "Story"])
     }
 
     @Test func audiobookAmbiguityPersistsAcrossRequestsWithinALibrary() throws {
@@ -604,9 +609,11 @@ struct BookloreCatalogMapperTests {
     }
 
     @Test @MainActor
-    func detailMappingKeepsTheBrowseAmbiguityDecision() throws {
+    func detailMappingKeepsTheBrowseAmbiguityDecision() async throws {
+        let profile = try SyncTestProfile()
         let provider = BookloreProvider(
-            connection: ServerConnection(name: "Lab", url: "http://books.example:6060", type: .booklore)
+            connection: ServerConnection(name: "Lab", url: "http://books.example:6060", type: .booklore),
+            profileSession: profile.session
         )
         let records = try [
             #"{"id":3,"metadata":{"title":"Saga"},"primaryFile":{"bookType":"AUDIOBOOK","fileName":"First.m4b"}}"#,
@@ -616,6 +623,11 @@ struct BookloreCatalogMapperTests {
         _ = provider.makeCompanionAudiobooks(forEbooks: &listed)
         #expect(listed.map(\.title) == ["First", "Second"])
         #expect(provider.mapToBook(records[0], fallbackLibraryId: "1").title == "First")
+        profile.session.defaults.set(true, forKey: BookloreCatalogMapper.preferServerTitlesKey)
+        #expect(provider.mapToBook(records[0], fallbackLibraryId: "1").title == "Saga")
+        profile.session.defaults.set(false, forKey: BookloreCatalogMapper.preferServerTitlesKey)
+        #expect(provider.mapToBook(records[0], fallbackLibraryId: "1").title == "First")
+        await profile.tearDown()
     }
 
     @Test @MainActor

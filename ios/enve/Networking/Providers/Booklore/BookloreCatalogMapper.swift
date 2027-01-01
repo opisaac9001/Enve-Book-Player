@@ -8,11 +8,14 @@ enum BookloreCatalogMapper {
         let serverURL: String
     }
 
+    static let preferServerTitlesKey = "grimmoryPreferServerTitles"
+
     struct AudiobookDuplicates {
         private var titles: [String: [String]] = [:]
         private var members: [[String]: Set<String>] = [:]
 
-        mutating func disambiguate(_ books: inout [Book]) {
+        mutating func disambiguate(_ books: inout [Book], preferServerTitles: Bool = false) {
+            guard !preferServerTitles else { return }
             let audiobooks = books.indices.filter { books[$0].mediaType == .audiobook }.map { index in
                 let book = books[index]
                 let name = [book.title, book.author ?? ""].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -34,15 +37,15 @@ enum BookloreCatalogMapper {
         }
     }
 
-    static func isPlaceholderAudiobookTitle(_ title: String?, series: String?) -> Bool {
+    static func isPlaceholderAudiobookTitle(_ title: String?) -> Bool {
         let value = title?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        return value.isEmpty || value == series?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value.isEmpty
             || ["unknown", "untitled", "unknown title"].contains(value)
     }
 
-    static func audiobookTitle(_ title: String?, series: String?, fileName: String?) -> String? {
+    static func audiobookTitle(_ title: String?, fileName: String?) -> String? {
         let value = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard isPlaceholderAudiobookTitle(value, series: series) else { return value }
+        guard isPlaceholderAudiobookTitle(value) else { return value }
         return BookloreBookMapper.title(fromPrimaryFileName: fileName) ?? (value.isEmpty ? nil : value)
     }
 
@@ -56,7 +59,7 @@ enum BookloreCatalogMapper {
                 !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             title = audiobookTitle(
-                candidate, series: metadata?.seriesName, fileName: legacy.primaryFile?.fileName ?? legacy.primaryFile?.filePath
+                candidate, fileName: legacy.primaryFile?.fileName ?? legacy.primaryFile?.filePath
             ) ?? legacy.name ?? "Unknown"
         } else {
             title = legacy.title ?? metadata?.title ?? legacy.name ?? "Unknown"
