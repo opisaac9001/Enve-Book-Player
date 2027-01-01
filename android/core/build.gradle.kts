@@ -41,7 +41,7 @@ dependencies {
     implementation("com.google.dagger:hilt-android:2.58")
     ksp("com.google.dagger:hilt-compiler:2.58")
 
-    api("androidx.room:room-runtime:2.8.4")
+    api("androidx.room:room-runtime:2.8.5")
     api("androidx.room:room-ktx:2.8.4")
     ksp("androidx.room:room-compiler:2.8.4")
 
