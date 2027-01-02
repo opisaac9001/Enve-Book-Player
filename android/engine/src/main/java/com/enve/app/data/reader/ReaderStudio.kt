@@ -409,6 +409,11 @@ val ReaderPreferences.paperInk: Int
 enum class NarrationFollow(val label: String) { SENTENCE("Sentence"), PARAGRAPH("Paragraph") }
 
 @Serializable
+enum class NarrationHighlight(val label: String) {
+    AUTO("Automatic"), SENTENCE("Sentence"), WORD("Word"), SENTENCE_AND_WORD("Sentence + Word"), PARAGRAPH("Paragraph")
+}
+
+@Serializable
 data class ReaderStudioSettings(
     val customTheme: ReaderStudioTheme? = null,
     val fontOverrides: ReaderFontOverrides = ReaderFontOverrides(),
@@ -434,6 +439,7 @@ data class ReaderStudioSettings(
     val chrome: ReaderChromeSettings = ReaderChromeSettings(),
     val narrationFollow: NarrationFollow = NarrationFollow.SENTENCE,
     val narrationStrength: Int = 40,
+    val narrationHighlight: NarrationHighlight = NarrationHighlight.AUTO,
 ) {
     fun sanitized(): ReaderStudioSettings = copy(
         chrome = chrome.sanitized(),
@@ -508,6 +514,7 @@ fun ReaderPreferences.resetAppearance(): ReaderPreferences {
         studio = ReaderStudioSettings(
             chrome = studio.chrome,
             narrationFollow = studio.narrationFollow,
+            narrationHighlight = studio.narrationHighlight,
             narrationStrength = studio.narrationStrength,
         ),
     )

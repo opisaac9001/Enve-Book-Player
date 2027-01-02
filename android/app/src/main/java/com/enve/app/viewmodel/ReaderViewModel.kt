@@ -115,6 +115,7 @@ import com.enve.hearth.design.parseHexColor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -228,6 +229,7 @@ internal fun isReadAloudOnlyPreferenceChange(old: ReaderPreferences, new: Reader
         readAloudSyncOffsetMs = new.readAloudSyncOffsetMs,
         studio = old.studio.copy(
             narrationFollow = new.studio.narrationFollow,
+            narrationHighlight = new.studio.narrationHighlight,
             narrationStrength = new.studio.narrationStrength,
         ),
         readAloudAutoTurn = new.readAloudAutoTurn,
@@ -307,7 +309,6 @@ class ReaderViewModel @Inject constructor(
     companion object {
         private const val TAG = "ReaderViewModel"
         private const val READ_ALONG_DECORATION_GROUP = "readAlong"
-        private const val READ_ALONG_DECORATION_ID = "readAlong-active"
         private const val READ_ALONG_WORD_DECORATION_GROUP = "readAlongWord"
         private const val SPEECH_DECORATION_GROUP = "speech"
         private const val SPEECH_DECORATION_ID = "speech-current"
@@ -395,6 +396,7 @@ class ReaderViewModel @Inject constructor(
     private var readAloudCheckpointRevision: Long = 0L
     private var latestReadAloudLocator: Locator? = null
     private var readAlongClipUiJob: Job? = null
+    private var readAlongHighlightJob: Job? = null
     private var readAlongPageFlipJob: Job? = null
     private var readAloudTimelinePrepared: Boolean = false
     private var restoredNarration: EpubNarrationPosition? = null
@@ -1733,6 +1735,7 @@ class ReaderViewModel @Inject constructor(
             if (newPrefs.readAloudAutoTurn && _state.value.readAlongPlaying) followCurrentReadAlongClip()
         }
         if (followChanged || newPrefs.studio.narrationStrength != oldPrefs.studio.narrationStrength ||
+            newPrefs.studio.narrationHighlight != oldPrefs.studio.narrationHighlight ||
             newPrefs.readAloudHighlight != oldPrefs.readAloudHighlight ||
             newPrefs.readAloudHighlightStyle != oldPrefs.readAloudHighlightStyle ||
             newPrefs.readAloudHighlightHex != oldPrefs.readAloudHighlightHex
@@ -3267,7 +3270,7 @@ class ReaderViewModel @Inject constructor(
         if (bookSource == BookSource.STORYTELLER) recordStorytellerMovement()
         submitReadAloudCheckpoint(token, locator)
         scheduleSync(locator)
-        applyReadAlongHighlight(locator)
+        applyReadAlongHighlight(locator, clip)
         val nav = navigator ?: return
         readAlongClipUiJob?.cancel()
         readAlongClipUiJob = viewModelScope.launch {
@@ -3333,7 +3336,10 @@ class ReaderViewModel @Inject constructor(
                 }
             } else if (isReadAlongFragmentVisible(fragmentId, nav)) return
         }
-        if (!isTextSelectionActive()) navigateWithAudio { nav.go(locator) }
+        val destination = locator.overlayTarget(fragmentId) { script ->
+            decodeJavaScriptStringResult(nav.evaluateJavascript(script))
+        } ?: locator
+        if (!isTextSelectionActive()) navigateWithAudio { nav.go(destination) }
     }
 
     private suspend fun navigateWithAudio(action: suspend () -> Unit) {
@@ -3400,20 +3406,23 @@ class ReaderViewModel @Inject constructor(
         )
     }
 
-    private fun applyReadAlongHighlight(locator: Locator) {
+    private fun applyReadAlongHighlight(locator: Locator, clip: SmilClip? = null) {
         val nav = navigator as? DecorableNavigator ?: return
         val p = _state.value.prefs
         if (!p.readAloudHighlight) {
             clearReadAlongHighlight()
             return
         }
-        val decoration = Decoration(
-            id = READ_ALONG_DECORATION_ID,
-            locator = locator,
-            style = narrationStyle(p),
-        )
-        viewModelScope.launch {
-            nav.applyDecorations(listOf(decoration), READ_ALONG_DECORATION_GROUP)
+        readAlongHighlightJob?.cancel()
+        readAlongHighlightJob = viewModelScope.launch {
+            val decorations = narrationDecorations(locator, clip, p.studio.narrationHighlight, narrationStyle(p)) { script ->
+                decodeJavaScriptStringResult(navigator?.evaluateJavascript(script))
+            }
+            if (!isActive) return@launch
+            nav.applyDecorations(listOf(decorations.passage), READ_ALONG_DECORATION_GROUP)
+            if (clip != null && isActive) {
+                nav.applyDecorations(listOfNotNull(decorations.word), READ_ALONG_WORD_DECORATION_GROUP)
+            }
         }
     }
 
@@ -3479,7 +3488,7 @@ class ReaderViewModel @Inject constructor(
             liveReadAlongSentence = null
             liveReadAlongWord = null
             if (!_state.value.prefs.readAloudHighlight) clearReadAlongHighlight()
-            else liveReadAlongLocator?.let(::applyReadAlongHighlight)
+            else liveReadAlongLocator?.let { applyReadAlongHighlight(it) }
             return
         }
         val engine = mediaOverlayEngine ?: return
@@ -3487,11 +3496,12 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch {
             val clip = engine.currentClip() ?: return@launch
             val locator = buildReadAlongLocator(clip) ?: return@launch
-            applyReadAlongHighlight(locator)
+            applyReadAlongHighlight(locator, clip)
         }
     }
 
     private fun clearReadAlongHighlight() {
+        readAlongHighlightJob?.cancel()
         liveReadAlongWord = null
         engineNavigator?.applySpeechHighlight(null, _state.value.prefs.readAloudHighlightHex)
         val nav = navigator as? DecorableNavigator ?: return
@@ -3642,10 +3652,9 @@ class ReaderViewModel @Inject constructor(
     }
 
     private suspend fun isReadAlongFragmentVisible(fragmentId: String, nav: EpubNavigatorFragment): Boolean {
-        val safeId = fragmentId.replace("\\", "\\\\").replace("'", "\\'")
         val script = """
             (function() {
-                const el = document.getElementById('$safeId');
+                const el = ${narrationTargetScript(fragmentId)};
                 if (!el) return false;
                 const rect = el.getBoundingClientRect();
                 return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth && (rect.width > 0 || rect.height > 0);
@@ -3658,10 +3667,9 @@ class ReaderViewModel @Inject constructor(
         fragmentId: String,
         nav: EpubNavigatorFragment,
     ): Double? {
-        val safeId = org.json.JSONObject.quote(fragmentId)
         val script = """
             (function() {
-                const el = document.getElementById($safeId);
+                const el = ${narrationTargetScript(fragmentId)};
                 if (!el) return null;
                 const writingMode = window.getComputedStyle(document.body).writingMode || '';
                 if (writingMode.startsWith('vertical')) return null;

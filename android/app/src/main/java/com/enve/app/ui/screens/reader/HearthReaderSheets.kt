@@ -96,6 +96,7 @@ import com.enve.app.data.reader.ReaderProgressDisplay
 import com.enve.app.data.reader.ReaderTheme
 import androidx.compose.foundation.layout.widthIn
 import com.enve.app.data.reader.NarrationFollow
+import com.enve.app.data.reader.NarrationHighlight
 import com.enve.app.data.reader.ReaderPreferences
 import com.enve.app.readium.MAX_NARRATOR_BUFFER
 import com.enve.app.readium.MAX_SPEECH_PAUSE_MS
@@ -808,7 +809,7 @@ private fun InkSwatch(hex: String, selected: Boolean, onSelect: () -> Unit) {
 }
 
 @Composable
-private fun NarrationControls(vm: ReaderViewModel, prefs: ReaderPreferences) {
+private fun NarrationControls(vm: ReaderViewModel, prefs: ReaderPreferences, mediaOverlay: Boolean = false) {
     val studio = prefs.studio
     Column(verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
         Overline("Follow along")
@@ -838,6 +839,18 @@ private fun NarrationControls(vm: ReaderViewModel, prefs: ReaderPreferences) {
         }
         HearthToggleRow("Mark spoken text", prefs.readAloudHighlight) { vm.updatePreferences(prefs.copy(readAloudHighlight = it)) }
         if (prefs.readAloudHighlight) {
+            if (mediaOverlay) {
+                Text("Highlight by", style = HearthText.Caption, color = Hearth.palette.textSecondary)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
+                    NarrationHighlight.entries.forEach { mode ->
+                        HearthChip(
+                            mode.label,
+                            selected = studio.narrationHighlight == mode,
+                            onClick = { vm.updatePreferences(prefs.copy(studio = studio.copy(narrationHighlight = mode))) },
+                        )
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S)) {
                 ReadAloudHighlightStyle.entries.forEach { style ->
                     HearthChip(
@@ -889,7 +902,7 @@ private fun ReadAloudSheet(vm: ReaderViewModel, state: ReaderUiState) {
             { vm.updatePreferences(prefs.copy(readAloudSyncOffsetMs = (prefs.readAloudSyncOffsetMs + 100).coerceIn(-1000, 1000))) },
         )
 
-        NarrationControls(vm, prefs)
+        NarrationControls(vm, prefs, mediaOverlay = true)
         HearthToggleRow("Skip audio on page turn", prefs.readAloudSkipOnPageTurn) { vm.updatePreferences(prefs.copy(readAloudSkipOnPageTurn = it)) }
         HearthToggleRow("Skip footnotes & page numbers", prefs.readAloudSkipAsides) { vm.updatePreferences(prefs.copy(readAloudSkipAsides = it)) }
 

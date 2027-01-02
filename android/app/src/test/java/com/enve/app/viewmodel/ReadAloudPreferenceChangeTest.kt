@@ -2,6 +2,7 @@ package com.enve.app.viewmodel
 
 import com.enve.app.data.reader.ReaderPreferences
 import com.enve.app.data.reader.NarrationFollow
+import com.enve.app.data.reader.NarrationHighlight
 import com.enve.app.data.reader.ReaderTheme
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,7 +34,11 @@ class ReadAloudPreferenceChangeTest {
 
     @Test
     fun changingNarrationDoesNotReflowTheBook() {
-        val studio = base.studio.copy(narrationFollow = NarrationFollow.PARAGRAPH, narrationStrength = 55)
+        val studio = base.studio.copy(
+            narrationFollow = NarrationFollow.PARAGRAPH,
+            narrationHighlight = NarrationHighlight.SENTENCE_AND_WORD,
+            narrationStrength = 55,
+        )
         val changed = base.copy(studio = studio, readAloudHighlight = false)
         assertTrue(isReadAloudOnlyPreferenceChange(base, changed))
         assertFalse(isReadAloudOnlyPreferenceChange(base, changed.copy(studio = studio.copy(maxWidth = 500f))))

@@ -80,6 +80,7 @@ Real app captures from the [Enve website](https://envemedia.com/books/). Themes 
 | A combined library | Browse multiple sources, filter by library and media type, organize collections, and bring related editions together. |
 | Progress and sync | Keep your place with supported servers and optional services such as KOReader/KOSync and Hardcover. iOS also supports iCloud sync. |
 | Read along | Follow synchronized text and narration in compatible books. Alignment and local processing requirements vary by platform and device. |
+| Read Aloud highlights | With word timing, [highlight the sentence and spoken word together](screenshots/ios/sentence-and-word.png) or choose a single level. Automatic uses the timing available in the EPUB. |
 | Profiles and journal | Keep readers' settings and history separate, and track reading, listening, goals, and completed books. |
 | Settings transfer | Move supported settings and sources between iOS and Android over the same Wi-Fi, or use an encrypted backup file. [Transfer guide](docs/guides/backup-and-transfer.md). |
 

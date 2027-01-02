@@ -51,6 +51,8 @@ struct AudioOverlayClip: Sendable, Codable {
     let clipEnd: TimeInterval
     let granularity: OverlayGranularity
     let parentGroupIndex: Int?
+    let sentenceFragment: String?
+    let paragraphFragment: String?
     let textFragment: TextFragment?
     let skippableRole: String?
 
@@ -66,6 +68,8 @@ struct AudioOverlayClip: Sendable, Codable {
             clipEnd: clipEnd,
             granularity: granularity,
             parentGroupIndex: parentGroupIndex,
+            sentenceFragment: sentenceFragment,
+            paragraphFragment: paragraphFragment,
             textFragment: textFragment,
             skippableRole: skippableRole
         )
@@ -79,6 +83,8 @@ struct AudioOverlayClip: Sendable, Codable {
         clipEnd: TimeInterval,
         granularity: OverlayGranularity = .unspecified,
         parentGroupIndex: Int? = nil,
+        sentenceFragment: String? = nil,
+        paragraphFragment: String? = nil,
         textFragment: TextFragment? = nil,
         skippableRole: String? = nil
     ) {
@@ -89,6 +95,8 @@ struct AudioOverlayClip: Sendable, Codable {
         self.clipEnd = clipEnd
         self.granularity = granularity
         self.parentGroupIndex = parentGroupIndex
+        self.sentenceFragment = sentenceFragment
+        self.paragraphFragment = paragraphFragment
         self.textFragment = textFragment
         self.skippableRole = skippableRole
     }
@@ -1053,7 +1061,7 @@ enum EPUB3SMILParser {
     }
 }
 
-private final class SmilXMLParser: NSObject, XMLParserDelegate {
+final class SmilXMLParser: NSObject, XMLParserDelegate {
     let data: Data
     let baseHref: String
     private(set) var clips: [AudioOverlayClip] = []
@@ -1065,17 +1073,27 @@ private final class SmilXMLParser: NSObject, XMLParserDelegate {
     private var currentClipEnd: TimeInterval?
     private var currentTextFragment: TextFragment?
 
-    private var granularityStack: [OverlayGranularity] = []
-    private var groupCounter: Int = 0
-    private var currentGroupIndex: Int?
+    private struct Reference {
+        let href: String
+        let fragment: String
+    }
 
-    private var skippableRoleStack: [String?] = []
+    private struct SequenceContext {
+        var sentence: Reference?
+        var paragraph: Reference?
+        var group: Int?
+        var role: String?
+    }
+
+    private var sequences: [SequenceContext] = []
+    private var groupCounter = 0
     private static let skippableRoles: Set<String> = [
         "footnote", "endnote", "pagebreak", "note",
         "rearnote", "sidebar", "marginalia", "annotation",
     ]
-    private var currentSkippableRole: String? {
-        skippableRoleStack.last(where: { $0 != nil }) ?? nil
+    private func reference(_ source: String?) -> Reference? {
+        guard let parts = source?.split(separator: "#", maxSplits: 1), parts.count == 2 else { return nil }
+        return Reference(href: resolveHref(String(parts[0])), fragment: String(parts[1]))
     }
 
     init(data: Data, baseHref: String) {
@@ -1092,10 +1110,6 @@ private final class SmilXMLParser: NSObject, XMLParserDelegate {
         return clips
     }
 
-    private var currentGranularity: OverlayGranularity {
-        granularityStack.last ?? .unspecified
-    }
-
     func parser(
         _ parser: XMLParser,
         didStartElement elementName: String,
@@ -1107,19 +1121,21 @@ private final class SmilXMLParser: NSObject, XMLParserDelegate {
 
         switch localName {
         case "seq":
-            let epubType = attributes["epub:type"] ?? attributes["type"] ?? ""
-            if epubType.contains("text-range-large") {
-                granularityStack.append(.large)
-                groupCounter += 1
-                currentGroupIndex = groupCounter
-            } else if epubType.contains("text-range-small") {
-                granularityStack.append(.small)
-            } else {
-                granularityStack.append(.unspecified)
+            let types = (attributes["epub:type"] ?? attributes["type"] ?? "").split(whereSeparator: \.isWhitespace)
+            var context = sequences.last ?? SequenceContext()
+            let ref = reference(attributes["epub:textref"] ?? attributes["textref"])
+            if types.contains("text-range-large") {
+                context.paragraph = ref
+                context.sentence = nil
+                context.group = nil
             }
-            let skippable = epubType.components(separatedBy: .whitespaces)
-                .first(where: { SmilXMLParser.skippableRoles.contains($0) })
-            skippableRoleStack.append(skippable)
+            if types.contains("text-range-small") {
+                groupCounter += 1
+                context.group = groupCounter
+                context.sentence = ref
+            }
+            context.role = types.map(String.init).first(where: Self.skippableRoles.contains) ?? context.role
+            sequences.append(context)
 
         case "par":
             currentTextHref = nil
@@ -1173,11 +1189,7 @@ private final class SmilXMLParser: NSObject, XMLParserDelegate {
 
         switch localName {
         case "seq":
-            let popped = granularityStack.popLast() ?? .unspecified
-            if popped == .large {
-                currentGroupIndex = nil
-            }
-            skippableRoleStack.removeLast()
+            _ = sequences.popLast()
 
         case "par":
             if let frag = currentFragmentId,
@@ -1186,6 +1198,9 @@ private final class SmilXMLParser: NSObject, XMLParserDelegate {
                 let begin = currentClipBegin, begin.isFinite,
                 let end = currentClipEnd, end.isFinite, end > begin
             {
+                let context = sequences.last
+                let sentence = context?.sentence
+                let paragraph = context?.paragraph
                 clips.append(
                     AudioOverlayClip(
                         fragmentId: frag,
@@ -1193,10 +1208,12 @@ private final class SmilXMLParser: NSObject, XMLParserDelegate {
                         audioSrc: audioSrc,
                         clipBegin: begin,
                         clipEnd: end,
-                        granularity: currentGranularity,
-                        parentGroupIndex: currentGranularity == .small ? currentGroupIndex : nil,
+                        granularity: context?.group != nil ? .small : (paragraph != nil ? .large : .unspecified),
+                        parentGroupIndex: context?.group,
+                        sentenceFragment: sentence?.href == textHref ? sentence?.fragment : nil,
+                        paragraphFragment: paragraph?.href == textHref ? paragraph?.fragment : nil,
                         textFragment: currentTextFragment,
-                        skippableRole: currentSkippableRole
+                        skippableRole: context?.role
                     )
                 )
             }

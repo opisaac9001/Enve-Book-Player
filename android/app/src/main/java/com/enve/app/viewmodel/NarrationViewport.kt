@@ -50,8 +50,8 @@ internal suspend fun EpubNavigatorFragment.narrationViewport(
             const context = ${JSONObject.quote(word?.text?.before.orEmpty().takeLast(48))};
             const selector = ${JSONObject.quote(paragraph?.locations?.otherLocations?.get("cssSelector") as? String ?: "")};
             const blocks = "p,li,blockquote,dd,dt,figcaption,h1,h2,h3,h4,h5,h6,pre,td,th";
-            let element = id && document.getElementById(id);
-            let sentence = element, word;
+            let sentence = id && ${narrationTargetScript(fragment.orEmpty())}, word;
+            let element = sentence instanceof Range ? sentence.startContainer.parentElement : sentence;
             if (!element) {
                 if (id || !exact) return null;
                 if (selector) {

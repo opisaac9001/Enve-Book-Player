@@ -789,7 +789,7 @@ final class ReaderLinkedReadAlongController {
 
     /// One word write in flight; while it runs only the newest request is kept. Clears always run.
     private func writeWord(_ locatorJSON: String?) {
-        let showsWord = focus.highlights && (focus.unit == .auto || focus.unit == .wordOnly)
+        let showsWord = focus.highlights && (focus.unit == .auto || focus.unit == .sentenceAndWord || focus.unit == .wordOnly)
         pendingWord = (showsWord ? locatorJSON : nil, followSession, contextEpoch)
         guard wordWrite == nil else { return }
         let color = highlightColor()

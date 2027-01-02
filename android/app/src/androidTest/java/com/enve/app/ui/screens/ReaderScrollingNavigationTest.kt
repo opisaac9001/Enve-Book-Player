@@ -19,6 +19,8 @@ import org.hamcrest.Matchers.allOf
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.enve.app.MainActivity
+import com.enve.app.data.reader.NarrationHighlight
+import com.enve.app.readium.SmilParser
 import com.enve.app.R
 import com.enve.app.profiles.ProfileActivityBinding
 import com.enve.app.viewmodel.ReaderViewModel
@@ -132,7 +134,35 @@ class ReaderScrollingNavigationTest {
     }
 
     @Test
-    fun underlineSelectionPersistsAndChangesTheRenderedNarration() = runBlocking {
+    fun nestedOverlayClipsResolveTextDirectivesAndStopAtSentenceBoundaries() {
+        val nested = "<seq>".repeat(32) + wordClip(":~:text=Hello%2C-,there", 0, 1) + "</seq>".repeat(32)
+        val xml = """
+            <smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+              <seq epub:type="text-range-large" epub:textref="one.xhtml#block">
+                <seq epub:type="text-range-small storyteller:matched" epub:textref="one.xhtml#:~:text=Hello,there">$nested</seq>
+                <seq epub:type="text-range-small" epub:textref="one.xhtml#second">${wordClip("next", 1, 2)}</seq>
+              </seq>
+              ${wordClip("legacy", 2, 3)}
+            </body></smil>
+        """.trimIndent()
+        val clips = SmilParser.parse(xml, "OPS/chapter.smil").clips
+        assertEquals(listOf(":~:text=Hello%2C-,there", "next", "legacy"), clips.map { it.textFragmentId })
+        assertEquals(listOf(":~:text=Hello,there", "second", null), clips.map { it.sentenceFragment })
+        assertEquals(listOf("block", "block", null), clips.map { it.paragraphFragment })
+        assertEquals(listOf(0L, 1000L, 2000L), clips.map { it.clipBeginMs })
+        assertTrue(clips.all { it.textHref == "OPS/one.xhtml" })
+    }
+
+    @Test
+    fun nestedWordHighlightsChangeWithoutRestartingPlayback() = verifyNarrationMarks(true)
+
+    @Test
+    fun textFragmentWordsAndSentencesAreHighlighted() = verifyNarrationMarks(words = true, textReferences = true)
+
+    @Test
+    fun underlineSelectionPersistsAndChangesTheRenderedNarration() = verifyNarrationMarks(false)
+
+    private fun verifyNarrationMarks(words: Boolean, textReferences: Boolean = false) = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val coordinator = EntryPointAccessors.fromApplication(context, ProfileActivityBinding.DeviceEntryPoint::class.java).profiles()
         ActivityScenario.launch(MainActivity::class.java).use { await { coordinator.activeRuntime.value != null } }
@@ -140,7 +170,7 @@ class ReaderScrollingNavigationTest {
         val id = "underline-fixture-${UUID.randomUUID()}"
         val file = File(runtime.component.storageLocations().cacheDirectory, "ebooks/$id.epub")
         file.parentFile!!.mkdirs()
-        writeBook(file, narrated = true, longNarration = true)
+        writeBook(file, narrated = true, longNarration = true, words = words, textReferences = textReferences)
         val intent = EbookReaderActivity.createIntent(context, id, BookSource.LOCAL,
             title = "Underline fixture", author = "Enve tests", bookFormat = "EPUB",
             epubLocator = null, epubProgress = 0f)
@@ -159,21 +189,76 @@ class ReaderScrollingNavigationTest {
                 val original = vm.state.value.prefs
                 try {
                     withContext(Dispatchers.Main) {
-                        vm.updatePreferences(original.copy(readAloudHighlight = true, readAloudHighlightStyle = ReadAloudHighlightStyle.HIGHLIGHT))
+                        vm.updatePreferences(original.copy(
+                            readAloudHighlight = true,
+                            readAloudHighlightStyle = ReadAloudHighlightStyle.HIGHLIGHT,
+                            studio = original.studio.copy(narrationHighlight = NarrationHighlight.AUTO),
+                        ))
                         vm.showReadAloudSheet(true)
                     }
+                    if (words) compose.onNodeWithText("Sentence + Word").performScrollTo().performClick()
                     compose.onNodeWithText("Underline").performScrollTo().performClick()
                     await { runtime.component.preferences().readAloudHighlightStyle.first() == ReadAloudHighlightStyle.UNDERLINE }
                     withContext(Dispatchers.Main) {
                         vm.showReadAloudSheet(false)
                         vm.toggleReadAlongPlayback()
                     }
-                    await { javascript(navigator, "Array.from(document.querySelectorAll('[class*=r2-underline-]')).some(e => getComputedStyle(e).borderBottomWidth !== '0px' && getComputedStyle(e).backgroundColor === 'rgba(0, 0, 0, 0)')") == "true" }
+                    await { javascript(navigator, "Array.from(document.querySelectorAll('.enve-narration')).some(e => getComputedStyle(e).borderBottomWidth !== '0px' && getComputedStyle(e).backgroundColor === 'rgba(0, 0, 0, 0)')") == "true" }
                     val session = runtime.component.readAloud().state.value.sessionId
+                    if (words) {
+                        val count = "document.querySelectorAll('.enve-narration').length"
+                        await({ "Missing sentence or word" }) { javascript(navigator, count) == "2" }
+                        await({ "Did not advance to the second sentence" }) { vm.state.value.readAlongClipIndex >= 2 }
+                        val modes = listOf(
+                            NarrationHighlight.SENTENCE, NarrationHighlight.WORD,
+                            NarrationHighlight.PARAGRAPH, NarrationHighlight.AUTO,
+                        )
+                        for (mode in modes) {
+                            withContext(Dispatchers.Main) {
+                                val prefs = vm.state.value.prefs
+                                vm.updatePreferences(prefs.copy(studio = prefs.studio.copy(narrationHighlight = mode)))
+                            }
+                            val target = when (mode) {
+                                NarrationHighlight.SENTENCE -> "second"
+                                NarrationHighlight.WORD -> "w3"
+                                NarrationHighlight.PARAGRAPH -> "p1"
+                                else -> null
+                            }
+                            val matches = if (target == null) "$count === 2" else """
+                                (() => {
+                                    const marks = document.querySelectorAll('.enve-narration');
+                                    const element = document.getElementById('$target');
+                                    const range = document.createRange();
+                                    range.selectNodeContents(element);
+                                    const expected = ($textReferences ? range : element).getBoundingClientRect();
+                                    const boxes = Array.from(marks, m => m.getBoundingClientRect());
+                                    if (!boxes.length) return false;
+                                    const left = Math.min(...boxes.map(b => b.left));
+                                    const right = Math.max(...boxes.map(b => b.right));
+                                    return boxes.every(b => b.top < innerHeight && b.bottom > 0) &&
+                                        left >= 0 && right <= innerWidth &&
+                                        Math.abs(left - expected.left) < 3 && Math.abs(right - expected.right) < 3;
+                                })()
+                            """.trimIndent()
+                            var bounds = ""
+                            await({ "Unexpected marks for $mode $bounds" }) {
+                                val matched = javascript(navigator, matches) == "true"
+                                if (!matched) {
+                                    bounds = javascript(navigator, """
+                                        Array.from(document.querySelectorAll('.enve-narration,#p1,#w3,#second'), e => {
+                                            const r = e.getBoundingClientRect();
+                                            return [e.id, r.left, r.right, r.top];
+                                        })
+                                    """.trimIndent())
+                                }
+                                matched
+                            }
+                        }
+                    }
                     withContext(Dispatchers.Main) { vm.showReadAloudSheet(true) }
                     compose.onNodeWithText("Highlight", substring = false).performScrollTo().performClick()
                     withContext(Dispatchers.Main) { vm.showReadAloudSheet(false) }
-                    await { javascript(navigator, "document.querySelectorAll('[class*=r2-highlight-]').length > 0 && document.querySelectorAll('[class*=r2-underline-]').length === 0") == "true" }
+                    await { javascript(navigator, "Array.from(document.querySelectorAll('.enve-narration')).some(e => getComputedStyle(e).backgroundColor !== 'rgba(0, 0, 0, 0)') && !Array.from(document.querySelectorAll('.enve-narration')).some(e => getComputedStyle(e).borderBottomWidth !== '0px')") == "true" }
                     assertEquals(session, runtime.component.readAloud().state.value.sessionId)
                     assertTrue(runtime.component.readAloud().state.value.isPlaying)
                 } finally {
@@ -582,7 +667,16 @@ class ReaderScrollingNavigationTest {
         }
     }
 
-    private fun writeBook(file: File, narrated: Boolean = false, longNarration: Boolean = false) {
+    private fun wordClip(id: String, start: Int, end: Int) =
+        """<par><text src="one.xhtml#$id"/><audio src="narration.wav" clipBegin="${start}s" clipEnd="${end}s"/></par>"""
+
+    private fun writeBook(
+        file: File,
+        narrated: Boolean = false,
+        longNarration: Boolean = false,
+        words: Boolean = false,
+        textReferences: Boolean = false,
+    ) {
         ZipOutputStream(file.outputStream()).use { zip ->
             fun entry(name: String, value: String) {
                 zip.putNextEntry(ZipEntry(name))
@@ -601,7 +695,21 @@ class ReaderScrollingNavigationTest {
                 val boundary = if (longNarration) 30 else 2
                 val end = if (longNarration) 60 else 10
                 if (longNarration) entry("two.smil", """<smil xmlns="http://www.w3.org/ns/SMIL" version="3.0"><body><seq><par><text src="two.xhtml#p1"/><audio src="narration.wav" clipBegin="60s" clipEnd="90s"/></par><par><text src="two.xhtml#p50"/><audio src="narration.wav" clipBegin="90s" clipEnd="120s"/></par></seq></body></smil>""")
-                entry("one.smil", """<smil xmlns="http://www.w3.org/ns/SMIL" version="3.0"><body><seq><par><text src="one.xhtml#p1"/><audio src="narration.wav" clipBegin="0s" clipEnd="${boundary}s"/></par><par><text src="one.xhtml#p50"/><audio src="narration.wav" clipBegin="${boundary}s" clipEnd="${end}s"/></par></seq></body></smil>""")
+                if (words) {
+                    fun target(id: String, quote: String) = if (textReferences) ":~:text=$quote" else id
+                    entry("one.smil", """
+                        <smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0"><body>
+                        <seq epub:type="chapter" epub:textref="one.xhtml">
+                        <seq epub:type="text-range-large" epub:textref="one.xhtml#${target("p1", "We,listen.")}">
+                          <seq epub:type="text-range-small storyteller:matched" epub:textref="one.xhtml#${target("first", "We,read.")}">
+                            ${wordClip(target("w1", "We"), 0, 1)}${wordClip(target("w2", "read."), 1, 2)}
+                          </seq>
+                          <seq epub:type="text-range-small storyteller:matched" epub:textref="one.xhtml#${target("second", "You,listen.")}">
+                            ${wordClip(target("w3", "You"), 2, 30)}${wordClip(target("w4", "listen."), 30, 60)}
+                          </seq>
+                        </seq></seq></body></smil>
+                    """.trimIndent())
+                } else entry("one.smil", """<smil xmlns="http://www.w3.org/ns/SMIL" version="3.0"><body><seq><par><text src="one.xhtml#p1"/><audio src="narration.wav" clipBegin="0s" clipEnd="${boundary}s"/></par><par><text src="one.xhtml#p50"/><audio src="narration.wav" clipBegin="${boundary}s" clipEnd="${end}s"/></par></seq></body></smil>""")
                 val pcmSize = if (longNarration) 1920000 else 160000
                 val wav = java.nio.ByteBuffer.allocate(44 + pcmSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     .put("RIFF".toByteArray()).putInt(36 + pcmSize).put("WAVEfmt ".toByteArray())
@@ -612,7 +720,11 @@ class ReaderScrollingNavigationTest {
                 zip.closeEntry()
             }
             for (chapter in listOf("one", "two")) {
-                val paragraphs = (1..100).joinToString("") { "<p id='p$it'>Chapter $chapter, paragraph $it. This text fills the reader with enough content to verify scrolling and page turns on a real device.</p>" }
+                val paragraphs = (1..100).joinToString("") {
+                    if (words && it == 1) {
+                        """<p id="p1"><span id="first"><span id="w1">We</span> <span id="w2">read.</span></span> <span id="second"><span id="w3">You</span> <span id="w4">listen.</span></span></p>"""
+                    } else "<p id='p$it'>Chapter $chapter, paragraph $it. This text fills the reader with enough content to verify scrolling and page turns on a real device.</p>"
+                }
                 entry("$chapter.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>$chapter</title></head><body>$paragraphs</body></html>""")
             }
         }

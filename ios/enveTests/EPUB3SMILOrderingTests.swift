@@ -5,6 +5,41 @@ import Testing
 
 @Suite @MainActor
 struct EPUB3SMILOrderingTests {
+    @Test func nestedWordSequencesKeepSentenceAndParagraphTargets() throws {
+        func clip(_ id: String, _ index: Int) -> String {
+            """
+            <par><text src="../Text/ch.xhtml#\(id)"/>
+            <audio src="../audio.m4a" clipBegin="\(index * 250)ms" clipEnd="\((index + 1) * 250)ms"/></par>
+            """
+        }
+        let xml = """
+        <smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+        <seq epub:type="chapter">
+          <seq epub:type="text-range-small storyteller:matched" epub:textref="../Text/ch.xhtml#first">
+            \(clip("one", 0))
+            \(String(repeating: "<seq>", count: 32))\(clip("two", 1))\(String(repeating: "</seq>", count: 32))
+          </seq>
+          <seq epub:type="text-range-large" epub:textref="../Text/ch.xhtml#block">
+            <seq epub:type="text-range-small" epub:textref="../Text/ch.xhtml#second">\(clip("three", 2))</seq>
+            <seq epub:type="footnote text-range-small" epub:textref="../Text/ch.xhtml#:~:text=Last,word">
+              \(clip(":~:text=word", 3))
+            </seq>
+          </seq>
+          \(clip("legacy", 4))
+        </seq></body></smil>
+        """
+        let clips = SmilXMLParser(data: Data(xml.utf8), baseHref: "OPS/SMIL/ch.smil").parseAndReturn()
+        #expect(clips.map(\.fragmentId) == ["one", "two", "three", ":~:text=word", "legacy"])
+        #expect(clips.map(\.parentGroupIndex) == [1, 1, 2, 3, nil])
+        #expect(clips.map(\.clipBegin) == [0, 0.25, 0.5, 0.75, 1])
+        #expect(clips.map(\.paragraphFragment) == [nil, nil, "block", "block", nil])
+        #expect(clips.map(\.sentenceFragment) == ["first", "first", "second", ":~:text=Last,word", nil])
+        #expect(clips.map(\.skippableRole) == [nil, nil, nil, "footnote", nil])
+        let timeline = try #require(MediaOverlayTimeline(clips: clips))
+        let json = try #require(timeline.textLocatorJSONString(clipIndex: 1, audioTime: 0.35))
+        #expect(timeline.resolveEPUB3Locator(locatorJSON: json)?.clipIndex == 1)
+    }
+
     private typealias Document = EPUB3SMILParser.SMILDocument
     private typealias Entry = EPUB3SMILParser.ReadingOrderEntry
 
