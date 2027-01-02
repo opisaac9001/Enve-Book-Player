@@ -11,7 +11,6 @@ import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.AudioTrack
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
-import com.enve.core.data.model.Chapter
 import com.enve.core.data.model.Library
 import com.enve.core.data.model.ProviderConnection
 import com.enve.core.data.model.UrlScheme
@@ -645,37 +644,6 @@ class StorytellerRepository @Inject constructor(
         }
     }
 
-    private fun StorytellerAudioManifestDto.toChapters(tracks: List<AudioTrack>): List<Chapter> {
-        val totalMs = tracks.sumOf { it.durationMs }
-        val offsetsByHref = readingOrder.mapIndexed { index, item -> item.href to tracks.getOrNull(index)?.cumulativeStartMs.orZero() }.toMap()
-        val fromToc = toc.orEmpty().mapIndexed { index, tocItem ->
-            val startMs = tocItem.href?.substringBefore('#')?.let { offsetsByHref[it] }
-                ?: if (index == 0) 0L else null
-            val nextMs = toc.orEmpty().getOrNull(index + 1)?.href?.substringBefore('#')?.let { offsetsByHref[it] }
-                ?: totalMs
-            if (startMs == null) null else Chapter(
-                index = index,
-                title = tocItem.title ?: "Chapter ${index + 1}",
-                startTime = startMs / 1000L,
-                endTime = maxOf(startMs, nextMs) / 1000L,
-            )
-        }.filterNotNull()
-
-        val distinctStarts = fromToc.map { it.startTime }.toSet().size
-        return if ((fromToc.size < 2 && tracks.size > 1) || (fromToc.size >= 2 && distinctStarts <= 1)) {
-            tracks.mapIndexed { index, track ->
-                Chapter(
-                    index = index,
-                    title = "Chapter ${index + 1}",
-                    startTime = track.cumulativeStartMs / 1000L,
-                    endTime = (track.cumulativeStartMs + track.durationMs) / 1000L,
-                )
-            }
-        } else {
-            fromToc
-        }
-    }
-
     private fun resolveStorytellerStatus(status: String, statuses: List<StorytellerStatusDto>): String? {
         val candidates = when (status.uppercase()) {
             "READ" -> listOf("Read", "Finished", "Complete", "Completed")
@@ -698,8 +666,6 @@ class StorytellerRepository @Inject constructor(
     }
 
     private fun serverBookId(bookId: String): String = storytellerServerBookIdOrThrow(bookId)
-
-    private fun Long?.orZero(): Long = this ?: 0L
 
     companion object {
         private const val TAG = "StorytellerRepository"

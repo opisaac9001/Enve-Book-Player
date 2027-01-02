@@ -216,6 +216,7 @@ data class StorytellerAudioItemDto(
 data class StorytellerTocItemDto(
     val href: String? = null,
     val title: String? = null,
+    val children: List<StorytellerTocItemDto>? = null,
 )
 
 @Serializable
