@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+@preconcurrency import ReadiumNavigator
 @preconcurrency import ReadiumShared
 import Testing
 @testable import enve
@@ -30,6 +31,27 @@ struct ReaderNarrationFocusTests {
         let two = reopened.appearanceToOpen(bookID: "two", fallback: .init())
         #expect(ReaderNarrationFocus(one) == ReaderNarrationFocus(appearance))
         #expect(ReaderNarrationFocus(two) == ReaderNarrationFocus(custom))
+    }
+
+    @Test func timedWordHighlightsRespectTheSelectedUnit() throws {
+        let word = try Locator(jsonString: ##"{"href":"one.xhtml","type":"application/xhtml+xml","locations":{"fragments":["word"]}}"##)
+        let sentence = word.copy(locations: { $0.fragments = ["sentence"] })
+        let paragraph = word.copy(locations: { $0.fragments = ["paragraph"] })
+        for mode in ReadAloudGranularityMode.allCases {
+            var appearance = ClassicReaderAppearance()
+            appearance.readAloudHighlightEnabled = true
+            appearance.readAloudGranularityMode = mode
+            let focus = ReaderNarrationFocus(appearance)
+            let result = focus.overlayDecorations(active: word, sentence: [sentence], paragraph: paragraph)
+            let expected: [Locator] = switch mode {
+            case .auto, .sentenceAndWord: [sentence, word]
+            case .wordOnly: [word]
+            case .sentenceOnly: [sentence]
+            case .paragraph: [paragraph]
+            }
+            #expect(result.map(\.locator) == expected)
+            #expect(focus.overlayDecorations(active: sentence, sentence: [], paragraph: nil).map(\.locator) == [sentence])
+        }
     }
 
     @Test func paragraphsKeepTheActiveLineOnScreen() {
@@ -75,6 +97,10 @@ struct ReaderNarrationFocusTests {
             <span id="sent-2">The second sentence has <em>two</em> parts.</span></p></article>
             """
         _ = try await loader.render(html: html, baseURL: nil)
+        let script = try #require(ReaderNarrationViewport.script(["quote": "The second", "end": "parts."]))
+        let data = try await loader.evaluate("return " + script)
+        let range = try JSONDecoder().decode(ReaderNarrationViewport.self, from: data)
+        #expect(range.quote == "The second sentence has two parts.")
         for target in [["id": "sent-2"], ["selector": "#passage", "quote": "has two parts."]] {
             let script = try #require(ReaderNarrationViewport.script(target))
             let data = try await loader.evaluate("return " + script)

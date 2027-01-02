@@ -16,6 +16,8 @@ data class SmilClip(
 
     val skippable: Boolean = false,
     val textProgression: Double? = null,
+    val sentenceFragment: String? = null,
+    val paragraphFragment: String? = null,
 )
 
 data class SmilDocument(
@@ -46,30 +48,58 @@ object SmilParser {
         )
     }
 
-    private fun collectParNodes(node: Node?, baseHref: Url, clips: MutableList<SmilClip>) {
-        if (node == null) return
+    private data class Target(val href: String, val fragment: String?)
 
-        if (node.nodeType == Node.ELEMENT_NODE) {
-            val element = node as Element
-            if (element.localName.equals("par", ignoreCase = true)) {
-                parsePar(element, baseHref)?.let(clips::add)
+    private fun textTarget(baseHref: Url, src: String): Target? {
+        val path = src.substringBefore('#')
+        val href = resolveHref(baseHref, path) ?: return null
+        val raw = src.substringAfter('#', "").takeIf { it.isNotBlank() }
+        val fragment = raw?.let { if (it.startsWith(":~:text=")) it else android.net.Uri.decode(it) }
+        return Target(normalizeHref(href.toString()), fragment)
+    }
+
+    private fun collectParNodes(
+        node: Node,
+        baseHref: Url,
+        clips: MutableList<SmilClip>,
+        sentence: Target? = null,
+        paragraph: Target? = null,
+    ) {
+        val element = node as? Element ?: return
+        if (element.localName.equals("par", ignoreCase = true)) {
+            parsePar(element, baseHref, sentence, paragraph)?.let(clips::add)
+            return
+        }
+
+        var nextSentence = sentence
+        var nextParagraph = paragraph
+        if (element.localName.equals("seq", ignoreCase = true)) {
+            val types = element.getAttributeNS(OPS_NS, "type").ifBlank { element.getAttribute("epub:type") }
+                .split(Regex("\\s+"))
+            val ref = element.getAttributeNS(OPS_NS, "textref").ifBlank { element.getAttribute("epub:textref") }
+            if ("text-range-large" in types) {
+                nextParagraph = ref.takeIf { it.isNotBlank() }?.let { textTarget(baseHref, it) }
+                nextSentence = null
+            }
+            if ("text-range-small" in types) {
+                nextSentence = ref.takeIf { it.isNotBlank() }?.let { textTarget(baseHref, it) }
             }
         }
 
-        val children = node.childNodes
+        val children = element.childNodes
         for (index in 0 until children.length) {
-            collectParNodes(children.item(index), baseHref, clips)
+            collectParNodes(children.item(index), baseHref, clips, nextSentence, nextParagraph)
         }
     }
 
-    private fun parsePar(parElement: Element, baseHref: Url): SmilClip? {
+    private fun parsePar(parElement: Element, baseHref: Url, sentence: Target?, paragraph: Target?): SmilClip? {
         val textElement = firstDescendant(parElement, "text") ?: return null
         val audioElement = firstDescendant(parElement, "audio") ?: return null
 
         val rawTextSrc = textElement.getAttribute("src").orEmpty().ifBlank { return null }
         val rawAudioSrc = audioElement.getAttribute("src").orEmpty().ifBlank { return null }
 
-        val resolvedText = resolveHref(baseHref, rawTextSrc) ?: return null
+        val resolvedText = textTarget(baseHref, rawTextSrc) ?: return null
         val resolvedAudio = resolveHref(baseHref, rawAudioSrc) ?: return null
 
         val mediaFragment = parseTimeFragment(resolvedAudio.fragment)
@@ -84,8 +114,10 @@ object SmilParser {
             ?: mediaFragment.second
 
         return SmilClip(
-            textHref = normalizeHref(resolvedText.removeFragment().toString()),
-            textFragmentId = resolvedText.fragment?.removePrefix("#")?.takeIf { it.isNotBlank() },
+            textHref = resolvedText.href,
+            textFragmentId = resolvedText.fragment,
+            sentenceFragment = sentence?.takeIf { it.href == resolvedText.href }?.fragment,
+            paragraphFragment = paragraph?.takeIf { it.href == resolvedText.href }?.fragment,
             audioHref = normalizeHref(resolvedAudio.removeFragment().toString()),
             clipBeginMs = beginMs.coerceAtLeast(0L),
             clipEndMs = endMs?.takeIf { it > beginMs },

@@ -463,33 +463,58 @@ final class ReaderReadAloudController {
             let locator = makeOverlayLocator(for: clip)
         else { return }
 
-        var locators = [locator]
         var key = "clip|\(clip.textHref)|\(clip.fragmentId)"
-        if focus.unit == .paragraph, viewport == nil,
-            let href = navigator.currentLocation?.href.string,
-            ReadAloudOverlayTransform.hrefMatches(clip.textHref, href)
-        {
-            viewport = await ReaderNarrationViewport.measure(fragment: fragmentId, in: navigator)
-        }
-        if focus.unit == .paragraph, let viewport,
-            let paragraph = viewport.paragraphLocator(from: locator), let selector = viewport.selector
-        {
-            locators = [paragraph]
-            key = "paragraph|\(clip.textHref)|\(selector)"
-        } else if clip.granularity == .small, focus.unit != .wordOnly, let group = clip.parentGroupIndex {
-            let sentence = playback.siblingClips(groupIndex: group, textHref: clip.textHref).compactMap { makeOverlayLocator(for: $0) }
-            if !sentence.isEmpty {
-                key = "group|\(clip.textHref)|\(group)"
-                locators = sentence
+        var paragraph: Locator?
+        var sentence: [Locator] = []
+        if focus.unit == .paragraph {
+            if let fragment = clip.paragraphFragment {
+                paragraph = await overlayTarget(fragment, from: locator, in: navigator)
+                key = "paragraph|\(clip.textHref)|\(fragment)"
+            } else {
+                if viewport == nil, let href = navigator.currentLocation?.href.string,
+                    ReadAloudOverlayTransform.hrefMatches(clip.textHref, href)
+                {
+                    viewport = await ReaderNarrationViewport.measure(fragment: fragmentId, in: navigator)
+                }
+                paragraph = viewport?.paragraphLocator(from: locator)
+                if let selector = viewport?.selector { key = "paragraph|\(clip.textHref)|\(selector)" }
             }
         }
+        if paragraph == nil, focus.unit != .wordOnly, let group = clip.parentGroupIndex {
+            if let fragment = clip.sentenceFragment,
+                let target = await overlayTarget(fragment, from: locator, in: navigator)
+            {
+                sentence = [target]
+            } else {
+                sentence = playback.siblingClips(groupIndex: group, textHref: clip.textHref)
+                    .compactMap { makeOverlayLocator(for: $0) }
+            }
+            if focus.unit == .sentenceOnly || focus.unit == .paragraph {
+                key = "sentence|\(clip.textHref)|\(group)"
+            }
+        }
+        let active = await overlayTarget(fragmentId, from: locator, in: navigator) ?? locator
         guard !Task.isCancelled, playback.isReadAloudMode, playback.overlayPlayer?.currentFragmentId == fragmentId,
             focus == ReaderNarrationFocus(appearance), playback.shouldApplyOverlayDecoration(key: key)
         else { return }
-        let decorations = locators.enumerated().map { index, locator in
-            Decoration(id: "overlay-\(index)", locator: locator, style: focus.decoration)
-        }
+        let decorations = focus.overlayDecorations(active: active, sentence: sentence, paragraph: paragraph)
         navigator.apply(decorations: decorations, in: "read-aloud-overlay")
+    }
+
+    private func overlayTarget(
+        _ fragment: String, from locator: Locator, in navigator: EPUBNavigatorViewController
+    ) async -> Locator? {
+        let target = locator.copy(locations: { $0.fragments = [fragment] })
+        guard fragment.hasPrefix(":~:text=") else { return target }
+        guard let text = TextFragment.parse(String(fragment.dropFirst(":~:text=".count))) else { return nil }
+        let quote: String
+        if text.textEnd != nil {
+            guard let range = await ReaderNarrationViewport.measure(fragment: fragment, in: navigator)?.quote else { return nil }
+            quote = range
+        } else {
+            quote = text.textStart
+        }
+        return target.copy(text: { $0 = .init(after: text.suffix, before: text.prefix, highlight: quote) })
     }
 
     private func makeOverlayLocator(for clip: AudioOverlayClip, totalProgression: Double? = nil) -> Locator? {

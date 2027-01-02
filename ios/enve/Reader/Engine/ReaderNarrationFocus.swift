@@ -34,10 +34,28 @@ struct ReaderNarrationFocus: Equatable {
         }
     }
 
+    func overlayDecorations(active: Locator, sentence: [Locator], paragraph: Locator?) -> [Decoration] {
+        guard highlights else { return [] }
+        if unit == .paragraph, let paragraph {
+            return [Decoration(id: "overlay-paragraph", locator: paragraph, style: decoration)]
+        }
+        let word = Decoration(id: "overlay-active", locator: active, style: decoration)
+        guard unit != .wordOnly, !sentence.isEmpty else { return [word] }
+        let combined = unit == .auto || unit == .sentenceAndWord
+        let background = Decoration.Style(
+            id: "enve-saved-highlight",
+            config: Decoration.Style.HighlightConfig(tint: color.uiColor.withAlphaComponent(strength * 0.38), isActive: false)
+        )
+        let context = sentence.enumerated().map { index, locator in
+            Decoration(id: "overlay-sentence-\(index)", locator: locator, style: combined ? background : decoration)
+        }
+        return combined ? context + [word] : context
+    }
+
     func speechLocator(_ range: Locator, paragraph: Locator?) -> Locator {
         guard let paragraph, paragraph.href.isEquivalentTo(range.href) else { return range }
         switch unit {
-        case .auto, .wordOnly: return range
+        case .auto, .sentenceAndWord, .wordOnly: return range
         case .paragraph: return paragraph
         case .sentenceOnly:
             guard let text = paragraph.text.highlight, let word = range.text.highlight, !word.isEmpty else { return range }
@@ -72,6 +90,7 @@ struct ReaderNarrationViewport: Decodable {
     let active: Box
     let paragraph: Box?
     let selector: String?
+    var quote: String? = nil
 
     func scrollDelta(byParagraph: Bool, progress: Double = 0) -> Double {
         guard viewport.height > 0 else { return 0 }
@@ -205,7 +224,7 @@ struct ReaderNarrationViewport: Decodable {
             if (bounds.bottom <= bounds.top) return null;
             const visible = Array.from(active.getClientRects()).some(r => r.width > 0 && r.height > 0 &&
                 r.right > 0 && r.left < innerWidth && r.bottom > viewport.top && r.top < viewport.bottom);
-            return JSON.stringify({viewport, visible, active: bounds, paragraph: block && box(block), selector: path.join(' > ') || null});
+            return JSON.stringify({viewport, visible, quote: t.end ? active.toString() : null, active: bounds, paragraph: block && box(block), selector: path.join(' > ') || null});
         })()
         """
     }

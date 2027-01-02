@@ -272,12 +272,13 @@ enum ReadAloudHighlightStyle: String, CaseIterable, Codable {
 }
 
 enum ReadAloudGranularityMode: String, CaseIterable, Identifiable, Codable {
-    case auto, sentenceOnly, paragraph, wordOnly
+    case auto, sentenceOnly, wordOnly, sentenceAndWord, paragraph
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .auto: "Auto"
+        case .auto: "Automatic"
+        case .sentenceAndWord: "Sentence + Word"
         case .sentenceOnly: "Sentence"
         case .paragraph: "Paragraph"
         case .wordOnly: "Word"
@@ -286,7 +287,8 @@ enum ReadAloudGranularityMode: String, CaseIterable, Identifiable, Codable {
 
     var description: String {
         switch self {
-        case .auto: "Use the timing supplied by the narrator."
+        case .auto: "Highlight the sentence and spoken word when both are timed. Otherwise use the available timing."
+        case .sentenceAndWord: "Shade the sentence and emphasize the spoken word when word timing is available."
         case .sentenceOnly: "Follow one sentence at a time when the book provides sentence timing."
         case .paragraph: "Keep the whole paragraph in view. In longer paragraphs, follow the spoken line."
         case .wordOnly: "Follow individual words when word timing is available."

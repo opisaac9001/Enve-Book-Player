@@ -15,7 +15,11 @@ class ReaderStudioTest {
 
     @Test
     fun narrationPresentationSurvivesRestoreWithoutChangingThePublication() {
-        val settings = ReaderStudioSettings(narrationFollow = NarrationFollow.PARAGRAPH, narrationStrength = 70)
+        val settings = ReaderStudioSettings(
+            narrationFollow = NarrationFollow.PARAGRAPH,
+            narrationHighlight = NarrationHighlight.SENTENCE_AND_WORD,
+            narrationStrength = 70,
+        )
         val prefs = ReaderPreferences(studio = settings, readAloudAutoTurn = false, readAloudHighlight = true)
         val saved = json.encodeToString(ReaderPreferences.serializer(), prefs)
         assertEquals(prefs, json.decodeFromString(ReaderPreferences.serializer(), saved))
@@ -23,7 +27,9 @@ class ReaderStudioTest {
         assertEquals(ReaderStudioCss.make(ReaderPreferences()), ReaderStudioCss.make(prefs))
         assertEquals(15, settings.copy(narrationStrength = -1).sanitized().narrationStrength)
         assertEquals(80, settings.copy(narrationStrength = 999).sanitized().narrationStrength)
-        assertEquals(NarrationFollow.SENTENCE, json.decodeFromString(ReaderStudioSettings.serializer(), "{}").narrationFollow)
+        val defaults = json.decodeFromString(ReaderStudioSettings.serializer(), "{}")
+        assertEquals(NarrationFollow.SENTENCE, defaults.narrationFollow)
+        assertEquals(NarrationHighlight.AUTO, defaults.narrationHighlight)
     }
 
     @Test
