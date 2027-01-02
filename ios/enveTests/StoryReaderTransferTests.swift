@@ -18,7 +18,7 @@ struct StoryReaderTransferTests {
     }
 
     func fixture() async throws -> Fixture {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let config = ModelConfiguration("Transfer-\(UUID().uuidString)", schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let store = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [config]))
         let suite = "StoryReaderTransferTests.\(UUID().uuidString)"

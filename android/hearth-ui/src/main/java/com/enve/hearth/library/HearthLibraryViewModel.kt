@@ -59,8 +59,14 @@ import java.util.Base64
 import java.util.Locale
 import javax.inject.Inject
 
-enum class LibraryFacet { BOOKS, SERIES, AUTHORS, NARRATORS, SHELVES }
-enum class DrillKind { SERIES, AUTHOR, NARRATOR, SHELF }
+enum class LibraryFacet { BOOKS, SERIES, AUTHORS, NARRATORS, GENRES, SHELVES }
+enum class DrillKind(val folder: BookFilterKind?) {
+    SERIES(BookFilterKind.SERIES),
+    AUTHOR(BookFilterKind.AUTHOR),
+    NARRATOR(BookFilterKind.NARRATOR),
+    GENRE(BookFilterKind.GENRE),
+    SHELF(null),
+}
 enum class StatusFilter(val label: String) {
     ALL("All"),
     CURRENTLY_READING("Currently reading"),
@@ -157,6 +163,9 @@ enum class SortDirection(val label: String, val arrow: String) {
 }
 
 enum class LibrarySort(val label: String, val defaultDirection: SortDirection) {
+    PUBLICATION("Publication date", SortDirection.DESCENDING),
+    DOWNLOAD("Download date", SortDirection.DESCENDING),
+    ADDED("Recently added", SortDirection.DESCENDING),
     RECENT("Recent", SortDirection.DESCENDING),
     TITLE("Title", SortDirection.ASCENDING),
     AUTHOR("Author given", SortDirection.ASCENDING),
@@ -495,7 +504,7 @@ class HearthLibraryViewModel @Inject constructor(
     ) { (books, selectedStatus, plan), remote, search, advanced ->
         val scope = plan.optionsRequest
         val local = LibraryAdvancedFilterPolicy.options(
-            books.filter { matchesStatus(it, selectedStatus, catalogReadiness.value) && (scope == null || it.source != BookSource.SILO) },
+            books.filter { matchesStatus(it, selectedStatus, catalogReadiness.value, readingEnabled.value) && (scope == null || it.source != BookSource.SILO) },
         )
         val remoteKey = scope?.let { RemoteFilterOptionsRequest(filterOptionsScope(it), search.trim()) }
         val current = remote.takeIf { remoteKey != null && it.key == remoteKey }
@@ -532,7 +541,7 @@ class HearthLibraryViewModel @Inject constructor(
             val local = list.asSequence()
                 .filter { request == null || it.source != BookSource.SILO }
                 .filter { matchesScope(it, filter.scope) }
-                .filter { matchesStatus(it, filter.status, readiness) }
+                .filter { matchesStatus(it, filter.status, readiness, readingEnabled.value) }
                 .filter { LibraryAdvancedFilterPolicy.matches(it, filter.advanced) }
                 .filter { filter.query.isBlank() || matchesQuery(it, filter.query) }
             if (request == null) return@combine local.sortedWith(comparatorFor(filter.sort)).toList()
@@ -574,7 +583,7 @@ class HearthLibraryViewModel @Inject constructor(
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val authors: StateFlow<List<BrowseGroup>> = scopedBooks.map { list ->
-        contributorGroups(list, Book::author)
+        browseGroups(list) { contributorNames(it.author) }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val _shelves = MutableStateFlow<List<BrowseGroup>>(emptyList())
     val shelves: StateFlow<List<BrowseGroup>> = _shelves
@@ -591,7 +600,19 @@ class HearthLibraryViewModel @Inject constructor(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _drill = MutableStateFlow<DrillDown?>(null)
-    val drill: StateFlow<DrillDown?> = _drill
+    internal val folderSettings = FolderSettings(prefs, viewModelScope)
+    val drill: StateFlow<DrillDown?> =
+        combine(_drill, folderSettings.values, scopedBooks, catalogReadiness, readingEnabled) { raw, settings, source, ready, reading ->
+            val kind = raw?.kind?.folder ?: return@combine raw
+            val filter = BookFilter(kind, raw.title)
+            val options = settings[filter.kind] ?: FolderOptions()
+            val matches = source.filter { filter.matches(it) }
+            val ordered = library.folderBooks(matches, options, ready, reading)
+            raw.copy(books = if (options.sort.isNotEmpty()) ordered else when (raw.kind) {
+                DrillKind.SERIES -> seriesPlaybackOrder(ordered)
+                else -> ordered.sortedWith(comparatorFor(DEFAULT_SORT))
+            })
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     private var shelfSearchJob: Job? = null
     private var shelfLoadJob: Job? = null
     private var drillGeneration: Long = 0L
@@ -846,40 +867,30 @@ class HearthLibraryViewModel @Inject constructor(
         facet.value = f
         invalidateDrill()
         when (f) {
-            LibraryFacet.SERIES, LibraryFacet.AUTHORS, LibraryFacet.NARRATORS -> Unit
+            LibraryFacet.SERIES, LibraryFacet.AUTHORS, LibraryFacet.NARRATORS, LibraryFacet.GENRES -> Unit
             LibraryFacet.SHELVES -> if (_shelves.value.isEmpty()) loadShelves()
             LibraryFacet.BOOKS -> Unit
         }
     }
 
-    val narrators: StateFlow<List<BrowseGroup>> = scopedBooks.map { list ->
-        contributorGroups(list, Book::narrator)
+    val genres: StateFlow<List<BrowseGroup>> = scopedBooks.map { books ->
+        browseGroups(books) { book -> book.categories.map { it.trim() }.filter(String::isNotEmpty).distinct() }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun openSeries(name: String) {
+    val narrators: StateFlow<List<BrowseGroup>> = scopedBooks.map { list ->
+        browseGroups(list) { contributorNames(it.narrator) }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun openSeries(name: String) = openFolder(name, DrillKind.SERIES)
+    fun openAuthor(name: String) = openFolder(name, DrillKind.AUTHOR)
+    fun openGenre(name: String) = openFolder(name, DrillKind.GENRE)
+    fun openNarrator(name: String) = openFolder(name, DrillKind.NARRATOR)
+
+    private fun openFolder(name: String, kind: DrillKind) {
         invalidateDrill()
-        _drill.value = DrillDown(
-            name,
-            seriesPlaybackOrder(scopedBooks.value.filter { it.seriesName?.trim() == name }),
-            DrillKind.SERIES,
-        )
+        _drill.value = DrillDown(name, emptyList(), kind)
     }
-    fun openAuthor(name: String) {
-        invalidateDrill()
-        _drill.value = DrillDown(
-            name,
-            scopedBooks.value.filter { name in contributorNames(it.author) }.sortedWith(comparatorFor(sortStack.value)),
-            DrillKind.AUTHOR,
-        )
-    }
-    fun openNarrator(name: String) {
-        invalidateDrill()
-        _drill.value = DrillDown(
-            name,
-            scopedBooks.value.filter { name in contributorNames(it.narrator) }.sortedWith(comparatorFor(sortStack.value)),
-            DrillKind.NARRATOR,
-        )
-    }
+
     fun openShelf(shelf: BrowseGroup) {
         shelfSearchJob?.cancel()
         shelfLoadJob?.cancel()
@@ -1182,7 +1193,7 @@ class HearthLibraryViewModel @Inject constructor(
     }
 
     fun playAllDrill(): Boolean {
-        val current = _drill.value ?: return false
+        val current = drill.value ?: return false
         if (current.kind == DrillKind.SHELF || current.books.none(Book::hasPlayableAudio)) return false
         playback.playAll(current.books, "${current.kind.name}:${current.title}")
         return true
@@ -1285,7 +1296,7 @@ class HearthLibraryViewModel @Inject constructor(
         viewModelScope.launch { targets.forEach { action(it) } }
     }
 
-    private fun selectionCandidates(): List<Book> = _drill.value?.books ?: books.value
+    private fun selectionCandidates(): List<Book> = drill.value?.books ?: books.value
 
     private fun selectedBooks(): List<Book> = selectionCandidates().filter { it.uniqueKey in selection.value }
 
@@ -1302,31 +1313,9 @@ class HearthLibraryViewModel @Inject constructor(
         MediaFilter.COMICS -> b.isComic
     }
 
-    private fun matchesStatus(b: Book, s: StatusFilter, readiness: Map<String, LibraryOfflineReadiness>): Boolean = when (s) {
-        StatusFilter.ALL -> true
-        StatusFilter.CURRENTLY_READING -> inProgress(b)
-        StatusFilter.UNREAD -> !isReadInLibrary(b)
-        StatusFilter.LISTENING -> b.mediaType == AppMediaType.AUDIOBOOK && inProgress(b)
-        StatusFilter.READING -> b.mediaType == AppMediaType.EBOOK && inProgress(b)
-        StatusFilter.FINISHED -> isReadInLibrary(b)
-        StatusFilter.DOWNLOADED -> isDownloadedForMode(b, readiness[b.uniqueKey], readingEnabled.value)
-    }
-
-    private fun inProgress(b: Book): Boolean =
-        !isReadInLibrary(b) && statusAllowsContinue(b) &&
-            (b.readStatus == ReadStatus.IN_PROGRESS ||
-                b.serverReadStatus?.uppercase() in setOf("READING", "RE_READING", "IN_PROGRESS") ||
-                b.readProgress in 0.01f..FINISHED_PROGRESS_THRESHOLD || b.currentTime > 0L || (b.epubProgress ?: 0f) in 0.01f..FINISHED_PROGRESS_THRESHOLD)
-
-    private fun statusAllowsContinue(book: Book): Boolean {
-        if (book.source != BookSource.GRIMMORY && !book.source.usesLibraryApi) return true
-        val status = book.serverReadStatus?.uppercase() ?: return true
-        return status == "READING" || status == "RE_READING" || status == "IN_PROGRESS"
-    }
-
-    private fun contributorGroups(books: List<Book>, selector: (Book) -> String?): List<BrowseGroup> {
+    private fun browseGroups(books: List<Book>, selector: (Book) -> List<String>): List<BrowseGroup> {
         val groups = linkedMapOf<String, MutableList<Book>>()
-        books.forEach { book -> contributorNames(selector(book)).forEach { groups.getOrPut(it, ::mutableListOf).add(book) } }
+        books.forEach { book -> selector(book).forEach { groups.getOrPut(it, ::mutableListOf).add(book) } }
         return groups.map { (name, matches) ->
             BrowseGroup(key = name, name = name, count = matches.size, coverUrl = matches.firstNotNullOfOrNull(Book::coverUrl))
         }.sortedBy { it.name.lowercase() }
@@ -1339,60 +1328,99 @@ class HearthLibraryViewModel @Inject constructor(
             (b.seriesName?.contains(needle, ignoreCase = true) == true) ||
             (b.narrator?.contains(needle, ignoreCase = true) == true)
     }
-
-    private fun comparatorFor(stack: List<SortDescriptor>): Comparator<Book> {
-        val keys = SortKeys()
-        return Comparator { a, b ->
-            for (descriptor in stack.ifEmpty { DEFAULT_SORT }) {
-                val aMissing = missingSortValue(a, descriptor.field, keys)
-                val bMissing = missingSortValue(b, descriptor.field, keys)
-                if (aMissing != bMissing) return@Comparator if (aMissing) 1 else -1
-                val cmp = sortComparison(a, b, descriptor.field, keys)
-                if (cmp != 0) {
-                    return@Comparator if (descriptor.direction == SortDirection.ASCENDING) cmp else -cmp
-                }
-            }
-            a.title.compareTo(b.title, ignoreCase = true)
-        }
-    }
-
-    private fun missingSortValue(b: Book, field: LibrarySort, keys: SortKeys): Boolean = when (field) {
-        LibrarySort.RECENT -> b.lastReadTime <= 0L && b.addedOn <= 0L
-        LibrarySort.TITLE -> b.title.isBlank()
-        LibrarySort.AUTHOR, LibrarySort.AUTHOR_SURNAME -> b.author.isNullOrBlank()
-        LibrarySort.NARRATOR, LibrarySort.NARRATOR_SURNAME -> b.narrator.isNullOrBlank()
-        LibrarySort.SERIES -> b.seriesName.isNullOrBlank()
-        LibrarySort.PROGRESS -> false
-        LibrarySort.DURATION -> b.duration <= 0L
-        LibrarySort.YEAR -> keys.year(b) == null
-        LibrarySort.GOODREADS_RATING -> b.goodreadsRating == null
-    }
-
-    private fun sortComparison(a: Book, b: Book, field: LibrarySort, keys: SortKeys): Int = when (field) {
-        LibrarySort.RECENT -> recentStamp(a).compareTo(recentStamp(b))
-        LibrarySort.TITLE -> a.title.compareTo(b.title, ignoreCase = true)
-        LibrarySort.AUTHOR -> (a.author ?: "").compareTo(b.author ?: "", ignoreCase = true)
-        LibrarySort.AUTHOR_SURNAME -> keys.surname(a.author).compareTo(keys.surname(b.author), ignoreCase = true)
-        LibrarySort.NARRATOR -> (a.narrator ?: "").compareTo(b.narrator ?: "", ignoreCase = true)
-        LibrarySort.NARRATOR_SURNAME -> keys.surname(a.narrator).compareTo(keys.surname(b.narrator), ignoreCase = true)
-        LibrarySort.SERIES -> {
-            val bySeries = (a.seriesName ?: "").compareTo(b.seriesName ?: "", ignoreCase = true)
-            if (bySeries != 0) bySeries
-            else keys.seriesNumber(a).compareTo(keys.seriesNumber(b))
-        }
-        LibrarySort.PROGRESS -> bookProgress(a).compareTo(bookProgress(b))
-        LibrarySort.DURATION -> a.duration.compareTo(b.duration)
-        LibrarySort.YEAR -> (keys.year(a) ?: 0).compareTo(keys.year(b) ?: 0)
-        LibrarySort.GOODREADS_RATING -> (a.goodreadsRating ?: 0f).compareTo(b.goodreadsRating ?: 0f)
-    }
-
-    private fun recentStamp(b: Book): Long = maxOf(b.lastReadTime, b.addedOn)
-
-    private fun bookProgress(b: Book): Float =
-        maxOf(b.readProgress, b.epubProgress ?: 0f, if (b.duration > 0) b.currentTime.toFloat() / b.duration else 0f)
 }
 
-private class SortKeys {
+internal fun matchesStatus(b: Book, s: StatusFilter, readiness: Map<String, LibraryOfflineReadiness>, readingEnabled: Boolean): Boolean = when (s) {
+    StatusFilter.ALL -> true
+    StatusFilter.CURRENTLY_READING -> inProgress(b)
+    StatusFilter.UNREAD -> !isReadInLibrary(b)
+    StatusFilter.LISTENING -> b.mediaType == AppMediaType.AUDIOBOOK && inProgress(b)
+    StatusFilter.READING -> b.mediaType == AppMediaType.EBOOK && inProgress(b)
+    StatusFilter.FINISHED -> isReadInLibrary(b)
+    StatusFilter.DOWNLOADED -> isDownloadedForMode(b, readiness[b.uniqueKey], readingEnabled)
+}
+
+private fun inProgress(b: Book): Boolean =
+    !isReadInLibrary(b) && statusAllowsContinue(b) &&
+        (b.readStatus == ReadStatus.IN_PROGRESS ||
+            b.serverReadStatus?.uppercase() in setOf("READING", "RE_READING", "IN_PROGRESS") ||
+            b.readProgress in 0.01f..FINISHED_PROGRESS_THRESHOLD || b.currentTime > 0L || (b.epubProgress ?: 0f) in 0.01f..FINISHED_PROGRESS_THRESHOLD)
+
+private fun statusAllowsContinue(book: Book): Boolean {
+    if (book.source != BookSource.GRIMMORY && !book.source.usesLibraryApi) return true
+    val status = book.serverReadStatus?.uppercase() ?: return true
+    return status == "READING" || status == "RE_READING" || status == "IN_PROGRESS"
+}
+
+internal fun comparatorFor(stack: List<SortDescriptor>, downloads: Map<String, Long> = emptyMap()): Comparator<Book> {
+    val keys = SortKeys(downloads)
+    return Comparator { a, b ->
+        for (descriptor in stack.ifEmpty { DEFAULT_SORT }) {
+            val aMissing = missingSortValue(a, descriptor.field, keys)
+            val bMissing = missingSortValue(b, descriptor.field, keys)
+            if (aMissing != bMissing) return@Comparator if (aMissing) 1 else -1
+            val cmp = sortComparison(a, b, descriptor.field, keys)
+            if (cmp != 0) {
+                return@Comparator if (descriptor.direction == SortDirection.ASCENDING) cmp else -cmp
+            }
+        }
+        a.title.compareTo(b.title, ignoreCase = true)
+    }
+}
+
+private fun missingSortValue(b: Book, field: LibrarySort, keys: SortKeys): Boolean = when (field) {
+    LibrarySort.PUBLICATION -> keys.publication(b) == null
+    LibrarySort.DOWNLOAD -> b.uniqueKey !in keys.downloads
+    LibrarySort.ADDED -> b.addedOn <= 0L
+    LibrarySort.RECENT -> b.lastReadTime <= 0L && b.addedOn <= 0L
+    LibrarySort.TITLE -> b.title.isBlank()
+    LibrarySort.AUTHOR, LibrarySort.AUTHOR_SURNAME -> b.author.isNullOrBlank()
+    LibrarySort.NARRATOR, LibrarySort.NARRATOR_SURNAME -> b.narrator.isNullOrBlank()
+    LibrarySort.SERIES -> b.seriesName.isNullOrBlank()
+    LibrarySort.PROGRESS -> false
+    LibrarySort.DURATION -> b.duration <= 0L
+    LibrarySort.YEAR -> keys.year(b) == null
+    LibrarySort.GOODREADS_RATING -> b.goodreadsRating == null
+}
+
+private fun sortComparison(a: Book, b: Book, field: LibrarySort, keys: SortKeys): Int = when (field) {
+    LibrarySort.PUBLICATION -> compareValues(keys.publication(a), keys.publication(b))
+    LibrarySort.DOWNLOAD -> compareValues(keys.downloads[a.uniqueKey], keys.downloads[b.uniqueKey])
+    LibrarySort.ADDED -> a.addedOn.compareTo(b.addedOn)
+    LibrarySort.RECENT -> recentStamp(a).compareTo(recentStamp(b))
+    LibrarySort.TITLE -> a.title.compareTo(b.title, ignoreCase = true)
+    LibrarySort.AUTHOR -> (a.author ?: "").compareTo(b.author ?: "", ignoreCase = true)
+    LibrarySort.AUTHOR_SURNAME -> keys.surname(a.author).compareTo(keys.surname(b.author), ignoreCase = true)
+    LibrarySort.NARRATOR -> (a.narrator ?: "").compareTo(b.narrator ?: "", ignoreCase = true)
+    LibrarySort.NARRATOR_SURNAME -> keys.surname(a.narrator).compareTo(keys.surname(b.narrator), ignoreCase = true)
+    LibrarySort.SERIES -> {
+        val bySeries = (a.seriesName ?: "").compareTo(b.seriesName ?: "", ignoreCase = true)
+        if (bySeries != 0) bySeries
+        else keys.seriesNumber(a).compareTo(keys.seriesNumber(b))
+    }
+    LibrarySort.PROGRESS -> bookProgress(a).compareTo(bookProgress(b))
+    LibrarySort.DURATION -> a.duration.compareTo(b.duration)
+    LibrarySort.YEAR -> (keys.year(a) ?: 0).compareTo(keys.year(b) ?: 0)
+    LibrarySort.GOODREADS_RATING -> (a.goodreadsRating ?: 0f).compareTo(b.goodreadsRating ?: 0f)
+}
+
+private fun recentStamp(b: Book): Long = maxOf(b.lastReadTime, b.addedOn)
+
+private fun bookProgress(b: Book): Float =
+    maxOf(b.readProgress, b.epubProgress ?: 0f, if (b.duration > 0) b.currentTime.toFloat() / b.duration else 0f)
+
+private class SortKeys(val downloads: Map<String, Long>) {
+    private val publications = mutableMapOf<String, Long?>()
+
+    fun publication(book: Book): Long? {
+        val date = book.publishedDate ?: return null
+        if (date !in publications) {
+            val full = runCatching { java.time.LocalDate.parse(date.take(10)) }.getOrNull()
+            publications[date] = (full ?: publishedYear(book)?.let { java.time.LocalDate.of(it, 1, 1) })?.toEpochDay()
+        }
+        return publications[date]
+    }
+
     private val surnames = HashMap<String, String>()
     private val years = HashMap<String, Int?>()
     private val seriesNumbers = HashMap<String, Float>()

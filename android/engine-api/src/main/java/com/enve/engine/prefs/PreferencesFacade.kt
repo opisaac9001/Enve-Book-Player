@@ -55,6 +55,8 @@ interface PreferencesFacade {
 
     val libraryColumns: Flow<Int>
     val bookCardStyle: Flow<BookCardStyle>
+    val folderSettings: Flow<Map<String, String>>
+    suspend fun setFolderSettings(kind: String, encoded: String)
     val libraryBookshelf: Flow<String>
 
     val librarySortStack: Flow<String>

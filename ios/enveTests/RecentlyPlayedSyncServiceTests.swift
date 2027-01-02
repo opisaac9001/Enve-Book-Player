@@ -185,7 +185,7 @@ private struct WorkerFixture {
     let store: SwiftDataBookStore
 
     init() throws {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(
             "RecentlyPlayedSyncServiceTests-\(UUID().uuidString)",
             schema: schema,

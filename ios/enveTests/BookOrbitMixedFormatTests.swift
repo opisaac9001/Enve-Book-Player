@@ -199,7 +199,7 @@ struct BookOrbitMixedFormatTests {
         let fixture = BookOrbitFixtureServer([.init(status: 200, json: Self.page(Self.detail()))])
         defer { fixture.close() }
         let books = try await fixture.provider.fetchBooks(libraryId: "1")
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let config = ModelConfiguration("BookOrbitLinks-\(UUID().uuidString)", schema: schema,
             isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let store = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [config]))

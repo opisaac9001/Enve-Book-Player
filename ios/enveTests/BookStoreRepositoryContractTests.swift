@@ -266,7 +266,7 @@ struct BookStoreRepositoryContractTests {
     }
 
     private func makeStore() throws -> SwiftDataBookStore {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let config = ModelConfiguration(
             "BookStoreContractTests-\(UUID().uuidString)",
             schema: schema,

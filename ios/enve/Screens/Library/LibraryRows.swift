@@ -385,7 +385,7 @@ struct LibraryNarratorRow: View {
 
     var body: some View {
         NavigationLink {
-            LibraryFilteredGridScreen(overline: "Narrator", title: aggregate.name, fetch: fetchBooks)
+            LibraryFilteredGridScreen(kind: .narrator, title: aggregate.name, fetch: fetchBooks)
         } label: {
             HStack(spacing: 16) {
                 thumb
@@ -404,6 +404,7 @@ struct LibraryNarratorRow: View {
                     .font(.hearthUI(12, weight: .semibold))
                     .foregroundStyle(hearth.textTertiary)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
         .task(id: aggregate.name) {

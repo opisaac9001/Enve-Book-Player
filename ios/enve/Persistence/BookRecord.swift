@@ -64,6 +64,7 @@ final class BookRecord {
     var isbn: String?
     var asin: String?
     var addedAt: Date?
+    var releaseDate: Date?
     var libraryName: String?
     var backendName: String?
     var bookDescription: String?
@@ -137,6 +138,7 @@ final class BookRecord {
         self.isbn = book.isbn
         self.asin = book.asin
         self.addedAt = book.addedAt
+        self.releaseDate = book.releaseDate
         self.libraryName = book.libraryName
         self.backendName = book.backendName
         self.bookDescription = book.description
@@ -241,6 +243,7 @@ final class BookRecord {
             isbn: isbn,
             asin: asin,
             addedAt: addedAt,
+            releaseDate: releaseDate,
             libraryName: libraryName,
             backendName: backendName,
             language: language,
@@ -282,6 +285,7 @@ final class BookRecord {
         self.isbn = book.isbn
         self.asin = book.asin
         self.addedAt = book.addedAt
+        self.releaseDate = book.releaseDate
         self.libraryName = book.libraryName
         self.backendName = book.backendName
         self.bookDescription = book.description

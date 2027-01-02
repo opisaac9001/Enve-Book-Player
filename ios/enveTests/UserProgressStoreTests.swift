@@ -49,7 +49,7 @@ private struct ProgressFixture {
     let defaults: UserDefaults
 
     init() throws {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(
             "UserProgressStoreTests-\(UUID().uuidString)",
             schema: schema,

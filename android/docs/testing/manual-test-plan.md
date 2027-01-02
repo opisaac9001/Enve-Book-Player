@@ -46,7 +46,7 @@ Several sections need setup that a bare device cannot provide: a live server wit
 - [ ] Search filters as you type across title, author, series, and narrator
 - [ ] Status chips filter correctly
 - [ ] The sort menu reorders the grid
-- [ ] Books, Series, and Authors facets each drill down and return with back
+- [ ] Series, Authors, Narrators and Genres each open a folder and return with Back
 - [ ] Covers show the progress ribbon overlay once started
 - [ ] Grid density matches the configured column count
 - [ ] Large library: scrolling stays smooth with no jank or OOM
@@ -59,6 +59,14 @@ Several sections need setup that a bare device cannot provide: a live server wit
 - [ ] Window 840 dp or wider: choosing a book opens its details beside the list; scroll position, search, filters and selection stay; Back clears the detail; Read and Listen still open full screen
 - [ ] Resize or rotate across 840 dp with a book open: the list keeps its state and the same book stays shown
 - [ ] With a BookOrbit source: More offers smart scopes, Book Drop and highlights; Add offers "Add books to BookOrbit"
+
+### Folder sorting
+
+- [ ] Open an author with two books from different months of the same year. Change Publication date from descending to ascending and verify the list reverses without leaving the folder.
+- [ ] Open the same author from a book detail page. Verify the saved order across series and standalone titles. Check that the main library retains its own sort.
+- [ ] Download two titles in reverse publication order. Verify Download date, including after restarting the app. Undownloaded titles appear last and the Downloaded filter hides them.
+- [ ] Verify the default reading order of a series, apply a custom sort, then reset. Check Play all follows the displayed order.
+- [ ] Verify that changing narrator or genre settings leaves author and series settings unchanged.
 
 ### Grimmory catalog import recovery
 

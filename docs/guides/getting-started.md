@@ -33,6 +33,14 @@ Open the book's details and choose **Download** or **Download for offline**. Wai
 
 A visible cover or cached library entry does not mean the book itself is downloaded. Downloads depend on the provider's permissions, the available format, and free space. See [downloads](https://envemedia.com/docs/downloads.html) for queue and storage controls.
 
+## Sort books in a folder
+
+Open an author, narrator, genre, or series and choose **Filter & Sort**. Add **Publication date** and select **Descending** for newest releases first. If you add a second sort, it breaks ties. Use the arrows to change priority. **Reset folder settings** restores the original order, including reading order for a series.
+
+**Publication date** uses the year when a full date is unavailable. Refresh your Grimmory library to pick up full dates for previously synced books. **Recently Added** uses the catalog date. **Download date** uses the local copy on this device. Books with no known date appear last. Choose **Downloaded** under Status to see only offline books.
+
+Each profile remembers these choices separately for each kind of folder. Sorting one author applies to other authors and leaves the main library and series order unchanged.
+
 ## Keep your place
 
 Server-backed progress sync uses the connected provider where supported. Optional integrations such as KOReader/KOSync and Hardcover need their own configuration; iCloud sync is available on Apple devices. Progress, bookmarks, and annotations have different support across providers.

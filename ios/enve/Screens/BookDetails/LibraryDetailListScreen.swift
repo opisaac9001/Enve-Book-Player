@@ -15,6 +15,7 @@ struct LibraryDetailListScreen: View {
     @Environment(\.mantelInset) private var mantelInset
     @Environment(\.dismiss) private var dismiss
 
+    @State private var options = FolderOptions()
     @State private var local: [Book] = []
     @State private var groups: [TitleGroup] = []
     @State private var groupingRevision = 0
@@ -59,6 +60,7 @@ struct LibraryDetailListScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
+                    FolderControls(kind: facet, options: $options).padding(.horizontal, 20)
 
                     if !loaded && catalogPhase == .idle {
                         ProgressView("Loading books…")
@@ -74,7 +76,7 @@ struct LibraryDetailListScreen: View {
                                 .foregroundStyle(hearth.textSecondary)
                                 .padding(.horizontal, 24)
                         }
-                    } else if case .author = scope {
+                    } else if !sections.isEmpty {
                         authorShelves(width: geo.size.width)
                     } else {
                         grid(groups, width: geo.size.width, showsVolume: isSeriesScope)
@@ -88,6 +90,7 @@ struct LibraryDetailListScreen: View {
         .background(HearthBackground())
         .toolbar(.hidden, for: .navigationBar)
         .hearthInteractiveBack()
+        .task(id: options) { await updateGroups() }
         .task(id: scope) {
             loaded = false
             await load()
@@ -257,13 +260,27 @@ struct LibraryDetailListScreen: View {
     private func updateGroups() async {
         groupingRevision += 1
         let revision = groupingRevision
-        let titles = await engine.library.titleGroups(remote.isEmpty ? local : LibraryEngine.mergingRelatedBooks(local, remote: remote))
+        let source = remote.isEmpty ? local : LibraryEngine.mergingRelatedBooks(local, remote: remote)
+        let dates = options.needsDates ? await engine.downloads.folderDownloadDates(source) : [:]
         guard !Task.isCancelled, revision == groupingRevision else { return }
-        groups = isSeriesScope ? titles.sorted {
-            SeriesVolume.precedes(SeriesShelfSection.volumeBook(of: $0), SeriesShelfSection.volumeBook(of: $1))
-        } : titles
-        if case .author = scope {
-            sections = SeriesShelfSection.sections(titles)
+        let ordered = engine.library.folderBooks(source, options: options, dates: dates)
+        let titles = await engine.library.titleGroups(ordered)
+        guard !Task.isCancelled, revision == groupingRevision else { return }
+        if !options.rules.isEmpty {
+            var ranks: [String: Int] = [:]
+            for (index, book) in ordered.enumerated() { ranks[book.uniqueId] = index }
+            groups = titles.sorted { lhs, rhs in
+                func rank(_ group: TitleGroup) -> Int {
+                    group.members.compactMap { ranks[$0.uniqueId] }.min() ?? .max
+                }
+                return rank(lhs) < rank(rhs)
+            }
+            sections = []
+        } else {
+            groups = isSeriesScope ? titles.sorted {
+                SeriesVolume.precedes(SeriesShelfSection.volumeBook(of: $0), SeriesShelfSection.volumeBook(of: $1))
+            } : titles
+            sections = facet == .author ? SeriesShelfSection.sections(titles) : []
         }
     }
 }

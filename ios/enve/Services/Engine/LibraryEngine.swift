@@ -1789,6 +1789,41 @@ final class LibraryEngine {
         }
     }
 
+    func folderBooks(_ books: [Book], options: FolderOptions, dates: [String: Date]) -> [Book] {
+        let filtered = books.filter { matchesStatus($0, status: options.status) }
+        guard !options.rules.isEmpty else { return filtered }
+        let calendar = Calendar(identifier: .iso8601)
+        var publication: [String: Date] = [:]
+        if options.rules.contains(where: { $0.field == .publication }) {
+            for book in filtered {
+                publication[book.uniqueId] = book.releaseDate ?? book.publishedYear.flatMap {
+                    calendar.date(from: DateComponents(timeZone: .gmt, year: $0, month: 1, day: 1))
+                }
+            }
+        }
+        return filtered.sorted { lhs, rhs in
+            for rule in options.rules {
+                let result: ComparisonResult
+                switch rule.field {
+                case .library(let sort):
+                    let a = missingSortValue(lhs, sort: sort)
+                    let b = missingSortValue(rhs, sort: sort)
+                    if a != b { return !a }
+                    result = sortComparison(lhs, rhs, sort: sort)
+                case .publication, .download:
+                    let keys = rule.field == .publication ? publication : dates
+                    let a = keys[lhs.uniqueId], b = keys[rhs.uniqueId]
+                    if (a == nil) != (b == nil) { return a != nil }
+                    result = compare(a ?? .distantPast, b ?? .distantPast)
+                }
+                if result != .orderedSame {
+                    return rule.direction == .ascending ? result == .orderedAscending : result == .orderedDescending
+                }
+            }
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        }
+    }
+
     private nonisolated func missingSortValue(_ book: Book, sort: LibrarySort) -> Bool {
         switch sort {
         case .recent:

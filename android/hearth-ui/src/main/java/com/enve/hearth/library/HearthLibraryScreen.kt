@@ -159,12 +159,15 @@ fun HearthLibraryScreen(
     var savedList by remember { mutableStateOf<SavedBookList?>(null) }
     val series by vm.series.collectAsStateWithLifecycle()
     val authors by vm.authors.collectAsStateWithLifecycle()
+    val genres by vm.genres.collectAsStateWithLifecycle()
     val narrators by vm.narrators.collectAsStateWithLifecycle()
     val shelves by vm.shelves.collectAsStateWithLifecycle()
     val shelvesLoading by vm.shelvesLoading.collectAsStateWithLifecycle()
     val bookOrbitCollectionConnections by vm.bookOrbitCollectionConnections.collectAsStateWithLifecycle()
     val hasGrimmoryConnection by vm.hasGrimmoryConnection.collectAsStateWithLifecycle()
     val drill by vm.drill.collectAsStateWithLifecycle()
+    val folderKind = drill?.kind?.folder
+    val folders by vm.folderSettings.values.collectAsStateWithLifecycle()
     val total by vm.totalCount.collectAsStateWithLifecycle()
     val refreshing by vm.isRefreshing.collectAsStateWithLifecycle()
     val refreshError by vm.refreshError.collectAsStateWithLifecycle()
@@ -523,7 +526,7 @@ fun HearthLibraryScreen(
                 },
             )
             if (savedList == null && facet != LibraryFacet.SHELVES) {
-                FilterSortButton(activeFilterCount) { showFilterSort = true }
+                FilterSortButton(folderKind?.let { folders[it]?.activeCount ?: 0 } ?: activeFilterCount) { showFilterSort = true }
             }
             resultCount?.let { count ->
                 val more = if (savedList == null && catalogStatus.hasMore) "+" else ""
@@ -698,6 +701,11 @@ fun HearthLibraryScreen(
                 "Books with author details from your servers will be grouped here.",
             )
             facet == LibraryFacet.AUTHORS -> BrowseLayout(authors, columns) { vm.openAuthor(it.name) }
+            facet == LibraryFacet.GENRES && genres.isEmpty() -> BrowseEmptyState(
+                "No genres yet",
+                "Books with genre details will be grouped here.",
+            )
+            facet == LibraryFacet.GENRES -> BrowseLayout(genres, columns) { vm.openGenre(it.name) }
             facet == LibraryFacet.NARRATORS && narrators.isEmpty() -> BrowseEmptyState(
                 "No narrators yet",
                 "Audiobooks with narrator details from your servers will be grouped here.",
@@ -746,7 +754,8 @@ fun HearthLibraryScreen(
     }
 
     if (showFilterSort) {
-        FilterSortSheet(vm = vm, onDismiss = { showFilterSort = false })
+        if (folderKind != null) FolderSortSheet(folderKind, vm.folderSettings) { showFilterSort = false }
+        else FilterSortSheet(vm = vm, onDismiss = { showFilterSort = false })
     }
 
     val notice by vm.notice.collectAsStateWithLifecycle()

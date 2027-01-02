@@ -280,6 +280,7 @@ extension BookloreProvider {
             enriched.libraryName = libraryName
         }
 
+        enriched.releaseDate = enriched.releaseDate ?? BookloreCatalogMapper.publicationDate(metadata?.publishedDate)
         if let publishedYear = BookloreBookMapper.publishedYear(from: metadata?.publishedDate),
             enriched.publishedYear == nil
         {

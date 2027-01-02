@@ -36,6 +36,7 @@ private val KEY_REST_REMINDER_ENABLED = booleanPreferencesKey("hearth.reader.res
 private val KEY_REST_REMINDER_MINUTES = intPreferencesKey("hearth.reader.restReminderMinutes")
 private val KEY_REST_REMINDER_INTRO_SHOWN = booleanPreferencesKey("hearth.reader.restReminderIntroShown")
 private val KEY_LIBRARY_COLUMNS = intPreferencesKey("hearth.library.columns")
+private const val FOLDER_PREFIX = "hearth.library.folder."
 private val KEY_LIBRARY_BOOKSHELF = stringPreferencesKey("hearth.library.bookshelf")
 private val KEY_LIBRARY_SORT_STACK = stringPreferencesKey("hearth.library.sortStack")
 private val KEY_LIBRARY_ADVANCED_FILTERS = stringPreferencesKey("hearth.library.advancedFilters")
@@ -99,6 +100,16 @@ class HearthPreferencesStore(
         dataStore.data.map { it[KEY_REST_REMINDER_INTRO_SHOWN] ?: false }
 
     val libraryColumns: Flow<Int> = dataStore.data.map { (it[KEY_LIBRARY_COLUMNS] ?: 3).coerceIn(1, 4) }
+    val folderSettings: Flow<Map<String, String>> = dataStore.data.map { prefs ->
+        prefs.asMap().entries.mapNotNull { (key, value) ->
+            if (key.name.startsWith(FOLDER_PREFIX) && value is String) key.name.removePrefix(FOLDER_PREFIX) to value else null
+        }.toMap()
+    }
+
+    suspend fun setFolderSettings(kind: String, encoded: String) {
+        dataStore.edit { it[stringPreferencesKey(FOLDER_PREFIX + kind)] = encoded }
+    }
+
     val libraryBookshelf: Flow<String> = dataStore.data.map { it[KEY_LIBRARY_BOOKSHELF] ?: "" }
 
     val librarySortStack: Flow<String> = dataStore.data.map { it[KEY_LIBRARY_SORT_STACK] ?: "" }

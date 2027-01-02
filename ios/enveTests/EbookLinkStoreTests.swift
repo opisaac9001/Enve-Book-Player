@@ -92,7 +92,7 @@ struct EbookLinkStoreTests {
     }
 
     private func makeStore() throws -> SwiftDataBookStore {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(
             "EbookLinkStoreTests-\(UUID().uuidString)",
             schema: schema,

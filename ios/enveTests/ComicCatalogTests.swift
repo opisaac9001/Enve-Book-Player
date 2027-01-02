@@ -279,7 +279,7 @@ struct ComicCatalogTests {
     }
 
     private func makeStore() throws -> SwiftDataBookStore {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(
             "ComicCatalogTests-\(UUID().uuidString)",
             schema: schema,

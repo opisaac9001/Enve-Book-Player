@@ -66,7 +66,7 @@ struct TitleGroupingTests {
     }
 
     @Test func persistedLinksExpandAFilteredTitleAcrossThreeServices() async throws {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let store = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [configuration]))
         let listen = audio("listen")

@@ -49,6 +49,13 @@ enum BookloreCatalogMapper {
         return BookloreBookMapper.title(fromPrimaryFileName: fileName) ?? (value.isEmpty ? nil : value)
     }
 
+    static func publicationDate(_ value: String?) -> Date? {
+        guard let value, value.count >= 10 else { return nil }
+        let day = String(value.prefix(10))
+        guard day.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}/) != nil else { return nil }
+        return try? Date(day, strategy: .iso8601.year().month().day())
+    }
+
     static func book(from legacy: BookloreLegacyBook, context: Context) -> Book {
         let metadata = legacy.metadata
         let resolvedType = resolvedFileType(file: legacy.primaryFile)
@@ -94,6 +101,7 @@ enum BookloreCatalogMapper {
             ebookProgress: mediaType == .ebook ? readProgress : nil,
             hideFromContinue: BookloreBookMapper.statusSuppressesContinue(serverReadStatus),
             dateAdded: legacy.addedOn?.date,
+            releaseDate: publicationDate(metadata?.publishedDate),
             description: metadata?.description,
             genres: metadata?.categories?.sorted(),
             chapters: [],
@@ -166,6 +174,7 @@ enum BookloreCatalogMapper {
             mediaType: .ebook,
             hideFromContinue: book.hideFromContinue,
             dateAdded: book.dateAdded,
+            releaseDate: book.releaseDate,
             description: book.description,
             genres: book.genres,
             publisher: book.publisher,

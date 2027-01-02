@@ -423,7 +423,9 @@ internal fun FilterSortSheet(vm: HearthLibraryViewModel, onDismiss: () -> Unit) 
                 )
             }
 
-            val unused = LibrarySort.entries.filter { field -> sortStack.none { it.field == field } }
+            val unused = LibrarySort.entries.filter { field ->
+                field !in setOf(LibrarySort.PUBLICATION, LibrarySort.DOWNLOAD, LibrarySort.ADDED) && sortStack.none { it.field == field }
+            }
             if (unused.isNotEmpty()) {
                 Overline("Add sort")
                 androidx.compose.foundation.layout.FlowRow(
@@ -686,5 +688,70 @@ private fun SortActionButton(icon: ImageVector, label: String, enabled: Boolean,
             contentDescription = label,
             tint = if (enabled) palette.textSecondary else palette.textTertiary.copy(alpha = 0.4f),
         )
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun FolderSortSheet(
+    kind: BookFilterKind,
+    settings: FolderSettings,
+    onDismiss: () -> Unit,
+) {
+    val saved by settings.values.collectAsStateWithLifecycle()
+    val options = saved[kind] ?: FolderOptions()
+    val palette = Hearth.palette
+    val stack = options.sort
+    fun save(stack: List<SortDescriptor>) = settings.save(kind, options.copy(sort = stack))
+    fun move(index: Int, to: Int) = save(stack.toMutableList().apply { add(to, removeAt(index)) })
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = palette.bgElevated,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Hearth.Spacing.XL)
+                .padding(bottom = Hearth.Spacing.XXL),
+            verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.M),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Filter & Sort", Modifier.weight(1f), style = hearthDisplay(22.sp, FontWeight.SemiBold), color = palette.text)
+                HearthChip("Done", selected = false, onClick = onDismiss)
+            }
+            Text("Saved for " + kind.label.lowercase() + " folders in this profile.", style = HearthText.Caption, color = palette.textSecondary)
+            Overline("Sort priority")
+            if (stack.isEmpty()) Text(
+                if (kind == BookFilterKind.SERIES) "Series reading order" else "Default folder order",
+                style = HearthText.Body, color = palette.text,
+            )
+            stack.forEachIndexed { index, descriptor ->
+                SortPriorityRow(
+                    index, descriptor, index > 0, index < stack.lastIndex,
+                    onDirection = { direction -> save(stack.map { if (it == descriptor) it.copy(direction = direction) else it }) },
+                    onUp = { move(index, index - 1) },
+                    onDown = { move(index, index + 1) },
+                    onRemove = { save(stack - descriptor) },
+                )
+            }
+            Overline("Add sort")
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+                verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+            ) {
+                LibrarySort.entries.filter { field -> stack.none { it.field == field } }.forEach { field ->
+                    HearthChip("+ " + field.label, selected = false, onClick = { save(stack + SortDescriptor(field, field.defaultDirection)) })
+                }
+            }
+            Overline("Status")
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+                verticalArrangement = Arrangement.spacedBy(Hearth.Spacing.S),
+            ) {
+                StatusFilter.entries.forEach { status ->
+                    HearthChip(status.label, selected = status == options.status, onClick = { settings.save(kind, options.copy(status = status)) })
+                }
+            }
+            HearthChip("Reset folder settings", selected = false, onClick = { settings.save(kind, FolderOptions()) })
+        }
     }
 }

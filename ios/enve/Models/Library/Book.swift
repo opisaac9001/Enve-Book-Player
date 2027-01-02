@@ -57,6 +57,7 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
     var hardcoverBookId: Int?
     var hardcoverSlug: String?
     var addedAt: Date?
+    var releaseDate: Date?
     var libraryName: String?
     var backendName: String?
     var copyright: String?
@@ -313,6 +314,7 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
         isbn: String? = nil,
         asin: String? = nil,
         addedAt: Date? = nil,
+        releaseDate: Date? = nil,
         libraryName: String? = nil,
         backendName: String? = nil,
         copyright: String? = nil,
@@ -373,6 +375,7 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
         self.isbn = isbn
         self.asin = asin
         self.addedAt = addedAt
+        self.releaseDate = releaseDate
         self.libraryName = libraryName
         self.backendName = backendName
         self.copyright = copyright
@@ -490,6 +493,7 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
         self.isbn = nil
         self.asin = nil
         self.addedAt = dateAdded
+        self.releaseDate = releaseDate
         self.libraryName = nil
         self.backendName = nil
         self.copyright = nil
@@ -544,6 +548,7 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
         hardcoverBookId = try c.decodeIfPresent(Int.self, forKey: .hardcoverBookId)
         hardcoverSlug = try c.decodeIfPresent(String.self, forKey: .hardcoverSlug)
         addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt)
+        releaseDate = try c.decodeIfPresent(Date.self, forKey: .releaseDate)
         libraryName = try c.decodeIfPresent(String.self, forKey: .libraryName)
         backendName = try c.decodeIfPresent(String.self, forKey: .backendName)
         copyright = try c.decodeIfPresent(String.self, forKey: .copyright)
@@ -573,10 +578,6 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
 
     var dateAdded: Date? {
         get { addedAt }
-    }
-
-    var releaseDate: Date? {
-        get { nil }
     }
 
     var rawMetadata: [String: Any]? {
@@ -841,6 +842,7 @@ nonisolated public struct Book: Identifiable, Codable, Equatable, Sendable {
             isbn: isbn,
             asin: asin,
             addedAt: addedAt,
+            releaseDate: releaseDate,
             libraryName: libraryName,
             backendName: backendName,
             copyright: copyright,

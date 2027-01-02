@@ -290,6 +290,36 @@ final class DownloadsEngine {
         return (profileSession?.localStorage ?? LocalStorageManager.shared).isAudiobookDownloaded(book)
     }
 
+    func folderDownloadDates(_ books: [Book]) async -> [String: Date] {
+        let storage = profileSession?.localStorage ?? LocalStorageManager.shared
+        let files = books.compactMap { book -> (String, URL)? in
+            guard book.source != .local, usesReaderDownload(book),
+                let url = importer.offlineEbookURL(for: book) else { return nil }
+            return (book.uniqueId, url)
+        }
+        let candidates = Set(storage.downloadedAudiobookIds())
+        let audio = books.filter {
+            $0.source != .local && !usesReaderDownload($0)
+                && storage.isAudiobookDownloaded($0, downloadedIds: candidates)
+                && storage.isAudiobookDownloaded($0)
+        }
+        return await Task.detached(priority: .userInitiated) {
+            var dates: [String: Date] = [:]
+            for (id, url) in files {
+                dates[id] = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate
+            }
+            guard !audio.isEmpty else { return dates }
+            let entries = storage.getOldestDownloadedBookIds().map { ($0.bookId, $0.date) }
+            let saved = Dictionary(entries, uniquingKeysWith: max)
+            let ids = Set(saved.keys)
+            for book in audio {
+                dates[book.uniqueId] = storage.ownedCandidateBookIds(for: book, downloadedIds: ids)
+                    .compactMap { saved[LocalStorageManager.sanitizedId(for: $0)] }.max()
+            }
+            return dates
+        }.value
+    }
+
     func isLibraryDownloaded(_ book: Book) -> Bool {
         isDownloaded(book)
     }
