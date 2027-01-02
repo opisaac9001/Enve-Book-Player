@@ -46,7 +46,7 @@ class MediaOverlayTimeline(
     )
 
     private val audioStartBySource: Map<String, Double>
-    private val audioDurationBySource: Map<String, Double>
+    val audioDurationBySource: Map<String, Double>
     val clipTimings: List<ClipTiming>
     val totalAudioDuration: Double
     private val totalSpokenDuration: Double

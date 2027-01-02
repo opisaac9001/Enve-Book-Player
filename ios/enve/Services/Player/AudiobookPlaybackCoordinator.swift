@@ -162,14 +162,17 @@ final class AudiobookPlaybackCoordinator: BookPlaybackStarting {
             guard !Task.isCancelled, !isRetired else { return }
             playback.playLocalBook(enrichedBook, startPosition: startPosition)
 
-            guard AudiobookPlaybackPolicy.chaptersNeedRefresh(for: enrichedBook) else { return }
             let chapterService = profileSession.playback.chapterService
-            if await chapterService.refreshChaptersFromServer(for: enrichedBook) { return }
-            if let localURL = profileSession.localStorage.localAudiobookFileURLIfExists(bookId: enrichedBook.downloadKey),
+            if AudiobookPlaybackPolicy.chaptersNeedRefresh(for: enrichedBook),
+                !(await chapterService.refreshChaptersFromServer(for: enrichedBook)),
+                !Task.isCancelled,
+                let localURL = profileSession.localStorage.localAudiobookFileURLIfExists(bookId: enrichedBook.downloadKey),
                 let embedded = await extractEmbeddedChapters(from: localURL, bookDuration: enrichedBook.duration ?? 0)
             {
+                guard !Task.isCancelled, !isRetired else { return }
                 chapterService.applyChapters(embedded, for: enrichedBook)
             }
+            await enrichFromLinkedEdition(enrichedBook)
         }
     }
 
@@ -264,7 +267,27 @@ final class AudiobookPlaybackCoordinator: BookPlaybackStarting {
             if AudiobookPlaybackPolicy.chaptersNeedRefresh(for: bookToPlay) {
                 await profileSession.playback.chapterService.refreshChaptersFromServer(for: bookToPlay)
             }
+            await enrichFromLinkedEdition(bookToPlay)
         }
+    }
+
+    private func enrichFromLinkedEdition(_ book: Book) async {
+        #if os(iOS)
+        guard !Task.isCancelled, !isRetired, !book.isPodcastEpisode,
+            let tracks = book.audioTracks, !tracks.isEmpty,
+            let linked = await profileSession.ebookLinker.linkedEbookAsync(for: book), !Task.isCancelled
+        else { return }
+        let aligned = await profileSession.playback.mediaOverlay.linkedChapters(for: linked, tracks: tracks)
+        guard !Task.isCancelled, !isRetired, !aligned.isEmpty,
+            let active = appState.currentBook, active.uniqueId == book.uniqueId
+        else { return }
+        let original = active.chapters ?? book.chapters ?? []
+        let merged = AlignedAudioChapters.merge(original, with: aligned)
+        guard merged != original else { return }
+        let service = profileSession.playback.chapterService
+        service.applyChapters(merged, for: active, cache: false)
+        service.updateCurrentChapter(at: playback.currentTime)
+        #endif
     }
 
     private func restoreCachedChaptersIfNeeded(to book: inout Book) {

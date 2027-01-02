@@ -55,8 +55,7 @@ final class MediaOverlayPlaybackService {
         let audioDirectory: URL
     }
 
-    // Version 2 added clip text progressions; older indexes rebuild from the EPUB.
-    private static let readAloudIndexSchemaVersion = 2
+    private static let readAloudIndexSchemaVersion = 3
 
     private struct ReadAloudIndex: Codable {
         let schemaVersion: Int
@@ -85,7 +84,7 @@ final class MediaOverlayPlaybackService {
             return cached
         }
 
-        let publication = try await openPublication(at: fileURL)
+        let publication = try await Self.openPublication(at: fileURL)
         let clips = try await EPUB3SMILParser.parse(publication: publication, epubFileURL: fileURL)
         guard !clips.isEmpty else {
             throw OverlayPlaybackError.noOverlayClips
@@ -167,13 +166,7 @@ final class MediaOverlayPlaybackService {
         }
 
         let totalDuration = timeline.totalAudioDuration
-        let clipGlobalTimes = timeline.clipTimings.map { (start: $0.audioStart, end: $0.audioEnd) }
-
-        let chapters = await buildOverlayChapters(
-            publication: publication,
-            clips: clips,
-            clipGlobalTimes: clipGlobalTimes
-        )
+        let chapters = await Self.buildOverlayChapters(publication: publication, timeline: timeline)
 
         AppLogger.library.info(
             "MediaOverlayPlayback: \(tracks.count) tracks, \(clips.count) clips, total \(String(format: "%.1f", totalDuration))s for \(book.title)"
@@ -200,7 +193,7 @@ final class MediaOverlayPlaybackService {
         return result
     }
 
-    private func openPublication(at fileURL: URL) async throws -> Publication {
+    static func openPublication(at fileURL: URL) async throws -> Publication {
         guard let readiumURL = FileURL(url: fileURL) else {
             throw OverlayPlaybackError.invalidURL(fileURL.path)
         }
@@ -235,7 +228,7 @@ final class MediaOverlayPlaybackService {
                 clipTextProgressions: index.clipTextProgressions
             )
         }
-        guard let publication = try? await openPublication(at: fileURL),
+        guard let publication = try? await Self.openPublication(at: fileURL),
             let clips = try? await EPUB3SMILParser.parse(publication: publication, epubFileURL: fileURL),
             !clips.isEmpty
         else { return nil }
@@ -642,19 +635,6 @@ final class MediaOverlayPlaybackService {
         return result.timeline.resolveEPUB3Locator(locatorJSON: locatorJSON)?.audioTime
     }
 
-    private static func overlayHrefMatches(_ smilHref: String, _ readiumHref: String) -> Bool {
-        if smilHref == readiumHref { return true }
-
-        let a = smilHref.hasPrefix("/") ? String(smilHref.dropFirst()) : smilHref
-        let b = readiumHref.hasPrefix("/") ? String(readiumHref.dropFirst()) : readiumHref
-        if a == b { return true }
-        if a.hasSuffix(b) || b.hasSuffix(a) { return true }
-
-        let fileA = (a as NSString).lastPathComponent
-        let fileB = (b as NSString).lastPathComponent
-        return fileA == fileB && !fileA.isEmpty
-    }
-
     func clipIndex(forAudioTime audioTime: TimeInterval, result: OverlayAudioResult) -> Int? {
         result.timeline.clipIndex(atAudioTime: audioTime)
     }
@@ -853,70 +833,31 @@ final class MediaOverlayPlaybackService {
         }
     }
 
-    private func buildOverlayChapters(
-        publication: Publication,
-        clips: [AudioOverlayClip],
-        clipGlobalTimes: [(start: TimeInterval, end: TimeInterval)]
-    ) async -> [Chapter] {
-        guard clips.count == clipGlobalTimes.count else { return [] }
+    func linkedChapters(for ebook: Book, tracks: [AudioTrack]) async -> [Chapter] {
+        guard let file = profileSession.downloads.existingReaderAsset(for: ebook),
+            let publication = try? await Self.openPublication(at: file), !Task.isCancelled
+        else { return [] }
+        let timeline: MediaOverlayTimeline
+        if let index = loadReadAloudIndex(for: ebook, epubFileURL: file) {
+            timeline = MediaOverlayTimeline(clips: index.clips, audioDurationsBySource: index.audioDurationsBySource)
+        } else if let clips = try? await EPUB3SMILParser.parse(publication: publication, epubFileURL: file) {
+            timeline = MediaOverlayTimeline(clips: clips)
+        } else {
+            return []
+        }
+        guard !Task.isCancelled, let matched = AlignedAudioChapters.matchingTimeline(timeline, tracks: tracks) else { return [] }
+        return await Self.buildOverlayChapters(publication: publication, timeline: matched)
+    }
 
+    static func buildOverlayChapters(publication: Publication, timeline: MediaOverlayTimeline) async -> [Chapter] {
         let toc = (try? await publication.tableOfContents().get()) ?? []
-        let tocEntries = flattenTOC(toc)
-        var chapters: [Chapter] = []
-
-        for (readingOrderIndex, link) in publication.readingOrder.enumerated() {
-            let href = link.href
-            let matchingIndices = clips.indices.filter { Self.overlayHrefMatches(clips[$0].textHref, href) }
-            guard !matchingIndices.isEmpty else { continue }
-
-            let start = matchingIndices.map { clipGlobalTimes[$0].start }.min() ?? 0
-            let end = matchingIndices.map { clipGlobalTimes[$0].end }.max() ?? start
-            guard end > start else { continue }
-
-            let title = titleForChapter(href: href, linkTitle: link.title, tocEntries: tocEntries, fallbackIndex: chapters.count)
-            chapters.append(
-                Chapter(
-                    id: "overlay-\(readingOrderIndex)-\(href)",
-                    start: start,
-                    end: end,
-                    title: title,
-                    index: chapters.count
-                )
-            )
+        func entry(_ link: ReadiumShared.Link) -> AlignedAudioChapters.Link {
+            (link.href, link.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         }
-
-        return chapters
-    }
-
-    private func flattenTOC(_ links: [ReadiumShared.Link]) -> [(href: String, title: String)] {
-        links.flatMap { link in
-            let cleaned = link.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = cleaned?.isEmpty == false ? cleaned ?? "Chapter" : "Chapter"
-            return [(link.href, title)] + flattenTOC(link.children)
+        func flatten(_ links: [ReadiumShared.Link]) -> [AlignedAudioChapters.Link] {
+            links.flatMap { [entry($0)] + flatten($0.children) }
         }
-    }
-
-    private func titleForChapter(
-        href: String,
-        linkTitle: String?,
-        tocEntries: [(href: String, title: String)],
-        fallbackIndex: Int
-    ) -> String {
-        let baseHref = href.components(separatedBy: "#").first ?? href
-        if let tocTitle = tocEntries.first(where: { entry in
-            let entryHref = entry.href.components(separatedBy: "#").first ?? entry.href
-            return Self.overlayHrefMatches(entryHref, baseHref)
-        })?.title.trimmingCharacters(in: .whitespacesAndNewlines),
-            !tocTitle.isEmpty
-        {
-            return tocTitle
-        }
-
-        if let linkTitle = linkTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !linkTitle.isEmpty {
-            return linkTitle
-        }
-
-        return "Chapter \(fallbackIndex + 1)"
+        return AlignedAudioChapters.build(timeline: timeline, toc: flatten(toc), spine: publication.readingOrder.map(entry))
     }
 
     enum OverlayPlaybackError: LocalizedError {

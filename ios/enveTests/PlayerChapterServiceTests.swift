@@ -71,6 +71,24 @@ struct PlayerChapterServiceTests {
         #expect(recorder.playbackUpdates == [recording])
     }
 
+    @Test func alignedTitlesUpdatePlaybackWithoutReplacingTheOfflineChapterList() {
+        let stored = chapterlessAudiobook()
+        defer { clearCache(for: stored) }
+        let recorder = Recorder()
+        recorder.currentBook = stored
+        let service = makeService(stored: stored, server: nil, recorder: recorder)
+        let original = [Chapter(id: "0", start: 0, end: 40, title: "book.m4b")]
+        service.applyChapters(original, for: stored)
+        service.updateCurrentChapter(at: 5)
+        service.applyChapters(recording, for: stored, cache: false)
+        service.updateCurrentChapter(at: 5)
+
+        #expect(service.currentChapter?.title == "Opening")
+        #expect(recorder.currentBook?.chapters == recording)
+        #expect(recorder.playbackUpdates.last == recording)
+        #expect(ReaderArtifactsStore.shared.loadCachedAudioChapters(for: stored) == original)
+    }
+
     @Test func anUnreachableServerLeavesTheBookForTheEmbeddedFallback() async {
         let stored = chapterlessAudiobook()
         let recorder = Recorder()

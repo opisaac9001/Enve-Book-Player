@@ -13,6 +13,7 @@ import com.enve.core.data.local.ProfileStorageLocations
 import com.enve.core.data.model.AppMediaType
 import com.enve.core.data.model.AudioTrack
 import com.enve.core.data.model.Book
+import com.enve.core.data.model.Chapter
 import com.enve.core.data.remote.ConnectionScope
 import com.enve.core.reader.EpubArchive
 import com.enve.core.reader.MediaOverlayTimeline
@@ -41,6 +42,7 @@ internal data class PlayerReadAloudDocument(
     val timeline: MediaOverlayTimeline,
     val text: Map<String, String>,
     val embeddedAudio: Boolean = false,
+    val navigation: List<AlignedAudioChapters.Link> = emptyList(),
 ) {
     fun lines(tracks: List<AudioTrack> = emptyList(), durationMs: Long = 0L): List<ReadAloudLyricLine> {
         val offsets = if (embeddedAudio) playerReadAloudOffsets(timeline, emptyList(), 0L)
@@ -134,6 +136,24 @@ class PlayerReadAloudService @Inject constructor(
         }
     }
 
+    internal suspend fun linkedChapters(book: Book, tracks: List<AudioTrack>): List<Chapter> = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext emptyList()
+        try {
+            val ebook = links.linkedEbook(book) ?: book
+            val file = existingAsset(ebook) ?: return@withContext emptyList()
+            EpubArchive.open(file).use { archive ->
+                val navigation = AlignedAudioChapters.navigation(archive)
+                if (navigation.isEmpty()) return@withContext emptyList()
+                val timeline = MediaOverlayTimeline.load(archive, includeTextProgressions = false) ?: return@withContext emptyList()
+                val matched = AlignedAudioChapters.matchingTimeline(timeline, tracks) ?: return@withContext emptyList()
+                AlignedAudioChapters.build(matched, navigation)
+            }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
+    }
+
     internal suspend fun embeddedAudio(book: Book): EmbeddedAudio? = withContext(Dispatchers.IO) {
         if (book.mediaType != AppMediaType.EBOOK) return@withContext null
         mutex.withLock {
@@ -204,7 +224,7 @@ class PlayerReadAloudService @Inject constructor(
                     ?.let { "${clip.textHref}#${clip.fragmentId}" to it }
             }
         }.toMap()
-        PlayerReadAloudDocument(file, timeline, text)
+        PlayerReadAloudDocument(file, timeline, text, navigation = AlignedAudioChapters.navigation(archive))
     }
 
     private suspend fun fetchAsset(book: Book): File = withContext(
