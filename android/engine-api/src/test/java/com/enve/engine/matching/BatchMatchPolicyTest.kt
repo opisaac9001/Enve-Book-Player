@@ -7,6 +7,11 @@ import org.junit.Test
 
 class BatchMatchPolicyTest {
     @Test
+    fun reviewIncludesExactMatches() {
+        assertFalse(BatchMatchPolicy.shouldAutoApply(listOf(match("a", 1.0)), 95, reviewAll = true))
+    }
+
+    @Test
     fun requiresThresholdAndClearLead() {
         assertTrue(BatchMatchPolicy.shouldAutoApply(listOf(match("a", 0.96)), 95))
         assertFalse(BatchMatchPolicy.shouldAutoApply(listOf(match("a", 0.94)), 95))

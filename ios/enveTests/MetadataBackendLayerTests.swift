@@ -107,6 +107,28 @@ struct MetadataBackendLayerTests {
         #expect(layer.chapters == chapters)
     }
 
+    @Test func reviewPreservesPendingSuggestionsWhenFull() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let queue = MatchQueueStorage(defaults: defaults)
+        let entries = (0..<MatchQueueStorage.capacity).map {
+            MatchQueueEntry(bookId: String($0), fileMetadata: FileMetadataLayer(), matchCandidates: [])
+        }
+        queue.writeMatchQueue(MatchQueue(entries: entries))
+        let matcher = BatchMetadataMatcher(storage: .shared, queue: queue)
+        let result = await withCheckedContinuation { continuation in
+            matcher.batchMatch(
+                books: [Self.book()], libraryName: "Test", provider: .iTunes, reviewAll: true,
+                onProgress: { _, _ in },
+                onComplete: { continuation.resume(returning: $0) }
+            )
+        }
+        #expect(result.skipped == 1)
+        #expect(result.autoMatched == 0)
+        #expect(queue.getPendingMatches() == entries)
+    }
+
     private static func book() -> Book {
         Book(
             id: "grimmory-1",

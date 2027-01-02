@@ -97,8 +97,7 @@ extension BookloreProvider {
             {
                 if let embeddedTitle = embedded.title,
                     !embeddedTitle.isEmpty,
-                    enriched.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || enriched.title == enriched.series
+                    BookloreCatalogMapper.isPlaceholderAudiobookTitle(enriched.title)
                 {
                     enriched.title = embeddedTitle
                 }
@@ -237,13 +236,12 @@ extension BookloreProvider {
     func mergeListedAudiobook(_ book: Book, with detail: BookloreLegacyBook) -> Book {
         var enriched = book
         let metadata = detail.metadata
-        let series = metadata?.seriesName ?? enriched.series
-        if BookloreCatalogMapper.isPlaceholderAudiobookTitle(enriched.title, series: series) {
+        if BookloreCatalogMapper.isPlaceholderAudiobookTitle(enriched.title) {
             let audiobookFile = detail.files.first {
                 BookloreBookMapper.mediaType(from: BookloreCatalogMapper.resolvedFileType(file: $0)) == .audiobook
             }
             enriched.title = BookloreCatalogMapper.audiobookTitle(
-                metadata?.title ?? detail.title, series: series, fileName: audiobookFile?.fileName
+                metadata?.title ?? detail.title, fileName: audiobookFile?.fileName
             ) ?? enriched.title
         }
 

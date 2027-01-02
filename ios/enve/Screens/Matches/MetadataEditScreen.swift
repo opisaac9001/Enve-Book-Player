@@ -4,6 +4,9 @@ import UIKit
 
 struct MetadataEditScreen: View {
     let book: Book
+    let suggestion: AudibleMatchCandidate?
+    let onReviewed: (() -> Void)?
+    @State private var useCover = false
 
     @Environment(EnveEngine.self) private var engine
     @Environment(\.hearth) private var hearth
@@ -22,7 +25,9 @@ struct MetadataEditScreen: View {
     @State private var layersLoaded = false
     @State private var isSaving = false
 
-    init(book: Book) {
+    init(book: Book, suggestion: AudibleMatchCandidate? = nil, onReviewed: (() -> Void)? = nil) {
+        self.suggestion = suggestion
+        self.onReviewed = onReviewed
         self.book = book
         _title = State(initialValue: book.title)
         _author = State(initialValue: book.author ?? "")
@@ -39,8 +44,8 @@ struct MetadataEditScreen: View {
             VStack(alignment: .leading, spacing: 26) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Overline("In your own hand")
-                        Text("Edit the record")
+                        Overline(suggestion == nil ? "In your own hand" : "Review match")
+                        Text(suggestion == nil ? "Edit the record" : book.title)
                             .font(.hearthDisplay(24, weight: .semibold))
                             .foregroundStyle(hearth.text)
                     }
@@ -51,21 +56,44 @@ struct MetadataEditScreen: View {
                 }
                 .padding(.top, 24)
 
+                if let suggestion {
+                    Text("Tap a suggestion to use it, or edit the field directly. Unchanged fields keep their current values.")
+                        .font(.hearthCaption)
+                        .foregroundStyle(hearth.textSecondary)
+                    if let cover = suggestion.coverUrl, !cover.isEmpty, cover != book.thumb {
+                        Toggle(isOn: $useCover) {
+                            HStack {
+                                MatchesRemoteCover(urlString: book.thumb, width: 44, height: 66)
+                                Image(systemName: "arrow.right")
+                                MatchesRemoteCover(urlString: cover, width: 44, height: 66)
+                                Text("Use cover")
+                            }
+                        }
+                        .tint(hearth.ember)
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 12) {
                     Overline("The book")
                     matchesEditField("Title", text: $title)
+                    suggestedValue(suggestion?.title, current: book.title, text: $title)
                     matchesEditField("Author", text: $author)
+                    suggestedValue(suggestion?.author, current: book.author, text: $author)
                     matchesEditField("Narrator", text: $narrator)
+                    suggestedValue(suggestion?.narrators.joined(separator: ", "), current: book.narrator, text: $narrator)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
                     Overline("Series")
                     matchesEditField("Series name", text: $series)
+                    suggestedValue(suggestion?.series, current: book.series, text: $series)
                     matchesEditField("Number in series", text: $seriesNumber, keyboard: .decimalPad)
+                    suggestedValue(suggestion?.seriesNumber, current: book.seriesSequence ?? book.seriesNumber.map(String.init), text: $seriesNumber)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
                     Overline("About")
+                    suggestedValue(suggestion?.description.map(matchesStripHTML), current: book.description, text: $details)
                     TextEditor(text: $details)
                         .font(.hearthBody)
                         .foregroundStyle(hearth.text)
@@ -88,7 +116,10 @@ struct MetadataEditScreen: View {
                     matchesEditField("Genres, comma separated", text: $genres)
                 }
 
-                providerMergeSection
+                if suggestion == nil { providerMergeSection }
+                if let onReviewed {
+                    QuietButton(title: "Keep current metadata") { onReviewed() }
+                }
 
                 HStack(spacing: 12) {
                     QuietButton(title: "Cancel") { dismiss() }
@@ -202,6 +233,21 @@ struct MetadataEditScreen: View {
         ]
     }
 
+    @ViewBuilder
+    private func suggestedValue(_ value: String?, current: String?, text: Binding<String>) -> some View {
+        if let value, !value.isEmpty, value != current {
+            let selected = text.wrappedValue == value
+            Button {
+                text.wrappedValue = selected ? current ?? "" : value
+            } label: {
+                Label(selected ? "Restore: \(current ?? "Empty")" : value, systemImage: selected ? "arrow.uturn.backward" : "plus.circle")
+                    .multilineTextAlignment(.leading)
+                    .font(.hearthBody)
+                    .foregroundStyle(hearth.ember)
+            }
+        }
+    }
+
     private func matchesEditField(_ placeholder: String, text: Binding<String>, keyboard: UIKeyboardType = .default) -> some View {
         TextField(placeholder, text: text)
             .font(.hearthBody)
@@ -235,10 +281,11 @@ struct MetadataEditScreen: View {
                         seriesNumber: seriesNumber,
                         details: details,
                         publisher: publisher,
-                        genres: genres
+                        genres: genres,
+                        cover: useCover ? suggestion?.coverUrl : nil
                     )
                 )
-                dismiss()
+                if let onReviewed { onReviewed() } else { dismiss() }
             } catch {
                 AppLogger.general.error("Failed to save metadata overrides: \(error)")
                 isSaving = false

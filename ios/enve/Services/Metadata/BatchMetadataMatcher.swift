@@ -1,22 +1,24 @@
 import Foundation
 import Logging
 
-final class BatchMetadataMatcher: @unchecked Sendable {
-    static let shared = BatchMetadataMatcher()
-
-    private init() {}
+struct BatchMetadataMatcher: Sendable {
+    let storage: MetadataStorage
+    let queue: MatchQueueStorage
 
     @discardableResult
     func batchMatch(
         books: [Book],
         libraryName: String,
         provider: MetadataProvider,
+        reviewAll: Bool,
         onProgress: @escaping @Sendable (Int, Int) -> Void,
         onComplete: @escaping @Sendable (BatchMatchResult) -> Void
     ) -> Task<Void, Never> {
         let threshold = SettingsManager.shared.autoMatchThreshold
 
         return Task {
+            let existing = queue.getPendingMatches()
+            var queued = Set(existing.map(\.bookId))
             var autoMatched = 0
             var pending = 0
             var skipped = 0
@@ -48,6 +50,11 @@ final class BatchMetadataMatcher: @unchecked Sendable {
                     continue
                 }
 
+                if !queued.insert(book.id).inserted || (reviewAll && existing.count + pending >= MatchQueueStorage.capacity) {
+                    skipped += 1
+                    continue
+                }
+
                 if index > 0 && index % 10 == 0 {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
@@ -68,7 +75,7 @@ final class BatchMetadataMatcher: @unchecked Sendable {
                     continue
                 }
 
-                if let metadata = try? await MetadataStorage.shared.loadMetadata(bookId: book.id),
+                if let metadata = try? await storage.loadMetadata(bookId: book.id),
                     let asin = metadata.file.asin, !asin.isEmpty
                 {
                     AppLogger.network.debug(
@@ -78,11 +85,25 @@ final class BatchMetadataMatcher: @unchecked Sendable {
                         let countryCode = SettingsManager.shared.audibleCountryCode
                         let audibleMetadata = try await AudibleService.shared.getProductDetails(asin: asin, countryCode: countryCode)
 
+                        if reviewAll {
+                            let suggestion = AudibleMatchCandidate(
+                                id: asin, asin: asin, title: audibleMetadata.title ?? book.title,
+                                author: audibleMetadata.author ?? "", narrators: audibleMetadata.narrators ?? [],
+                                series: audibleMetadata.series, seriesNumber: audibleMetadata.seriesNumber,
+                                duration: audibleMetadata.duration ?? 0, confidence: 1, matchReason: "Embedded ASIN",
+                                coverUrl: audibleMetadata.coverUrl, matchSource: nil, description: audibleMetadata.descriptionPlain ?? audibleMetadata.description,
+                                durationScore: nil, titleScore: nil, authorScore: nil
+                            )
+                            await addToPendingQueue(book: book, matches: [suggestion])
+                            pending += 1
+                            continue
+                        }
+
                         var updatedMetadata = metadata
                         updatedMetadata.audible = audibleMetadata
                         updatedMetadata.lastUpdated = Date()
 
-                        try await MetadataStorage.shared.saveMetadata(updatedMetadata)
+                        try await storage.saveMetadata(updatedMetadata)
 
                         await AppCache.shared.removeCoverData(for: book)
 
@@ -118,7 +139,7 @@ final class BatchMetadataMatcher: @unchecked Sendable {
 
                     let bestMatch = matches[0]
 
-                    if shouldAutoMatch(
+                    if !reviewAll && shouldAutoMatch(
                         bestMatch: bestMatch,
                         allMatches: matches,
                         threshold: threshold,
@@ -173,7 +194,7 @@ final class BatchMetadataMatcher: @unchecked Sendable {
     }
 
     private func hasMetadataBeenAltered(bookId: String) async -> Bool {
-        guard let metadata = try? await MetadataStorage.shared.loadMetadata(bookId: bookId) else {
+        guard let metadata = try? await storage.loadMetadata(bookId: bookId) else {
             return false
         }
 
@@ -267,7 +288,7 @@ final class BatchMetadataMatcher: @unchecked Sendable {
     }
 
     private func findMatches(for book: Book, provider: MetadataProvider) async throws -> [AudibleMatchCandidate] {
-        let existingMetadata = try? await MetadataStorage.shared.loadMetadata(bookId: book.id)
+        let existingMetadata = try? await storage.loadMetadata(bookId: book.id)
 
         let folderNameQuery = book.filePath.flatMap { path -> String? in
             let url = URL(fileURLWithPath: path)
@@ -600,13 +621,13 @@ final class BatchMetadataMatcher: @unchecked Sendable {
         )
 
         var metadata =
-            try await MetadataStorage.shared.loadMetadata(bookId: bookId)
+            try await storage.loadMetadata(bookId: bookId)
             ?? BookMetadata(bookId: bookId, file: FileMetadataLayer())
 
         metadata.audible = audibleMetadata
         metadata.lastUpdated = Date()
 
-        try await MetadataStorage.shared.saveMetadata(metadata)
+        try await storage.saveMetadata(metadata)
 
         AppLogger.network.info("Saved metadata for book \(bookId)")
 
@@ -660,7 +681,7 @@ final class BatchMetadataMatcher: @unchecked Sendable {
             return
         }
 
-        let existingMetadata = try? await MetadataStorage.shared.loadMetadata(bookId: book.id)
+        let existingMetadata = try? await storage.loadMetadata(bookId: book.id)
 
         let folderName = book.filePath.flatMap { path -> String? in
             let url = URL(fileURLWithPath: path)
@@ -722,7 +743,7 @@ final class BatchMetadataMatcher: @unchecked Sendable {
             "Creating metadata match entry bookDiagnosticID=\(DiagnosticLogSanitizer.identifier(for: book.stableId)) source=\(book.source.rawValue) hasBackend=\(book.backendId != nil) hasPart=\(book.partKey != nil) hasCover=\(book.thumb != nil)"
         )
 
-        MatchQueueStorage.shared.addMatchQueueEntry(entry)
+        queue.addMatchQueueEntry(entry)
     }
 
     private func cleanQueryForSearch(_ query: String) -> String {

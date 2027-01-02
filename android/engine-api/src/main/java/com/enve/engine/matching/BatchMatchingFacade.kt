@@ -12,6 +12,10 @@ data class PendingMetadataMatch(
 
 interface BatchMatchingFacade {
     val pending: StateFlow<List<PendingMetadataMatch>>
+    val preferGrimmoryTitles: StateFlow<Boolean>
+    fun setPreferGrimmoryTitles(enabled: Boolean)
+    val reviewAll: StateFlow<Boolean>
+    fun setReviewAll(enabled: Boolean)
     val threshold: StateFlow<Int>
     suspend fun setThreshold(percent: Int)
     suspend fun queue(entry: PendingMetadataMatch)

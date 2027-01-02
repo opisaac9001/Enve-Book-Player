@@ -45,6 +45,10 @@ class MatchingViewModel @Inject constructor(
     val duplicateClusters = duplicates.clusters.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val groupedDuplicates = duplicates.grouped
     val threshold = batch.threshold
+    val preferGrimmoryTitles = batch.preferGrimmoryTitles
+    fun setPreferGrimmoryTitles(enabled: Boolean) = batch.setPreferGrimmoryTitles(enabled)
+    val reviewAll = batch.reviewAll
+    fun setReviewAll(enabled: Boolean) = batch.setReviewAll(enabled)
     private val mutableBatchProgress = MutableStateFlow(BatchMatchProgress())
     val batchProgress: StateFlow<BatchMatchProgress> = mutableBatchProgress
     private var batchJob: Job? = null
@@ -81,11 +85,13 @@ class MatchingViewModel @Inject constructor(
         }
     }
 
-    fun applyMetadata(book: Book, match: LibraryMetadataMatch) {
+    suspend fun prepareReview(book: Book, match: LibraryMetadataMatch) = library.prepareMetadataMatch(book, match)
+
+    fun applyMetadata(book: Book, match: LibraryMetadataMatch, reviewed: Boolean = false) {
         viewModelScope.launch {
             mutableBusy.value = true
             try {
-                val updated = library.applyMetadataMatch(book, match)
+                val updated = library.applyMetadataMatch(book, match, reviewed)
                 if (updated != null) {
                     mutableMatchedKeys.value += book.uniqueKey
                     batch.remove(book.uniqueKey)
@@ -170,7 +176,7 @@ class MatchingViewModel @Inject constructor(
                         .sortedByDescending(LibraryMetadataMatch::confidence)
                     val best = matches.firstOrNull()
                     if (best != null) {
-                        if (BatchMatchPolicy.shouldAutoApply(matches, batch.threshold.value)) {
+                        if (BatchMatchPolicy.shouldAutoApply(matches, batch.threshold.value, batch.reviewAll.value)) {
                             if (library.applyMetadataMatch(book, best) != null) {
                                 mutableMatchedKeys.value += book.uniqueKey
                                 progress = progress.copy(applied = progress.applied + 1)

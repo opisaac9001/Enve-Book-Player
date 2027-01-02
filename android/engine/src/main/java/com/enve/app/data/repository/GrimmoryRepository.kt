@@ -10,6 +10,7 @@ import com.enve.core.data.model.*
 import com.enve.core.data.model.BookSource
 import com.enve.komga.KomgaRepository
 import com.enve.app.data.remote.GrimmoryApi
+import com.enve.engine.matching.BatchMatchingFacade
 import com.enve.app.data.jellyfin.jellyfinBody
 import com.enve.app.data.kavita.KavitaBookRef
 import com.enve.app.data.kavita.KavitaIssue
@@ -225,6 +226,7 @@ class GrimmoryRepository @Inject constructor(
     private val serverSync: com.enve.core.data.local.ProfileServerSyncStore = com.enve.core.data.local.ProfileServerSyncStore(context, locations),
     private val catalogFetcher: GrimmoryCatalogFetcher = GrimmoryCatalogFetcher(api, Json { ignoreUnknownKeys = true; coerceInputValues = true }),
     private val catalogImports: CatalogImportStore = CatalogImportStore(locations),
+    private val matching: BatchMatchingFacade,
     private val audioTitles: GrimmoryAudioTitleIndex = GrimmoryAudioTitleIndex(),
 ) {
 
@@ -287,7 +289,7 @@ class GrimmoryRepository @Inject constructor(
         val username: String,
     )
 
-    private data class BookCacheKey(val scope: CacheScope, val bookId: String)
+    private data class BookCacheKey(val scope: CacheScope, val bookId: String, val preferServerTitles: Boolean = false)
 
     private val ScopedContext.cacheScope: CacheScope
         get() = CacheScope(source, serverUrl, connectionId, username)
@@ -816,7 +818,7 @@ class GrimmoryRepository @Inject constructor(
                     val mapped = appendCompanionAudiobooks(batch.books.toBooks(serverUrl, token) {
                         report = report.rejecting(CatalogRejectionReason.INVALID_RECORD)
                     }, serverUrl, token)
-                    val resolvedTitles = resolveAmbiguousAudiobookTitles(mapped, api, audiobookTitleOverrideCache, audiobookDurationOverrideCache)
+                    val resolvedTitles = resolveAmbiguousAudiobookTitles(mapped, api, audiobookTitleOverrideCache, audiobookDurationOverrideCache, preferServerTitles = matching.preferGrimmoryTitles.value)
                     if (!report.isComplete) {
                         return Result.failure(CatalogImportException(resolvedTitles, listOf(report.copy(acceptedCount = resolvedTitles.size))))
                     }
@@ -872,11 +874,12 @@ class GrimmoryRepository @Inject constructor(
             val ctx = resolveScopedContext()
             val source = ctx.source
             val rawBookId = if (source == BookSource.GRIMMORY) bookId.grimmoryServerBookId() else bookId
-            val cacheKey = BookCacheKey(ctx.cacheScope, bookId)
+            val preferServer = matching.preferGrimmoryTitles.value
+            val cacheKey = BookCacheKey(ctx.cacheScope, bookId, preferServer)
             if (!forceRefresh) {
                 detailedBookCache.get(cacheKey)?.let { cached ->
                     if (source != BookSource.GRIMMORY || cached.mediaType != AppMediaType.AUDIOBOOK ||
-                        ctx.connectionId == null || !audioTitles.isKnownDuplicate(ctx.connectionId, cached)
+                        preferServer || ctx.connectionId == null || !audioTitles.isKnownDuplicate(ctx.connectionId, cached)
                     ) return Result.success(serverSync.catalogBook(cached))
                 }
             }
@@ -895,7 +898,7 @@ class GrimmoryRepository @Inject constructor(
                 val serverUrl = ctx.serverUrl
                 val token = ctx.token
                 val detail = response.body()!!.toBookDetailDto().withAudiobookProgress()
-                val duplicate = detail.audioTitleKey()?.let { title ->
+                val duplicate = !preferServer && detail.audioTitleKey()?.let { title ->
                     ctx.connectionId?.let { audioTitles.isDuplicate(it, detail.libraryId, detail.id, title) }
                 } == true
                 val mapped = detail.toBook(serverUrl, token, duplicate)
@@ -943,7 +946,7 @@ class GrimmoryRepository @Inject constructor(
         }.awaitAll()
 
         books.map { book ->
-            detailedBookCache.get(BookCacheKey(cacheScope, book.id)) ?: book
+            detailedBookCache.get(BookCacheKey(cacheScope, book.id, matching.preferGrimmoryTitles.value)) ?: book
         }
     }
 
@@ -1585,7 +1588,7 @@ class GrimmoryRepository @Inject constructor(
             val response = api.getShelfBooks(shelfId)
             if (response.isSuccessful) {
                 val books = response.body().orEmpty().map { it.toBookSummaryDto(fallbackLibraryId = null) }.toBooks(ctx.serverUrl, ctx.token)
-                Result.success(resolveAmbiguousAudiobookTitles(books, api, audiobookTitleOverrideCache))
+                Result.success(resolveAmbiguousAudiobookTitles(books, api, audiobookTitleOverrideCache, preferServerTitles = matching.preferGrimmoryTitles.value))
             } else {
                 Result.failure(Exception("Failed to fetch shelf books"))
             }
@@ -1905,12 +1908,13 @@ class GrimmoryRepository @Inject constructor(
     }
 
     private fun List<BookSummaryDto>.toBooks(serverUrl: String, token: String, onRejected: (() -> Unit)? = null): List<Book> {
-        val duplicates = distinctBy { it.id }.duplicateAudioTitles { it.audioTitleKey() }
+        val preferServer = matching.preferGrimmoryTitles.value
+        val duplicates = if (preferServer) emptySet() else distinctBy { it.id }.duplicateAudioTitles { it.audioTitleKey() }
         val connectionId = resolveScopedContext().connectionId
         return mapNotNull { summary ->
             try {
                 val title = summary.audioTitleKey()
-                val known = title != null && connectionId != null &&
+                val known = !preferServer && title != null && connectionId != null &&
                     audioTitles.isDuplicate(connectionId, summary.libraryId, summary.id, title)
                 summary.toBook(serverUrl, token, grimmoryPercentFraction(summary.readProgress) ?: 0f, known || title in duplicates)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1935,7 +1939,7 @@ class GrimmoryRepository @Inject constructor(
 
     private suspend fun resolveAndEnrichAudiobooks(books: List<Book>, serverUrl: String, token: String? = null): List<Book> {
         val withCompanions = appendCompanionAudiobooks(books, serverUrl, token)
-        val resolved = resolveAmbiguousAudiobookTitles(withCompanions, api, audiobookTitleOverrideCache, audiobookDurationOverrideCache)
+        val resolved = resolveAmbiguousAudiobookTitles(withCompanions, api, audiobookTitleOverrideCache, audiobookDurationOverrideCache, preferServerTitles = matching.preferGrimmoryTitles.value)
         return runSuspendCatching { enrichFetchedBooks(resolved, serverUrl, token) }.getOrDefault(resolved)
     }
 
@@ -1943,7 +1947,7 @@ class GrimmoryRepository @Inject constructor(
         val titleSnapshot = synchronized(audiobookTitleOverrideCache) { audiobookTitleOverrideCache.toMap() }
         val durationSnapshot = synchronized(audiobookDurationOverrideCache) { audiobookDurationOverrideCache.toMap() }
         if (titleSnapshot.isEmpty() && durationSnapshot.isEmpty()) return books
-        val unresolved = unresolvedAudioTitleIds(books)
+        val unresolved = unresolvedAudioTitleIds(books, matching.preferGrimmoryTitles.value)
         return books.map { book ->
             val newTitle = titleSnapshot[book.id]?.takeIf { book.id in unresolved && it.isNotBlank() }
             val newDuration = durationSnapshot[book.id]?.takeIf { it > 0L }
@@ -1963,7 +1967,7 @@ class GrimmoryRepository @Inject constructor(
         libraryId: String?,
         cachedSummaries: List<BookSummaryDto>,
     ) {
-        val unresolved = unresolvedAudioTitleIds(books)
+        val unresolved = unresolvedAudioTitleIds(books, matching.preferGrimmoryTitles.value)
         val needsResolve = books.any { book ->
             if (book.mediaType != AppMediaType.AUDIOBOOK) return@any false
             val titleMissing = book.id in unresolved && synchronized(audiobookTitleOverrideCache) {
@@ -1981,7 +1985,7 @@ class GrimmoryRepository @Inject constructor(
             try {
                 val titleSizeBefore = synchronized(audiobookTitleOverrideCache) { audiobookTitleOverrideCache.size }
                 val durationSizeBefore = synchronized(audiobookDurationOverrideCache) { audiobookDurationOverrideCache.size }
-                resolveAmbiguousAudiobookTitles(books, api, audiobookTitleOverrideCache, audiobookDurationOverrideCache)
+                resolveAmbiguousAudiobookTitles(books, api, audiobookTitleOverrideCache, audiobookDurationOverrideCache, preferServerTitles = matching.preferGrimmoryTitles.value)
                 val titleSizeAfter = synchronized(audiobookTitleOverrideCache) { audiobookTitleOverrideCache.size }
                 val durationSizeAfter = synchronized(audiobookDurationOverrideCache) { audiobookDurationOverrideCache.size }
                 if (titleSizeAfter > titleSizeBefore || durationSizeAfter > durationSizeBefore) {

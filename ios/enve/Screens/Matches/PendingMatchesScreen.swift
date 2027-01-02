@@ -326,13 +326,46 @@ struct PendingMatchesScreen: View {
 struct MatchesPendingEntrySheet: View {
     let entry: MatchQueueEntry
     let onReviewed: () -> Void
+    @AppStorage("reviewBatchMatches") private var reviewAll = false
+    @State private var currentBook: Book?
+    @State private var loaded = false
+    @State private var choice = 0
 
     @Environment(EnveEngine.self) private var engine
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        if reviewAll && !loaded {
+            ProgressView().task {
+                currentBook = await engine.matches.currentBook(for: entry)
+                loaded = true
+            }
+        } else if reviewAll, let currentBook, !entry.matchCandidates.isEmpty {
+            VStack {
+                if entry.matchCandidates.count > 1 {
+                    Picker("Suggestion", selection: $choice) {
+                        ForEach(entry.matchCandidates.indices, id: \.self) { index in
+                            let match = entry.matchCandidates[index]
+                            Text("\(match.title) · \(match.author) · \(Int(match.confidence * 100))%").tag(index)
+                        }
+                    }
+                    .padding(.top)
+                }
+                MetadataEditScreen(book: currentBook, suggestion: entry.matchCandidates[choice]) {
+                    engine.matches.finishReview(entry)
+                    onReviewed()
+                    dismiss()
+                }
+                .id(choice)
+            }
+        } else {
+            search
+        }
+    }
+
+    private var search: some View {
         let prepared = engine.matches.preparedMetadata(for: entry)
-        MatchesSearchView(
+        return MatchesSearchView(
             book: engine.matches.preparedBook(for: entry),
             fileMetadata: prepared.fileMetadata,
             initialQuery: prepared.initialQuery,

@@ -62,7 +62,7 @@ extension BookloreProvider {
             let fallbackPath = fallbackCoverPath(for: book.id.stringValue, mediaType: mediaType)
             let resolvedTitle =
                 mediaType == .audiobook
-                ? BookloreCatalogMapper.audiobookTitle(book.metadata?.title, series: book.metadata?.seriesName, fileName: book.primaryFile?.fileName) ?? "Unknown"
+                ? BookloreCatalogMapper.audiobookTitle(book.metadata?.title, fileName: book.primaryFile?.fileName) ?? "Unknown"
                 : (book.metadata?.title ?? "Unknown")
             return GrimmoryRecentBook(
                 bookId: Int(book.id.stringValue) ?? 0,
@@ -140,7 +140,7 @@ extension BookloreProvider {
         let mediaType = BookloreBookMapper.mediaType(from: BookloreCatalogMapper.resolvedFileType(file: book.primaryFile))
         let title =
             mediaType == .audiobook
-            ? BookloreCatalogMapper.audiobookTitle(book.metadata?.title, series: book.metadata?.seriesName, fileName: book.primaryFile?.fileName) ?? "Unknown"
+            ? BookloreCatalogMapper.audiobookTitle(book.metadata?.title, fileName: book.primaryFile?.fileName) ?? "Unknown"
             : (book.metadata?.title ?? "Unknown")
         let bookId = book.id.stringValue
         return GrimmoryRecentBook(

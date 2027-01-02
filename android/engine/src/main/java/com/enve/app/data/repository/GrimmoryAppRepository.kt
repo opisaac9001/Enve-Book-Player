@@ -15,6 +15,7 @@ import com.enve.app.data.offline.ComicOfflineService
 import com.enve.app.data.offline.OfflineDownloadManager
 import com.enve.app.data.remote.GRIMMORY_MAX_PAGE_SIZE
 import com.enve.app.data.remote.GrimmoryApi
+import com.enve.engine.matching.BatchMatchingFacade
 import com.enve.app.data.remote.dto.GrimmoryBrowsePage
 import com.enve.app.data.remote.dto.LegacyBookloreBookDto
 import com.enve.app.data.remote.dto.MagicShelfDto
@@ -57,6 +58,7 @@ class GrimmoryAppRepository @Inject constructor(
     private val cache: GrimmoryDiskCache,
     private val offlineAudio: OfflineDownloadManager,
     private val offlineComic: ComicOfflineService,
+    private val matching: BatchMatchingFacade,
     private val audioTitles: GrimmoryAudioTitleIndex,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -235,8 +237,11 @@ class GrimmoryAppRepository @Inject constructor(
         hasNext = page.hasNext,
     )
 
+    private fun LegacyBookloreBookDto.hasAlternateEbook() =
+        alternativeFormats.orEmpty().any { isGrimmoryEbookType(it.bookType ?: it.fileExtension) }
+
     private fun LegacyBookloreBookDto.audioTitleKey() =
-        if (primaryFileTypeToMediaType(primaryFile?.bookType) == AppMediaType.AUDIOBOOK) {
+        if (primaryFileTypeToMediaType(primaryFile?.bookType) == AppMediaType.AUDIOBOOK && !hasAlternateEbook()) {
             audioTitleKey(catalogTitle(), metadata?.authors?.joinToString(", "))
         } else null
 
@@ -248,10 +253,11 @@ class GrimmoryAppRepository @Inject constructor(
         serverUrl: String,
         fallbackLibraryId: String?,
     ): List<BookSummary> {
-        val duplicates = distinctBy { it.id }.duplicateAudioTitles { it.audioTitleKey() }
+        val preferServer = matching.preferGrimmoryTitles.value
+        val duplicates = if (preferServer) emptySet() else distinctBy { it.id }.duplicateAudioTitles { it.audioTitleKey() }
         return flatMap { record ->
             val title = record.audioTitleKey()
-            val known = title != null &&
+            val known = !preferServer && title != null &&
                 audioTitles.isDuplicate(connectionId, record.libraryId ?: fallbackLibraryId, record.id, title)
             record.toBookSummaries(connectionId, serverUrl, fallbackLibraryId, known || title in duplicates)
         }
@@ -268,10 +274,9 @@ class GrimmoryAppRepository @Inject constructor(
         val hasAudio = mediaType == AppMediaType.AUDIOBOOK ||
             alternativeFormats.orEmpty().any { isGrimmoryAudioType(it.bookType ?: it.fileExtension) } ||
             metadata?.audiobookCoverUpdatedOn != null
-        val hasEbook = mediaType == AppMediaType.EBOOK ||
-            alternativeFormats.orEmpty().any { isGrimmoryEbookType(it.bookType ?: it.fileExtension) }
+        val hasEbook = mediaType == AppMediaType.EBOOK || hasAlternateEbook()
 
-        val resolvedTitle = resolveGrimmoryTitle(catalogTitle(), mediaType, primaryFile, metadata?.seriesName, duplicate = duplicate)
+        val resolvedTitle = resolveGrimmoryTitle(catalogTitle(), mediaType, primaryFile, duplicate = duplicate)
         val summary = BookSummary(
             id = id,
             connectionId = connectionId,

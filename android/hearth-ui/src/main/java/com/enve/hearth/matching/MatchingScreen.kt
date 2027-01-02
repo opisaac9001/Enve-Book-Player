@@ -4,6 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
+import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,6 +68,8 @@ fun MatchingScreen(onBack: () -> Unit, vm: MatchingViewModel = profileViewModel(
     val matchedKeys by vm.matchedKeys.collectAsStateWithLifecycle()
     val persistedMatchedKeys by vm.locallyMatchedKeys.collectAsStateWithLifecycle()
     val pending by vm.pending.collectAsStateWithLifecycle()
+    val preferGrimmoryTitles by vm.preferGrimmoryTitles.collectAsStateWithLifecycle()
+    val reviewAll by vm.reviewAll.collectAsStateWithLifecycle()
     val threshold by vm.threshold.collectAsStateWithLifecycle()
     val batchProgress by vm.batchProgress.collectAsStateWithLifecycle()
     val duplicateClusters by vm.duplicateClusters.collectAsStateWithLifecycle()
@@ -138,10 +144,15 @@ fun MatchingScreen(onBack: () -> Unit, vm: MatchingViewModel = profileViewModel(
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Batch metadata", style = HearthText.Label, color = palette.text)
-                    Text("Confident audiobook matches apply automatically. Others go to Review.",
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Review every match", style = HearthText.Label, modifier = Modifier.weight(1f))
+                        Switch(checked = reviewAll, onCheckedChange = vm::setReviewAll, enabled = !batchProgress.running)
+                    }
+                    Text(if (reviewAll) "Nothing is applied until you approve it in Review."
+                        else "Confident audiobook matches apply automatically. Others go to Review.",
                         style = HearthText.Caption, color = palette.textSecondary)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Auto-match at $threshold%", style = HearthText.Caption, color = palette.text,
+                        Text(if (reviewAll) "Match audiobooks in" else "Auto-match at $threshold%", style = HearthText.Caption, color = palette.text,
                             modifier = Modifier.weight(1f))
                         TextButton(onClick = { sourceMenu = true }) { Text(sourceFilter ?: "All libraries") }
                         DropdownMenu(expanded = sourceMenu, onDismissRequest = { sourceMenu = false }) {
@@ -149,7 +160,7 @@ fun MatchingScreen(onBack: () -> Unit, vm: MatchingViewModel = profileViewModel(
                             sourceNames.forEach { name -> DropdownMenuItem(text = { Text(name) }, onClick = { sourceFilter = name; sourceMenu = false }) }
                         }
                     }
-                    Slider(value = threshold.toFloat(), onValueChange = { vm.setThreshold(it.toInt()) }, valueRange = 70f..95f,
+                    if (!reviewAll) Slider(value = threshold.toFloat(), onValueChange = { vm.setThreshold(it.toInt()) }, valueRange = 70f..95f,
                         steps = 4)
                     if (batchProgress.running) {
                         Text("${batchProgress.processed}/${batchProgress.total} checked · ${batchProgress.applied} applied · ${batchProgress.queued} for review",
@@ -162,6 +173,17 @@ fun MatchingScreen(onBack: () -> Unit, vm: MatchingViewModel = profileViewModel(
                         if (batchProgress.total > 0) Text("Last run: ${batchProgress.applied} applied · ${batchProgress.queued} for review · ${batchProgress.errors} errors",
                             style = HearthText.Caption, color = palette.textSecondary)
                     }
+                }
+            }
+            item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                    Overline("Grimmory audiobooks")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Prefer server metadata", style = HearthText.Label, color = palette.text, modifier = Modifier.weight(1f))
+                        Switch(checked = preferGrimmoryTitles, onCheckedChange = vm::setPreferGrimmoryTitles)
+                    }
+                    Text("Keep Grimmory titles even when the same author has duplicate titles. Refresh your library to apply this change.",
+                        style = HearthText.Caption, color = palette.textSecondary)
                 }
             }
         }
@@ -281,7 +303,14 @@ fun MatchingScreen(onBack: () -> Unit, vm: MatchingViewModel = profileViewModel(
     }
 
     selectedMatch?.let { match ->
-        AlertDialog(onDismissRequest = { selectedMatch = null }, title = { Text("Apply metadata match?") },
+        val book = selected
+        if (tab == 2 && book != null) {
+            MatchReviewDialog(book, match, vm, onCancel = { selectedMatch = null }) {
+                vm.applyMetadata(book, it, reviewed = true)
+                selected = null
+                selectedMatch = null
+            }
+        } else AlertDialog(onDismissRequest = { selectedMatch = null }, title = { Text("Apply metadata match?") },
             text = { Text("${match.title} by ${match.author.orEmpty()}\n${match.sourceName} · ${(match.confidence * 100).toInt()}% confidence\n${match.matchReason}") },
             confirmButton = { TextButton(onClick = { selected?.let { vm.applyMetadata(it, match) }; selected = null; selectedMatch = null }) { Text("Apply") } },
             dismissButton = { TextButton(onClick = { selectedMatch = null }) { Text("Cancel") } })
@@ -294,7 +323,7 @@ fun MatchingScreen(onBack: () -> Unit, vm: MatchingViewModel = profileViewModel(
     }
     if (showBatchConfirm) {
         AlertDialog(onDismissRequest = { showBatchConfirm = false }, title = { Text("Match ${batchBooks.size} audiobooks?") },
-            text = { Text("Matches at or above $threshold% confidence with a clear lead will be applied. Other suggestions will wait in Review.") },
+            text = { Text(if (reviewAll) "All suggestions will wait in Review." else "Matches at or above $threshold% confidence with a clear lead will be applied. Other suggestions will wait in Review.") },
             confirmButton = { TextButton(onClick = { vm.runBatch(batchBooks); showBatchConfirm = false }) { Text("Start") } },
             dismissButton = { TextButton(onClick = { showBatchConfirm = false }) { Text("Cancel") } })
     }
@@ -329,5 +358,82 @@ private fun MatchBookRow(book: Book, subtitle: String?, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 12.dp)) {
         Text(book.title, style = HearthText.Label, color = palette.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(subtitle ?: book.author.orEmpty(), style = HearthText.Caption, color = palette.textSecondary, maxLines = 1)
+    }
+}
+
+@Composable
+private fun MatchReviewDialog(
+    book: Book,
+    match: LibraryMetadataMatch,
+    vm: MatchingViewModel,
+    onCancel: () -> Unit,
+    onApply: (LibraryMetadataMatch) -> Unit,
+) {
+    var proposal by remember(match) { mutableStateOf<LibraryMetadataMatch?>(null) }
+    var failed by remember(match) { mutableStateOf(false) }
+    LaunchedEffect(match) {
+        try {
+            proposal = vm.prepareReview(book, match)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    val source = proposal
+    val empty = remember(source) { source?.copy(
+        title = "", subtitle = null, author = null, narrator = null, publisher = null, publishedDate = null,
+        publishedYear = null, isbn = null, coverUrl = null, durationSec = null, pageCount = null, seriesName = null,
+        seriesPosition = null, description = null, categories = emptyList(), language = null,
+    ) }
+    var draft by remember(source) { mutableStateOf(empty) }
+    val edits = draft
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Review changes") },
+        text = {
+            if (failed) Text("Couldn’t load the match. Try again.")
+            else if (source == null || edits == null) CircularProgressIndicator()
+            else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(book.title, style = HearthText.Label)
+                Text("Tap a suggestion to use it, or edit the field directly. Other fields stay unchanged.")
+                if (source.coverUrl != null && source.coverUrl != book.coverUrl) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AsyncImage(book.coverUrl, "Current cover", Modifier.size(52.dp))
+                        AsyncImage(source.coverUrl, "Suggested cover", Modifier.size(52.dp))
+                        Text("Use cover", Modifier.weight(1f))
+                        Switch(edits.coverUrl != null, { draft = edits.copy(coverUrl = if (it) source.coverUrl else null) })
+                    }
+                }
+                ReviewField("Title", book.title, source.title, edits.title) { draft = edits.copy(title = it.orEmpty()) }
+                ReviewField("Subtitle", book.subtitle, source.subtitle, edits.subtitle) { draft = edits.copy(subtitle = it) }
+                ReviewField("Author", book.author, source.author, edits.author) { draft = edits.copy(author = it) }
+                ReviewField("Narrator", book.narrator, source.narrator, edits.narrator) { draft = edits.copy(narrator = it) }
+                ReviewField("Series", book.seriesName, source.seriesName, edits.seriesName) { draft = edits.copy(seriesName = it) }
+                ReviewField("Series number", book.seriesNumber, source.seriesPosition, edits.seriesPosition) { draft = edits.copy(seriesPosition = it) }
+                ReviewField("Publisher", book.publisher, source.publisher, edits.publisher) { draft = edits.copy(publisher = it) }
+                ReviewField("Published", book.publishedDate, source.publishedDate ?: source.publishedYear?.toString(), edits.publishedDate) {
+                    draft = edits.copy(publishedDate = it)
+                }
+                ReviewField("ISBN", book.isbn13, source.isbn, edits.isbn) { draft = edits.copy(isbn = it) }
+                ReviewField("Language", book.language, source.language, edits.language) { draft = edits.copy(language = it) }
+                ReviewField("Genres", book.categories.joinToString(), source.categories.joinToString(), edits.categories.joinToString()) {
+                    draft = edits.copy(categories = it?.split(", ") ?: emptyList())
+                }
+                ReviewField("Description", book.description, source.description, edits.description) { draft = edits.copy(description = it) }
+            }
+        },
+        confirmButton = { TextButton(enabled = edits != null && edits != empty, onClick = { edits?.let(onApply) }) { Text("Apply changes") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun ReviewField(label: String, current: String?, suggestion: String?, edit: String?, change: (String?) -> Unit) {
+    if (suggestion.isNullOrBlank() || suggestion == current) return
+    val value = edit?.takeIf { it.isNotEmpty() } ?: current.orEmpty()
+    OutlinedTextField(value, { change(it.takeUnless { it == current }) }, label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+    TextButton(onClick = { change(if (value == suggestion) null else suggestion) }) {
+        Text(if (value == suggestion) "Restore: ${current ?: "Empty"}" else suggestion)
     }
 }
