@@ -367,6 +367,7 @@ object EpubCfi {
 class EpubPackage(
     val spineStep: Int,
     val spine: List<SpineItem>,
+    val navigationHref: String? = null,
 ) {
     data class SpineItem(
         val itemrefId: String?,
@@ -397,6 +398,7 @@ class EpubPackage(
             }
             return EpubPackage(
                 spineStep = handler.spineStep,
+                navigationHref = handler.navigationHref?.let(::archivePath),
                 spine = handler.itemrefs.mapNotNull { itemref ->
                     val item = handler.manifest[itemref.idref] ?: return@mapNotNull null
                     val overlay = item.mediaOverlay?.let(handler.manifest::get)
@@ -423,7 +425,7 @@ class EpubPackage(
             return components.joinToString("/")
         }
 
-        internal fun percentDecoded(value: String): String =
+        fun percentDecoded(value: String): String =
             try {
                 URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
             } catch (_: IllegalArgumentException) {
@@ -438,6 +440,7 @@ class EpubPackage(
         class ManifestItem(val href: String, val mediaOverlay: String?)
         class Itemref(val idref: String, val id: String?, val isLinear: Boolean)
 
+        var navigationHref: String? = null
         val manifest = HashMap<String, ManifestItem>()
         val itemrefs = ArrayList<Itemref>()
         val durations = HashMap<String, Double>()
@@ -458,6 +461,7 @@ class EpubPackage(
                 "item" -> {
                     val id = attributes.getValue("id")
                     val href = attributes.getValue("href")
+                    if ("nav" in attributes.getValue("properties").orEmpty().split(Regex("\\s+"))) navigationHref = href
                     if (id != null && href != null) manifest[id] = ManifestItem(href, attributes.getValue("media-overlay"))
                 }
                 "itemref" -> attributes.getValue("idref")?.let { idref ->

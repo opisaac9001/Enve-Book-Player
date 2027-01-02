@@ -7,6 +7,7 @@ import com.enve.app.data.offline.OfflineTrackInfo
 import com.enve.app.data.offline.offlineDownloadKey
 import com.enve.app.data.repository.AggregatorRepository
 import com.enve.app.data.repository.GrimmoryRepository
+import com.enve.app.readium.AlignedAudioChapters
 import com.enve.app.readium.ReadAloudCheckpointRepository
 import com.enve.app.readium.ReadAloudPlaybackCoordinator
 import com.enve.app.readium.PlayerReadAloudService
@@ -18,6 +19,7 @@ import com.enve.core.data.local.LastOpenedBookStore
 import com.enve.core.data.local.decodeChapters
 import com.enve.core.data.local.encodeChaptersJson
 import com.enve.core.data.local.toBook
+import com.enve.core.data.model.AudioTrack
 import com.enve.core.data.model.Book
 import com.enve.core.data.model.BookSource
 import com.enve.core.data.model.Chapter
@@ -33,6 +35,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 
 class PlaybackStartException(message: String, cause: Throwable?) : Exception(message, cause)
 
@@ -73,7 +76,8 @@ class PlaybackStarter @Inject constructor(
                 val durationMs = embedded.tracks.sumOf { it.durationMs }
                 val resolved = original.forAudioPlayback().copy(duration = durationMs / 1000L)
                 val startMs = playbackStartMs(startPositionMs) { openProgress.resolveStartSeconds(resolved, hasLocalAudio = true) }
-                val chapters = synthesize(embedded.tracks.map { it.title }, embedded.tracks.map { it.durationMs })
+                val chapters = AlignedAudioChapters.build(embedded.document.timeline, embedded.document.navigation)
+                    .ifEmpty { synthesize(embedded.tracks.map { it.title }, embedded.tracks.map { it.durationMs }) }
                 storeChapters(resolved, chapters)
                 coroutineContext.ensureActive()
                 submitPlayback { requestJob ->
@@ -179,6 +183,9 @@ class PlaybackStarter @Inject constructor(
         if (tracks.size == 1 && book.chapters.isEmpty() && book.podcastEnclosureUrl == null) {
             probeEmbeddedChapters(book, tracks.single().uri, durationSec)
         }
+        if (book.audioTracks.size == tracks.size && tracks.indices.all { abs(book.audioTracks[it].durationMs - tracks[it].durationMs) <= 1000 }) {
+            enrichLinkedChapters(book, book.audioTracks)
+        }
     }
 
     private suspend fun startGrimmory(book: Book, startMs: Long, mediaId: String) {
@@ -230,6 +237,7 @@ class PlaybackStarter @Inject constructor(
             }
         }
         sessionService.start(book.copy(duration = durationSec), startMs / 1000L, durationSec)
+        enrichLinkedChapters(book, audioTracks)
     }
 
     private suspend fun startProvider(book: Book, startMs: Long, mediaId: String): Boolean {
@@ -284,7 +292,18 @@ class PlaybackStarter @Inject constructor(
         }
         sessionService.start(book.copy(duration = durationSec), startMs / 1000L, durationSec, session?.sessionId)
         if (knownChapters == null && tracks.size == 1) probeEmbeddedChapters(book, tracks.single().contentUrl.orEmpty(), durationSec)
+        enrichLinkedChapters(book, tracks)
         return true
+    }
+
+    private suspend fun enrichLinkedChapters(book: Book, tracks: List<AudioTrack>) {
+        val aligned = playerReadAloud.linkedChapters(book, tracks)
+        coroutineContext.ensureActive()
+        if (aligned.isEmpty()) return
+        val active = chapterStore.snapshot.value
+        if (active.cacheKey != book.uniqueKey) return
+        val chapters = AlignedAudioChapters.merge(active.chapters, aligned)
+        if (chapters != active.chapters) chapterStore.set(book.uniqueKey, book.id, chapters, book.title, book.author, book.coverUrl)
     }
 
     private suspend fun probeEmbeddedChapters(book: Book, url: String, durationSec: Long) {

@@ -73,16 +73,18 @@ public final class PlayerChapterService: ObservableObject {
         guard !chapters.isEmpty else { return }
 
         let foundChapter = chapters.last { position >= $0.startTime }
-        if foundChapter?.id != currentChapter?.id {
+        if foundChapter != currentChapter {
             currentChapter = foundChapter
         }
     }
 
-    public func applyChapters(_ newChapters: [Chapter], for book: Book) {
+    public func applyChapters(_ newChapters: [Chapter], for book: Book, cache: Bool = true) {
         guard !newChapters.isEmpty else { return }
-        readerArtifacts.saveCachedChapters(bookId: book.stableId, chapters: newChapters)
-        if book.id != book.stableId {
-            readerArtifacts.saveCachedChapters(bookId: book.id, chapters: newChapters)
+        if cache {
+            readerArtifacts.saveCachedChapters(bookId: book.stableId, chapters: newChapters)
+            if book.id != book.stableId {
+                readerArtifacts.saveCachedChapters(bookId: book.id, chapters: newChapters)
+            }
         }
         chapters = newChapters
 
