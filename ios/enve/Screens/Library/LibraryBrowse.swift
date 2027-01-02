@@ -390,7 +390,7 @@ struct LibrarySeriesDestination: View {
             ComicSeriesScreen(aggregate: aggregate, mediaScope: mediaScope, filter: comicFilter, library: engine.library)
         } else {
             LibraryFilteredGridScreen(
-                overline: "Series", title: aggregate.name, showsSeriesPosition: true,
+                kind: .series, title: aggregate.name, showsSeriesPosition: true,
                 seriesDownload: (aggregate, mediaScope)
             ) {
                 await engine.library.books(forSeries: aggregate, mediaScope: mediaScope)
@@ -620,7 +620,7 @@ struct LibraryAuthorGridCell: View {
 
     var body: some View {
         NavigationLink {
-            LibraryFilteredGridScreen(overline: "Author", title: aggregate.name, fetch: fetchBooks)
+            LibraryFilteredGridScreen(kind: .author, title: aggregate.name, fetch: fetchBooks)
         } label: {
             LibraryBrowseGridCard(title: aggregate.name, count: aggregate.bookCount, width: width) {
                 LibraryBrowseCoverArtwork(book: cover, width: min(width * 0.68, 104), systemImage: "person")
@@ -648,7 +648,7 @@ struct LibraryNarratorGridCell: View {
 
     var body: some View {
         NavigationLink {
-            LibraryFilteredGridScreen(overline: "Narrator", title: aggregate.name, fetch: fetchBooks)
+            LibraryFilteredGridScreen(kind: .narrator, title: aggregate.name, fetch: fetchBooks)
         } label: {
             LibraryBrowseGridCard(title: aggregate.name, count: aggregate.bookCount, width: width) {
                 LibraryBrowseCoverArtwork(book: cover, width: min(width * 0.68, 104), systemImage: "person.wave.2")
@@ -675,7 +675,7 @@ struct LibraryGenreGridCell: View {
 
     var body: some View {
         NavigationLink {
-            LibraryFilteredGridScreen(overline: "Genre", title: aggregate.name, fetch: fetch)
+            LibraryFilteredGridScreen(kind: .genre, title: aggregate.name, fetch: fetch)
         } label: {
             LibraryBrowseGridCard(title: aggregate.name, count: aggregate.bookCount, width: width) {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -725,6 +725,7 @@ struct LibrarySeriesRow: View {
                         .font(.hearthUI(12, weight: .semibold))
                         .foregroundStyle(hearth.textTertiary)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
             .accessibilityIdentifier("library-series-\(aggregate.id)")
@@ -747,7 +748,7 @@ struct LibraryAuthorRow: View {
 
     var body: some View {
         NavigationLink {
-            LibraryFilteredGridScreen(overline: "Author", title: aggregate.name, fetch: fetchBooks)
+            LibraryFilteredGridScreen(kind: .author, title: aggregate.name, fetch: fetchBooks)
         } label: {
             HStack(spacing: 16) {
                 thumb
@@ -766,6 +767,7 @@ struct LibraryAuthorRow: View {
                     .font(.hearthUI(12, weight: .semibold))
                     .foregroundStyle(hearth.textTertiary)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
         .task(id: aggregate.representativeBookUniqueID) {
@@ -808,7 +810,7 @@ struct LibraryGenreRow: View {
 
     var body: some View {
         NavigationLink {
-            LibraryFilteredGridScreen(overline: "Genre", title: aggregate.name, fetch: fetch)
+            LibraryFilteredGridScreen(kind: .genre, title: aggregate.name, fetch: fetch)
         } label: {
             HStack(spacing: 16) {
                 Image(systemName: "tag")
@@ -838,13 +840,15 @@ struct LibraryGenreRow: View {
                     .font(.hearthUI(12, weight: .semibold))
                     .foregroundStyle(hearth.textTertiary)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
     }
 }
 
 struct LibraryFilteredGridScreen: View {
-    let overline: String
+    let kind: RemoteCatalogFacet
+    private var overline: String { kind.rawValue.capitalized }
     let title: String
     var showsSeriesPosition = false
     var seriesDownload: (aggregate: BrowseSeriesAggregate, mediaScope: [String])? = nil
@@ -854,6 +858,15 @@ struct LibraryFilteredGridScreen: View {
     @Environment(\.hearth) private var hearth
     @Environment(\.mantelInset) private var mantelInset
     @State private var books: [Book] = []
+
+    @State private var options = FolderOptions()
+    @State private var source: [Book] = []
+    @State private var revision = 0
+
+    private struct DisplayRequest: Equatable {
+        let revision: Int
+        let options: FolderOptions
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -878,12 +891,14 @@ struct LibraryFilteredGridScreen: View {
                         }
                     }
                     .padding(.horizontal, 24)
+                    FolderControls(kind: kind, options: $options).padding(.horizontal, 24)
                     LibraryBookGrid(
                         books: books,
                         width: geo.size.width,
                         showsSeriesPosition: showsSeriesPosition,
                         onHide: { book in
                             LibraryModel.markHidden(book)
+                            source.removeAll { $0.uniqueId == book.uniqueId }
                             books.removeAll { $0.uniqueId == book.uniqueId }
                         }
                     )
@@ -896,11 +911,23 @@ struct LibraryFilteredGridScreen: View {
         .background(HearthBackground())
         .toolbarBackground(.hidden, for: .navigationBar)
         .task {
-            books = await fetch()
+            await reload()
             for await _ in engine.library.libraryChanges() {
-                books = await fetch()
+                await reload()
             }
         }
+        .task(id: DisplayRequest(revision: revision, options: options)) {
+            let dates = options.needsDates ? await engine.downloads.folderDownloadDates(source) : [:]
+            guard !Task.isCancelled else { return }
+            books = engine.library.folderBooks(source, options: options, dates: dates)
+        }
+    }
+
+    private func reload() async {
+        let fetched = await fetch()
+        guard !Task.isCancelled else { return }
+        source = fetched
+        revision += 1
     }
 
     private var playableBooks: [Book] {

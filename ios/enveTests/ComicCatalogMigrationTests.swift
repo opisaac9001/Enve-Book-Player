@@ -143,7 +143,7 @@ struct ComicCatalogMigrationTests {
     }
 
     private func openCurrentStore(at url: URL) throws -> SwiftDataBookStore {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration("BookStore", schema: schema, url: url, cloudKitDatabase: .none)
         let container = try ModelContainer(
             for: schema,

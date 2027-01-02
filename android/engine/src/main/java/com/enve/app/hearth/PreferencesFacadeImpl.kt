@@ -42,6 +42,8 @@ class PreferencesFacadeImpl @Inject constructor(
     override val restReminderIntroShown: Flow<Boolean> = hearthPrefs.restReminderIntroShown
     override val libraryColumns: Flow<Int> = hearthPrefs.libraryColumns
     override val bookCardStyle: Flow<BookCardStyle> = prefs.bookCardStyle
+    override val folderSettings: Flow<Map<String, String>> = hearthPrefs.folderSettings
+    override suspend fun setFolderSettings(kind: String, encoded: String) = hearthPrefs.setFolderSettings(kind, encoded)
     override val libraryBookshelf: Flow<String> = hearthPrefs.libraryBookshelf
     override val librarySortStack: Flow<String> = hearthPrefs.librarySortStack
     override val libraryAdvancedFilters: Flow<String> = hearthPrefs.libraryAdvancedFilters

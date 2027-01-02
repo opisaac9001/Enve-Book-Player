@@ -85,6 +85,9 @@ fun BookFilterResultsScreen(
     val dismissState = key(active) { rememberHearthDismissState(HearthDismissStyle.Page, handleBack) }
     val authorGrid = rememberLazyGridState()
     val seriesGrid = rememberSaveable(nestedSeries, saver = LazyGridState.Saver) { LazyGridState() }
+    val saved by vm.folderSettings.values.collectAsStateWithLifecycle()
+    var sorting by rememberSaveable(active.kind.name) { mutableStateOf(false) }
+    if (sorting) FolderSortSheet(active.kind, vm.folderSettings) { sorting = false }
     val current = results?.takeIf { it.filter == active }
     val canPlayAll = current != null && current.playableCount > 0
     Column(Modifier.fillMaxSize().hearthDismissGesture(dismissState).background(palette.bg).statusBarsPadding()) {
@@ -121,7 +124,10 @@ fun BookFilterResultsScreen(
                 Text("Play all", style = HearthText.Label, color = tint, modifier = Modifier.padding(start = Hearth.Spacing.XS))
             }
         }
-        ActiveFilterChip(active, current?.count, onClear = handleBack)
+        Row(Modifier.fillMaxWidth().padding(end = Hearth.Spacing.M), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { ActiveFilterChip(active, current?.count, onClear = handleBack) }
+            FilterSortButton(saved[active.kind]?.activeCount ?: 0) { sorting = true }
+        }
         if (current != null) {
             RelatedBooksStatus(
                 loading = current.loading,

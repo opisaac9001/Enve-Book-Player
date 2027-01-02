@@ -160,7 +160,7 @@ struct EbookSystemTests {
     }
 
     private func makeStore() throws -> SwiftDataBookStore {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let config = ModelConfiguration("EbookSystemTests-\(UUID().uuidString)", schema: schema,
             isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         return SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [config]))

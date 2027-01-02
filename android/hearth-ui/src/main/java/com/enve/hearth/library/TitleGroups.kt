@@ -72,9 +72,10 @@ internal fun filterTitleGroups(
     filter: BookFilter,
     books: List<Book>,
     links: List<LibraryEditionLink>,
+    preserveOrder: Boolean = false,
 ): List<TitleGroup> {
     val matched = books.filter { filter.matches(it) }
-    val ordered = if (filter.kind == BookFilterKind.SERIES) {
+    val ordered = if (preserveOrder) matched else if (filter.kind == BookFilterKind.SERIES) {
         seriesPlaybackOrder(matched)
     } else {
         matched.sortedWith(compareBy<Book> { it.title.lowercase() }.thenBy { it.uniqueKey })

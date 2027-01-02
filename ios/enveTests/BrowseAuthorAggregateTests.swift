@@ -172,7 +172,7 @@ struct BrowseAuthorAggregateTests {
 
     private func makeTunedStore(in root: URL) async throws -> URL {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration("BookStore", schema: schema, url: root.appendingPathComponent("BookStore.sqlite"), cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, migrationPlan: BookStoreMigrationPlan.self, configurations: [configuration])
         await SwiftDataBookStore(container: container).upsertBooks(fixtureBooks())
@@ -212,7 +212,7 @@ struct BrowseAuthorAggregateTests {
     }
 
     private func makeInMemoryStore() throws -> SwiftDataBookStore {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(
             "BrowseAuthorAggregateTests-\(UUID().uuidString)",
             schema: schema,

@@ -1,6 +1,6 @@
 import Foundation
 
-enum LibraryStatusFilter: String, CaseIterable {
+enum LibraryStatusFilter: String, CaseIterable, Codable {
     case all, listening, reading, finished, downloaded
 
     var title: String {
@@ -81,4 +81,39 @@ nonisolated enum DetailSeriesOrder {
             ?? book.seriesNumber.map(Double.init)
             ?? .greatestFiniteMagnitude
     }
+}
+
+struct FolderOptions: Equatable, Codable {
+    enum Field: Hashable, Codable {
+        case library(LibrarySort)
+        case publication
+        case download
+
+        static var all: [Self] { [.publication, .download] + LibrarySort.allCases.map(Self.library) }
+
+        var title: String {
+            switch self {
+            case .library(let sort): sort.title
+            case .publication: "Publication date"
+            case .download: "Download date"
+            }
+        }
+
+        var direction: LibrarySortDirection {
+            switch self {
+            case .library(.title), .library(.series), .library(.author), .library(.authorSurname),
+                 .library(.narrator), .library(.narratorSurname): .ascending
+            default: .descending
+            }
+        }
+    }
+
+    struct Rule: Codable, Equatable {
+        let field: Field
+        var direction: LibrarySortDirection
+    }
+
+    var rules: [Rule] = []
+    var status = LibraryStatusFilter.all
+    var needsDates: Bool { rules.contains { $0.field == .download } }
 }

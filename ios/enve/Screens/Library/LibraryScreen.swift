@@ -1918,7 +1918,7 @@ private struct LibraryControlsSheet: View {
                         ForEach(Array(model.sortDescriptors.enumerated()), id: \.element.field) { index, descriptor in
                             LibrarySortPriorityRow(
                                 index: index,
-                                descriptor: descriptor,
+                                title: descriptor.title, selectedDirection: descriptor.direction,
                                 canMoveUp: index > 0,
                                 canMoveDown: index < model.sortDescriptors.count - 1,
                                 onDirection: { direction in
@@ -2155,9 +2155,10 @@ private struct LibraryControlsSheet: View {
     }
 }
 
-private struct LibrarySortPriorityRow: View {
+struct LibrarySortPriorityRow: View {
     let index: Int
-    let descriptor: LibrarySortDescriptor
+    let title: String
+    let selectedDirection: LibrarySortDirection
     let canMoveUp: Bool
     let canMoveDown: Bool
     let onDirection: (LibrarySortDirection) -> Void
@@ -2177,7 +2178,7 @@ private struct LibrarySortPriorityRow: View {
                     .frame(width: 26, height: 26)
                     .background(Circle().fill(hearth.ember))
 
-                Text(descriptor.title)
+                Text(title)
                     .font(.hearthUI(15, weight: .semibold))
                     .foregroundStyle(hearth.text)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -2186,9 +2187,9 @@ private struct LibrarySortPriorityRow: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 0) {
-                    sortIconButton("chevron.up", label: "Move \(descriptor.title) up", isEnabled: canMoveUp, action: onMoveUp)
-                    sortIconButton("chevron.down", label: "Move \(descriptor.title) down", isEnabled: canMoveDown, action: onMoveDown)
-                    sortIconButton("xmark", label: "Remove \(descriptor.title)", isEnabled: true, action: onRemove)
+                    sortIconButton("chevron.up", label: "Move \(title) up", isEnabled: canMoveUp, action: onMoveUp)
+                    sortIconButton("chevron.down", label: "Move \(title) down", isEnabled: canMoveDown, action: onMoveDown)
+                    sortIconButton("xmark", label: "Remove \(title)", isEnabled: true, action: onRemove)
                 }
             }
 
@@ -2199,14 +2200,14 @@ private struct LibrarySortPriorityRow: View {
                     } label: {
                         Label(direction.title, systemImage: direction.glyph)
                             .font(.hearthUI(13, weight: .semibold))
-                            .foregroundStyle(descriptor.direction == direction ? hearth.readableOnEmber : hearth.text)
+                            .foregroundStyle(selectedDirection == direction ? hearth.readableOnEmber : hearth.text)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background {
                                 HearthChromeBackground(
                                     shape: .capsule,
-                                    fill: descriptor.direction == direction ? hearth.ember : hearth.bgElevated,
-                                    stroke: descriptor.direction == direction ? hearth.ember : hearth.hairline,
-                                    tint: descriptor.direction == direction ? hearth.ember : hearth.bgElevated
+                                    fill: selectedDirection == direction ? hearth.ember : hearth.bgElevated,
+                                    stroke: selectedDirection == direction ? hearth.ember : hearth.hairline,
+                                    tint: selectedDirection == direction ? hearth.ember : hearth.bgElevated
                                 )
                             }
                     }
@@ -2253,7 +2254,7 @@ private struct LibrarySortPriorityRow: View {
     }
 }
 
-private struct LibraryControlPill: View {
+struct LibraryControlPill: View {
     let title: String
     var systemImage: String?
     var isSelected: Bool

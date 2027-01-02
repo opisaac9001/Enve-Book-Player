@@ -55,7 +55,7 @@ struct ResolvedBookDetailsTests {
     }
 
     @Test func numberedSeriesOnlyReturnsItsOwnVolumes() async throws {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let store = SwiftDataBookStore(container: try ModelContainer(for: schema, configurations: [config]))
         let books = ["Series 10", "Series 10, Book 2", "Series 100", "Series 995"].enumerated().map { index, name in

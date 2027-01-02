@@ -212,6 +212,8 @@ private class FakePreferences : PreferencesFacade {
     override val restReminderIntroShown = MutableStateFlow(false)
     override val libraryColumns = MutableStateFlow(3)
     override val bookCardStyle: Flow<BookCardStyle> = emptyFlow()
+    override val folderSettings = MutableStateFlow(emptyMap<String, String>())
+    override suspend fun setFolderSettings(kind: String, encoded: String) { folderSettings.value += kind to encoded }
     override val libraryBookshelf = MutableStateFlow("")
     override val librarySortStack = MutableStateFlow("")
     override val libraryAdvancedFilters = MutableStateFlow("")

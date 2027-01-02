@@ -148,7 +148,7 @@ private struct CatalogFixture {
     let progressFileURL: URL
 
     init() throws {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(
             "LibraryCatalogCoordinatorTests-\(UUID().uuidString)",
             schema: schema,

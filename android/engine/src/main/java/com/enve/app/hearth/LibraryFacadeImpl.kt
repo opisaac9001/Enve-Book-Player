@@ -653,6 +653,24 @@ class LibraryFacadeImpl @Inject constructor(
         }
     }
 
+    override suspend fun downloadDates(books: List<Book>): Map<String, Long> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val audio = offlineDownloads.downloadedKeys.value
+        val text = comicOffline.downloadedKeys.value
+        buildMap {
+            for (book in books) {
+                if (book.source == BookSource.LOCAL) continue
+                val key = book.offlineDownloadKey
+                val date = when {
+                    key in text && book.mediaType == AppMediaType.EBOOK -> comicOffline.getLocalFile(key)?.lastModified()
+                    key in audio -> offlineDownloads.getManifest(key)?.downloadedAtEpochMs
+                    key in text -> comicOffline.getLocalFile(key)?.lastModified()
+                    else -> null
+                }
+                if (date != null && date > 0) put(book.uniqueKey, date)
+            }
+        }
+    }
+
     override fun offlineReadiness(books: List<Book>): Flow<Map<String, LibraryOfflineReadiness>> =
         combine(
             offlineDownloads.downloadedKeys,

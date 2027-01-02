@@ -138,7 +138,7 @@ struct WebStoryFollowTests {
     @Test func rescanRetainsExactReadingLocationBookmarkAndHighlightInSwiftData() async throws {
         let lab = try Lab()
         defer { lab.remove() }
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let config = ModelConfiguration("WebStory-\(UUID().uuidString)", schema: schema,
                                         isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
@@ -423,7 +423,7 @@ struct WebStoryDeepRevisionTests {
     @Test func editedReorderedBookReopensWithItsSavedPassageAndNotes() async throws {
         let lab = try Lab()
         defer { lab.remove() }
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let config = ModelConfiguration("Edited-\(UUID().uuidString)", schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
         let store = SwiftDataBookStore(container: container)

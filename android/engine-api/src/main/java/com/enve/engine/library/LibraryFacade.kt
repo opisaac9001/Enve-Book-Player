@@ -227,6 +227,7 @@ interface LibraryFacade {
 
     fun downloadState(book: Book): Flow<LibraryDownloadState>
     fun downloadStates(books: List<Book>): Flow<Map<String, LibraryDownloadState>>
+    suspend fun downloadDates(books: List<Book>): Map<String, Long>
     fun offlineReadiness(books: List<Book>): Flow<Map<String, LibraryOfflineReadiness>>
     fun supportsDownload(book: Book): Boolean
     suspend fun download(book: Book)

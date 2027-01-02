@@ -21,7 +21,7 @@ struct ComicMigrationCompatibilityTests {
             Baseline.self,
             from: Data(contentsOf: source.deletingPathExtension().appendingPathExtension("manifest.json"))
         )
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(schema: schema, url: destination, cloudKitDatabase: .none)
         let container = try ModelContainer(
             for: schema, migrationPlan: BookStoreMigrationPlan.self, configurations: [configuration]

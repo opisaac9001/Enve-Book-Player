@@ -8,7 +8,7 @@ enum BookStoreSchemaV2: VersionedSchema {
 
     static var models: [any PersistentModel.Type] {
         [
-            BookRecord.self,
+            BookStoreSchemaV3.BookRecord.self,
             MediaProgressRecord.self,
             LinkedBookPairRecord.self,
             BookmarkRecord.self,

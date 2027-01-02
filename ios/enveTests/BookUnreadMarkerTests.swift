@@ -220,7 +220,7 @@ struct BookUnreadMarkerTests {
     @Test func markingUnreadResetsProgressButKeepsAnnotationsBookmarksAndDownloads() async throws {
         let fixture = UnreadFixture()
         defer { fixture.tearDown() }
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(
             "BookUnreadMarkerTests-\(UUID().uuidString)",
             schema: schema,
@@ -269,7 +269,7 @@ struct BookUnreadMarkerTests {
     @Test func markingUnreadPersistsForBooksOutsideTheInMemoryLibrary() async throws {
         let fixture = UnreadFixture()
         defer { fixture.tearDown() }
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let configuration = ModelConfiguration(
             "BookUnreadMarkerTests-\(UUID().uuidString)",
             schema: schema,

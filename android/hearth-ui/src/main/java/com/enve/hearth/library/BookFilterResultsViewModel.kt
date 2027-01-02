@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -70,6 +71,7 @@ class BookFilterResultsViewModel @Inject constructor(
     prefs: PreferencesFacade,
     private val playback: PlaybackFacade,
 ) : ViewModel() {
+    internal val folderSettings = FolderSettings(prefs, viewModelScope)
     private val filter = MutableStateFlow<BookFilter?>(null)
     private val retries = MutableStateFlow(0)
 
@@ -78,11 +80,17 @@ class BookFilterResultsViewModel @Inject constructor(
         library.relatedBookState(filter, prefs, includeLinkedEditions = true, retries = retries),
         library.editionLinks,
         prefs.readingEnabled,
-    ) { related, links, reading ->
-        related.filter?.let { active ->
-            val groups = filterTitleGroups(active, related.books.filter { book -> includesLibraryBook(book, reading) }, links)
-            FilterResults(active, filterSections(active, groups), related.loading, related.failed)
-        }
+        folderSettings.values,
+    ) { related, links, reading, settings ->
+        val active = related.filter ?: return@combine null
+        val options = settings[active.kind] ?: FolderOptions()
+        val books = related.books.filter { includesLibraryBook(it, reading) }
+        val ready = if (options.status == StatusFilter.DOWNLOADED) library.offlineReadiness(books).first() else emptyMap()
+        val ordered = library.folderBooks(books, options, ready, reading)
+        val groups = filterTitleGroups(active, ordered, links, preserveOrder = options.sort.isNotEmpty())
+        val sections = if (options.sort.isNotEmpty() && groups.isNotEmpty()) listOf(TitleSection(null, groups))
+            else filterSections(active, groups)
+        FilterResults(active, sections, related.loading, related.failed)
     }.flatMapLatest { result ->
         if (result == null) return@flatMapLatest flowOf(null)
         val candidates = result.sections.flatMap { it.groups }.flatMap { it.editions }.filter { it.mediaType != AppMediaType.EBOOK }

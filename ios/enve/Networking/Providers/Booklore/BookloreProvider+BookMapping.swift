@@ -70,6 +70,8 @@ extension BookloreProvider {
             ),
             mediaType: .audiobook,
             hideFromContinue: false,
+            dateAdded: ebook.addedAt,
+            releaseDate: ebook.releaseDate,
             description: ebook.description,
             genres: ebook.genres,
             publisher: ebook.publisher,

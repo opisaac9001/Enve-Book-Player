@@ -7,7 +7,7 @@ import Testing
 @MainActor
 struct ProfileDownloadCatalogTests {
     @Test func lookupKeepsAccountIdentityAndBothLinkDirectionsWithoutUnrelatedRows() async throws {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let audio = Book(id: "same-id", title: "Audio", backendId: "first", source: .silo)
@@ -38,7 +38,7 @@ struct ProfileDownloadCatalogTests {
     }
 
     @Test func lookupBatchesLargeDownloadSetsAndHonorsCancellation() async throws {
-        let schema = Schema(versionedSchema: BookStoreSchemaV2.self)
+        let schema = Schema(versionedSchema: BookStoreSchemaV4.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let books = (0..<405).map { Book(id: "download-\($0)", title: "Book \($0)", backendId: "fixture", source: .local) }
